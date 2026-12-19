@@ -18,9 +18,11 @@ from loom.core.errors import InvalidValue
 from loom.core.expr.nodes import ExprNode
 from loom.etl.declarative._declared_table import ModelBoundSpec
 from loom.etl.declarative._format import Format
+from loom.etl.declarative._located import LocatedSpec
 from loom.etl.declarative._read_options import ReadOptions
 from loom.etl.declarative.expr._predicate_dialect import PredicateRefs
 from loom.etl.declarative.expr._refs import TableRef
+from loom.etl.event import EtlKey
 from loom.etl.schema._json_fit import JsonMismatch
 from loom.etl.schema._schema import ColumnSchema, FrameType
 
@@ -80,7 +82,7 @@ class JsonColumnSpec:
 
 
 @dataclass(frozen=True)
-class ProjectedSourceSpec:
+class ProjectedSourceSpec(LocatedSpec):
     """What every source that selects columns and casts a schema shares.
 
     Args:
@@ -210,6 +212,7 @@ class FileSourceSpec(ProjectedSourceSpec):
     """
 
     ALIAS_CONSTRUCTOR: ClassVar[str] = "FromFile.from_alias"
+    location_key: ClassVar[EtlKey | None] = EtlKey.URI
 
     alias: str
     path: str
@@ -217,6 +220,11 @@ class FileSourceSpec(ProjectedSourceSpec):
     is_alias: bool = False
     read_options: ReadOptions | None = None
     json_columns: tuple[JsonColumnSpec, ...] = field(default_factory=tuple)
+
+    @property
+    def location(self) -> str:
+        """The path or alias as declared."""
+        return self.path
 
     @property
     def kind(self) -> SourceKind:
@@ -264,11 +272,18 @@ class ClickHouseSourceSpec(ProjectedSourceSpec):
     Consumed by the executor and ClickHouse reader.
     """
 
+    location_key: ClassVar[EtlKey | None] = EtlKey.TABLE
+
     alias: str
     table_ref: TableRef
     predicates: tuple[ExprNode, ...] = field(default_factory=tuple)
     distinct: bool = False
     allow_full_scan: bool = False
+
+    @property
+    def location(self) -> str:
+        """The logical reference of the table."""
+        return self.table_ref.ref
 
     @property
     def kind(self) -> SourceKind:

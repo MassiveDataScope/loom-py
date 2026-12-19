@@ -260,7 +260,7 @@ class ETLExecutor:
             process_run_id=process_run_id,
             step_run_id=step_run_id,
             sources=[b.alias for b in plan.source_bindings],
-            target=_span_target_label(plan.target_binding.spec),
+            target=plan.target_binding.spec.location,
             streaming=plan.streaming,
             **attempt.span_fields,
         ):
@@ -293,7 +293,7 @@ class ETLExecutor:
     ) -> None:
         step = plan.step_type()
         if isinstance(step, StepSQL):
-            query = _render_sql_query(step, params)
+            query = step.render_sql(params)
             sql_reader = self._require_sql_executor(step)
             result = sql_reader.execute_sql(frames, query)
         else:
@@ -412,7 +412,7 @@ class ETLExecutor:
             )
         _log.info(
             EtlEvent.SOURCE_READ_STARTED,
-            extra={EtlKey.KIND: spec.kind, **_location_fields(spec)},
+            extra={EtlKey.KIND: spec.kind, **spec.location_fields},
         )
         if streaming:
             if not isinstance(self._reader, StreamingSourceReader):
@@ -449,7 +449,7 @@ class ETLExecutor:
                 append=isinstance(spec, TempFanInSpec),
             )
         else:
-            _log.info(EtlEvent.TARGET_WRITE_STARTED, extra=_location_fields(spec))
+            _log.info(EtlEvent.TARGET_WRITE_STARTED, extra=spec.location_fields)
             self._writer.write(result, spec, params, streaming=streaming, write_ctx=write_ctx)
 
     def _cleanup_temps(self, attempt: RunAttempt, status: RunStatus) -> None:
@@ -492,34 +492,3 @@ class ETLExecutor:
                 self._dispatcher.run_all([functools.partial(run, plan) for plan in plans])
             case StepPlan():
                 run(node)
-
-
-def _location_fields(spec: Any) -> dict[str, str]:
-    """The log fields naming where *spec* reads or writes: a table, a path, or nothing."""
-    table_ref = getattr(spec, "table_ref", None)
-    if table_ref is not None:
-        return {EtlKey.TABLE: table_ref.ref}
-    path = getattr(spec, "path", None)
-    return {} if path is None else {EtlKey.URI: str(path)}
-
-
-def _span_target_label(spec: Any) -> str:
-    """Return a human-readable target label for observability spans."""
-    if isinstance(spec, ClientSpec):
-        return "client"
-    return str(getattr(spec, "table_ref", None) or getattr(spec, "path", None))
-
-
-def _render_sql_query(step: Any, params: Any) -> str:
-    """Render SQL query from a StepSQL-like step instance."""
-    render = getattr(step, "render_sql", None)
-    if not callable(render):
-        raise InvalidType(
-            f"{type(step).__qualname__} is marked as SQL step but has no callable render_sql()."
-        )
-    query = render(params)
-    if not isinstance(query, str):
-        raise InvalidType(
-            f"{type(step).__qualname__}.render_sql() must return str, got {type(query)!r}."
-        )
-    return query

@@ -9,9 +9,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from loom.etl.declarative._located import LocatedSpec
+
 
 @dataclass(frozen=True)
-class ClientSpec:
+class ClientSpec(LocatedSpec):
     """Compiled sentinel for a client-mode step.
 
     Produced by :meth:`IntoClient._to_spec`. Consumed by
@@ -26,6 +28,11 @@ class ClientSpec:
     def kind(self) -> str:
         """Target kind identifier."""
         return "client"
+
+    @property
+    def location(self) -> str:
+        """What a span shows as the target: the client itself."""
+        return self.kind
 
 
 class IntoClient:

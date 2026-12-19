@@ -8,6 +8,7 @@ from typing import Any
 import polars as pl
 import pytest
 
+from loom.core.errors import InvalidType
 from loom.etl import col, params
 from loom.etl.compiler import ETLCompiler
 from loom.etl.declarative.expr._sql_dialect import SqlPredicateDialect
@@ -15,7 +16,7 @@ from loom.etl.declarative.source import FromTable, Sources
 from loom.etl.declarative.target import IntoTable
 from loom.etl.executor import ETLExecutor
 from loom.etl.pipeline._sql import resolve_sql
-from loom.etl.pipeline._step_sql import StepSQL, _extract_stepsql_types
+from loom.etl.pipeline._step_sql import StepSQL
 from tests.unit.etl.sql.doubles import SqlParams
 
 
@@ -170,11 +171,12 @@ class TestStepSqlExecution:
         assert reader.captured_frames == {"frame": source_frame}
         assert writer.written is sentinel
 
-    def test_stepsql_extract_types_on_non_stepsql_class_returns_none(self) -> None:
-        class _Plain:
-            pass
+    def test_sql_that_is_not_text_is_refused_by_name(self, sql_run_params: SqlParams) -> None:
+        class _Numeric(StepSQL[SqlParams, Any]):
+            sql = staticmethod(lambda params: 7)  # type: ignore[assignment]
 
-        assert _extract_stepsql_types(_Plain) == (None, None)
+        with pytest.raises(InvalidType, match=r"_Numeric\.sql must return str"):
+            _Numeric().render_sql(sql_run_params)
 
     def test_base_stepsql_execute_raises_not_implemented(self, sql_run_params: SqlParams) -> None:
         step_sql = StepSQL()

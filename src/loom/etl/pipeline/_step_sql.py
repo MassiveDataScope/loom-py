@@ -12,6 +12,7 @@ from __future__ import annotations
 import typing
 from typing import Any, ClassVar, Generic, TypeVar, cast
 
+from loom.core.errors import InvalidType
 from loom.etl.pipeline._sql import resolve_sql
 from loom.etl.pipeline._step import ETLStep
 
@@ -38,11 +39,11 @@ class StepSQL(ETLStep[ParamsT], Generic[ParamsT, FrameT]):
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
-        params_type, frame_type = _extract_stepsql_types(cls)
+        params_type, frame_type = cls._declared_types()
         if params_type is not None:
             cls._params_type = params_type
         if frame_type is not None:
-            _generate_execute(cls, frame_type)
+            cls._annotate_execute(frame_type)
 
     def execute(self, params: Any, **frames: Any) -> Any:
         _ = params
@@ -53,38 +54,36 @@ class StepSQL(ETLStep[ParamsT], Generic[ParamsT, FrameT]):
         )
 
     def render_sql(self, params: Any) -> str:
-        """Render SQL for current params instance."""
-        return _resolve_query(type(self), params)
+        """Render SQL for current params instance.
 
+        Raises:
+            InvalidType: When ``sql`` is callable and does not return text.
+        """
+        raw: Any = type(self).sql
+        query = raw(params) if callable(raw) else resolve_sql(raw, params)
+        if not isinstance(query, str):
+            raise InvalidType(
+                f"{type(self).__qualname__}.sql must return str, got {type(query)!r}."
+            )
+        return query
 
-def _extract_stepsql_types(cls: type) -> tuple[type | None, type | None]:
-    for base in getattr(cls, "__orig_bases__", ()):
-        origin = getattr(base, "__origin__", None)
-        if origin is StepSQL:
-            args = typing.get_args(base)
-            params_t = cast(type, args[0]) if len(args) > 0 else None
-            frame_t = cast(type, args[1]) if len(args) > 1 else None
-            return params_t, frame_t
-    return None, None
+    @classmethod
+    def _declared_types(cls) -> tuple[type | None, type | None]:
+        """The params and frame types of ``StepSQL[ParamsT, FrameT]``, when declared."""
+        for base in getattr(cls, "__orig_bases__", ()):
+            if getattr(base, "__origin__", None) is StepSQL:
+                args = typing.get_args(base)
+                params_t = cast(type, args[0]) if len(args) > 0 else None
+                frame_t = cast(type, args[1]) if len(args) > 1 else None
+                return params_t, frame_t
+        return None, None
 
+    @classmethod
+    def _annotate_execute(cls, return_type: type) -> None:
+        """Give the class its own ``execute()`` annotated with *return_type*."""
 
-def _generate_execute(cls: type, return_type: type) -> None:
-    """Inject execute() return annotation inferred from StepSQL generic."""
+        def execute(self: Any, params: Any, **frames: Any) -> Any:
+            return StepSQL.execute(self, params, **frames)
 
-    def execute(self: Any, params: Any, **frames: Any) -> Any:
-        _ = params
-        _ = frames
-        raise NotImplementedError(
-            f"{type(self).__qualname__} is a SQL step. "
-            "It is executed by ETLExecutor via SQLExecutor.execute_sql()."
-        )
-
-    execute.__annotations__["return"] = return_type
-    cls.execute = execute  # type: ignore[attr-defined]
-
-
-def _resolve_query(cls: type, params: Any) -> str:
-    raw = cls.sql  # type: ignore[attr-defined]
-    if callable(raw):
-        return raw(params)  # type: ignore[no-any-return]
-    return resolve_sql(raw, params)
+        execute.__annotations__["return"] = return_type
+        cls.execute = execute  # type: ignore[method-assign]

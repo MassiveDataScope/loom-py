@@ -189,7 +189,7 @@ class CheckpointStore:
         Safe to call even when no intermediates were written.
 
         Args:
-            run_id: UUID of the pipeline run to clean.
+            run_id: Identifier of the attempt whose folder to remove.
         """
         path = self._root.run(run_id)
         self._cleaner.delete_tree(path)
@@ -197,7 +197,7 @@ class CheckpointStore:
     def cleanup_correlation(self, correlation_id: str) -> None:
         """Remove all CORRELATION-scope intermediates for *correlation_id*.
 
-        Call this after the final successful attempt, or to reclaim space
+        Call this after a successful attempt, or to reclaim space
         after a permanently failed job.
 
         Args:
