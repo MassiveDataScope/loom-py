@@ -25,6 +25,7 @@ Static validation
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable
 from typing import Any, cast
 
 from loom.core.config import ConfigContext
@@ -43,6 +44,8 @@ from loom.etl.compiler._plan import (
     ProcessPlan,
     ProcessStepNode,
     StepPlan,
+    iter_all_steps,
+    iter_steps_in_process,
 )
 from loom.etl.compiler._validators import (
     validate_params_compat,
@@ -55,11 +58,6 @@ from loom.etl.compiler._validators_agents import (
     validate_plan_agents,
     validate_process_agents,
     validate_step_agents,
-)
-from loom.etl.compiler._validators_config import (
-    validate_plan_config,
-    validate_process_config,
-    validate_step_config,
 )
 from loom.etl.compiler._validators_step import StepCompilationContext, validate_step
 from loom.etl.declarative.target import AppendSpec
@@ -130,8 +128,7 @@ class ETLCompiler:
         validate_plan_temps(plan)
         if self._catalog is not None:
             validate_plan_catalog(plan, self._catalog)
-        if self._config_context is not None:
-            validate_plan_config(plan, self._config_context)
+        self._check_config_values(iter_all_steps(plan))
         if self._validates_agents:
             validate_plan_agents(plan, self._agents)
         _log.debug(EtlEvent.PIPELINE_COMPILED, extra={EtlKey.PIPELINE: pipeline_type.__name__})
@@ -154,8 +151,7 @@ class ETLCompiler:
         plan = self._get_or_build_process(process_type)
         if self._catalog is not None:
             validate_process_catalog(plan, self._catalog)
-        if self._config_context is not None:
-            validate_process_config(plan, self._config_context)
+        self._check_config_values(iter_steps_in_process(plan))
         if self._validates_agents:
             validate_process_agents(plan, self._agents)
         return plan
@@ -177,11 +173,24 @@ class ETLCompiler:
         plan = self._get_or_build_step(step_type)
         if self._catalog is not None:
             validate_step_catalog(plan, self._catalog)
-        if self._config_context is not None:
-            validate_step_config(plan, self._config_context)
+        self._check_config_values((plan,))
         if self._validates_agents:
             validate_step_agents(plan, self._agents)
         return plan
+
+    def _check_config_values(self, steps: Iterable[StepPlan]) -> None:
+        """Refuse the first ``FromConfig`` of *steps* the config context cannot supply."""
+        if self._config_context is None:
+            return
+        for step in steps:
+            for binding in step.config_bindings:
+                failure = binding.failure(self._config_context)
+                if failure is not None:
+                    raise ETLCompilationError.from_issue(
+                        ETLErrorCode.UNRESOLVED_CONFIG_VALUE.issue(
+                            component=step.step_type, alias=binding.alias, reason=str(failure)
+                        )
+                    )
 
     @property
     def _validates_agents(self) -> bool:

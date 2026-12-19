@@ -11,6 +11,10 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 
+import msgspec
+
+from loom.core.config import ConfigContext
+from loom.etl.compiler._errors import ConfigValueError, ConfigValueFailure
 from loom.etl.declarative._declared_table import ModelBoundSpec
 from loom.etl.declarative.source import (
     FileSourceSpec,
@@ -38,8 +42,9 @@ class SourceBinding:
 class ConfigValueBinding:
     """Compiled binding between an ``execute()`` keyword and a config key.
 
-    Carries the declaration only; the value is resolved by the executor when
-    the step runs and is never stored on a plan.
+    Carries the declaration only; the value is never stored on a plan.  The
+    compiler asks for :meth:`failure` before a run, and the executor calls
+    :meth:`resolve` when the step runs.
 
     Args:
         alias:      Name matching the ``execute()`` keyword parameter.
@@ -50,6 +55,44 @@ class ConfigValueBinding:
     alias: str
     key: str
     value_type: object
+
+    def resolve(self, context: ConfigContext) -> Any:
+        """Return the value of the key in *context*, converted to the declared type.
+
+        Args:
+            context: Config the runner was built from.
+
+        Raises:
+            ConfigValueError: When the key is absent or null, its interpolation
+                cannot be resolved, or the value does not validate.
+        """
+        value, failure = self._read(context)
+        if failure is not None:
+            raise ConfigValueError(self.key, self.value_type, failure)
+        return value
+
+    def failure(self, context: ConfigContext) -> ConfigValueError | None:
+        """Return the error :meth:`resolve` would raise, or ``None``; the value is discarded."""
+        failure = self._read(context)[1]
+        return None if failure is None else ConfigValueError(self.key, self.value_type, failure)
+
+    def _read(self, context: ConfigContext) -> tuple[Any, ConfigValueFailure | None]:
+        """Return ``(value, None)``, or ``(None, failure)`` without the exception.
+
+        Any error of a resolver, of the config library or of the declared type may
+        hold the value, so none leaves this method or becomes the ``__context__``
+        of the error its caller raises.
+        """
+        try:
+            if not context.has(self.key):
+                return None, ConfigValueFailure.MISSING
+            raw = context.section(self.key, object)
+        except Exception:
+            return None, ConfigValueFailure.UNRESOLVED
+        try:
+            return msgspec.convert(raw, self.value_type, strict=False), None
+        except Exception:
+            return None, ConfigValueFailure.INVALID
 
 
 @dataclass(frozen=True)

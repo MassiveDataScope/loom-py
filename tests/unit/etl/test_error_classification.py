@@ -26,9 +26,12 @@ from loom.etl import (
     UpsertDeleteFlagError,
 )
 from loom.etl.checkpoint import CheckpointCleanupError
-from loom.etl.compiler import ETLCompilationError, ETLErrorCode
-from loom.etl.ports import ConfigValueError
-from loom.etl.ports._config_values import ConfigValueFailure
+from loom.etl.compiler import (
+    ConfigValueError,
+    ConfigValueFailure,
+    ETLCompilationError,
+    ETLErrorCode,
+)
 
 _POLICY = RetryPolicy(Backoff(first_s=1, factor=2, max_s=10, jitter=False), max_attempts=3)
 

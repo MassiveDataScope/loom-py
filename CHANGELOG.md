@@ -23,6 +23,16 @@
 - **ETL:** the module `loom.etl.runner.errors` is removed. Import
   `UnsupportedFormatError` from `loom.etl`.
 
+- **ETL:** `ConfigValueError` and `ConfigValueFailure` are no longer in
+  `loom.etl.ports`. Import `ConfigValueError` from `loom.etl`, and
+  `ConfigValueFailure` from `loom.etl.compiler`.
+
+- **ETL:** every failure to read a `FromConfig` value is now a `ConfigValueError`
+  when the step runs, and an `ETLCompilationError` with `UNRESOLVED_CONFIG_VALUE`
+  when it compiles. Previously an error raised by the `__post_init__` of the
+  declared type, or the OmegaConf error of a key that crosses a list, reached the
+  caller and could carry the config value. Update any handler that caught those.
+
 - **ETL:** `CheckpointStore` requires `backend`. It no longer falls back to the
   Polars checkpoint I/O, and passing `None` is not supported. `ETLRunner` already
   passes the backend of its engine; pass your own `CheckpointIO` if you build a

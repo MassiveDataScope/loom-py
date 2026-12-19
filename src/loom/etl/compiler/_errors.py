@@ -10,16 +10,23 @@
     human-readable message. The compiler raises one per failure, built from
     an issue with :meth:`ETLCompilationError.from_issue`.
 
+``ConfigValueError``
+    A ``FromConfig`` value a step cannot receive, with its
+    ``ConfigValueFailure``. The executor raises it when the step runs; at
+    compile time its message is the reason of an ``ETLCompilationError``.
+
 Where a message shows a list of names (``['a', 'b']``), the call site passes
 that list already formatted, so the text stays as it was.
 """
 
 from __future__ import annotations
 
-from enum import unique
+from enum import StrEnum, unique
 from typing import Final
 
+from loom.core.config import ConfigError
 from loom.core.errors.codes import CompileIssue, IssueCode, Template
+from loom.etl.declarative.source._from_config import type_label
 
 _ALIAS: Final = "{alias}"
 _ALIAS_REASON: Final = Template("{component}.{alias}: {reason}", field=_ALIAS)
@@ -362,3 +369,31 @@ class ETLCompilationError(Exception):
         return cls(
             code=issue.code, component=issue.component, message=issue.message, field=issue.field
         )
+
+
+class ConfigValueFailure(StrEnum):
+    """Why a config value could not be supplied."""
+
+    MISSING = "is not set"
+    UNRESOLVED = "cannot be resolved (check its interpolations and resolvers)"
+    INVALID = "does not validate as"
+
+
+class ConfigValueError(ConfigError):
+    """A declared config value is missing, unresolvable or of the wrong type.
+
+    The message names the key and the expected type only; neither the value
+    nor the exception that rejected it is attached.
+
+    Attributes:
+        key: Dot-separated config path.
+        failure: Why the value could not be supplied.
+    """
+
+    def __init__(self, key: str, value_type: object, failure: ConfigValueFailure) -> None:
+        reason = failure.value
+        if failure is ConfigValueFailure.INVALID:
+            reason = f"{reason} {type_label(value_type)!r}"
+        super().__init__(f"Config key {key!r} {reason}")
+        self.key = key
+        self.failure = failure

@@ -1,6 +1,5 @@
 """Runtime contracts used by executor and backend implementations."""
 
-from loom.etl.ports._config_values import ConfigValueError, ConfigValueFailure
 from loom.etl.ports.contracts import (
     AgentBatchRunner,
     AgentIssue,
@@ -15,8 +14,6 @@ __all__ = [
     "AgentBatchRunner",
     "AgentIssue",
     "AgentIssueKind",
-    "ConfigValueError",
-    "ConfigValueFailure",
     "TableDiscovery",
     "SourceReader",
     "SQLExecutor",

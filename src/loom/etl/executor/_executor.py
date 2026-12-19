@@ -62,7 +62,6 @@ from loom.etl.executor._agents import AgentMapper
 from loom.etl.executor._dispatcher import ParallelDispatcher, ThreadDispatcher
 from loom.etl.lineage._records import RunContext, RunStatus, WriteContext
 from loom.etl.pipeline._step_sql import StepSQL
-from loom.etl.ports._config_values import resolve_config_value
 from loom.etl.ports.contracts import (
     AgentBatchRunner,
     ClientCommandExecutor,
@@ -341,10 +340,7 @@ class ETLExecutor:
         if not plan.config_bindings:
             return {}
         context = self._require_config_context(plan.step_type, plan.config_bindings)
-        return {
-            b.alias: resolve_config_value(context, b.key, b.value_type)
-            for b in plan.config_bindings
-        }
+        return {b.alias: b.resolve(context) for b in plan.config_bindings}
 
     def _bind_agents(self, plan: StepPlan) -> dict[str, AgentMapper]:
         """Bind the plan's ``WithAgent`` declarations, keyed by ``execute()`` keyword."""
