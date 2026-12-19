@@ -1,4 +1,4 @@
-"""Unit tests for compiler._plan traversal and map helpers."""
+"""Unit tests for the processes, steps and names a compiled plan answers for."""
 
 from __future__ import annotations
 
@@ -11,10 +11,7 @@ from loom.etl.compiler import (
     ParallelProcessGroup,
     ParallelStepGroup,
     PipelinePlan,
-    ProcessPlan,
-    StepPlan,
 )
-from loom.etl.compiler._filter import _map_pipeline_nodes, _map_process_nodes
 from loom.etl.declarative.source import FromTable
 from loom.etl.declarative.target import IntoTable
 from loom.etl.pipeline._pipeline import ETLPipeline, ETLProcess
@@ -88,65 +85,3 @@ class TestPlanTraversal:
             "OrdersStagingCStep",
             "StepD",
         }
-
-    def test_map_process_nodes_filters_and_collapses_single_step_group(
-        self, plan: PipelinePlan
-    ) -> None:
-        proc0 = plan.nodes[0]
-        assert isinstance(proc0, ProcessPlan)
-
-        mapped = _map_process_nodes(
-            proc0.nodes,
-            lambda step: step if step.name in {"OrdersStagingCStep"} else None,
-        )
-
-        assert len(mapped) == 1
-        assert isinstance(mapped[0], StepPlan)
-        assert mapped[0].step_type is OrdersStagingCStep
-
-    def test_map_process_nodes_keeps_parallel_group_when_multiple_steps_survive(
-        self, plan: PipelinePlan
-    ) -> None:
-        proc0 = plan.nodes[0]
-        assert isinstance(proc0, ProcessPlan)
-
-        mapped = _map_process_nodes(
-            proc0.nodes,
-            lambda step: (
-                step if step.name in {"OrdersStagingBStep", "OrdersStagingCStep"} else None
-            ),
-        )
-
-        assert len(mapped) == 1
-        assert isinstance(mapped[0], ParallelStepGroup)
-        assert tuple(step.name for step in mapped[0].plans) == (
-            "OrdersStagingBStep",
-            "OrdersStagingCStep",
-        )
-
-    def test_map_pipeline_nodes_filters_and_collapses_single_process_group(
-        self, plan: PipelinePlan
-    ) -> None:
-        mapped = _map_pipeline_nodes(
-            plan.nodes,
-            lambda proc: proc if proc.name == "ProcCOnly" else None,
-        )
-
-        assert len(mapped) == 1
-        assert isinstance(mapped[0], ProcessPlan)
-        assert mapped[0].process_type is ProcCOnly
-
-    def test_map_pipeline_nodes_keeps_parallel_group_when_multiple_processes_survive(
-        self, plan: PipelinePlan
-    ) -> None:
-        mapped = _map_pipeline_nodes(
-            plan.nodes,
-            lambda proc: proc if proc.name in {"ProcD", "ProcCOnly"} else None,
-        )
-
-        assert len(mapped) == 1
-        assert isinstance(mapped[0], ParallelProcessGroup)
-        assert tuple(proc.name for proc in mapped[0].plans) == (
-            "ProcD",
-            "ProcCOnly",
-        )

@@ -58,17 +58,16 @@ class _CatalogTables:
                     )
                 )
         target = step.target_binding.spec
-        table = getattr(target, "table_ref", None)
+        table: Any = getattr(target, "table_ref", None)
+        ref = getattr(table, "ref", None)
         schema_mode = getattr(target, "schema_mode", None)
-        if not isinstance(table, TableRef) or schema_mode is None:
+        if not isinstance(ref, str) or schema_mode is None:
             return self
         if schema_mode == SchemaMode.OVERWRITE:
-            return _CatalogTables(self.catalog, self.created | {table.ref})
+            return _CatalogTables(self.catalog, self.created | {ref})
         if not self._has(table):
             raise ETLCompilationError.from_issue(
-                ETLErrorCode.UNKNOWN_TARGET_TABLE.issue(
-                    component=step.step_type, table_ref=table.ref
-                )
+                ETLErrorCode.UNKNOWN_TARGET_TABLE.issue(component=step.step_type, table_ref=ref)
             )
         return self
 

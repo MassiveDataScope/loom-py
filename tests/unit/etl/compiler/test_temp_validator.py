@@ -16,10 +16,11 @@ from loom.etl import (
     IntoTable,
     IntoTemp,
 )
+from loom.etl.checkpoint import CheckpointScope
 from loom.etl.compiler import ETLCompilationError, ETLCompiler, ETLErrorCode
-from loom.etl.compiler._plan import PipelinePlan, ProcessPlan, TargetBinding
+from loom.etl.compiler._plan import PipelinePlan, StepPlan, TargetBinding
 from loom.etl.compiler._validators import validate_plan_temps
-from loom.etl.declarative.target._temp import TempSpec
+from loom.etl.declarative.target._temp import TempFanInSpec, TempSpec
 from tests.unit.etl.doubles import RunDateETLParams
 
 
@@ -48,6 +49,10 @@ class ValidPipeline(ETLPipeline[RunDateETLParams]):
 
 
 class TestValidTempFlow:
+    @staticmethod
+    def _rewired(plan: PipelinePlan, *steps: StepPlan) -> PipelinePlan:
+        return replace(plan, nodes=(replace(plan.processes[0], nodes=steps),))
+
     def test_valid_temp_flow_passes(self) -> None:
         plan = ETLCompiler().compile(ValidPipeline)
         validate_plan_temps(plan)
@@ -58,16 +63,21 @@ class TestValidTempFlow:
 
         plan = ETLCompiler().compile(ValidPipeline)
         produce, consume = plan.steps
-        spec = produce.target_binding.spec
-        assert isinstance(spec, TempSpec)
-        audited = AuditedTempSpec(temp_name=spec.temp_name, temp_scope=spec.temp_scope)
-        process: ProcessPlan = replace(
-            plan.processes[0],
-            nodes=(replace(produce, target_binding=TargetBinding(audited)), consume),
-        )
-        rewritten: PipelinePlan = replace(plan, nodes=(process,))
+        audited = AuditedTempSpec(temp_name="orders_temp", temp_scope=CheckpointScope.RUN)
+        writer = replace(produce, target_binding=TargetBinding(audited))
 
-        validate_plan_temps(rewritten)
+        validate_plan_temps(self._rewired(plan, writer, consume))
+
+    def test_several_steps_can_write_a_subclass_of_the_fan_in_target(self) -> None:
+        class AuditedFanInSpec(TempFanInSpec):
+            """A fan-in target declared outside loom."""
+
+        plan = ETLCompiler().compile(ValidPipeline)
+        produce, consume = plan.steps
+        audited = AuditedFanInSpec(temp_name="orders_temp", temp_scope=CheckpointScope.RUN)
+        writer = replace(produce, target_binding=TargetBinding(audited))
+
+        validate_plan_temps(self._rewired(plan, writer, writer, consume))
 
 
 class ConsumeFirstProc(ETLProcess[RunDateETLParams]):

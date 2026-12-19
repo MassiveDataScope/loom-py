@@ -121,55 +121,50 @@ class TestFilterPlan:
         assert step_names == expected_steps
 
     @pytest.mark.parametrize(
-        "pipeline_type,include,expect_parallel,expected_len,first_step",
+        "include, expected",
         [
-            (
-                PipelineParallelSteps,
-                frozenset({"OrdersStagingAStep"}),
-                False,
-                1,
-                "OrdersStagingAStep",
+            pytest.param({"OrdersStagingAStep"}, ["OrdersStagingAStep"], id="one-left"),
+            pytest.param(
+                {"OrdersStagingBStep", "OrdersStagingAStep"},
+                [("OrdersStagingAStep", "OrdersStagingBStep")],
+                id="group-kept",
             ),
-            (
-                PipelineParallelSteps,
-                frozenset({"OrdersStagingAStep", "OrdersStagingBStep"}),
-                True,
-                2,
-                None,
-            ),
-            (PipelineParallelProcs, frozenset({"ProcC"}), False, 1, None),
-            (PipelineParallelProcs, frozenset({"OrdersStagingABProcess", "ProcC"}), True, 2, None),
         ],
     )
-    def test_filter_parallel_shapes(
-        self,
-        pipeline_type: type[ETLPipeline[RunDateIgnoredParams]],
-        include: frozenset[str],
-        expect_parallel: bool,
-        expected_len: int,
-        first_step: str | None,
+    def test_filter_keeps_a_step_group_only_while_it_has_several(
+        self, include: set[str], expected: list[str | tuple[str, ...]]
     ) -> None:
-        filtered = filter_plan(ETLCompiler().compile(pipeline_type), include)
-        top_node = filtered.nodes[0]
+        (process,) = filter_plan(ETLCompiler().compile(PipelineParallelSteps), include).processes
 
-        if pipeline_type is PipelineParallelSteps:
-            assert isinstance(top_node, ProcessPlan)
-            node = top_node.nodes[0]
-            if expect_parallel:
-                assert isinstance(node, ParallelStepGroup)
-                assert len(node.plans) == expected_len
-            else:
-                assert isinstance(node, StepPlan)
-                assert node.step_type.__name__ == first_step
-            return
+        assert [
+            tuple(step.name for step in node.plans)
+            if isinstance(node, ParallelStepGroup)
+            else node.name
+            for node in process.nodes
+        ] == expected
 
-        if expect_parallel:
-            assert isinstance(top_node, ParallelProcessGroup)
-            assert len(top_node.plans) == expected_len
-            return
+    @pytest.mark.parametrize(
+        "include, expected",
+        [
+            pytest.param({"ProcC"}, ["ProcC"], id="one-left"),
+            pytest.param(
+                {"ProcC", "OrdersStagingABProcess"},
+                [("OrdersStagingABProcess", "ProcC")],
+                id="group-kept",
+            ),
+        ],
+    )
+    def test_filter_keeps_a_process_group_only_while_it_has_several(
+        self, include: set[str], expected: list[str | tuple[str, ...]]
+    ) -> None:
+        plan = filter_plan(ETLCompiler().compile(PipelineParallelProcs), include)
 
-        assert isinstance(top_node, ProcessPlan)
-        assert top_node.process_type is ProcC
+        assert [
+            tuple(process.name for process in node.plans)
+            if isinstance(node, ParallelProcessGroup)
+            else node.name
+            for node in plan.nodes
+        ] == expected
 
     def test_filter_no_match_raises(self) -> None:
         plan = ETLCompiler().compile(PipelineAll)

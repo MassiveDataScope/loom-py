@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any, cast
@@ -78,6 +79,22 @@ def _plan(pipeline_type: type[ETLPipeline[RunDateIgnoredParams]]) -> PipelinePla
     return ETLCompiler().compile(pipeline_type)
 
 
+@pytest.fixture
+def custom_target_plan() -> Callable[[SchemaMode], PipelinePlan]:
+    """Plan whose first step writes ``staging.out`` through a target declared outside loom."""
+
+    def build(schema_mode: SchemaMode) -> PipelinePlan:
+        plan = ETLCompiler().compile(OverwritePipeline)
+        process = plan.processes[0]
+        target = SimpleNamespace(
+            table_ref=SimpleNamespace(ref="staging.out"), schema_mode=schema_mode
+        )
+        first = replace(process.steps[0], target_binding=TargetBinding(cast(Any, target)))
+        return replace(plan, nodes=(replace(process, nodes=(first, *process.steps[1:])),))
+
+    return build
+
+
 class TestValidatePlanCatalogValid:
     def test_valid_catalog_passes(self) -> None:
         catalog = InMemoryCatalog({"raw.orders": (), "staging.out": (), "mart.summary": ()})
@@ -93,8 +110,24 @@ class TestValidatePlanCatalogValid:
 
         validate_step_catalog(step, InMemoryCatalog({"raw.orders": ()}))
 
+    def test_a_custom_target_creates_its_table_for_the_next_step(
+        self, custom_target_plan: Callable[[SchemaMode], PipelinePlan]
+    ) -> None:
+        plan = custom_target_plan(SchemaMode.OVERWRITE)
+
+        validate_plan_catalog(plan, InMemoryCatalog({"raw.orders": (), "mart.summary": ()}))
+
 
 class TestValidatePlanCatalogErrors:
+    def test_a_custom_target_needs_its_table(
+        self, custom_target_plan: Callable[[SchemaMode], PipelinePlan]
+    ) -> None:
+        plan = custom_target_plan(SchemaMode.STRICT)
+        with pytest.raises(ETLCompilationError, match="staging.out") as exc_info:
+            validate_plan_catalog(plan, InMemoryCatalog({"raw.orders": (), "mart.summary": ()}))
+
+        assert exc_info.value.code is ETLErrorCode.UNKNOWN_TARGET_TABLE
+
     def test_missing_source_raises(self) -> None:
         catalog = InMemoryCatalog({"staging.out": (), "mart.summary": ()})
         plan = _plan(ReplacePipeline)
