@@ -9,9 +9,9 @@ from typing import TYPE_CHECKING, Any
 from loom.core.errors import InvalidType, InvalidUse
 
 if TYPE_CHECKING:
-    from loom.etl.io.sources._clickhouse import ClickHouseSourceReader
-    from loom.etl.io.sources._dynamodb import DynamoDBSourceReader
-    from loom.etl.io.sources._mongo import MongoSourceReader
+    from loom.etl.engines.polars.sources._clickhouse import ClickHouseSourceReader
+    from loom.etl.engines.polars.sources._dynamodb import DynamoDBSourceReader
+    from loom.etl.engines.polars.sources._mongo import MongoSourceReader
 
 import polars as pl
 

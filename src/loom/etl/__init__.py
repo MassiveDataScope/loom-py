@@ -89,15 +89,10 @@ from loom.etl.declarative import (
 )
 from loom.etl.declarative._errors import UnsupportedFormatError
 from loom.etl.declarative.expr import TableRef, col
+from loom.etl.declarative.source import FromClickHouse, FromDynamoDB, FromMongo
+from loom.etl.declarative.target._clickhouse import IntoClickHouse
 from loom.etl.declarative.target._client import IntoClient
 from loom.etl.executor import AgentMapper
-from loom.etl.io import (
-    ClickHouseClientExecutor,
-    FromClickHouse,
-    FromDynamoDB,
-    FromMongo,
-    IntoClickHouse,
-)
 from loom.etl.lineage._config import ETLObservabilityConfig, LineageConfig
 from loom.etl.maintenance import (
     DeltaTableMaintainer,
@@ -222,7 +217,6 @@ __all__ = [
     "TargetWriter",
     "ClientCommandExecutor",
     "AgentBatchRunner",
-    "ClickHouseClientExecutor",
     "TableLocation",
     "StorageLocator",
     "StorageEngine",

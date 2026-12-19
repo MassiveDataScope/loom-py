@@ -3,8 +3,22 @@
 from __future__ import annotations
 
 import importlib
+import subprocess
+import sys
 
 import pytest
+
+_WITHOUT_ENGINES = """
+import sys
+
+for name in ("polars", "pyspark", "deltalake", "pyarrow"):
+    sys.modules[name] = None
+
+import loom.etl
+import loom.etl.runner
+
+print([name for name in sys.modules if name.startswith("loom.etl.engines")])
+"""
 
 
 class TestPublicApiDiscovery:
@@ -54,3 +68,10 @@ class TestPublicApiDiscovery:
             "StepSQL",
         ):
             assert hasattr(etl, symbol)
+
+    def test_the_facade_and_the_runner_import_without_any_engine(self) -> None:
+        done = subprocess.run(
+            [sys.executable, "-c", _WITHOUT_ENGINES], capture_output=True, text=True, check=False
+        )
+
+        assert (done.returncode, done.stdout.strip()) == (0, "[]"), done.stderr

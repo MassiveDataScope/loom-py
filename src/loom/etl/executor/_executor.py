@@ -404,8 +404,8 @@ class ETLExecutor:
         raise InvalidUse(
             f"Step {type(step).__qualname__!r} is a ClientStep but no "
             "ClientCommandExecutor was configured. "
-            "Pass client_executor= to ETLExecutor (or ETLRunner) to enable client steps. "
-            "Example: client_executor=ClickHouseClientExecutor(url=...)"
+            "Pass client_executor= to ETLRunner or ETLExecutor. With the Polars engine, "
+            "ETLRunner.from_config builds one from storage.clickhouse."
         )
 
     def _read_source(

@@ -33,8 +33,8 @@ from datetime import UTC, datetime
 from typing import Any
 
 from loom.core.errors import InvalidType, InvalidValue
+from loom.etl.engines.polars.sources._serialization import _serialization_stats
 from loom.etl.event import EtlEvent, EtlKey
-from loom.etl.io.sources._serialization import _record_serialization_failure
 
 _log = logging.getLogger(__name__)
 
@@ -191,7 +191,7 @@ def _normalize_unknown(value: object) -> object:
     try:
         return str(value)
     except Exception as exc:  # noqa: BLE001
-        _record_serialization_failure(exc, value)
+        _serialization_stats.record(exc, value)
         return None
 
 

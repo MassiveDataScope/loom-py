@@ -11,8 +11,8 @@ import pytest
 from loom.core.errors import InvalidType
 from loom.core.plugins.optional import MissingExtraError
 from loom.etl.declarative.expr import col, params
-from loom.etl.io.sources._dynamodb_items import normalize_dynamo_item
-from loom.etl.io.sources._dynamodb_predicate import (
+from loom.etl.engines.polars.sources._dynamodb_items import normalize_dynamo_item
+from loom.etl.engines.polars.sources._dynamodb_predicate import (
     DynamoFilterExpression,
 )
 from loom.testing import make
@@ -214,7 +214,7 @@ class TestBoto3Missing:
     def test_predicate_without_boto3_names_the_aws_extra(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr("loom.etl.io.sources._dynamodb_predicate._ddb_types", None)
+        monkeypatch.setattr("loom.etl.engines.polars.sources._dynamodb_predicate._ddb_types", None)
 
         with pytest.raises(MissingExtraError) as excinfo:
             DynamoFilterExpression.from_predicate(col("status") == "active", NO_PARAMS)
@@ -225,7 +225,7 @@ class TestBoto3Missing:
     def test_item_normalizer_without_boto3_names_the_aws_extra(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr("loom.etl.io.sources._dynamodb_items._DESERIALIZER", None)
+        monkeypatch.setattr("loom.etl.engines.polars.sources._dynamodb_items._DESERIALIZER", None)
 
         with pytest.raises(MissingExtraError) as excinfo:
             normalize_dynamo_item({"id": {"S": "a"}})

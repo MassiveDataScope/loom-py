@@ -13,9 +13,9 @@ import pytest
 from polars.testing import assert_frame_equal
 
 from loom.etl.declarative.source._from_dynamodb import FromDynamoDB
+from loom.etl.engines.polars.sources._dynamodb import DynamoDBSourceReader
+from loom.etl.engines.polars.sources._mongo_batch import MongoBatchProcessor, _SchemaPlan
 from loom.etl.event import EtlEvent, EtlKey, SchemaDrift
-from loom.etl.io.sources._dynamodb import DynamoDBSourceReader
-from loom.etl.io.sources._mongo_batch import MongoBatchProcessor, _SchemaPlan
 from loom.etl.schema._schema import (
     CategoricalType,
     ColumnSchema,
@@ -31,12 +31,12 @@ from loom.etl.schema._schema import (
 )
 from loom.testing import make
 from tests.helpers.loggers import CapturedLog
-from tests.unit.etl.io.sources._doubles import FakeDynamoDBClient
+from tests.unit.etl.engines.test_polars.sources._doubles import FakeDynamoDBClient
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from tests.unit.etl.io.sources._doubles import DocumentRead
+    from tests.unit.etl.engines.test_polars.sources._doubles import DocumentRead
 
 _VALUE = "value"
 _DATE = date(2026, 1, 2)

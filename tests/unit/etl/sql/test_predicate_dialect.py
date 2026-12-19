@@ -13,9 +13,9 @@ from loom.etl.declarative.expr._predicate_dialect import ComparisonKind, Predica
 from loom.etl.declarative.expr._refs import col
 from loom.etl.declarative.expr._sql_dialect import SqlPredicateDialect
 from loom.etl.engines.polars._predicate import PolarsPredicateDialect
-from loom.etl.io.sources._clickhouse import ClickHousePredicateDialect
-from loom.etl.io.sources._dynamodb_predicate import DynamoFilterExpression
-from loom.etl.io.sources._mongo_predicate import MongoPredicateDialect
+from loom.etl.engines.polars.sources._clickhouse import ClickHousePredicateDialect
+from loom.etl.engines.polars.sources._dynamodb_predicate import DynamoFilterExpression
+from loom.etl.engines.polars.sources._mongo_predicate import MongoPredicateDialect
 from loom.testing import make
 from tests.unit.etl.sql.doubles import RunDateCountriesFrozenParams
 

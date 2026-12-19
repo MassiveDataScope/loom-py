@@ -15,18 +15,9 @@ The concrete client type depends on the backend configured in the runner:
 
 * ClickHouse runner → ``clickhouse_connect.driver.Client`` (native HTTP client)
 
-To use ``ClientStep``, wire the runner with a
-:class:`~loom.etl.ports.contracts.ClientCommandExecutor` implementation
-(e.g. :class:`~loom.etl.io.ClickHouseClientExecutor`)::
-
-    from loom.etl import ETLRunner
-    from loom.etl.io import ClickHouseClientExecutor
-
-    runner = ETLRunner(
-        reader=...,
-        writer=...,
-        client_executor=ClickHouseClientExecutor(url="clickhouse://user:pass@host:8123/db"),
-    )
+To use ``ClientStep`` with the Polars engine, configure ``storage.clickhouse``:
+``ETLRunner.from_config`` then builds the client.  Otherwise pass any
+:class:`~loom.etl.ports.contracts.ClientCommandExecutor` as ``client_executor``.
 
 Example step::
 

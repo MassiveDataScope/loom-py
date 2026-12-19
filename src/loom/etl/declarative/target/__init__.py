@@ -105,8 +105,7 @@ on any target builder (:class:`IntoTable`, :class:`IntoFile`,
     intercepts it before the write path and routes it to
     :class:`~loom.etl.ports.contracts.ClientCommandExecutor`.  Both
     :class:`~loom.etl.engines._write_policy.WritePolicy` and
-    :class:`~loom.etl.io.targets.ClickHouseTargetWriter` reject it explicitly
-    with a :exc:`TypeError` as a defensive guard.
+    the ClickHouse writer reject it explicitly as a defensive guard.
 """
 
 __all__ = [

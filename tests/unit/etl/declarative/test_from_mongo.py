@@ -11,7 +11,7 @@ from loom.etl.declarative.source import ExtraFieldsMode, FromMongo, FromTable
 from loom.etl.declarative.source._specs import DynamoDBSourceSpec, MongoSourceSpec, SourceKind
 from loom.etl.schema._schema import ColumnSchema, LoomDtype
 from loom.testing import make
-from tests.unit.etl.io.sources.doubles import OptionalStatusOrderDoc
+from tests.unit.etl.declarative.doubles import OptionalStatusOrderDoc
 
 
 class TestConstruction:

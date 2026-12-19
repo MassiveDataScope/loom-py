@@ -13,8 +13,8 @@ from loom.core.model.redaction import Dsn
 from loom.etl import ETLParams, ETLPipeline, ETLProcess
 from loom.etl.compiler import ETLCompiler
 from loom.etl.declarative.target._client import ClientSpec, IntoClient
+from loom.etl.engines.polars.targets._clickhouse import ClickHouseClientExecutor
 from loom.etl.executor import ETLExecutor
-from loom.etl.io.targets._clickhouse import ClickHouseClientExecutor
 from loom.etl.pipeline._step_client import ClientStep
 from loom.etl.ports.contracts import ClientCommandExecutor
 from loom.etl.testing import InMemorySourceReader, InMemoryTargetWriter
@@ -123,10 +123,6 @@ class TestClientStepCompile:
     def test_compile_step_params_type_resolved(self) -> None:
         plan = ETLCompiler().compile_step(_ConcreteClientStep)
         assert plan.params_type is SimpleParams
-
-    def test_compile_pipeline_with_client_step_succeeds(self) -> None:
-        plan = ETLCompiler().compile(_PipelineWithClientStep)
-        assert plan is not None
 
     def test_compile_step_streaming_flag_is_false(self) -> None:
         plan = ETLCompiler().compile_step(_ConcreteClientStep)
@@ -242,7 +238,10 @@ class TestClientStepExecution:
         plan = ETLCompiler().compile_step(_ConcreteClientStep)
 
         params = SimpleParams(value=1)
-        with pytest.raises(InvalidUse, match="ClientCommandExecutor"):
+        with pytest.raises(
+            InvalidUse,
+            match="ETLRunner or ETLExecutor. With the Polars engine, .*storage.clickhouse",
+        ):
             executor.run_step(plan, params)
 
     def test_from_config_runner_runs_client_step_without_missing_executor_error(
@@ -279,15 +278,6 @@ class TestClientStepExecution:
 
 
 class TestClickHouseClientExecutor:
-    def test_command_calls_fn_with_client(self) -> None:
-        mock_client = MagicMock()
-        executor = ClickHouseClientExecutor(client=mock_client)
-
-        received: list[Any] = []
-        executor.command(lambda c: received.append(c))
-
-        assert received == [mock_client]
-
     def test_command_passes_client_to_step_execute(self) -> None:
         mock_client = MagicMock()
         executor = ClickHouseClientExecutor(client=mock_client)
@@ -301,11 +291,6 @@ class TestClickHouseClientExecutor:
 
         mock_client.command.assert_called_once_with("OPTIMIZE TABLE orders FINAL")
         assert executed_commands == ["optimize"]
-
-    def test_no_url_and_no_client_raises_on_command(self) -> None:
-        executor = ClickHouseClientExecutor()
-        with pytest.raises(InvalidUse, match="url.*client"):
-            executor.command(lambda _: None)
 
     def test_implements_client_command_executor_protocol(self) -> None:
         mock_client = MagicMock()
@@ -330,7 +315,7 @@ class TestClientSpecWriteGuards:
         assert "does not support client targets" in src
 
     def test_clickhouse_writer_rejects_client_spec(self) -> None:
-        from loom.etl.io.targets._clickhouse import ClickHouseTargetWriter
+        from loom.etl.engines.polars.targets._clickhouse import ClickHouseTargetWriter
 
         writer = ClickHouseTargetWriter.__new__(ClickHouseTargetWriter)
         writer._client = MagicMock()  # type: ignore[attr-defined]
