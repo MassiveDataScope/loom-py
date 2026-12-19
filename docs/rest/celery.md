@@ -536,7 +536,7 @@ stays with `app.job_service`: a job left on `__queue__ = "default"` runs inline.
   SQS is needed without its `loom[celery]` or `loom[aws]` extra.
 - A `module:Class` transport is built as `Class(context)`, where `context` is a
   `loom.composition.JobTransportContext`.
-- `LOOM__APP__JOB_SERVICE` can override the key in production and staging,
+- `LOOM__APP__JOB_SERVICE` can override the key in a deployed environment,
   but never with a `module:Class` reference.
 
 Without `app.job_service` the old rule still applies, with a

@@ -265,7 +265,7 @@ class TestEmptyGroupAtStartup:
         ]
 
     @pytest.mark.parametrize(
-        "environment", [Environment.DEVELOPMENT, Environment.TEST], ids=["development", "test"]
+        "environment", [Environment.LOCAL, Environment.TEST], ids=["local", "test"]
     )
     def test_a_local_environment_logs_no_warning_of_the_group(
         self, caplog: pytest.LogCaptureFixture, environment: Environment

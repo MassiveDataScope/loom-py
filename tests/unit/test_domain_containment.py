@@ -137,7 +137,9 @@ _ENVIRONMENT_MODULE = "core/environment.py"
 _NOT_AN_ENVIRONMENT = {
     ("streaming/nodes/_table/common.py", "staging"): "the spool section of a Delta sink",
 }
-_ENVIRONMENT_LABELS = re.compile(r"^(prod|production|staging|dev|development)$", re.IGNORECASE)
+_ENVIRONMENT_LABELS = re.compile(
+    r"^(prod|production|stg|staging|dev|develop|development|local)$", re.IGNORECASE
+)
 
 
 def _environment_labels(path: Path) -> list[str]:

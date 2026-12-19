@@ -419,7 +419,7 @@ observability:
 
 | Key | Meaning |
 | --- | --- |
-| `signing` | `signing: ephemeral` is for `development.yaml` only; `production.yaml` configures keys |
+| `signing` | `signing: ephemeral` is for `local.yaml` only; `production.yaml` configures keys |
 | `cache` | optional; wraps every repository marked `@cached` |
 | `aiocache_config.default.cache` | memory -> Redis: `aiocache.RedisCache` |
 
@@ -430,7 +430,7 @@ from loom.http.fastapi.app import create_app
 app = create_app("config/api.yaml")
 ```
 
-Run it with `LOOM_ENV=development`: an unset `LOOM_ENV` means production, where
+Run it with `LOOM_ENV=local`: an unset `LOOM_ENV` means production, where
 the deploy checks refuse an API that authenticates nobody (`loom.rest.E001`).
 See [Environments and deploy checks](docs/getting-started/environments.md).
 

@@ -51,7 +51,7 @@ def create_app(
     values, and the ``LOOM__SECTION__KEY`` variables merge last (see
     :mod:`loom.core.config.overrides`).
 
-    In production and staging the deploy checks run once the logger is
+    In a deployed environment the deploy checks run once the logger is
     configured and the code path is importable, before the kernel is built
     (see :mod:`loom.core.checks`); ``checks.modules`` names the application
     modules registering its own checks:
@@ -117,12 +117,12 @@ def create_app(
             when the environment is unknown, or when ``app.rest.auth.custom: true``
             has no usable installer binding.
         DeployCheckError: When a deploy check of level error fails in
-            production or staging.
+            a deployed environment.
         ReservedBindingError: When an installer binds a framework-owned key.
 
     Example — config directory, overlay chosen by ``LOOM_ENV``::
 
-        # config/base.yaml, config/development.yaml, config/production.yaml
+        # config/base.yaml, config/local.yaml, config/production.yaml
         app = create_app(config_dir="config")
 
     Example — single config::

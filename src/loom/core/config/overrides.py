@@ -20,7 +20,7 @@ holding one at any depth, is refused, and so is a target the files declare
 that way, whatever the new value (null, a scalar or a list): an override
 cannot replace a structure. Lists of scalars are leaves.
 
-In production and staging an override may set only an allowlisted key: the
+In a deployed environment an override may set only an allowlisted key: the
 operational keys loom lists in :data:`OVERRIDABLE` (log levels, worker and
 pool sizes, driver timeouts), plus the keys the reviewed files list under
 ``config.overridable``. Every other key is a startup error naming the
@@ -31,7 +31,7 @@ key; ``*`` stands for one level but never the first, and an entry inside
 could not route them to the environment otherwise.
 The entries are checked at every load, in any environment and with or
 without a variable. In
-development and test any leaf may be overridden. ``config`` itself can never
+local and test any leaf may be overridden. ``config`` itself can never
 be overridden, in any environment.
 
 An allowlisted key also changes every ``${...}`` placeholder in the files
@@ -131,7 +131,7 @@ OVERRIDABLE: Final = (
     "storage.dynamodb.read_timeout",
     "storage.dynamodb.max_attempts",
 )
-"""Keys a ``LOOM__`` variable may set in production and staging; ``*`` is one level."""
+"""Keys a ``LOOM__`` variable may set in a deployed environment; ``*`` is one level."""
 _SHARED_STORE_SETTINGS: Final = tuple(ConfigSection.STORES_SETTINGS.split("."))
 _KNOWN_SECTIONS: Final = frozenset(str(key).split(".", 1)[0] for key in ConfigSection)
 

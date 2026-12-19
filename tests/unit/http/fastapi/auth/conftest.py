@@ -18,8 +18,8 @@ def unresolved_claims_project(
     jwt_section: JwtSection,
     fixture_project: ProjectFactory,
 ) -> UnresolvedClaimsProject:
-    """Projects whose JWT claims resolve to nothing, composed under ``LOOM_ENV=development``."""
-    monkeypatch.setenv("LOOM_ENV", "development")
+    """Projects whose JWT claims resolve to nothing, composed under ``LOOM_ENV=local``."""
+    monkeypatch.setenv("LOOM_ENV", "local")
     monkeypatch.delenv("NOPE_AUD", raising=False)
     monkeypatch.delenv("NOPE_ISS", raising=False)
 

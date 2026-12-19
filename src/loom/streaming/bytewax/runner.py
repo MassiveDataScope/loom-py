@@ -196,7 +196,7 @@ class StreamingRunner:
 
         The environment is resolved once (*environment*, else ``LOOM_ENV``,
         else production; see :mod:`loom.core.environment`): it drives the
-        logger defaults, and in production and staging the deploy checks run
+        logger defaults, and in a deployed environment the deploy checks run
         against *config*, except the REST ones.
 
         Args:
@@ -207,7 +207,7 @@ class StreamingRunner:
 
         Raises:
             DeployCheckError: When a deploy check of level error fails in
-                production or staging.
+                a deployed environment.
         """
         if installed is None:
             installed = InstalledEntryPoints.read()

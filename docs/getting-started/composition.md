@@ -65,7 +65,7 @@ An HTTP function serves only the interfaces it lists, a Python `RestInterface`
 by its class name and a YAML one by its `app.rest.interfaces` key; other routes
 return 404. Its `auth` uses the `app.rest.auth` schema and replaces that
 section for the function. In either section, `custom: true` selects the
-`Authenticator` an installer binds. In staging and production,
+`Authenticator` an installer binds. In a deployed environment,
 `LOOM__APP__ENTRY=admin_api` can select a function without changing the YAML.
 An interface can belong to only one function. Startup refuses unknown or
 ambiguous names. Deploy check `loom.rest.W004` reports declared interfaces

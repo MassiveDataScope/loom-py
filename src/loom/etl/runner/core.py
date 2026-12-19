@@ -119,7 +119,7 @@ class ETLRunner:
         The environment is resolved once (*environment*, else ``LOOM_ENV``,
         else production; see :mod:`loom.core.environment`) and drives the
         logger defaults. With a *config_context* the deploy checks run in
-        production and staging, except the REST ones; without one there is
+        a deployed environment, except the REST ones; without one there is
         no configuration to check.
 
         Args:
@@ -139,7 +139,7 @@ class ETLRunner:
 
         Raises:
             DeployCheckError: When a deploy check of level error fails in
-                production or staging.
+                a deployed environment.
         """
         if installed is None:
             installed = InstalledEntryPoints.read()
@@ -273,7 +273,7 @@ class ETLRunner:
 
         *path* is a file or a cloud URI, loaded alone, or a local directory,
         which loads ``base.yaml`` then ``<environment>.yaml`` when present.
-        The ``LOOM__*`` variables merge last. In production and staging the
+        The ``LOOM__*`` variables merge last. In a deployed environment the
         deploy checks run before any step, agent or backend is set up.
 
         ``storage.tables`` and ``storage.files`` accept the list form or a

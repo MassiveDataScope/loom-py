@@ -134,7 +134,7 @@ the configuration file of the environment that needs it.
 | Mode | Signs with | Where | Use |
 |---|---|---|---|
 | `signed` | the configured keys | default; `production.yaml` configures the keys | production; the only mode for it |
-| `ephemeral` | a random 32-byte key per process | `development.yaml` | development; tokens do not survive a restart and another instance refuses them |
+| `ephemeral` | a random 32-byte key per process | `local.yaml` | local work; tokens do not survive a restart and another instance refuses them |
 | `unsigned` | nothing; the token is `base64url(payload)` | `test.yaml` | tests and debugging, where a token is read or written by hand |
 
 Both opt-outs log a WARNING at startup. Strict decoding applies in all three
@@ -145,7 +145,7 @@ turns cursor paging on; without the section no codec is built and a cursor page
 fails clearly. With the section and `signing` absent the mode is `signed` in
 every environment, so startup fails without a key, with a `ConfigError` that
 names the `stores.settings.cursors.signing: ephemeral` opt-out for
-`development.yaml`.
+`local.yaml`.
 
 A deploy check, `loom.cursors.E001`, registered with `@deploy_check` from
 the deploy-check registry of ADR 0005, refuses a deployment that configures
@@ -155,16 +155,16 @@ imports, and `loom check --deploy` imports that package. It checks nothing when
 the section is absent, and finds:
 
 - `stores.settings.cursors.signing` set to anything but the literal `signed`
-  (absent means `signed`): `ephemeral` and `unsigned` are for development
+  (absent means `signed`): `ephemeral` and `unsigned` are for local work
   and tests;
 - a `current_key_id` that is not a literal entry of `keys`. Startup fails on
   it anyway when the codec is built; the check reports it in CI too.
 
 Like the other checks it reads the keys as written and resolves no
 placeholder, so it runs without the key material. At startup it runs only
-in production and staging (ADR 0005); `loom check --deploy` runs it in any
+in a deployed environment (ADR 0005); `loom check --deploy` runs it in any
 environment. `stores.settings.cursors.*` is not on the
-`LOOM__*` override allowlist, so in production and staging
+`LOOM__*` override allowlist, so in a deployed environment
 `LOOM__STORES__SETTINGS__CURSORS__SIGNING=unsigned` fails at startup before any
 check runs. `stores.settings.cursors` is also protected like `config` and
 `checks`: a `config.overridable` entry that could match a key under it

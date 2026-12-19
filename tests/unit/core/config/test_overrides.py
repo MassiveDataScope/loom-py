@@ -322,12 +322,12 @@ class TestDeployedJobService:
 
         assert "evil" not in str(info.value)
 
-    def test_a_development_environment_takes_a_job_service_class_reference(
+    def test_a_local_environment_takes_a_job_service_class_reference(
         self, config_file: str, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv("LOOM__APP__JOB_SERVICE", "app.jobs:Backend")
 
-        context = ConfigContext.for_application(config_file, environment=Environment.DEVELOPMENT)
+        context = ConfigContext.for_application(config_file, environment=Environment.LOCAL)
 
         assert context.section("app.job_service", object) == "app.jobs:Backend"
 
@@ -355,7 +355,7 @@ class TestConfigOverridableAllowlist:
         path = yaml_tree.document(document)
 
         with pytest.raises(ConfigError, match="config.overridable must be a literal list"):
-            ConfigContext.for_application(path, environment=Environment.DEVELOPMENT)
+            ConfigContext.for_application(path, environment=Environment.LOCAL)
 
     @pytest.mark.parametrize(
         "entry",
@@ -395,7 +395,7 @@ class TestConfigOverridableAllowlist:
         path = yaml_tree.document(document)
 
         with pytest.raises(ConfigError, match=f"config.overridable entry {re.escape(repr(entry))}"):
-            ConfigContext.for_application(path, environment=Environment.DEVELOPMENT)
+            ConfigContext.for_application(path, environment=Environment.LOCAL)
 
     @pytest.mark.parametrize(
         "entry", ["app.code_path", "app.rest.auth.custom", "stores.default.backend"]
@@ -433,7 +433,7 @@ class TestDeployedOverrideShapes:
     ) -> None:
         monkeypatch.setenv("LOOM__APP__CODE_PATH", "elsewhere")
 
-        context = ConfigContext.for_application(deployed_file, environment=Environment.DEVELOPMENT)
+        context = ConfigContext.for_application(deployed_file, environment=Environment.LOCAL)
 
         assert context.section("app.code_path", object) == "elsewhere"
 
@@ -447,7 +447,7 @@ class TestDeployedOverrideShapes:
         monkeypatch.setenv(variable, value)
 
         with pytest.raises(ConfigError, match=f"{variable} is or holds a mapping"):
-            ConfigContext.for_application(deployed_file, environment=Environment.DEVELOPMENT)
+            ConfigContext.for_application(deployed_file, environment=Environment.LOCAL)
 
     @pytest.mark.parametrize(
         ("variable", "value"),
@@ -464,7 +464,7 @@ class TestDeployedOverrideShapes:
         monkeypatch.setenv(variable, value)
 
         with pytest.raises(ConfigError, match=f"{variable} targets"):
-            ConfigContext.for_application(deployed_file, environment=Environment.DEVELOPMENT)
+            ConfigContext.for_application(deployed_file, environment=Environment.LOCAL)
 
     @pytest.mark.parametrize(
         "value", ["!!int s3cr3t-value", "!!float s3cr3t-value", "!!timestamp 2024-02-30"]
@@ -563,7 +563,7 @@ class TestRetiredKeysCannotReturn:
         path = yaml_tree.document({"app": {"name": "x"}, "database": {"url": "sqlite://"}})
 
         with pytest.raises(ConfigError, match=r"database was removed.*stores\.default"):
-            ConfigContext.for_application(path, environment=Environment.DEVELOPMENT)
+            ConfigContext.for_application(path, environment=Environment.LOCAL)
 
     def test_an_override_cannot_bring_a_retired_key_back(
         self, yaml_tree: YamlTree, monkeypatch: pytest.MonkeyPatch
@@ -572,7 +572,7 @@ class TestRetiredKeysCannotReturn:
         monkeypatch.setenv("LOOM__PERSISTENCE__BACKEND", "mongo")
 
         with pytest.raises(ConfigError, match=r"persistence\.backend was removed"):
-            ConfigContext.for_application(path, environment=Environment.DEVELOPMENT)
+            ConfigContext.for_application(path, environment=Environment.LOCAL)
 
 
 class TestOverrideErrorPrecedence:

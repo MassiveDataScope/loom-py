@@ -172,11 +172,11 @@ class TestCreateKernel:
         self,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        monkeypatch.setenv(ENVIRONMENT_VARIABLE, "development")
+        monkeypatch.setenv(ENVIRONMENT_VARIABLE, "local")
 
         runtime = Kernel.create(config=AcmeKernelConfig(), use_cases=[_NoDepsUseCase])
 
-        assert runtime.container.resolve(Environment) is Environment.DEVELOPMENT
+        assert runtime.container.resolve(Environment) is Environment.LOCAL
 
 
 def _noop_module(container: LoomContainer) -> None:

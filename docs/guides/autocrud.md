@@ -132,12 +132,12 @@ stores:
     url: ${oc.env:DATABASE_URL,sqlite+aiosqlite:///store.db}
 ```
 
-`signing: ephemeral` is for `development.yaml` only; `production.yaml` configures keys.
+`signing: ephemeral` is for `local.yaml` only; `production.yaml` configures keys.
 
 Start it with no `main.py`. The factory reads `./config` by itself:
 
 ```bash
-LOOM_ENV=development uvicorn --lifespan on --factory loom.http.fastapi.app:create_app
+LOOM_ENV=local uvicorn --lifespan on --factory loom.http.fastapi.app:create_app
 ```
 
 Without `LOOM_ENV` loom starts as production, runs

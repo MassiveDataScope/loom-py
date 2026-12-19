@@ -30,7 +30,7 @@ fell back to defaults, and an unknown logger key was ignored.
 
 Follow the pattern of Django, Spring and Rails: **secure defaults with explicit
 escape hatches**, and **one place that tells the code which environment it is
-in**. Insecure options stay available for development and tests; they are
+in**. Insecure options stay available for local work and tests; they are
 never the silent default, and in a deployed environment they warn or fail at
 startup.
 
@@ -42,8 +42,13 @@ variable (`LOOM_CONFIG_DIR`, `LOOM_STORAGE_CONFIG_PATH`, `LOOM_ETL_CONFIG`,
 `LOOM_SPOOL_DIR`, the Spark test ones), which the rest of loom reads through
 `loom_variable` and sets for a block through `scoped_loom_variable`.
 
-- `Environment(StrEnum)`: `production`, `staging`, `development`, `test`.
-  `is_deployed` is true for production and staging.
+- `Environment(StrEnum)`: `production`, `staging`, `development`, `local`,
+  `test`. `is_deployed` is false for local and test only. Until loom 12,
+  `development` was the developer's machine; `local` takes that role, so a
+  development account runs the same checks as production.
+- `parse` accepts the abbreviations `prod`, `stg`, `dev` and `develop`. The
+  member, the overlay file and every report keep the full name, and an overlay
+  named by an abbreviation is refused: it would be skipped in silence.
 - `Environment.resolve(explicit=None)`: the explicit argument, else `LOOM_ENV`,
   else `production`. An unknown value, an empty `LOOM_ENV` included, raises
   `ConfigError` naming the valid values. It never falls back.
@@ -62,7 +67,7 @@ variable (`LOOM_CONFIG_DIR`, `LOOM_STORAGE_CONFIG_PATH`, `LOOM_ETL_CONFIG`,
   process environment (`LOOM_ENV`, else production) and `env` only confirms
   it (`Environment.confirm`): a run whose `env` differs fails before anything
   runs, so a run parameter cannot turn a production worker into a
-  development one. `deploy_flow` and `discover_and_deploy_etls` resolve `env`
+  local one. `deploy_flow` and `discover_and_deploy_etls` resolve `env`
   like the factories, pick `environments.<env>`, and record the environment
   as the deployment's `env` parameter, so a run on a worker of another
   environment fails loudly.
@@ -78,8 +83,7 @@ variable (`LOOM_CONFIG_DIR`, `LOOM_STORAGE_CONFIG_PATH`, `LOOM_ETL_CONFIG`,
   of the closed-world rule has one self-test, and one fixture shows the
   allowed shape;
   `tests/unit/test_domain_containment.py` fails when any other module of loom
-  names an environment (`prod`, `production`, `staging`, `dev`,
-  `development`), with one exemption keyed by file and literal for a literal
+  names an environment, in full or abbreviated (`test` aside), with one exemption keyed by file and literal for a literal
   that is not one.
 
 Precedents: Rails' `RAILS_ENV` and Spring's active profile select the
@@ -92,8 +96,8 @@ on.
 A forgotten variable in a container fails safe: the application runs with the
 production defaults and the deploy checks. A forgotten variable on a laptop
 fails loudly: the deploy checks run there too, and their error says to set
-`LOOM_ENV=development`. The opposite default would let a container missing one
-variable serve as a development build without a word.
+`LOOM_ENV=local`. The opposite default would let a container missing one
+variable serve as a local build without a word.
 
 ### Configuration sources
 
@@ -148,7 +152,7 @@ Within any file, its own values win over its `includes`.
   holding one at any depth, is refused, and so is a target the files declare
   that way (`app.rest.disable_routes`), whatever the new value: an override
   cannot replace a structure. Lists of scalars are leaves.
-- In production and staging an override may set only an allowlisted key.
+- In a deployed environment an override may set only an allowlisted key.
   A denylist of reviewed keys kept missing paths (`prometheus.enabled`, the
   REST interfaces, `code_path`); an allowlist names the keys opened instead
   of the keys forgotten. loom ships `loom.core.config.overrides.OVERRIDABLE`,
@@ -161,9 +165,9 @@ Within any file, its own values win over its `includes`.
   `${oc.env:...}`, so listing them is the same reviewed choice; a deploy
   check still judges the merged value. The entries are
   checked at every load, in every environment and with or without a
-  variable, so a bad entry fails in development first. `config` can never be
+  variable, so a bad entry fails locally first. `config` can never be
   overridden, in any environment. Keys match case-insensitively and exactly;
-  an entry covers no sibling or child. In development and test any leaf may
+  an entry covers no sibling or child. In local and test any leaf may
   be overridden. The `checks` section is also read as written, and a
   placeholder anywhere in it is a `ConfigError`.
 - An allowlisted key also changes every `${...}` placeholder in the files
@@ -394,7 +398,7 @@ After this branch merges, that branch registers `loom.cursors.E001` with
 `@deploy_check` in a module its package already imports, and adds the package
 to `_load_check_packages` in `loom.cli.check` so `loom check --deploy` sees
 it. `loom.cursors.E001` applies only when a repository backend is
-configured. The development fixture in `tests/unit/rest/test_deploy_checks.py`
+configured. The local fixture in `tests/unit/rest/test_deploy_checks.py`
 that builds a REST app from its own YAML already sets
 `stores.settings.cursors.signing: ephemeral`. The tests that will break are the
 ones that start an application with a repository backend in a deployed
@@ -427,8 +431,8 @@ When #371 rebases on this branch it must also:
   `abc/cursor.py`) through `loom.core.environment`, or add that file to the
   containment test's dynamic readers with its reason: the closed-world rule
   refuses a bare `os.environ` outside the environment module;
-- keep `stores.settings.cursors.*` off the override allowlist. In production and
-  staging `LOOM__STORES__SETTINGS__CURSORS__SIGNING=unsigned` then fails at
+- keep `stores.settings.cursors.*` off the override allowlist. In a deployed
+  environment `LOOM__STORES__SETTINGS__CURSORS__SIGNING=unsigned` then fails at
   startup as a key off the allowlist, before any deploy check runs;
 - make its cursor configuration struct forbid unknown fields if
   `stores.settings.cursors` has a single reader, like the other single-reader
@@ -448,15 +452,15 @@ unknown fields.
 
 - An application that sets no `LOOM_ENV` starts as production: JSON logs and
   the deploy checks. One without authentication fails at startup until it
-  configures it, sets `LOOM_ENV=development`, or silences `loom.rest.E001`.
+  configures it, sets `LOOM_ENV=local`, or silences `loom.rest.E001`.
 - Installers own custom authenticator registration and resource checks. The same
   entry point starts JWT and custom configurations.
-- Flow YAML `environments` keys must be environment names; `prod`, `dev` and
-  `local` must be renamed.
+- Flow YAML `environments` keys must be environment names or their
+  abbreviations; two keys that name one environment are refused.
 - An unknown key under a single-reader section, a malformed `observability`
   section, or a `LOOM__` variable that names no known section, sets a
   mapping, replaces a declared structure, names `config`, names a key off
-  the allowlist in production or staging, or holds `${`
+  the allowlist in a deployed environment, or holds `${`
   stops startup, as does a `config.overridable` entry that is malformed,
   starts with `*`, or lies inside `checks` or `config`.
 - The SQL timeouts, `pool.size` and `executor_threads`, the Celery

@@ -81,7 +81,7 @@ class TestCursorTemporalSort:
     def test_a_cursor_page_sorted_by_a_temporal_column_reaches_the_next_page(
         self, tmp_path: Path, field: str, expected: list[str]
     ) -> None:
-        app = create_app(_config(tmp_path), environment="development")
+        app = create_app(_config(tmp_path), environment="local")
         page = f"/slots/?pagination=cursor&limit=2&sort={field}&direction=ASC"
 
         with TestClient(app, raise_server_exceptions=False) as client:

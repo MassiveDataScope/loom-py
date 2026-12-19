@@ -51,20 +51,21 @@ class TestResolveEnvironment:
     def test_an_unknown_variable_value_is_a_startup_error_naming_the_valid_ones(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setenv(ENVIRONMENT_VARIABLE, "prod")
+        monkeypatch.setenv(ENVIRONMENT_VARIABLE, "live")
 
         with pytest.raises(ConfigError) as caught:
             Environment.resolve()
 
         message = str(caught.value)
-        assert "'prod'" in message
+        assert "'live'" in message
         assert ENVIRONMENT_VARIABLE in message
-        assert "production, staging, development, test" in message
+        assert "production, staging, development, local, test" in message
+        assert "dev (development)" in message
 
     @pytest.mark.usefixtures("no_selector")
     def test_an_unknown_argument_is_a_startup_error(self) -> None:
-        with pytest.raises(ConfigError, match="'dev'"):
-            Environment.resolve("dev")
+        with pytest.raises(ConfigError, match="'live'"):
+            Environment.resolve("live")
 
     def test_an_empty_variable_is_not_read_as_unset(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv(ENVIRONMENT_VARIABLE, "")
@@ -77,9 +78,24 @@ class TestParseEnvironment:
     def test_a_value_from_another_source_parses_to_its_member(self) -> None:
         assert Environment.parse(" Staging ", source="environments key") is Environment.STAGING
 
+    @pytest.mark.parametrize(
+        ("abbreviation", "environment"),
+        [
+            ("prod", Environment.PRODUCTION),
+            ("stg", Environment.STAGING),
+            ("dev", Environment.DEVELOPMENT),
+            (" Develop ", Environment.DEVELOPMENT),
+        ],
+        ids=["prod", "stg", "dev", "develop"],
+    )
+    def test_an_abbreviation_parses_to_its_member(
+        self, abbreviation: str, environment: Environment
+    ) -> None:
+        assert Environment.parse(abbreviation, source="environments key") is environment
+
     def test_an_unknown_value_names_its_source(self) -> None:
-        with pytest.raises(ConfigError, match="'dev' from environments key"):
-            Environment.parse("dev", source="environments key")
+        with pytest.raises(ConfigError, match="'live' from environments key"):
+            Environment.parse("live", source="environments key")
 
 
 class TestDeployedEnvironments:
@@ -88,12 +104,13 @@ class TestDeployedEnvironments:
         [
             (Environment.PRODUCTION, True),
             (Environment.STAGING, True),
-            (Environment.DEVELOPMENT, False),
+            (Environment.DEVELOPMENT, True),
+            (Environment.LOCAL, False),
             (Environment.TEST, False),
         ],
-        ids=["production-True", "staging-True", "development-False", "test-False"],
+        ids=["production-True", "staging-True", "development-True", "local-False", "test-False"],
     )
-    def test_production_and_staging_are_the_deployed_environments(
+    def test_only_local_and_test_are_not_deployed(
         self, environment: Environment, deployed: bool
     ) -> None:
         assert environment.is_deployed is deployed
@@ -144,13 +161,13 @@ class TestConfirmEnvironment:
 
         assert Environment.confirm("Staging", source="the run") is Environment.STAGING
 
-    def test_a_declaration_cannot_move_production_to_development(
+    def test_a_declaration_cannot_move_production_to_local(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv(ENVIRONMENT_VARIABLE, "production")
 
-        with pytest.raises(ConfigError, match="'development'.*'production'"):
-            Environment.confirm("development", source="the run")
+        with pytest.raises(ConfigError, match="'local'.*'production'"):
+            Environment.confirm("local", source="the run")
 
     @pytest.mark.usefixtures("no_selector")
     def test_the_default_is_confirmed_like_the_variable(self) -> None:
@@ -183,6 +200,13 @@ class TestConfigSourcePaths:
         (tmp_path / "base.yaml").write_text("app: {name: demo}\n")
 
         assert Environment.STAGING.config_source_paths(tmp_path) == (str(tmp_path / "base.yaml"),)
+
+    def test_an_overlay_named_by_an_abbreviation_is_refused(self, tmp_path: Path) -> None:
+        (tmp_path / "base.yaml").write_text("a: 1\n")
+        (tmp_path / "dev.yaml").write_text("a: 2\n")
+
+        with pytest.raises(ConfigError, match="dev.yaml.*development.yaml"):
+            Environment.DEVELOPMENT.config_source_paths(tmp_path)
 
     def test_a_directory_without_a_base_is_a_config_error(self, tmp_path: Path) -> None:
         (tmp_path / "production.yaml").write_text("app: {name: live}\n")

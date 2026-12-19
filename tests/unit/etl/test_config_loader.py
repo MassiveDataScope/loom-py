@@ -228,11 +228,11 @@ class TestLoadYamlMappingForm:
         )
         files.write(
             "storage:\n  tables:\n    - {name: billing.invoices, ref: main.b.invoices}\n",
-            "development.yaml",
+            "local.yaml",
         )
-        monkeypatch.setenv("LOOM_ENV", "development")
+        monkeypatch.setenv("LOOM_ENV", "local")
 
-        with pytest.raises(ConfigError, match="development.yaml"):
+        with pytest.raises(ConfigError, match="local.yaml"):
             ETLConfig.from_yaml(str(files.root)).parse_sections()
 
 

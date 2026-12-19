@@ -1,7 +1,7 @@
 """``ETLRunner`` resolves the environment through the central resolver.
 
 The runner takes the logger defaults from the environment and, when built
-from a configuration file, runs the deploy checks in production and staging,
+from a configuration file, runs the deploy checks in a deployed environment,
 like ``create_app`` and the Celery worker.
 """
 
@@ -101,7 +101,7 @@ class TestRunnerEnvironment:
         assert CapturedLog(caplog, "loom.core.checks").entries == [UNKNOWN_GROUP_WARNING]
 
     def test_a_local_runner_runs_no_check(self, runner_yaml: str) -> None:
-        runner = ETLRunner.from_yaml(runner_yaml, environment="development")
+        runner = ETLRunner.from_yaml(runner_yaml, environment="local")
 
         assert isinstance(runner, ETLRunner)
 
@@ -129,7 +129,7 @@ class TestRunnerEnvironment:
         overridden = str(tmp_path / "overridden")
         monkeypatch.setenv("LOOM__STORAGE__DEFAULTS__TABLE_PATH__URI", overridden)
 
-        ETLRunner.from_yaml(str(path), environment="development", installed=counting_installed)
+        ETLRunner.from_yaml(str(path), environment="local", installed=counting_installed)
 
         assert CountingEtlEngine.table_path_uris == [overridden]
 

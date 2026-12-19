@@ -110,10 +110,10 @@ class TestCheckDeploy:
         assert "silenced: loom.rest.E001" in result.output
 
     def test_an_unknown_environment_is_refused_at_parse_time(self, overlay_project: Path) -> None:
-        result = runner.invoke(app, ["check", "--deploy", "--env", "prod", str(overlay_project)])
+        result = runner.invoke(app, ["check", "--deploy", "--env", "live", str(overlay_project)])
 
         assert result.exit_code == 2
-        assert "'prod' is not one of" in result.output
+        assert "unknown environment 'live'" in result.output
 
     def test_without_deploy_the_command_says_what_it_needs(self, overlay_project: Path) -> None:
         result = runner.invoke(app, ["check", str(overlay_project)])

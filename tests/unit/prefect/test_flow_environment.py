@@ -85,9 +85,7 @@ class TestFlowParameter:
 
         assert signature.parameters["env"].default is None
 
-    @pytest.mark.parametrize(
-        "declared", [{}, {"env": "development"}], ids=["declared0", "declared1"]
-    )
+    @pytest.mark.parametrize("declared", [{}, {"env": "local"}], ids=["declared0", "declared1"])
     def test_the_notified_environment_is_the_process_one(
         self, monkeypatch: pytest.MonkeyPatch, declared: dict[str, str]
     ) -> None:
@@ -107,14 +105,20 @@ class TestEnvironmentsBlock:
         assert all(isinstance(key, Environment) for key in pools)
 
     def test_an_unknown_key_fails_naming_it(self) -> None:
-        with pytest.raises(ConfigError, match="'prod'"):
-            extract_pool_config({"environments": {"prod": {"work_pool": "p"}}})
+        with pytest.raises(ConfigError, match="'live'"):
+            extract_pool_config({"environments": {"live": {"work_pool": "p"}}})
+
+    def test_two_keys_naming_one_environment_are_refused(self) -> None:
+        pools = {"dev": {"work_pool": "a"}, "development": {"work_pool": "b"}}
+
+        with pytest.raises(ConfigError, match="'development' twice"):
+            extract_pool_config({"environments": pools})
 
     def test_a_flow_yaml_with_an_unknown_key_fails_at_build(self, tmp_path: Path) -> None:
-        text = "params: {}\nenvironments:\n  dev:\n    work_pool: p\n"
+        text = "params: {}\nenvironments:\n  live:\n    work_pool: p\n"
         path = _flow_yaml(tmp_path, text)
 
-        with pytest.raises(ConfigError, match="'dev'"):
+        with pytest.raises(ConfigError, match="'live'"):
             etl_flow(
                 name="env-orders",
                 pipeline=AcmeWindowPipeline,
@@ -140,25 +144,25 @@ class TestRuns:
         monkeypatch.setenv(ENVIRONMENT_VARIABLE, "production")
         flow = _etl(tmp_path)
 
-        with pytest.raises(ConfigError, match="'development'.*'production'"):
-            flow.fn(env="development", **_WINDOW)
+        with pytest.raises(ConfigError, match="'local'.*'production'"):
+            flow.fn(env="local", **_WINDOW)
 
         from_yaml.assert_not_called()
 
     def test_without_env_the_run_takes_the_selector_variable(
         self, tmp_path: Path, from_yaml: MagicMock, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setenv(ENVIRONMENT_VARIABLE, "development")
+        monkeypatch.setenv(ENVIRONMENT_VARIABLE, "local")
 
         _etl(tmp_path).fn(**_WINDOW)
 
-        assert from_yaml.call_args.kwargs["environment"] is Environment.DEVELOPMENT
+        assert from_yaml.call_args.kwargs["environment"] is Environment.LOCAL
 
     def test_an_unknown_env_fails_the_run(self, tmp_path: Path, from_yaml: MagicMock) -> None:
         flow = _etl(tmp_path)
 
-        with pytest.raises(ConfigError, match="'prod'"):
-            flow.fn(env="prod", **_WINDOW)
+        with pytest.raises(ConfigError, match="'live'"):
+            flow.fn(env="live", **_WINDOW)
 
     def test_a_backfill_slice_hands_its_environment_to_the_runner(
         self, tmp_path: Path, from_yaml: MagicMock, monkeypatch: pytest.MonkeyPatch
@@ -219,8 +223,8 @@ class TestRuns:
             source_file=_SOURCE_FILE,
         )
 
-        with pytest.raises(ConfigError, match="'development'.*'production'"):
-            flow.fn(env="development")
+        with pytest.raises(ConfigError, match="'local'.*'production'"):
+            flow.fn(env="local")
 
         load_context.assert_not_called()
 
@@ -310,10 +314,17 @@ class TestDeployments:
 
         assert deploy.call_args.kwargs["parameters"]["env"] == "production"
 
+    def test_an_abbreviated_env_is_recorded_by_its_full_name(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        deploy = self._deploy(tmp_path, monkeypatch, env="prod")
+
+        assert deploy.call_args.kwargs["parameters"]["env"] == "production"
+
     def test_an_unknown_env_fails_the_deployment(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         flow, _ = self._exposed_flow(tmp_path, monkeypatch)
 
-        with pytest.raises(ConfigError, match="'dev'"):
-            deploy_flow(flow, env="dev")
+        with pytest.raises(ConfigError, match="'live'"):
+            deploy_flow(flow, env="live")
