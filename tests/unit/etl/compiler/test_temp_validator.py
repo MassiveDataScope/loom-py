@@ -73,7 +73,9 @@ class TestValidTempFlow:
         audited = AuditedFanInSpec(temp_name="orders_temp", temp_scope=CheckpointScope.ATTEMPT)
         writer = replace(produce, target_binding=TargetBinding(audited))
 
-        WrittenTemps().add_pipeline(self._rewired(plan, writer, writer, consume))
+        WrittenTemps().add_pipeline(
+            self._rewired(plan, writer, replace(writer, step_type=ProduceStep2), consume)
+        )
 
 
 class ConsumeFirstProc(ETLProcess[RunDateETLParams]):
@@ -225,6 +227,21 @@ class TestMixedFanInScopes:
             processes = [FanInRunKeyProc, FanInProc]
 
         assert ETLCompiler().compile(RunKeyPipeline).run_key_temp_names == {"orders_temp"}
+
+
+class TestFanInWriterNames:
+    @pytest.mark.parametrize("name", ["MixedFanInStep", "mixedFanInStep"], ids=["same", "case"])
+    def test_two_writers_of_one_temp_need_different_names(self, name: str) -> None:
+        class TwinProc(ETLProcess[RunDateETLParams]):
+            steps = [type(name, (MixedFanInStep,), dict(vars(MixedFanInStep)))]
+
+        class TwinPipeline(ETLPipeline[RunDateETLParams]):
+            processes = [FanInAttemptProc, TwinProc]
+
+        with pytest.raises(ETLCompilationError, match="orders_temp") as exc_info:
+            ETLCompiler().compile(TwinPipeline)
+
+        assert exc_info.value.code is ETLErrorCode.DUPLICATE_FAN_IN_WRITER
 
 
 class ConsumeProc(ETLProcess[RunDateETLParams]):

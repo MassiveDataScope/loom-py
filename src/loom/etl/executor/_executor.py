@@ -306,6 +306,7 @@ class ETLExecutor:
             plan.target_binding.spec,
             params,
             attempt,
+            step=plan.name,
             streaming=plan.streaming,
             write_ctx=write_ctx,
         )
@@ -426,6 +427,7 @@ class ETLExecutor:
         params: Any,
         attempt: RunAttempt,
         *,
+        step: str,
         streaming: bool = False,
         write_ctx: WriteContext | None = None,
     ) -> None:
@@ -439,7 +441,7 @@ class ETLExecutor:
                 attempt=attempt,
                 scope=spec.temp_scope,
                 data=result,
-                append=isinstance(spec, TempFanInSpec),
+                writer=step if isinstance(spec, TempFanInSpec) else None,
             )
         else:
             _log.info(EtlEvent.TARGET_WRITE_STARTED, extra=spec.location_fields)

@@ -91,6 +91,7 @@ class WrittenTemps:
     targets: dict[str, TempSpec | TempFanInSpec] = field(default_factory=dict)
 
     def add_pipeline(self, plan: PipelinePlan) -> None:
+        self._refuse_shared_parts(plan)
         for node in plan.nodes:
             if isinstance(node, ProcessPlan):
                 self.add_process(node)
@@ -100,6 +101,23 @@ class WrittenTemps:
                 branch = WrittenTemps(dict(before))
                 branch.add_process(process)
                 self._join(branch, before, process.process_type)
+
+    @staticmethod
+    def _refuse_shared_parts(plan: PipelinePlan) -> None:
+        """Refuse two fan-in writers whose parts would be one file, on any disk."""
+        parts: set[tuple[str, str]] = set()
+        for step in plan.steps:
+            target = step.target_binding.spec
+            if not isinstance(target, TempFanInSpec):
+                continue
+            part = (target.temp_name, step.name.casefold())
+            if part in parts:
+                raise ETLCompilationError.from_issue(
+                    ETLErrorCode.DUPLICATE_FAN_IN_WRITER.issue(
+                        component=step.step_type, name=target.temp_name
+                    )
+                )
+            parts.add(part)
 
     def add_process(self, plan: ProcessPlan) -> None:
         for node in plan.nodes:

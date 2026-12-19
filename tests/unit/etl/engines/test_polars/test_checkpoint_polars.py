@@ -17,40 +17,40 @@ from loom.testing import make
 
 
 class TestCheckpointPolarsWriter:
-    def test_append_aligns_to_existing_schema(self, tmp_path: Path) -> None:
+    def test_each_writer_keeps_one_file_named_after_it(self, tmp_path: Path) -> None:
         backend = PolarsCheckpointIO(storage_options={})
-        base = str(tmp_path / "checkpoints")
 
-        first = pl.DataFrame({"id": [1], "amount": [10.5]}).lazy()
-        second = pl.DataFrame({"id": ["2"], "extra": ["x"]}).lazy()
+        for writer in ("StoreStep", "WebStep", "WebStep"):
+            backend.write("orders", str(tmp_path), pl.LazyFrame({"id": [1]}), writer=writer)
 
-        backend.write("orders", base, first, append=True)
-        backend.write("orders", base, second, append=True)
+        assert [p.name for p in tmp_path.iterdir()] == ["orders"]
+        assert sorted(p.name for p in (tmp_path / "orders").iterdir()) == [
+            "StoreStep.arrow",
+            "WebStep.arrow",
+        ]
 
-        scanned = backend.probe("orders", base)
-        assert scanned is not None
-        out = scanned.collect().sort("id")
+    def test_a_column_without_values_takes_the_type_of_the_other_writer(
+        self, tmp_path: Path
+    ) -> None:
+        backend = PolarsCheckpointIO(storage_options={})
+        backend.write("orders", str(tmp_path), pl.LazyFrame({"code": [None]}), writer="AStep")
+        backend.write("orders", str(tmp_path), pl.LazyFrame({"code": ["x"]}), writer="BStep")
 
-        assert [p.name for p in Path(base).iterdir()] == ["orders"]
-        assert [p.suffix for p in Path(base, "orders").iterdir()] == [".arrow", ".arrow"]
-        assert out.columns == ["id", "amount"]
-        assert out.schema["id"] == pl.Int64
-        assert out.schema["amount"] == pl.Float64
-        assert out.to_dict(as_series=False) == {"id": [1, 2], "amount": [10.5, None]}
+        assert backend.probe("orders", str(tmp_path)).collect()["code"].to_list() == [None, "x"]
 
     def test_a_single_write_is_one_file_named_after_the_intermediate(self, tmp_path: Path) -> None:
         backend = PolarsCheckpointIO(storage_options={})
 
-        backend.write("orders", str(tmp_path), pl.LazyFrame({"id": [1]}), append=False)
+        backend.write("orders", str(tmp_path), pl.LazyFrame({"id": [1]}), writer=None)
 
         assert [p.name for p in tmp_path.iterdir()] == ["orders.arrow"]
         assert backend.probe("orders", str(tmp_path)).collect().to_dicts() == [{"id": 1}]
 
     def test_an_overwrite_keeps_its_own_columns(self, tmp_path: Path) -> None:
         backend = PolarsCheckpointIO(storage_options={})
-        backend.write("orders", str(tmp_path), pl.LazyFrame({"id": [1]}), append=False)
+        backend.write("orders", str(tmp_path), pl.LazyFrame({"id": [1]}), writer=None)
 
-        backend.write("orders", str(tmp_path), pl.LazyFrame({"code": ["a"]}), append=False)
+        backend.write("orders", str(tmp_path), pl.LazyFrame({"code": ["a"]}), writer=None)
 
         assert backend.probe("orders", str(tmp_path)).collect().to_dicts() == [{"code": "a"}]
 
@@ -85,7 +85,7 @@ class TestCheckpointPolarsWriter:
             ),
         )
         backend = PolarsEtlEngine().for_run(config).checkpoint_io()
-        backend.write("orders", "s3://bucket/tmp", frame, append=False)
+        backend.write("orders", "s3://bucket/tmp", frame, writer=None)
 
         frame.sink_ipc.assert_called_once()
         assert frame.sink_ipc.call_args.kwargs["storage_options"] == declared

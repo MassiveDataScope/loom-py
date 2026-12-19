@@ -57,19 +57,19 @@ class TestSparkCheckpointIO:
         ids=["classic", "connect"],
     )
     @pytest.mark.parametrize(
-        ("append", "mode"),
-        [(False, "overwrite"), (True, "append")],
-        ids=["overwrite", "append"],
+        ("writer", "folder"),
+        [(None, "orders"), ("WebStep", "orders/loom_writer=WebStep")],
+        ids=["whole", "part"],
     )
     def test_write_stores_a_spark_frame_under_its_name(
-        self, module: str, append: bool, mode: str
+        self, module: str, writer: str | None, folder: str
     ) -> None:
         frame = type("DataFrame", (RecordedFrame,), {"__module__": module})()
         backend = SparkCheckpointIO(FailingSession(RuntimeError("unused")))
 
-        backend.write("orders", "/var/lib/loom/tmp", frame, append=append)
+        backend.write("orders", "/var/lib/loom/tmp", frame, writer=writer)
 
-        assert frame.written == [(mode, "/var/lib/loom/tmp/orders")]
+        assert frame.written == [("overwrite", f"/var/lib/loom/tmp/{folder}")]
 
     def test_probe_finds_nothing_at_a_missing_path(self) -> None:
         backend = SparkCheckpointIO(FailingSession(AnalysisException("missing")))
@@ -86,4 +86,4 @@ class TestSparkCheckpointIO:
         backend = SparkCheckpointIO(FailingSession(RuntimeError("unused")))
 
         with pytest.raises(InvalidType, match="Spark backend expects pyspark"):
-            backend.write("orders", "/var/lib/loom/tmp", object(), append=False)
+            backend.write("orders", "/var/lib/loom/tmp", object(), writer=None)

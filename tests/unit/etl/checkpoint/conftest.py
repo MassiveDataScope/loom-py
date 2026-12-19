@@ -20,11 +20,11 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class StoreBackend:
-    """A backend, a frame of its engine with the id 1, and how to read the ids back."""
+    """How to open the I/O of an engine, build one of its frames and read the rows back."""
 
-    io: CheckpointIO
-    frame: Any
-    ids: Callable[[Any], list[int]]
+    open_io: Callable[[], CheckpointIO]
+    frame: Callable[[list[dict[str, Any]]], Any]
+    rows: Callable[[Any], list[dict[str, Any]]]
 
 
 @pytest.fixture
@@ -35,16 +35,18 @@ def catalog() -> InMemoryCatalog:
 @pytest.fixture
 def polars_backend() -> StoreBackend:
     return StoreBackend(
-        PolarsCheckpointIO({}),
-        pl.LazyFrame({"id": [1]}),
-        lambda frame: frame.collect()["id"].to_list(),
+        lambda: PolarsCheckpointIO({}),
+        pl.LazyFrame,
+        lambda frame: frame.collect().to_dicts(),
     )
 
 
 @pytest.fixture
 def spark_backend(spark: SparkSession) -> StoreBackend:
     return StoreBackend(
-        SparkCheckpointIO(spark), spark.range(1, 2), lambda frame: [r.id for r in frame.collect()]
+        lambda: SparkCheckpointIO(spark),
+        spark.createDataFrame,
+        lambda frame: [row.asDict() for row in frame.collect()],
     )
 
 

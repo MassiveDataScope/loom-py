@@ -201,10 +201,10 @@ class TestCheckpointStore:
     def test_a_run_key_temp_outlives_a_failed_attempt_and_ends_with_a_success(
         self, tmp_path: Path, backend: StoreBackend
     ) -> None:
-        store = CheckpointStore(str(tmp_path), backend=backend.io)
+        store = CheckpointStore(str(tmp_path), backend=backend.open_io())
         failed = RunAttempt.first(run_key="sales-2026")
         retry = failed.next_attempt()
-        frame = backend.frame
+        frame = backend.frame([{"id": 1}])
         store.put("own", attempt=failed, scope=CheckpointScope.ATTEMPT, data=frame)
         store.put("shared", attempt=failed, scope=CheckpointScope.RUN_KEY, data=frame)
 
@@ -212,7 +212,7 @@ class TestCheckpointStore:
 
         with pytest.raises(FileNotFoundError):
             store.get("own", attempt=failed)
-        assert backend.ids(store.get("shared", attempt=retry)) == [1]
+        assert backend.rows(store.get("shared", attempt=retry)) == [{"id": 1}]
 
         store.close_attempt(retry, succeeded=True)
 

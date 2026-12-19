@@ -6,7 +6,6 @@ Internal module — not part of the public API.
 from __future__ import annotations
 
 import logging
-import threading
 from typing import Any
 
 from loom.core.errors import InvalidType
@@ -14,6 +13,8 @@ from loom.etl._uri import join_uri
 from loom.etl.event import EtlEvent, EtlKey
 
 _log = logging.getLogger(__name__)
+
+_WRITER = "loom_writer"
 
 
 class SparkCheckpointIO:
@@ -30,8 +31,6 @@ class SparkCheckpointIO:
 
     def __init__(self, spark: Any) -> None:
         self._spark = spark
-        self._schemas: dict[str, Any] = {}
-        self._schema_lock = threading.Lock()
 
     def probe(self, name: str, base: str) -> Any | None:
         """Return a ``DataFrame`` reading *name* under *base*, or ``None`` if absent.
@@ -42,22 +41,26 @@ class SparkCheckpointIO:
 
         Returns:
             Spark DataFrame when found; ``None`` when the path does not exist.
+            The parts of several writers come together with every column. Spark
+            raises when two parts give one column different types.
         """
         path = join_uri(base, name)
         frame = self._read(path)
+        if frame is not None and _WRITER in frame.columns:
+            frame = self._spark.read.option("mergeSchema", "true").parquet(path).drop(_WRITER)
         event = EtlEvent.CHECKPOINT_MISSED if frame is None else EtlEvent.CHECKPOINT_HIT
         _log.info(event, extra={EtlKey.CHECKPOINT: name, EtlKey.URI: path})
         return frame
 
-    def write(self, name: str, base: str, data: Any, *, append: bool) -> None:
+    def write(self, name: str, base: str, data: Any, *, writer: str | None) -> None:
         """Write *data* as a Parquet directory under *base*.
 
         Args:
             name:   Logical intermediate name.
             base:   Scope-level base directory path.
             data:   ``pyspark.sql.DataFrame`` to materialise.
-            append: When ``True``, appends to any existing Parquet data for
-                    this name (fan-in).  When ``False``, overwrites.
+            writer: The fan-in step whose part this is; it replaces only the
+                    part that step left before.  ``None`` replaces everything.
 
         Raises:
             InvalidType: When *data* is not a ``pyspark.sql.DataFrame``.
@@ -68,18 +71,9 @@ class SparkCheckpointIO:
                 "Verify that CheckpointStore was constructed with a SparkSession."
             )
         path = join_uri(base, name)
-        frame = data
-        schema_key = f"{base}/{name}"
-
-        with self._schema_lock:
-            existing_schema = self._schemas.get(schema_key)
-            if existing_schema is None:
-                self._schemas[schema_key] = frame.schema
-
-        if append and existing_schema is not None:
-            frame = self._align(frame, existing_schema)
-
-        frame.write.mode("append" if append else "overwrite").parquet(path)
+        if writer is not None:
+            path = join_uri(path, f"{_WRITER}={writer}")
+        data.write.mode("overwrite").parquet(path)
         _log.debug(EtlEvent.CHECKPOINT_WRITTEN, extra={EtlKey.CHECKPOINT: name, EtlKey.URI: path})
 
     @staticmethod
@@ -109,17 +103,3 @@ class SparkCheckpointIO:
             if t.__module__.startswith("pyspark") and t.__name__ == "AnalysisException":
                 return None
             raise
-
-    @staticmethod
-    def _align(frame: Any, schema: Any) -> Any:
-        """Cast/reorder *frame* to *schema* and drop extra columns."""
-        from pyspark.sql import functions as F  # noqa: PLC0415
-
-        source_cols = set(frame.columns)
-        projected: list[Any] = []
-        for field in schema.fields:
-            if field.name in source_cols:
-                projected.append(F.col(field.name).cast(field.dataType).alias(field.name))
-            else:
-                projected.append(F.lit(None).cast(field.dataType).alias(field.name))
-        return frame.select(*projected)

@@ -375,7 +375,9 @@ def invoked(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, Any]]:
     monkeypatch.setattr(
         _body.EtlFlowBody,
         "_invoke_runner",
-        lambda _self, _path, params, _pending, key, *_rest, **_kw: calls.append((params, key)),
+        lambda _self, _path, params, _pending, attempt, *_rest, **_kw: calls.append(
+            (params, attempt.run_key)
+        ),
     )
     monkeypatch.setattr(_body, "build_observers", lambda *a, **k: [])
     return calls

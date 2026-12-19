@@ -117,11 +117,11 @@ class TestProcessesOfOneRun:
         assert [spec.table_ref.ref for _, spec in published.written] == ["staging.events"]
 
     @pytest.mark.parametrize(
-        ("done", "processes", "expected"),
+        ("done", "processes", "expected", "number"),
         [
-            pytest.param((), None, ["AcmeCollectStep", "AcmePublishStep"], id="every-step"),
-            pytest.param((), ["AcmePublishProcess"], ["AcmePublishStep"], id="one-process"),
-            pytest.param(("AcmeCollectStep",), None, ["AcmePublishStep"], id="resumed"),
+            pytest.param((), None, ["AcmeCollectStep", "AcmePublishStep"], 1, id="every-step"),
+            pytest.param((), ["AcmePublishProcess"], ["AcmePublishStep"], 1, id="one-process"),
+            pytest.param(("AcmeCollectStep",), None, ["AcmePublishStep"], 2, id="resumed"),
         ],
     )
     def test_runs_the_steps_still_pending_in_the_selected_processes(
@@ -133,6 +133,7 @@ class TestProcessesOfOneRun:
         done: tuple[str, ...],
         processes: list[str] | None,
         expected: list[str],
+        number: int,
     ) -> None:
         recording_manifest.stored = msgspec.structs.replace(
             empty_manifest,
@@ -153,7 +154,8 @@ class TestProcessesOfOneRun:
             processes=processes,
         )
 
-        assert from_yaml.return_value.run.call_args.kwargs["include"] == expected
+        run = from_yaml.return_value.run.call_args.kwargs
+        assert (run["include"], run["attempt"].number) == (expected, number)
 
 
 class TestEtlFlow:

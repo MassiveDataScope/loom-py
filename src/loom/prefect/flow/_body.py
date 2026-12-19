@@ -70,10 +70,21 @@ class EtlFlowBody:
 
         observers = build_observers(flow_run_id, self.manifest_store, manifest)
         self._invoke_runner(
-            actual_config_path, params_obj, pending, run_key, observers, environment
+            actual_config_path,
+            params_obj,
+            pending,
+            self._open_attempt(run_key, manifest),
+            observers,
+            environment,
         )
         set_run_summary(self._etl_summary(pending))
         maybe_delete_manifest(self.manifest_store, run_key)
+
+    @staticmethod
+    def _open_attempt(run_key: str, manifest: RunManifest) -> RunAttempt:
+        """Continue the run when some steps are done; otherwise start it from scratch."""
+        first = RunAttempt.first(run_key=run_key)
+        return first.next_attempt() if completed_steps(manifest) else first
 
     def _resolve_pending(
         self,
@@ -94,7 +105,7 @@ class EtlFlowBody:
         config_path: str,
         params_obj: Any,
         pending: list[str],
-        run_key: str,
+        attempt: RunAttempt,
         observers: list[Any],
         environment: Environment,
     ) -> None:
@@ -108,7 +119,7 @@ class EtlFlowBody:
             self.pipeline,
             params_obj,
             include=pending,
-            attempt=RunAttempt.first(run_key=run_key),
+            attempt=attempt,
         )
 
     def _etl_summary(self, pending: list[str]) -> str:

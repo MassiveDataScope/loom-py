@@ -576,7 +576,10 @@ class IntoTemp:
                    outputs are concatenated and exposed as one logical
                    intermediate.  All writers for a given name must agree on
                    the same ``is_fan_in`` value — mixing ``True`` and
-                   ``False`` is a compile-time error.
+                   ``False`` is a compile-time error.  The reader gets every
+                   column of every writer, null where a writer lacks it; one
+                   column with different types is an error.  A step that runs
+                   again replaces its own rows.
 
     Example::
 

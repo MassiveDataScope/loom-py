@@ -428,14 +428,17 @@ class ETLRunner:
         One call is one attempt. A caller that splits an attempt into several
         calls gets several attempts, each with its own temporaries. The
         ``RUN_KEY`` temporaries are deleted when the attempt succeeds; a
-        selection that keeps no step runs nothing and leaves them.
+        selection that keeps no step runs nothing and leaves them. They are also
+        deleted before a first attempt that uses them, so a new run never reads
+        what an earlier one left.
 
         Args:
             pipeline: ETLPipeline class to compile and execute.
             params: ETLParams instance for this run.
             include: If set, only steps whose names are in this sequence run.
             attempt: The attempt this call is. ``None`` opens a new run. A
-                retry passes :meth:`RunAttempt.next_attempt` of the failed one.
+                retry passes :meth:`RunAttempt.next_attempt` of the failed one,
+                which keeps its ``RUN_KEY`` temporaries.
 
         Raises:
             InvalidUse: When a selected step writes or reads a ``RUN_KEY`` temporary
@@ -450,11 +453,14 @@ class ETLRunner:
         attempt = attempt or RunAttempt.first()
         if self._checkpoint_store is not None:
             self._checkpoint_store.open_attempt(attempt)
-        if not attempt.run_key and (needed := compiled.run_key_temp_names & plan.temp_names):
+        needed = compiled.run_key_temp_names & plan.temp_names
+        if needed and not attempt.run_key:
             raise InvalidUse(
                 f"Temporaries {sorted(needed)} have CheckpointScope.RUN_KEY and need a run key. "
                 "Pass attempt=RunAttempt.first(run_key=...) to ETLRunner.run()."
             )
+        if needed and self._checkpoint_store is not None:
+            self._checkpoint_store.discard_earlier_runs(attempt)
         succeeded = False
         try:
             self._executor.run_pipeline(plan, params, attempt)

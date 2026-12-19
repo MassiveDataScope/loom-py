@@ -26,6 +26,11 @@ Lifetime
     {root}/attempts/{attempt_id}/   <- ATTEMPT
     {root}/run-keys/{run_key}/      <- RUN_KEY
 
+A run that is tried again leaves the same results as one that never failed.
+Its first attempt starts without the results of earlier runs of the key, and a
+later attempt keeps them. Each fan-in step owns one part of the intermediate, so
+a step that runs again replaces its own rows and no others.
+
 :meth:`CheckpointStore.close_attempt` deletes what an ended attempt leaves behind.
 """
 
@@ -56,8 +61,14 @@ class CheckpointIO(Protocol):
         """Return the frame stored at (*name*, *base*), or ``None`` if absent."""
         ...
 
-    def write(self, name: str, base: str, data: Any, *, append: bool) -> None:
-        """Materialise *data* at (*name*, *base*)."""
+    def write(self, name: str, base: str, data: Any, *, writer: str | None) -> None:
+        """Materialise *data* at (*name*, *base*), replacing what *writer* left there.
+
+        With a *writer*, *data* is the part of that fan-in step and the parts of the
+        others stay. :meth:`probe` returns them all, with every column of every part,
+        and a column with different types is an error. Without one, *data* is the
+        whole intermediate.
+        """
         ...
 
 
@@ -106,7 +117,7 @@ class CheckpointStore:
         attempt: RunAttempt,
         scope: CheckpointScope,
         data: Any,
-        append: bool = False,
+        writer: str | None = None,
     ) -> None:
         """Materialise *data* as a named intermediate.
 
@@ -115,15 +126,15 @@ class CheckpointStore:
             attempt: The attempt that writes it.
             scope: How long the result lives.
             data: ``polars.LazyFrame`` or ``pyspark.sql.DataFrame``.
-            append: When ``True``, writes a new part alongside those already
-                written for this name (fan-in). When ``False`` (default), any
-                prior content for this name is overwritten.
+            writer: Name of the fan-in step that writes *data*: it replaces the
+                part that step wrote before and keeps those of the others. When
+                ``None`` (default), any prior content for this name is overwritten.
 
         Raises:
             InvalidValue: When *scope* is ``RUN_KEY`` and *attempt* has no run key.
             InvalidType: When *data* type does not match the configured backend.
         """
-        self._backend.write(name, self._root.folder(scope, attempt), data, append=append)
+        self._backend.write(name, self._root.folder(scope, attempt), data, writer=writer)
 
     def get(self, name: str, *, attempt: RunAttempt) -> Any:
         """Load a previously materialised intermediate.
@@ -157,6 +168,15 @@ class CheckpointStore:
             InvalidValue: When its run key or its id cannot name a folder.
         """
         self._root.folders(attempt)
+
+    def discard_earlier_runs(self, attempt: RunAttempt) -> None:
+        """Delete what earlier runs of the key left, when *attempt* is the first of its run.
+
+        A later attempt keeps the results of the run key. A folder that cannot be
+        deleted stops the run, because its results would mix with the new ones.
+        """
+        if attempt.number == 1 and attempt.run_key is not None:
+            self._cleaner.delete_tree(self._root.run_key(attempt.run_key))
 
     def close_attempt(self, attempt: RunAttempt, *, succeeded: bool) -> None:
         """Delete what *attempt* no longer needs, now that it has ended.
