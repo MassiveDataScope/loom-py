@@ -339,11 +339,13 @@ class TestStableRuntimeContracts:
         assert isinstance(_Reader(), SQLExecutor)
         assert isinstance(_Writer(), TargetWriter)
 
-    def test_temp_scope_enum_values_are_stable(self) -> None:
-        from loom.etl.declarative._checkpoint_scope import CheckpointScope
+    def test_temp_scope_enum_values_are_stable(
+        self, reload_module: Callable[[str], ModuleType]
+    ) -> None:
+        scope = reload_module("loom.etl.declarative._checkpoint_scope").CheckpointScope
 
-        assert CheckpointScope.RUN.value == "run"
-        assert CheckpointScope.CORRELATION.value == "correlation"
+        assert scope.RUN.value == "run"
+        assert scope.CORRELATION.value == "correlation"
 
     def test_public_root_exports_are_importable(self) -> None:
         import loom.etl as etl

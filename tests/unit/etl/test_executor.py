@@ -12,6 +12,7 @@ from loom.core.observability.observability import Observability
 from loom.etl import ETLPipeline, ETLProcess, ETLStep, FromTable, IntoTable
 from loom.etl.checkpoint import CheckpointCleanupError, CheckpointStore
 from loom.etl.compiler import ETLCompiler
+from loom.etl.declarative.target import TableSpec
 from loom.etl.event import EtlEvent
 from loom.etl.executor import ETLExecutor, ThreadDispatcher
 from loom.etl.lineage._records import (
@@ -144,6 +145,7 @@ class TestRunStep:
         assert len(writer.written) == 1
         frame, spec = writer.written[0]
         assert frame == expected_frame
+        assert isinstance(spec, TableSpec)
         assert spec.table_ref.ref == expected_target
 
     def test_run_step_observer_success_and_metadata(

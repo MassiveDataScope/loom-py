@@ -73,31 +73,27 @@ class TestCheckpointPolarsWriter:
         monkeypatch.setattr(fsspec_core, "url_to_fs", _url_to_fs)
 
         frame = MagicMock(spec=pl.LazyFrame)
+        declared = {
+            "aws_server_side_encryption": "aws:kms",
+            "aws_sse_kms_key_id": "alias/loom-temp",
+            "aws_sse_bucket_key_enabled": "true",
+        }
         config = make(
             StorageConfig,
             temp=make(
-                TempConfig,
-                root=Dsn("s3://bucket/tmp"),
-                storage_options=RedactedMap(
-                    {
-                        "aws_server_side_encryption": "aws:kms",
-                        "aws_sse_kms_key_id": "alias/loom-temp",
-                    }
-                ),
+                TempConfig, root=Dsn("s3://bucket/tmp"), storage_options=RedactedMap(declared)
             ),
         )
         backend = PolarsEtlEngine().for_run(config).checkpoint_io()
         backend.write("orders", "s3://bucket/tmp", frame, append=False)
 
         frame.sink_ipc.assert_called_once()
-        assert frame.sink_ipc.call_args.kwargs["storage_options"] == {
-            "aws_server_side_encryption": "aws:kms",
-            "aws_sse_kms_key_id": "alias/loom-temp",
-        }
+        assert frame.sink_ipc.call_args.kwargs["storage_options"] == declared
         assert seen_fsspec == {
             "s3_additional_kwargs": {
                 "ServerSideEncryption": "aws:kms",
                 "SSEKMSKeyId": "alias/loom-temp",
+                "BucketKeyEnabled": True,
             }
         }
         mock_fs.rename.assert_called_once()
