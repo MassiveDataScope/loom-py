@@ -396,15 +396,9 @@ class TestDatetimeFieldNormalisation:
         assert correlation_value("updated_at_from", at_madrid) == "20260602t220000"
         assert correlation_value("updated_at_from", at_utc) == "20260603t000000"
 
-    def test_correlation_id_of_two_fractions_of_a_second_distinguishes_them(self) -> None:
-        second = datetime(2026, 6, 3, tzinfo=UTC)
-
-        values = {
-            correlation_value("at", {"at": second.replace(microsecond=fraction)})
-            for fraction in (0, 100_000, 900_000)
-        }
-
-        assert len(values) == 3
+    def test_correlation_id_keeps_a_fraction_of_a_second(self) -> None:
+        resolved = {"at": datetime(2026, 6, 3, microsecond=100_000, tzinfo=UTC)}
+        assert correlation_value("at", resolved) == "20260603t000000_100000"
 
     def test_correlation_id_of_a_date_keeps_its_day(self) -> None:
         resolved = {"updated_at_from": date(2026, 6, 3)}

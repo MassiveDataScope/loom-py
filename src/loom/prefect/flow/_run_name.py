@@ -15,11 +15,9 @@ _COMPACT_TIMESTAMP_FMT = "%Y%m%dT%H%M%S"
 
 
 def _render_value(value: Any) -> str:
-    if isinstance(value, datetime):
-        instant = value.astimezone(UTC) if value.tzinfo is not None else value
-        fraction = "_%f" if instant.microsecond else ""
-        return instant.strftime(_COMPACT_TIMESTAMP_FMT + fraction)
-    if isinstance(value, date):
+    if isinstance(value, datetime) and value.tzinfo is not None:
+        return value.astimezone(UTC).strftime(_COMPACT_TIMESTAMP_FMT)
+    if isinstance(value, datetime | date):
         return value.strftime(_COMPACT_TIMESTAMP_FMT)
     return str(value)
 
@@ -47,7 +45,8 @@ def correlation_value(correlation_field: str | None, resolved: dict[str, Any]) -
     """Return what tells this unit of work from the others of its deployment.
 
     A date or datetime is rendered compactly and in lower case, as a run key needs
-    it, by its UTC instant, so two different instants never share a value.
+    it, by its UTC instant and with any fraction of a second, so two different
+    instants never share a value.
 
     Args:
         correlation_field: Name of the parameter that gives the value, or
@@ -58,7 +57,10 @@ def correlation_value(correlation_field: str | None, resolved: dict[str, Any]) -
         return uuid4().hex
     value = resolved[correlation_field]
     rendered = _render_value(value)
-    return rendered.lower() if isinstance(value, date) else rendered
+    if not isinstance(value, date):
+        return rendered
+    fraction = f"{value:_%f}" if isinstance(value, datetime) and value.microsecond else ""
+    return rendered.lower() + fraction
 
 
 def make_run_name_callback(correlation_field: str | None) -> Any:
