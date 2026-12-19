@@ -20,7 +20,7 @@ from loom.etl.ports.contracts import TableDiscovery
 
 
 @dataclass
-class _CatalogTables:
+class CatalogTables:
     """Tables a point of the plan can use: the catalog's and those created before it.
 
     Members of a parallel group all start from the same tables, so none sees what a
@@ -37,7 +37,7 @@ class _CatalogTables:
                 continue
             before = frozenset(self.created)
             for process in node.plans:
-                branch = _CatalogTables(self.catalog, set(before))
+                branch = CatalogTables(self.catalog, set(before))
                 branch.add_process(process)
                 self.created |= branch.created
 
@@ -48,7 +48,7 @@ class _CatalogTables:
                 continue
             before = frozenset(self.created)
             for step in node.plans:
-                branch = _CatalogTables(self.catalog, set(before))
+                branch = CatalogTables(self.catalog, set(before))
                 branch.add_step(step)
                 self.created |= branch.created
 
@@ -81,7 +81,7 @@ class _CatalogTables:
 
 
 @dataclass
-class _WrittenTemps:
+class WrittenTemps:
     """Temporaries written before a point of the plan, each with whether it is fan-in.
 
     Members of a parallel group cannot read each other's temporaries, but their names
@@ -97,7 +97,7 @@ class _WrittenTemps:
                 continue
             before = dict(self.fan_in_by_name)
             for process in node.plans:
-                branch = _WrittenTemps(dict(before))
+                branch = WrittenTemps(dict(before))
                 branch.add_process(process)
                 self._join(branch, before, process.process_type)
 
@@ -108,7 +108,7 @@ class _WrittenTemps:
                 continue
             before = dict(self.fan_in_by_name)
             for step in node.plans:
-                branch = _WrittenTemps(dict(before))
+                branch = WrittenTemps(dict(before))
                 branch.add_step(step)
                 self._join(branch, before, step.step_type)
 
@@ -125,9 +125,7 @@ class _WrittenTemps:
         if isinstance(target, TempSpec | TempFanInSpec):
             self._add(target.temp_name, isinstance(target, TempFanInSpec), step.step_type)
 
-    def _join(
-        self, branch: _WrittenTemps, before: Mapping[str, bool], component: type[Any]
-    ) -> None:
+    def _join(self, branch: WrittenTemps, before: Mapping[str, bool], component: type[Any]) -> None:
         for name, fan_in in branch.fan_in_by_name.items():
             if name not in before:
                 self._add(name, fan_in, component)
@@ -148,29 +146,4 @@ class _WrittenTemps:
         )
 
 
-def validate_step_catalog(plan: StepPlan, catalog: TableDiscovery) -> None:
-    """Validate a single step's sources and target against the catalog."""
-    _CatalogTables(catalog).add_step(plan)
-
-
-def validate_process_catalog(plan: ProcessPlan, catalog: TableDiscovery) -> None:
-    """Validate all steps in a process against the catalog."""
-    _CatalogTables(catalog).add_process(plan)
-
-
-def validate_plan_catalog(plan: PipelinePlan, catalog: TableDiscovery) -> None:
-    """Validate every table reference of the plan against the catalog."""
-    _CatalogTables(catalog).add_pipeline(plan)
-
-
-def validate_plan_temps(plan: PipelinePlan) -> None:
-    """Validate that each temporary is written before it is read, under a name of its own."""
-    _WrittenTemps().add_pipeline(plan)
-
-
-__all__ = [
-    "validate_plan_catalog",
-    "validate_plan_temps",
-    "validate_process_catalog",
-    "validate_step_catalog",
-]
+__all__ = ["CatalogTables", "WrittenTemps"]

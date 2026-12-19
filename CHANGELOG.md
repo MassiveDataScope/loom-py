@@ -11,6 +11,9 @@
   `tuple(step.name for step in plan.steps)`, and to keep only some processes read
   `process.steps` of each `plan.processes` whose `process.name` you want.
   `plan.stage_names` is new: every process and step name `include=` accepts.
+  `validate_step_catalog`, `validate_process_catalog`, `validate_plan_catalog` and
+  `validate_plan_temps` are gone: `ETLCompiler(catalog)` runs those checks in `compile_step`,
+  `compile_process` and `compile`.
 
   A target whose class extends `TempSpec` or `TempFanInSpec` now counts as a temp the
   step writes, as it already did when the step ran; reading it no longer fails to compile.

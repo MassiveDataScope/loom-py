@@ -19,7 +19,7 @@ from loom.etl import (
 from loom.etl.checkpoint import CheckpointScope
 from loom.etl.compiler import ETLCompilationError, ETLCompiler, ETLErrorCode
 from loom.etl.compiler._plan import PipelinePlan, StepPlan, TargetBinding
-from loom.etl.compiler._validators import validate_plan_temps
+from loom.etl.compiler._validators_plan import WrittenTemps
 from loom.etl.declarative.target._temp import TempFanInSpec, TempSpec
 from tests.unit.etl.doubles import RunDateETLParams
 
@@ -62,7 +62,7 @@ class TestValidTempFlow:
         audited = AuditedTempSpec(temp_name="orders_temp", temp_scope=CheckpointScope.RUN)
         writer = replace(produce, target_binding=TargetBinding(audited))
 
-        validate_plan_temps(self._rewired(plan, writer, consume))
+        WrittenTemps().add_pipeline(self._rewired(plan, writer, consume))
 
     def test_several_steps_can_write_a_subclass_of_the_fan_in_target(self) -> None:
         class AuditedFanInSpec(TempFanInSpec):
@@ -73,7 +73,7 @@ class TestValidTempFlow:
         audited = AuditedFanInSpec(temp_name="orders_temp", temp_scope=CheckpointScope.RUN)
         writer = replace(produce, target_binding=TargetBinding(audited))
 
-        validate_plan_temps(self._rewired(plan, writer, writer, consume))
+        WrittenTemps().add_pipeline(self._rewired(plan, writer, writer, consume))
 
 
 class ConsumeFirstProc(ETLProcess[RunDateETLParams]):
@@ -170,7 +170,7 @@ class FanInPipeline(ETLPipeline[RunDateETLParams]):
 class TestFanInTemp:
     def test_fan_in_passes(self) -> None:
         plan = ETLCompiler().compile(FanInPipeline)
-        validate_plan_temps(plan)
+        WrittenTemps().add_pipeline(plan)
 
 
 class MixedFanInStep(ETLStep[RunDateETLParams]):
