@@ -1296,8 +1296,8 @@ environments:
       cpu: 1024
       image: registry.example.com/orders:latest
 retry:
-  flow_retries: 2
-  flow_retry_delay_seconds: 300
+  max_attempts: 3
+  delay_seconds: 300
 ```
 
 - `pipeline` (required): dotted path `package.module.Class` to an `ETLPipeline`
@@ -1310,6 +1310,9 @@ retry:
 - `storage_config_path` (optional): the loom storage YAML the runner reads at
   flow-run time inside the container. Defaults to `/app/config.yaml`, as with
   `etl_flow`; `LOOM_STORAGE_CONFIG_PATH` still overrides it at run time.
+- `retry` (optional): `max_attempts` counts every attempt, the first one
+  included, and defaults to 3; `max_attempts: 1` never retries. `delay_seconds`
+  is the wait between two attempts and defaults to 60.
 - The ETL name is `etl:` when present, otherwise the file stem
   (`daily-orders.yaml` → `daily-orders`). It is the Prefect flow name and the
   deployment name, verbatim, unless the body sets `flow:` and `deployment:`
@@ -1632,9 +1635,8 @@ attribute, is a `ConfigError` at import time listing the known attributes.
 The worker imports and validates only the requested ETL; sibling declarations
 in the same file are checked at deploy time.
 
-YAML-declared ETLs have no manifest store and take their retries from
-`retry:` only; use `flows_package=` when an ETL needs a `ManifestStore` or a
-dedicated `flow_config_path`.
+YAML-declared ETLs have no manifest store; use `flows_package=` when an ETL
+needs a `ManifestStore`.
 
 ### Trust boundary
 
