@@ -59,7 +59,7 @@ class TestValidTempFlow:
 
         plan = ETLCompiler().compile(ValidPipeline)
         produce, consume = plan.steps
-        audited = AuditedTempSpec(temp_name="orders_temp", temp_scope=CheckpointScope.RUN)
+        audited = AuditedTempSpec(temp_name="orders_temp", temp_scope=CheckpointScope.ATTEMPT)
         writer = replace(produce, target_binding=TargetBinding(audited))
 
         WrittenTemps().add_pipeline(self._rewired(plan, writer, consume))
@@ -70,7 +70,7 @@ class TestValidTempFlow:
 
         plan = ETLCompiler().compile(ValidPipeline)
         produce, consume = plan.steps
-        audited = AuditedFanInSpec(temp_name="orders_temp", temp_scope=CheckpointScope.RUN)
+        audited = AuditedFanInSpec(temp_name="orders_temp", temp_scope=CheckpointScope.ATTEMPT)
         writer = replace(produce, target_binding=TargetBinding(audited))
 
         WrittenTemps().add_pipeline(self._rewired(plan, writer, writer, consume))
@@ -163,16 +163,6 @@ class FanInProc(ETLProcess[RunDateETLParams]):
     steps = [FanInFirstPart, FanInSecondPart, ConsumeParts]
 
 
-class FanInPipeline(ETLPipeline[RunDateETLParams]):
-    processes = [FanInProc]
-
-
-class TestFanInTemp:
-    def test_fan_in_passes(self) -> None:
-        plan = ETLCompiler().compile(FanInPipeline)
-        WrittenTemps().add_pipeline(plan)
-
-
 class MixedFanInStep(ETLStep[RunDateETLParams]):
     orders = FromTable("raw.orders")
     target = IntoTemp(
@@ -200,6 +190,43 @@ class TestMixedFanInModes:
         assert exc_info.value.code is ETLErrorCode.INVALID_TEMP_FAN_IN_MIX
 
 
+class FanInRunKeyStep(MixedFanInStep):
+    orders = FromTable("raw.orders")
+    target = IntoTemp("orders_temp", is_fan_in=True, scope=CheckpointScope.RUN_KEY)
+
+
+class FanInAttemptProc(ETLProcess[RunDateETLParams]):
+    steps = [MixedFanInStep]
+
+
+class FanInRunKeyProc(ETLProcess[RunDateETLParams]):
+    steps = [FanInRunKeyStep]
+
+
+class TestMixedFanInScopes:
+    @pytest.mark.parametrize(
+        "writers",
+        [
+            pytest.param([FanInAttemptProc, FanInRunKeyProc], id="in-order"),
+            pytest.param([[FanInAttemptProc, FanInRunKeyProc]], id="parallel"),
+        ],
+    )
+    def test_the_writers_of_one_name_share_its_scope(self, writers: list[Any]) -> None:
+        class MixedScopePipeline(ETLPipeline[RunDateETLParams]):
+            processes = writers
+
+        with pytest.raises(ETLCompilationError, match="ATTEMPT and RUN_KEY") as exc_info:
+            ETLCompiler().compile(MixedScopePipeline)
+
+        assert exc_info.value.code is ETLErrorCode.INVALID_TEMP_SCOPE_MIX
+
+    def test_the_plan_names_the_fan_in_temps_that_need_a_run_key(self) -> None:
+        class RunKeyPipeline(ETLPipeline[RunDateETLParams]):
+            processes = [FanInRunKeyProc, FanInProc]
+
+        assert ETLCompiler().compile(RunKeyPipeline).run_key_temp_names == {"orders_temp"}
+
+
 class ConsumeProc(ETLProcess[RunDateETLParams]):
     steps = [OrdersTempConsumeStep]
 
@@ -212,17 +239,13 @@ class ProduceAgainProc(ETLProcess[RunDateETLParams]):
     steps = [ProduceStep2]
 
 
-class MixedProc(ETLProcess[RunDateETLParams]):
-    steps = [MixedFanInStep]
-
-
 class TestParallelProcesses:
     @pytest.mark.parametrize(
         ("sibling", "code"),
         [
             pytest.param(ConsumeProc, ETLErrorCode.TEMP_NOT_PRODUCED, id="reads-sibling"),
             pytest.param(ProduceAgainProc, ETLErrorCode.DUPLICATE_TEMP_NAME, id="same-name"),
-            pytest.param(MixedProc, ETLErrorCode.INVALID_TEMP_FAN_IN_MIX, id="mixed-modes"),
+            pytest.param(FanInAttemptProc, ETLErrorCode.INVALID_TEMP_FAN_IN_MIX, id="mixed-modes"),
         ],
     )
     def test_siblings_neither_share_nor_clash(

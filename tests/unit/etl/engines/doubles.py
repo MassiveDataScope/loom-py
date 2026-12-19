@@ -83,7 +83,6 @@ class RecordingWritePolicy(_WritePolicy[list[int], list[int], PassthroughTable])
         schema:               The schema of the present table.
         partition_columns:    The partition columns of the present table.
         missing_table_policy: How a missing table is handled.
-        historify_ops:        What :meth:`_historify_ops` returns.
         refresh_error:        What a refresh of the present table raises.
     """
 
@@ -94,7 +93,6 @@ class RecordingWritePolicy(_WritePolicy[list[int], list[int], PassthroughTable])
         schema: PassthroughSchema | None = None,
         partition_columns: tuple[str, ...] = ("season",),
         missing_table_policy: MissingTablePolicy = MissingTablePolicy.SCHEMA_MODE,
-        historify_ops: Any = None,
         refresh_error: Exception | None = None,
     ) -> None:
         super().__init__(
@@ -104,7 +102,6 @@ class RecordingWritePolicy(_WritePolicy[list[int], list[int], PassthroughTable])
         self._exists = exists
         self._schema = schema or PassthroughSchema()
         self._partition_columns = partition_columns
-        self.historify_ops = historify_ops
         self._refresh_error = refresh_error
         self.writes: list[tuple[Any, ...]] = []
         self.released: list[list[int]] = []
@@ -170,7 +167,7 @@ class RecordingWritePolicy(_WritePolicy[list[int], list[int], PassthroughTable])
         return [0]
 
     def _historify_ops(self) -> Any:
-        return self.historify_ops
+        raise NotImplementedError
 
     def _write_file(
         self, frame: list[int], spec: Any, params_instance: Any, /, *, streaming: bool

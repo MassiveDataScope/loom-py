@@ -267,6 +267,11 @@ class TestRunName:
         run_name = make_run_name_callback("run_date")
         assert run_name(run_date="${yesterday}").startswith("20260921T000000-")
 
+    def test_a_run_name_shows_whole_seconds(self) -> None:
+        run_name = make_run_name_callback("at")
+        at = datetime(2026, 9, 21, microsecond=100_000, tzinfo=UTC)
+        assert run_name(at=at).startswith("20260921T000000-")
+
     def test_scheduled_run_without_correlation_value_is_named_by_its_slot(self) -> None:
         run_name = make_run_name_callback(None)
         assert run_name(run_date="${yesterday}") == "2026-09-22T23:30"

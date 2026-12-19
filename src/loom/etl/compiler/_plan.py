@@ -19,8 +19,10 @@ from loom.etl.declarative.source import (
     FileSourceSpec,
     SourceSpec,
     TableSourceSpec,
+    TempSourceSpec,
 )
 from loom.etl.declarative.target import TargetSpec
+from loom.etl.declarative.target._temp import TempFanInSpec, TempSpec
 from loom.etl.schema import FrameType, JsonMismatch
 
 
@@ -292,3 +294,23 @@ class PipelinePlan:
         """Names of every process and step, the ones ``include=`` takes."""
         processes = frozenset(process.name for process in self.processes)
         return processes.union(step.name for step in self.steps)
+
+    @property
+    def temp_names(self) -> frozenset[str]:
+        """Names of every temporary a step writes or reads."""
+        return frozenset(
+            spec.temp_name
+            for step in self.steps
+            for spec in (step.target_binding.spec, *(b.spec for b in step.source_bindings))
+            if isinstance(spec, TempSpec | TempFanInSpec | TempSourceSpec)
+        )
+
+    @property
+    def run_key_temp_names(self) -> frozenset[str]:
+        """Names of the temporaries written to outlive a failed attempt; they need a run key."""
+        return frozenset(
+            spec.temp_name
+            for step in self.steps
+            if isinstance(spec := step.target_binding.spec, TempSpec | TempFanInSpec)
+            and spec.temp_scope.outlives_failure
+        )

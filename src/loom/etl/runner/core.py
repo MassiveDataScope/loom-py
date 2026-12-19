@@ -426,7 +426,9 @@ class ETLRunner:
         the pipeline before any step runs.
 
         One call is one attempt. A caller that splits an attempt into several
-        calls gets several attempts, each with its own temporaries.
+        calls gets several attempts, each with its own temporaries. The
+        ``RUN_KEY`` temporaries are deleted when the attempt succeeds; a
+        selection that keeps no step runs nothing and leaves them.
 
         Args:
             pipeline: ETLPipeline class to compile and execute.
@@ -434,40 +436,48 @@ class ETLRunner:
             include: If set, only steps whose names are in this sequence run.
             attempt: The attempt this call is. ``None`` opens a new run. A
                 retry passes :meth:`RunAttempt.next_attempt` of the failed one.
+
+        Raises:
+            InvalidUse: When a selected step writes or reads a ``RUN_KEY`` temporary
+                and *attempt* has no run key. No step has run.
+            InvalidValue: When temporaries are configured and the run key cannot
+                name a folder. No step has run.
         """
-        plan = self._compiler.compile(pipeline)
+        compiled = plan = self._compiler.compile(pipeline)
         if include is not None:
             _log.debug(EtlEvent.PLAN_FILTERED, extra={EtlKey.PIPELINE: pipeline.__name__})
-            plan = filter_plan(plan, include)
+            plan = filter_plan(compiled, include)
         attempt = attempt or RunAttempt.first()
+        if self._checkpoint_store is not None:
+            self._checkpoint_store.open_attempt(attempt)
+        if not attempt.run_key and (needed := compiled.run_key_temp_names & plan.temp_names):
+            raise InvalidUse(
+                f"Temporaries {sorted(needed)} have CheckpointScope.RUN_KEY and need a run key. "
+                "Pass attempt=RunAttempt.first(run_key=...) to ETLRunner.run()."
+            )
+        succeeded = False
         try:
             self._executor.run_pipeline(plan, params, attempt)
+            succeeded = bool(plan.steps)
         finally:
             try:
                 flush_runner(self)
             finally:
                 if self._checkpoint_store is not None:
-                    try:
-                        self._checkpoint_store.cleanup_run(attempt.attempt_id)
-                    except Exception:
-                        _log.warning(
-                            EtlEvent.CHECKPOINT_RUN_CLEANUP_FAILED,
-                            extra={EtlKey.RUN_ID: attempt.run_id},
-                            exc_info=True,
-                        )
+                    self._checkpoint_store.close_attempt(attempt, succeeded=succeeded)
 
     def flush(self) -> None:
         """Flush buffered ETL observability sinks after a run."""
         self._executor.flush()
 
-    def cleanup_correlation(self, correlation_id: str) -> None:
-        """Remove all CORRELATION-scope intermediates for *correlation_id*."""
+    def cleanup_run_key(self, run_key: str) -> None:
+        """Delete the ``RUN_KEY`` intermediates of a run abandoned after a failure."""
         if self._checkpoint_store is None:
             raise InvalidUse(
-                "cleanup_correlation() requires checkpoint_root (storage.temp.root) "
+                "cleanup_run_key() requires checkpoint_root (storage.temp.root) "
                 "to be configured in storage YAML."
             )
-        self._checkpoint_store.cleanup_correlation(correlation_id)
+        self._checkpoint_store.cleanup_run_key(run_key)
 
 
 __all__ = ["ETLRunner"]

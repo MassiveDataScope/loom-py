@@ -36,15 +36,6 @@ from loom.etl.declarative.target._temp import TempFanInSpec, TempSpec
 _ORDERS = TableRef("staging.orders")
 
 
-def _same_spec(spec: object, expected: object) -> bool:
-    """Whether *spec* holds the same fields as *expected*, compared by ``repr``.
-
-    ``==`` cannot tell: it compares a ``ParamExpr`` field with ``ParamExpr.__eq__``,
-    which builds a predicate expression that is always truthy.
-    """
-    return repr(spec) == repr(expected)
-
-
 _MERGE_COLUMNS: dict[str, Any] = {
     "partitions": ("year", "month"),
     "never_update": ("created_at",),
@@ -53,6 +44,15 @@ _MERGE_COLUMNS: dict[str, Any] = {
 
 
 class TestIntoTableModes:
+    @staticmethod
+    def _same_spec(spec: object, expected: object) -> bool:
+        """Whether *spec* holds the same fields as *expected*, compared by ``repr``.
+
+        ``==`` cannot tell: it compares a ``ParamExpr`` field with ``ParamExpr.__eq__``,
+        which builds a predicate expression that is always truthy.
+        """
+        return repr(spec) == repr(expected)
+
     @pytest.mark.parametrize(
         ("build", "expected"),
         [
@@ -153,7 +153,7 @@ class TestIntoTableModes:
     def test_each_mode_declares_its_spec(
         self, build: Callable[[IntoTable], IntoTable], expected: object
     ) -> None:
-        assert _same_spec(build(IntoTable("staging.orders"))._to_spec(), expected)
+        assert self._same_spec(build(IntoTable("staging.orders"))._to_spec(), expected)
 
     @pytest.mark.parametrize(
         ("declare", "message"),
@@ -293,20 +293,18 @@ class TestIntoTemp:
         ],
     )
     def test_to_spec_selects_variant(self, is_fan_in: bool, expected_type: type[Any]) -> None:
-        spec = IntoTemp(
-            "normalized", scope=CheckpointScope.CORRELATION, is_fan_in=is_fan_in
-        )._to_spec()
+        spec = IntoTemp("normalized", scope=CheckpointScope.RUN_KEY, is_fan_in=is_fan_in)._to_spec()
         assert isinstance(spec, expected_type)
         assert spec.temp_name == "normalized"
-        assert spec.temp_scope is CheckpointScope.CORRELATION
+        assert spec.temp_scope is CheckpointScope.RUN_KEY
 
     def test_exposes_properties(self) -> None:
-        target = IntoTemp("parts", scope=CheckpointScope.RUN, is_fan_in=True)
+        target = IntoTemp("parts", scope=CheckpointScope.ATTEMPT, is_fan_in=True)
         assert target.temp_name == "parts"
-        assert target.scope is CheckpointScope.RUN
+        assert target.scope is CheckpointScope.ATTEMPT
         assert target.is_fan_in is True
 
     def test_repr_includes_name_scope_and_fan_in(self) -> None:
-        repr_value = repr(IntoTemp("parts", scope=CheckpointScope.RUN, is_fan_in=True))
+        repr_value = repr(IntoTemp("parts", scope=CheckpointScope.ATTEMPT, is_fan_in=True))
         assert "IntoTemp('parts'" in repr_value
         assert "is_fan_in=True" in repr_value

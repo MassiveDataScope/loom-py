@@ -11,6 +11,8 @@
   `tuple(step.name for step in plan.steps)`, and to keep only some processes read
   `process.steps` of each `plan.processes` whose `process.name` you want.
   `plan.stage_names` is new: every process and step name `include=` accepts.
+  So are `plan.temp_names`, every temp a step writes or reads, and `plan.run_key_temp_names`,
+  the ones written with `CheckpointScope.RUN_KEY`.
   `validate_step_catalog`, `validate_process_catalog`, `validate_plan_catalog` and
   `validate_plan_temps` are gone: `ETLCompiler(catalog)` checks the tables in `compile_step`,
   `compile_process` and `compile`. Only `compile` checks the temps, with or without a catalog.
@@ -18,12 +20,51 @@
   A target whose class extends `TempSpec` or `TempFanInSpec` now counts as a temp the
   step writes, as it already did when the step ran; reading it no longer fails to compile.
 
+- **ETL:** every step that writes the same fan-in temp must give it the same `scope`.
+  A pipeline that mixes `ATTEMPT` and `RUN_KEY` for one name no longer compiles
+  (`INVALID_TEMP_SCOPE_MIX`): each scope has its own folder and `FromTemp` read only one,
+  so the rows of the other writers were lost without an error.
+
 - **ETL:** `ETLRunner.run` takes the attempt as one object. Replace `run_id`,
   `correlation_id`, `attempt` and `last_attempt` with
   `attempt=RunAttempt.first(run_key="...")`, and pass `failed.next_attempt()` to retry.
   `RunAttempt` is imported from `loom.etl`. `last_attempt` has no replacement: temps
-  with `CheckpointScope.CORRELATION` are deleted when an attempt succeeds and kept
-  when it fails, and the warning `loom.etl.correlation_not_cleaned` is gone.
+  with `CheckpointScope.RUN_KEY` are deleted when an attempt succeeds and kept
+  when it fails or when `include` selects no step, and the warning `loom.etl.correlation_not_cleaned` is gone.
+
+- **ETL:** a temp is scoped by the identifier it lives with. Replace
+  `CheckpointScope.RUN` with `CheckpointScope.ATTEMPT` (still the default),
+  `CheckpointScope.CORRELATION` with `CheckpointScope.RUN_KEY` (their values are now
+  `"attempt"` and `"run_key"`), and
+  `runner.cleanup_correlation(id)` with `runner.cleanup_run_key(run_key)`. Temps are
+  stored under `attempts/` and `run-keys/`; delete the old `runs/` and
+  `correlations/` folders after the upgrade. `run()` refuses a `RUN_KEY` temp without
+  a run key before any step runs, also when the selected steps only read it; the error
+  is `InvalidUse`, it was `InvalidValue` at the first write. With temps
+  configured, a run key may only have lower-case ASCII letters, digits, `-`, `_` and `.`,
+  and may not start with `.`; any other is refused too, because keys such as `..`,
+  `sales::file` or `*` could delete the temps of other runs, and some disks keep `Sales`
+  and `sales` in one folder. In Prefect this applies to a `correlation_id` set by hand;
+  the next entry covers the ones loom computes. `CheckpointStore.put` and `get`
+  take `attempt=`,
+  `close_attempt` replaces `cleanup_run`, and `cleanup_run_key` replaces
+  `cleanup_correlation`. The log event
+  `loom.etl.checkpoint_cleanup_failed` replaces `checkpoint_run_cleanup_failed` and
+  `checkpoint_correlation_cleanup_failed`, and also `checkpoint_cleanup_skipped`:
+  `FsspecTempCleaner.delete_tree` raises, and `CheckpointStore` logs it,
+  always as a warning.
+  `CheckpointCleanupError`, which nothing raised, is removed. Only `ETLRunner.run`
+  deletes temps; `ETLExecutor.run_pipeline` no longer does.
+
+- **Prefect:** the run keys that loom computes from a date or datetime change, and some others.
+  The `T` is now lower case (`orders-20240101t000000`), and a fraction of a second is kept
+  (`orders-20240101t000000_100000`). When the flow name or the value has upper case, spaces,
+  accents or other symbols, the value has a `-` or is 12 hexadecimal digits, or the key
+  passes 255 characters, the key is written in plain characters and ends in a digest
+  (`caf_-20240101t000000-<12 hex>`), so two units of work do not share one.
+  Finish or clear unfinished retries before upgrading: a retry that looks for the new key does
+  not find the old manifest and starts from the first step. Old manifests stay in the bucket
+  until you delete them, and old lineage rows keep the old form.
 
 - **ETL:** the lineage tables and records have `run_key` in place of
   `correlation_id`, and a new `attempt_id`. A table that exists takes both columns on
@@ -89,8 +130,9 @@
   store yourself.
 
 - **ETL:** a `CheckpointScope` pickled with an earlier version no longer loads,
-  because the enum is defined in another module. Store its value (`"run"` or
-  `"correlation"`) and rebuild it with `CheckpointScope(value)`. Importing it from
+  because the enum is defined in another module. Rebuild it as
+  `CheckpointScope.ATTEMPT` if it was `RUN`, or as `CheckpointScope.RUN_KEY` if it was
+  `CORRELATION`. Importing it from
   `loom.etl` or `loom.etl.checkpoint` does not change.
 
 - **ETL:** the checkpoint backends log under new names. Update any logging

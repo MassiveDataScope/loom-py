@@ -286,9 +286,9 @@ class PolarsStepRunner:
           step, seeded under the temp name that step wrote.
 
         ``FromTemp`` reads temps by ``temp_name``, not by its alias.  The temp
-        is seeded in RUN scope.  ``FromTemp`` looks in RUN scope before
-        CORRELATION scope, as in production, so a seeded temp hides one that a
-        step writes with ``IntoTemp(scope=CORRELATION)`` under the same name.
+        is seeded in ATTEMPT scope.  ``FromTemp`` looks there before RUN_KEY
+        scope, as in production, so a seeded temp hides one that a step writes
+        with ``IntoTemp(scope=RUN_KEY)`` under the same name.
         The result of that step's :meth:`run` is still the temp it wrote.
 
         Args:
@@ -315,9 +315,8 @@ class PolarsStepRunner:
             raise InvalidValue(f"seed_temp({name!r}) needs data.")
         self._temps.put(
             name,
-            run_id=self._attempt.attempt_id,
-            correlation_id=self._attempt.run_key,
-            scope=CheckpointScope.RUN,
+            attempt=self._attempt,
+            scope=CheckpointScope.ATTEMPT,
             data=SeedTypes(schema).temp_frame(data, columns),
         )
         return self

@@ -82,20 +82,20 @@ class CatalogTables:
 
 @dataclass
 class WrittenTemps:
-    """Temporaries written before a point of the plan, each with whether it is fan-in.
+    """Temporaries written before a point of the plan, each with the first target that wrote it.
 
     Members of a parallel group cannot read each other's temporaries, but their names
     still must not clash.
     """
 
-    fan_in_by_name: dict[str, bool] = field(default_factory=dict)
+    targets: dict[str, TempSpec | TempFanInSpec] = field(default_factory=dict)
 
     def add_pipeline(self, plan: PipelinePlan) -> None:
         for node in plan.nodes:
             if isinstance(node, ProcessPlan):
                 self.add_process(node)
                 continue
-            before = dict(self.fan_in_by_name)
+            before = dict(self.targets)
             for process in node.plans:
                 branch = WrittenTemps(dict(before))
                 branch.add_process(process)
@@ -106,7 +106,7 @@ class WrittenTemps:
             if isinstance(node, StepPlan):
                 self.add_step(node)
                 continue
-            before = dict(self.fan_in_by_name)
+            before = dict(self.targets)
             for step in node.plans:
                 branch = WrittenTemps(dict(before))
                 branch.add_step(step)
@@ -115,7 +115,7 @@ class WrittenTemps:
     def add_step(self, step: StepPlan) -> None:
         for binding in step.source_bindings:
             source = binding.spec
-            if isinstance(source, TempSourceSpec) and source.temp_name not in self.fan_in_by_name:
+            if isinstance(source, TempSourceSpec) and source.temp_name not in self.targets:
                 raise ETLCompilationError.from_issue(
                     ETLErrorCode.TEMP_NOT_PRODUCED.issue(
                         component=step.step_type, alias=binding.alias, temp_name=source.temp_name
@@ -123,27 +123,41 @@ class WrittenTemps:
                 )
         target = step.target_binding.spec
         if isinstance(target, TempSpec | TempFanInSpec):
-            self._add(target.temp_name, isinstance(target, TempFanInSpec), step.step_type)
+            self._add(target, step.step_type)
 
-    def _join(self, branch: WrittenTemps, before: Mapping[str, bool], component: type[Any]) -> None:
-        for name, fan_in in branch.fan_in_by_name.items():
+    def _join(
+        self,
+        branch: WrittenTemps,
+        before: Mapping[str, TempSpec | TempFanInSpec],
+        component: type[Any],
+    ) -> None:
+        for name, target in branch.targets.items():
             if name not in before:
-                self._add(name, fan_in, component)
+                self._add(target, component)
 
-    def _add(self, name: str, fan_in: bool, component: type[Any]) -> None:
-        written = self.fan_in_by_name.get(name)
+    def _add(self, target: TempSpec | TempFanInSpec, component: type[Any]) -> None:
+        name = target.temp_name
+        written = self.targets.get(name)
         if written is None:
-            self.fan_in_by_name[name] = fan_in
+            self.targets[name] = target
             return
-        if written and fan_in:
-            return
-        if written != fan_in:
+        if isinstance(written, TempFanInSpec) != isinstance(target, TempFanInSpec):
             raise ETLCompilationError.from_issue(
                 ETLErrorCode.INVALID_TEMP_FAN_IN_MIX.issue(component=component, name=name)
             )
-        raise ETLCompilationError.from_issue(
-            ETLErrorCode.DUPLICATE_TEMP_NAME.issue(component=component, name=name)
-        )
+        if isinstance(target, TempSpec):
+            raise ETLCompilationError.from_issue(
+                ETLErrorCode.DUPLICATE_TEMP_NAME.issue(component=component, name=name)
+            )
+        if written.temp_scope is not target.temp_scope:
+            raise ETLCompilationError.from_issue(
+                ETLErrorCode.INVALID_TEMP_SCOPE_MIX.issue(
+                    component=component,
+                    name=name,
+                    first=written.temp_scope.name,
+                    second=target.temp_scope.name,
+                )
+            )
 
 
 __all__ = ["CatalogTables", "WrittenTemps"]

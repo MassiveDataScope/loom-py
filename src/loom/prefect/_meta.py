@@ -10,6 +10,7 @@ from ``loom.prefect.deploy``; the only cross-package edge is deploy → flow.
 from __future__ import annotations
 
 import re
+from hashlib import sha256
 from typing import Any
 
 from loom.core.environment import Environment
@@ -21,6 +22,10 @@ LOOM_ETL_META_ATTR = "__loom_etl_meta__"
 DEFAULT_STORAGE_CONFIG_PATH = "/app/config.yaml"
 
 _KEY_SEPARATOR = "__"
+_RUN_KEY_UNSAFE = re.compile(r"[^a-z0-9_-]")
+_RUN_KEY_DIGEST = re.compile(r"[0-9a-f]{12}")
+_RUN_KEY_DIGEST_LENGTH = 12
+_RUN_KEY_MAX_LENGTH = 255
 _GROUPED_NAME = re.compile(r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*")
 
 
@@ -122,7 +127,7 @@ class FlowIdentity(LoomFrozenStruct, frozen=True, kw_only=True):
 
     @property
     def key(self) -> str:
-        """Prefix of the correlation id, the run id and the manifest key.
+        """Name of the deployment that :meth:`run_key` starts from.
 
         The flow name when the deployment shares it, otherwise
         ``<flow>__<deployment>``, so two deployments of one flow never share
@@ -138,6 +143,26 @@ class FlowIdentity(LoomFrozenStruct, frozen=True, kw_only=True):
         if self.shares_name:
             return self.flow
         return f"{self.flow}{_KEY_SEPARATOR}{self.deployment}"
+
+    def run_key(self, value: str) -> str:
+        """The run key of the unit of work *value* of this deployment.
+
+        It is ``<key>-<value>`` when that has only lower-case ASCII letters, digits,
+        ``-`` and ``_``, fits the name of a folder, and *value* has no ``-`` and does
+        not look like a digest. Any other pair is written in those characters and ends
+        in a digest of the original, so ``Sales`` and ``sales``, or
+        ``orders``/``eu-north`` and ``orders-eu``/``north``, keep separate keys.
+
+        Args:
+            value: What tells this unit of work from the others of the deployment.
+        """
+        written = f"{self.key}-{value}"
+        plain = _RUN_KEY_UNSAFE.sub("_", written.lower())
+        ambiguous = "-" in value or _RUN_KEY_DIGEST.fullmatch(value)
+        if plain == written and not ambiguous and len(written) <= _RUN_KEY_MAX_LENGTH:
+            return written
+        digest = sha256(f"{self.key}/{value}".encode()).hexdigest()[:_RUN_KEY_DIGEST_LENGTH]
+        return f"{plain[: _RUN_KEY_MAX_LENGTH - len(digest) - 1]}-{digest}"
 
     @property
     def attribute(self) -> str:

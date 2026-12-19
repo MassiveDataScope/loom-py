@@ -621,9 +621,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
         materialized = self._materialize_checked(frame, table.ref, streaming=False)
         table.refresh()
         existing = self._read_existing_data(table, materialized, spec) if table.exists() else None
-        result, report = scd2_transform(
-            self._historify_ops(), materialized, existing, spec, params_instance
-        )
+        result, report = self._rebuild_history(materialized, existing, spec, params_instance)
         del existing
         if report is not None:
             _log.warning(
@@ -635,6 +633,16 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
             )
         self._write_history(self._align(result, table, spec), table, spec)
         return report
+
+    def _rebuild_history(
+        self,
+        frame: WriteFrameT,
+        existing: WriteFrameT | None,
+        spec: HistorifySpec,
+        params_instance: Any,
+    ) -> tuple[WriteFrameT, HistorifyRepairReport | None]:
+        """Merge *frame* into the *existing* history with the engine's frame operations."""
+        return scd2_transform(self._historify_ops(), frame, existing, spec, params_instance)
 
     def _write_history(
         self, result: WriteFrameT, table: PhysicalTableT, spec: HistorifySpec

@@ -8,25 +8,28 @@ from enum import StrEnum
 class CheckpointScope(StrEnum):
     """Lifetime scope of a checkpoint (intermediate) result.
 
-    Declared on :class:`~loom.etl.IntoTemp` to control when the materialised
-    intermediate is cleaned up by the executor.
+    Declared on :class:`~loom.etl.IntoTemp`. Each scope is named after the
+    identifier of :class:`~loom.etl.RunAttempt` its results live with.
 
     Values:
 
-    * ``RUN``         — Cleaned in the ``finally`` block of every pipeline run,
-                        regardless of success or failure.  Safe default for
-                        ephemeral checkpoints within a single attempt.
+    * ``ATTEMPT`` — Deleted when the attempt ends, whether it succeeds or
+                    fails.  The default.
 
-    * ``CORRELATION`` — Survives a failed run so that the next retry attempt
-                        can reuse already-materialised intermediates.  Cleaned
-                        when an attempt with the same ``run_key`` succeeds.
-                        For a run abandoned after a failure, call
-                        :meth:`~loom.etl.ETLRunner.cleanup_correlation`.
+    * ``RUN_KEY`` — Survives a failed attempt, so that the next attempt with
+                    the same ``run_key`` reuses it.  Deleted when an attempt
+                    with that key succeeds.  For a run abandoned after a
+                    failure, call :meth:`~loom.etl.ETLRunner.cleanup_run_key`.
 
     Example::
 
-        target = IntoTemp("normalized_orders", scope=CheckpointScope.CORRELATION)
+        target = IntoTemp("normalized_orders", scope=CheckpointScope.RUN_KEY)
     """
 
-    RUN = "run"
-    CORRELATION = "correlation"
+    ATTEMPT = "attempt"
+    RUN_KEY = "run_key"
+
+    @property
+    def outlives_failure(self) -> bool:
+        """Whether the next attempt still finds the result, which takes a run key."""
+        return self is CheckpointScope.RUN_KEY

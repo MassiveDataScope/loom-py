@@ -1403,8 +1403,9 @@ A deployment not named after its flow changes every derived name:
 
 So the daily run and the replay of the same day never share a manifest, and
 one never skips the steps the other completed. A deployment named after its
-flow, or left unnamed, keeps exactly the names it had before, including its
-correlation ids, so resumes in progress survive the upgrade.
+flow, or left unnamed, takes the flow name alone. When the name or the value
+has other characters than lower-case letters, digits, `-` and `_`, or the value
+has a `-`, the correlation id is written in those characters and ends in a digest.
 
 The names of a grouped deployment are words of letters and digits joined by
 single hyphens (`replay-model-by-day`), and the flow name must yield a Python

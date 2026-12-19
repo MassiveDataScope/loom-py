@@ -33,7 +33,7 @@ from loom.prefect._placeholders import resolve_placeholder
 from loom.prefect.flow import flow_attribute_name
 from loom.prefect.flow._assemble import flow_settings_from_mapping
 from loom.prefect.flow._factory import build_etl_flow
-from loom.prefect.flow._run_name import compute_correlation_id
+from loom.prefect.flow._run_name import correlation_value
 from loom.prefect.flow._signature import (
     normalize_datetime_fields as _normalize_datetime_fields,
 )
@@ -140,7 +140,7 @@ class TestProcessesOfOneRun:
         )
         flow_obj = etl_flow(
             name="sample-etl",
-            pipeline=AcmeSharedTempPipeline.over(CheckpointScope.RUN),
+            pipeline=AcmeSharedTempPipeline.over(CheckpointScope.ATTEMPT),
             params_type=AcmeSampleParams,
             config_path=str(sample_config),
             source_file=__file__,
@@ -374,7 +374,7 @@ class TestDatetimeFieldNormalisation:
             {"updated_at_from": "2026-06-03T00:00:00+02:00"},
             AcmeSampleParams,
         )
-        assert compute_correlation_id("etl", "updated_at_from", resolved) == "etl-20260602T220000"
+        assert correlation_value("updated_at_from", resolved) == "20260602t220000"
 
     def test_a_date_on_a_datetime_field_becomes_its_midnight_in_utc(self) -> None:
         out = _normalize_datetime_fields(
@@ -393,12 +393,16 @@ class TestDatetimeFieldNormalisation:
         madrid = timezone(timedelta(hours=2))
         at_madrid = {"updated_at_from": datetime(2026, 6, 3, 0, 0, tzinfo=madrid)}
         at_utc = {"updated_at_from": datetime(2026, 6, 3, 0, 0, tzinfo=UTC)}
-        assert compute_correlation_id("etl", "updated_at_from", at_madrid) == "etl-20260602T220000"
-        assert compute_correlation_id("etl", "updated_at_from", at_utc) == "etl-20260603T000000"
+        assert correlation_value("updated_at_from", at_madrid) == "20260602t220000"
+        assert correlation_value("updated_at_from", at_utc) == "20260603t000000"
+
+    def test_correlation_id_keeps_a_fraction_of_a_second(self) -> None:
+        resolved = {"at": datetime(2026, 6, 3, microsecond=100_000, tzinfo=UTC)}
+        assert correlation_value("at", resolved) == "20260603t000000_100000"
 
     def test_correlation_id_of_a_date_keeps_its_day(self) -> None:
         resolved = {"updated_at_from": date(2026, 6, 3)}
-        assert compute_correlation_id("etl", "updated_at_from", resolved) == "etl-20260603T000000"
+        assert correlation_value("updated_at_from", resolved) == "20260603t000000"
 
     def test_correlation_id_of_a_naive_datetime_ignores_the_local_zone(
         self,
@@ -409,9 +413,7 @@ class TestDatetimeFieldNormalisation:
         time.tzset()
         try:
             resolved = {"updated_at_from": datetime(2026, 6, 3, 0, 0)}
-            assert (
-                compute_correlation_id("etl", "updated_at_from", resolved) == "etl-20260603T000000"
-            )
+            assert correlation_value("updated_at_from", resolved) == "20260603t000000"
         finally:
             monkeypatch.undo()
             time.tzset()
