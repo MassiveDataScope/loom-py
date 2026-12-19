@@ -96,6 +96,14 @@ class RunKeyPipeline(ETLPipeline[RunDateIgnoredParams]):
     processes = [RunKeyProcess]
 
 
+class EmptyProcess(ETLProcess[RunDateIgnoredParams]):
+    steps = []
+
+
+class RunKeyThenEmptyPipeline(ETLPipeline[RunDateIgnoredParams]):
+    processes = [RunKeyProcess, EmptyProcess]
+
+
 class OrphanProcess(ETLProcess[RunDateIgnoredParams]):
     steps = [NormalizedConsumeStep]
 
@@ -317,8 +325,9 @@ class TestRunnerTempCleanup:
         assert caplog.messages.count(EtlEvent.CHECKPOINT_CLEANUP_FAILED) == 2
 
     @pytest.mark.parametrize("run_key", [None, "sales-2026"], ids=["no-run-key", "run-key"])
+    @pytest.mark.parametrize("include", [[], ["EmptyProcess"]], ids=["nothing", "empty-process"])
     def test_a_selection_that_keeps_no_step_leaves_the_run_key_temps(
-        self, run_key: str | None
+        self, include: list[str], run_key: str | None
     ) -> None:
         cleaner = RecordingCleaner()
         runner = ETLRunner(
@@ -328,9 +337,9 @@ class TestRunnerTempCleanup:
         )
 
         runner.run(
-            RunKeyPipeline,
+            RunKeyThenEmptyPipeline,
             RunDateIgnoredParams(run_date=date(2026, 1, 1)),
-            include=[],
+            include=include,
             attempt=RunAttempt(run_id="r-1", attempt_id="a-1", run_key=run_key),
         )
 

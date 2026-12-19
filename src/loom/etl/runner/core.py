@@ -458,7 +458,7 @@ class ETLRunner:
         succeeded = False
         try:
             self._executor.run_pipeline(plan, params, attempt)
-            succeeded = bool(plan.nodes)
+            succeeded = bool(plan.steps)
         finally:
             try:
                 flush_runner(self)
