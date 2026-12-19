@@ -649,7 +649,8 @@ sequence = [
 ]
 
 [tool.importlinter]
-root_package = "loom"
+root_packages = ["loom", "loom.core"]
+include_external_packages = true
 
 [[tool.importlinter.contracts]]
 name = "ETL packages import only the layers below them"
@@ -678,6 +679,12 @@ ignored_imports = [
 name = "The Polars and Spark engines do not import each other"
 type = "independence"
 modules = ["loom.etl.engines.polars", "loom.etl.engines.spark"]
+
+[[tool.importlinter.contracts]]
+name = "loom.etl does not know who launches it"
+type = "forbidden"
+source_modules = ["loom.etl"]
+forbidden_modules = ["loom.prefect", "prefect"]
 
 [[tool.importlinter.contracts]]
 name = "The loom.etl facade imports no adapter"
