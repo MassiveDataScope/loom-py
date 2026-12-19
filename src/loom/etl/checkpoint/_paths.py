@@ -1,53 +1,26 @@
-"""Path helpers for checkpoint scope layout."""
+"""Folder layout of the checkpoints under their root."""
 
 from __future__ import annotations
 
-from loom.core.errors import InternalError
+from dataclasses import dataclass
+
 from loom.etl._uri import join_uri
-from loom.etl.checkpoint._scope import CheckpointScope
 
 
-def run_scope_base(root: str, run_id: str) -> str:
-    """Return base path for RUN-scope intermediates."""
-    return join_uri(root, "runs", run_id)
-
-
-def correlation_scope_base(root: str, correlation_id: str) -> str:
-    """Return base path for CORRELATION-scope intermediates."""
-    return join_uri(root, "correlations", correlation_id)
-
-
-def scope_base(
-    root: str,
-    *,
-    run_id: str,
-    correlation_id: str | None,
-    scope: CheckpointScope,
-) -> str:
-    """Return scope base path for one checkpoint write/read operation.
+@dataclass(frozen=True, slots=True)
+class CheckpointRoot:
+    """The root the checkpoints are stored under.
 
     Args:
-        root: Checkpoint root configured in :class:`~loom.etl.storage.StorageConfig`.
-        run_id: Current run identifier.
-        correlation_id: Optional correlation identifier used for retry groups.
-        scope: Requested checkpoint scope.
-
-    Returns:
-        Base directory where checkpoint artifacts for this scope are stored.
-
-    Raises:
-        InternalError: If ``scope`` is CORRELATION and ``correlation_id`` is missing.
+        uri: Cloud URI or local path of the root.
     """
-    if scope is CheckpointScope.CORRELATION:
-        if correlation_id is None:
-            raise InternalError(
-                "scope_base called with scope=CORRELATION but correlation_id=None. "
-                "This is a framework bug — please report it."
-            )
-        return correlation_scope_base(root, correlation_id)
-    return run_scope_base(root, run_id)
 
+    uri: str
 
-def runs_root(root: str) -> str:
-    """Return root directory containing run-scoped checkpoint directories."""
-    return join_uri(root, "runs")
+    def run(self, run_id: str) -> str:
+        """The folder of the RUN-scope checkpoints of *run_id*."""
+        return join_uri(self.uri, "runs", run_id)
+
+    def correlation(self, correlation_id: str) -> str:
+        """The folder of the CORRELATION-scope checkpoints of *correlation_id*."""
+        return join_uri(self.uri, "correlations", correlation_id)

@@ -4,17 +4,12 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
-from typing import Any, NamedTuple
+from dataclasses import dataclass
+from typing import Any, NamedTuple, Self
 
 from loom.etl.event import EtlEvent, EtlKey
 
 _log = logging.getLogger(__name__)
-
-_ENCRYPTION_KEYS = (
-    "aws_server_side_encryption",
-    "aws_sse_kms_key_id",
-    "aws_sse_bucket_key_enabled",
-)
 
 _BOOLEAN_KEYS = frozenset({"aws_sse_bucket_key_enabled"})
 
@@ -25,6 +20,47 @@ _S3_ENCRYPTION_PARAMS = {
 }
 
 _TRUTHY = frozenset({"1", "true", "yes", "on"})
+
+
+@dataclass(frozen=True, slots=True)
+class CheckpointEncryption:
+    """The server-side encryption declared for the checkpoints.
+
+    Args:
+        options: The declared options, lowercase-keyed; empty when none is declared.
+    """
+
+    options: Mapping[str, str]
+
+    @classmethod
+    def from_storage(cls, storage_options: Mapping[str, str]) -> Self:
+        """The encryption options *storage_options* declares.
+
+        Both the lowercase (delta-rs/object_store) and uppercase (environment
+        variable) spellings are accepted, as for endpoint and credentials.  A
+        boolean-valued option is normalised to ``"true"``/``"false"`` here, once, so
+        that every consumer derives its own spelling from the same parse.
+        """
+        found: dict[str, str] = {}
+        for name in _S3_ENCRYPTION_PARAMS:
+            value = storage_options.get(name) or storage_options.get(name.upper(), "")
+            if not value:
+                continue
+            if name in _BOOLEAN_KEYS:
+                value = "true" if value.strip().lower() in _TRUTHY else "false"
+            found[name] = value
+        return cls(found)
+
+    def botocore_kwargs(self) -> dict[str, Any]:
+        """The options as botocore parameters.
+
+        fsspec/s3fs forwards ``s3_additional_kwargs`` verbatim to botocore, where
+        ``BucketKeyEnabled`` is a boolean shape and would be refused as a string.
+        """
+        return {
+            _S3_ENCRYPTION_PARAMS[name]: value == "true" if name in _BOOLEAN_KEYS else value
+            for name, value in self.options.items()
+        }
 
 
 class CheckpointOptions(NamedTuple):
@@ -44,87 +80,55 @@ class CheckpointOptions(NamedTuple):
     object_store: dict[str, str]
     object_store_read: dict[str, str]
 
+    @classmethod
+    def from_storage(cls, storage_options: Mapping[str, str]) -> Self:
+        """Translate a delta-rs style mapping into the forms the checkpoint I/O takes.
 
-def encryption_options(storage_options: Mapping[str, str]) -> dict[str, str]:
-    """Return the declared server-side encryption options, lowercase-keyed.
+        Only the options both engines understand survive: an S3-compatible endpoint
+        with its credentials, and the server-side encryption parameters.  Explicit
+        credentials are forwarded only alongside an endpoint, so that a plain AWS
+        target deliberately keeps using the ambient credential chain.  Any other
+        entry is dropped, and logged at debug.
+        """
+        fsspec_opts: dict[str, Any] = {}
+        object_store_opts: dict[str, str] = {}
+        consumed = {
+            "endpoint_url",
+            "AWS_ENDPOINT_URL",
+            "access_key_id",
+            "AWS_ACCESS_KEY_ID",
+            "secret_access_key",
+            "AWS_SECRET_ACCESS_KEY",
+        }
 
-    Both the lowercase (delta-rs/object_store) and uppercase (environment
-    variable) spellings are accepted, as for endpoint and credentials.  A
-    boolean-valued option is normalised to ``"true"``/``"false"`` here, once, so
-    that every consumer derives its own spelling from the same parse.
-    """
-    found: dict[str, str] = {}
-    for name in _ENCRYPTION_KEYS:
-        value = storage_options.get(name) or storage_options.get(name.upper(), "")
-        if not value:
-            continue
-        found[name] = _as_flag(value) if name in _BOOLEAN_KEYS else value
-    return found
-
-
-def checkpoint_options(storage_options: Mapping[str, str]) -> CheckpointOptions:
-    """Translate a delta-rs style mapping into the forms the checkpoint I/O takes.
-
-    Only the options both engines understand survive: an S3-compatible endpoint
-    with its credentials, and the server-side encryption parameters.  Explicit
-    credentials are forwarded only alongside an endpoint, so that a plain AWS
-    target deliberately keeps using the ambient credential chain.  Any other
-    entry is dropped, and logged at debug.
-    """
-    fsspec_opts: dict[str, Any] = {}
-    object_store_opts: dict[str, str] = {}
-    consumed = {
-        "endpoint_url",
-        "AWS_ENDPOINT_URL",
-        "access_key_id",
-        "AWS_ACCESS_KEY_ID",
-        "secret_access_key",
-        "AWS_SECRET_ACCESS_KEY",
-    }
-
-    endpoint = storage_options.get("endpoint_url") or storage_options.get("AWS_ENDPOINT_URL", "")
-    if endpoint:
-        fsspec_opts["endpoint_url"] = endpoint
-        object_store_opts["aws_endpoint_url"] = endpoint
-        key = storage_options.get("access_key_id") or storage_options.get("AWS_ACCESS_KEY_ID", "")
-        secret = storage_options.get("secret_access_key") or storage_options.get(
-            "AWS_SECRET_ACCESS_KEY", ""
+        endpoint = storage_options.get("endpoint_url") or storage_options.get(
+            "AWS_ENDPOINT_URL", ""
         )
-        if key:
-            fsspec_opts["key"] = key
-            object_store_opts["aws_access_key_id"] = key
-        if secret:
-            fsspec_opts["secret"] = secret
-            object_store_opts["aws_secret_access_key"] = secret
+        if endpoint:
+            fsspec_opts["endpoint_url"] = endpoint
+            object_store_opts["aws_endpoint_url"] = endpoint
+            key = storage_options.get("access_key_id") or storage_options.get(
+                "AWS_ACCESS_KEY_ID", ""
+            )
+            secret = storage_options.get("secret_access_key") or storage_options.get(
+                "AWS_SECRET_ACCESS_KEY", ""
+            )
+            if key:
+                fsspec_opts["key"] = key
+                object_store_opts["aws_access_key_id"] = key
+            if secret:
+                fsspec_opts["secret"] = secret
+                object_store_opts["aws_secret_access_key"] = secret
 
-    read_opts = dict(object_store_opts)
+        read_opts = dict(object_store_opts)
 
-    encryption = encryption_options(storage_options)
-    if encryption:
-        fsspec_opts["s3_additional_kwargs"] = _s3_additional_kwargs(encryption)
-        object_store_opts |= encryption
-    consumed |= set(_ENCRYPTION_KEYS) | {name.upper() for name in _ENCRYPTION_KEYS}
+        encryption = CheckpointEncryption.from_storage(storage_options)
+        if encryption.options:
+            fsspec_opts["s3_additional_kwargs"] = encryption.botocore_kwargs()
+            object_store_opts |= encryption.options
+        consumed |= set(_S3_ENCRYPTION_PARAMS) | {name.upper() for name in _S3_ENCRYPTION_PARAMS}
 
-    dropped = sorted(set(storage_options) - consumed)
-    if dropped:
-        _log.debug(EtlEvent.CHECKPOINT_OPTIONS_IGNORED, extra={EtlKey.OPTION_KEYS: dropped})
-    return CheckpointOptions(fsspec_opts, object_store_opts, read_opts)
-
-
-def _s3_additional_kwargs(encryption: Mapping[str, str]) -> dict[str, Any]:
-    """Translate normalised encryption options into botocore parameters.
-
-    fsspec/s3fs forwards ``s3_additional_kwargs`` verbatim to botocore, where
-    ``BucketKeyEnabled`` is a boolean shape and would be refused as a string.
-    """
-    params: dict[str, Any] = {}
-    for name, param in _S3_ENCRYPTION_PARAMS.items():
-        value = encryption.get(name)
-        if not value:
-            continue
-        params[param] = value == "true" if name in _BOOLEAN_KEYS else value
-    return params
-
-
-def _as_flag(value: str) -> str:
-    return "true" if value.strip().lower() in _TRUTHY else "false"
+        dropped = sorted(set(storage_options) - consumed)
+        if dropped:
+            _log.debug(EtlEvent.CHECKPOINT_OPTIONS_IGNORED, extra={EtlKey.OPTION_KEYS: dropped})
+        return cls(fsspec_opts, object_store_opts, read_opts)

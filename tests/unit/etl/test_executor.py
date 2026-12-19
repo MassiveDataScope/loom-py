@@ -12,6 +12,7 @@ from loom.core.observability.observability import Observability
 from loom.etl import ETLPipeline, ETLProcess, ETLStep, FromTable, IntoTable
 from loom.etl.checkpoint import CheckpointCleanupError, CheckpointStore
 from loom.etl.compiler import ETLCompiler
+from loom.etl.declarative.target import TableSpec
 from loom.etl.event import EtlEvent
 from loom.etl.executor import ETLExecutor, ThreadDispatcher
 from loom.etl.lineage._records import (
@@ -24,15 +25,10 @@ from loom.etl.lineage._records import (
     RunStatus as LineageRunStatus,
 )
 from loom.etl.testing import InMemorySourceReader, InMemoryTargetWriter, RecordingRunObserver
+from loom.etl.testing._checkpoint import InMemoryCheckpointIO
 from tests.unit.etl.doubles import OrdersStagingAStep, RunDateIgnoredParams
 
 ExecutorFactory = Callable[..., tuple[ETLExecutor, InMemoryTargetWriter, RecordingRunObserver]]
-
-
-def _table_ref(spec: Any) -> Any:
-    table_ref = getattr(spec, "table_ref", None)
-    assert table_ref is not None
-    return table_ref
 
 
 SENTINEL_A = object()
@@ -149,8 +145,8 @@ class TestRunStep:
         assert len(writer.written) == 1
         frame, spec = writer.written[0]
         assert frame == expected_frame
-        table_ref = _table_ref(spec)
-        assert table_ref.ref == expected_target
+        assert isinstance(spec, TableSpec)
+        assert spec.table_ref.ref == expected_target
 
     def test_run_step_observer_success_and_metadata(
         self,
@@ -373,7 +369,9 @@ class TestRunPipeline:
         caplog: pytest.LogCaptureFixture,
     ) -> None:
         plan = compiler.compile(PipelineSeq)
-        store = CheckpointStore("memory://temps", cleaner=FailingCleaner())
+        store = CheckpointStore(
+            "memory://temps", backend=InMemoryCheckpointIO(), cleaner=FailingCleaner()
+        )
         executor, _, _ = executor_factory(checkpoint_store=store)
 
         executor.run_pipeline(plan, params)

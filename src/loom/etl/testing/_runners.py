@@ -12,7 +12,6 @@ import polars as pl
 from loom.core.config import ConfigContext
 from loom.core.errors import InvalidUse, InvalidValue
 from loom.etl.checkpoint import CheckpointScope, CheckpointStore
-from loom.etl.checkpoint._io._memory import _InMemoryCheckpointIO
 from loom.etl.compiler import ETLCompiler
 from loom.etl.declarative.source import FileSourceSpec, SourceSpec, TableSourceSpec
 from loom.etl.declarative.target import TargetSpec
@@ -27,6 +26,7 @@ from loom.etl.executor import ETLExecutor
 from loom.etl.lineage._records import RunContext
 from loom.etl.ports.contracts import SourceReader, TargetWriter
 from loom.etl.schema._schema import ColumnSchema, FrameType, SchemaError
+from loom.etl.testing._checkpoint import InMemoryCheckpointIO
 from loom.etl.testing._delta import _DeltaRoot
 from loom.etl.testing._model_rows import ModelRows
 from loom.etl.testing._result import StepResult
@@ -199,7 +199,7 @@ class PolarsStepRunner:
 
     def __init__(self, *scenarios: ETLScenario, delta_root: str | Path | None = None) -> None:
         self._tables: dict[str, pl.LazyFrame] = {}
-        self._temp_backend = _InMemoryCheckpointIO()
+        self._temp_backend = InMemoryCheckpointIO()
         self._temps = CheckpointStore(_TEMP_ROOT, backend=self._temp_backend)
         self._context = RunContext(run_id="step-runner-run", correlation_id="step-runner")
         self._writer = _CapturingWriter()

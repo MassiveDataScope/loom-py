@@ -434,7 +434,7 @@ extend-immutable-calls = [
 "tests/unit/core/repository/test_record_layout.py" = ["TID251"]
 "tests/unit/etl/engines/test_upsert_delete_flag_support.py" = ["TID251"]
 "tests/unit/etl/engines/test_write_policy_historify.py" = ["TID251"]
-"tests/unit/etl/checkpoint/io/test_checkpoint_polars.py" = ["TID251"]
+"tests/unit/etl/engines/test_polars/test_checkpoint_polars.py" = ["TID251"]
 "tests/unit/etl/client_step/test_client_step.py" = ["TID251"]
 "tests/unit/etl/io/sources/test_mongo_reader.py" = ["TID251"]
 "tests/unit/etl/io/targets/test_clickhouse_writer.py" = ["TID251"]
@@ -674,8 +674,6 @@ ignored_imports = [
     "loom.etl.compiler._validators_step -> loom.etl.engines._path_template",  # V4, PR 3
     "loom.etl.pipeline._sql -> loom.etl.engines._predicate",  # V5, PR 3
     "loom.etl.engines._format_registry -> loom.etl.runner.errors",  # V6, PR 3
-    "loom.etl.declarative.target._into -> loom.etl.checkpoint",  # V7, PR 2
-    "loom.etl.declarative.target._temp -> loom.etl.checkpoint",  # V7, PR 2
     "loom.etl.storage._config -> loom.etl.lineage._records",  # V10, spec 028
 ]
 

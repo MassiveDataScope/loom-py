@@ -12,13 +12,11 @@ parameter:
 * **Polars** :class:`polars.LazyFrame` — Arrow IPC written via ``sink_ipc()``
   (streaming, no in-memory collect) and read back via ``scan_ipc()`` (lazy,
   memory-mapped, predicate pushdown).
-  Backend: :class:`~loom.etl.checkpoint._io._polars._PolarsCheckpointIO`.
 
 * **Spark** ``pyspark.sql.DataFrame`` — Parquet directory written via
   ``df.write.parquet()`` and read via ``spark.read.parquet()``.  Cuts the
   lineage DAG; Photon-optimised.  Avoids competing with the shuffle memory
   pool that ``df.cache()`` would enter.
-  Backend: :class:`~loom.etl.checkpoint._io._spark._SparkCheckpointIO`.
 
 Path structure
 --------------
@@ -48,19 +46,17 @@ from typing import Any, Protocol, runtime_checkable
 
 from loom.core.errors import InvalidValue
 from loom.etl.checkpoint._cleaners import FsspecTempCleaner, TempCleaner
-from loom.etl.checkpoint._io._polars import _PolarsCheckpointIO
-from loom.etl.checkpoint._paths import correlation_scope_base, run_scope_base, scope_base
-from loom.etl.checkpoint._scope import CheckpointScope
+from loom.etl.checkpoint._paths import CheckpointRoot
+from loom.etl.declarative._checkpoint_scope import CheckpointScope
 
 
 @runtime_checkable
 class CheckpointIO(Protocol):
     """Physical I/O contract for one DataFrame backend.
 
-    Both :class:`~loom.etl.checkpoint._io._polars._PolarsCheckpointIO` and
-    :class:`~loom.etl.checkpoint._io._spark._SparkCheckpointIO` satisfy this
-    protocol.  ``CheckpointStore`` holds a single ``CheckpointIO`` chosen
-    at construction time, keeping ``put`` / ``get`` free of backend branches.
+    Each engine implements it for its own frame.  ``CheckpointStore`` holds a
+    single ``CheckpointIO`` chosen at construction time, keeping ``put`` /
+    ``get`` free of backend branches.
     """
 
     def probe(self, name: str, base: str) -> Any | None:
@@ -81,11 +77,10 @@ class CheckpointStore:
 
     Args:
         root: Root cloud URI where intermediates are stored.
-        backend:  Physical I/O backend. Defaults to a Polars checkpoint backend
-            with no storage options, which writes through the ambient credential
+        backend: Physical I/O backend, the checkpoint I/O of the run's engine.
+            Without storage options it writes through the ambient credential
             chain and under the bucket default encryption key.  Declare
-            ``storage_options`` — as the example does, or through
-            ``storage.temp.storage_options`` in the config — to write with an
+            ``storage.temp.storage_options`` in the config to write with an
             explicit endpoint, explicit credentials or a chosen CMK.
         cleaner: Cleaner implementation used to delete checkpoint trees.
 
@@ -93,12 +88,7 @@ class CheckpointStore:
 
         store = CheckpointStore(
             root="s3://my-bucket/loom-checkpoints",
-            backend=_PolarsCheckpointIO(
-                storage_options={
-                    "aws_server_side_encryption": "aws:kms",
-                    "aws_sse_kms_key_id": "alias/loom-temp",
-                }
-            ),
+            backend=run_backends.checkpoint_io(),
         )
         store.put("orders", run_id="abc", correlation_id=None,
                   scope=CheckpointScope.RUN, data=polars_lazy_frame)
@@ -108,12 +98,12 @@ class CheckpointStore:
     def __init__(
         self,
         root: str,
-        backend: CheckpointIO | None = None,
+        backend: CheckpointIO,
         cleaner: TempCleaner | None = None,
     ) -> None:
-        self._root = root.rstrip("/")
+        self._root = CheckpointRoot(root)
         self._cleaner = cleaner if cleaner is not None else FsspecTempCleaner()
-        self._backend = backend if backend is not None else _PolarsCheckpointIO({})
+        self._backend = backend
 
     def put(
         self,
@@ -144,17 +134,15 @@ class CheckpointStore:
                         is ``None``.
             InvalidType: When *data* type does not match the configured backend.
         """
-        if scope is CheckpointScope.CORRELATION and not correlation_id:
+        if scope is not CheckpointScope.CORRELATION:
+            base = self._root.run(run_id)
+        elif correlation_id:
+            base = self._root.correlation(correlation_id)
+        else:
             raise InvalidValue(
                 f"IntoTemp({name!r}, scope=CORRELATION) requires a correlation_id. "
                 "Pass correlation_id= to ETLRunner.run()."
             )
-        base = scope_base(
-            self._root,
-            run_id=run_id,
-            correlation_id=correlation_id,
-            scope=scope,
-        )
         self._backend.write(name, base, data, append=append)
 
     def get(
@@ -181,12 +169,12 @@ class CheckpointStore:
         Raises:
             FileNotFoundError: When no intermediate exists at either path.
         """
-        run_base = run_scope_base(self._root, run_id)
+        run_base = self._root.run(run_id)
         result = self._backend.probe(name, run_base)
         if result is not None:
             return result
         if correlation_id is not None:
-            corr_base = correlation_scope_base(self._root, correlation_id)
+            corr_base = self._root.correlation(correlation_id)
             result = self._backend.probe(name, corr_base)
             if result is not None:
                 return result
@@ -203,7 +191,7 @@ class CheckpointStore:
         Args:
             run_id: UUID of the pipeline run to clean.
         """
-        path = run_scope_base(self._root, run_id)
+        path = self._root.run(run_id)
         self._cleaner.delete_tree(path)
 
     def cleanup_correlation(self, correlation_id: str) -> None:
@@ -215,5 +203,5 @@ class CheckpointStore:
         Args:
             correlation_id: Logical job ID whose intermediates to purge.
         """
-        path = correlation_scope_base(self._root, correlation_id)
+        path = self._root.correlation(correlation_id)
         self._cleaner.delete_tree(path)

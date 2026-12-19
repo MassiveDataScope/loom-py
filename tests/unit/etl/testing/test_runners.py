@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any
@@ -74,6 +75,15 @@ class TestPolarsRunnerInternals:
 
 
 class TestPolarsStepRunner:
+    def test_a_copied_runner_keeps_its_temps_apart(self) -> None:
+        runner = PolarsStepRunner()
+        twin = copy.deepcopy(runner)
+
+        twin.seed_temp("orders", [(1,)], ["id"])
+
+        assert twin._temp_backend.probe_last() is not None
+        assert runner._temp_backend.probe_last() is None
+
     def test_guards_before_run(self) -> None:
         runner = PolarsStepRunner()
 

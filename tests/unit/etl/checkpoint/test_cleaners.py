@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 import logging
-from pathlib import Path
 from typing import Any
 
 import pytest
 
 from loom.etl.checkpoint._cleaners import FsspecTempCleaner
-from loom.etl.checkpoint._options import checkpoint_options
+from loom.etl.checkpoint._options import CheckpointOptions
 from loom.etl.event import EtlEvent, EtlKey
 from tests.helpers.loggers import CapturedLog
 
@@ -45,21 +44,6 @@ class TestCheckpointCleaner:
             EtlEvent.CHECKPOINT_CLEANUP_SKIPPED
         ) == [ValueError]
 
-    # ---------------------------------------------------------------------------
-    # CheckpointStore integration — cleaner is called on cleanup
-    # ---------------------------------------------------------------------------
-
-    def test_checkpoint_store_cleanup_run(self, tmp_path: Path) -> None:
-        from loom.etl.checkpoint import CheckpointStore
-
-        store = CheckpointStore(root=str(tmp_path))
-        run_dir = tmp_path / "runs" / "run-abc"
-        run_dir.mkdir(parents=True)
-
-        store.cleanup_run("run-abc")
-
-        assert not run_dir.exists()
-
 
 class TestCheckpointStorageOptions:
     # ---------------------------------------------------------------------------
@@ -67,7 +51,7 @@ class TestCheckpointStorageOptions:
     # ---------------------------------------------------------------------------
 
     def test_storage_options_keep_encryption_without_endpoint(self) -> None:
-        options = checkpoint_options(
+        options = CheckpointOptions.from_storage(
             {
                 "aws_server_side_encryption": "aws:kms",
                 "aws_sse_kms_key_id": "alias/loom-temp",
@@ -89,7 +73,7 @@ class TestCheckpointStorageOptions:
         }
 
     def test_storage_options_keep_encryption_with_endpoint(self) -> None:
-        options = checkpoint_options(
+        options = CheckpointOptions.from_storage(
             {
                 "endpoint_url": "http://minio:9000",
                 "access_key_id": "ak",
@@ -117,7 +101,7 @@ class TestCheckpointStorageOptions:
         }
 
     def test_storage_options_accept_uppercase_encryption_keys(self) -> None:
-        options = checkpoint_options(
+        options = CheckpointOptions.from_storage(
             {
                 "AWS_SERVER_SIDE_ENCRYPTION": "aws:kms",
                 "AWS_SSE_KMS_KEY_ID": "alias/loom-temp",
@@ -132,7 +116,9 @@ class TestCheckpointStorageOptions:
     def test_storage_options_drop_unsupported_keys(self, caplog: pytest.LogCaptureFixture) -> None:
         log_ctx = caplog.at_level(logging.DEBUG, logger="loom.etl.checkpoint._options")
         with log_ctx:
-            options = checkpoint_options({"aws_region": "eu-west-1", "aws_allow_http": "true"})
+            options = CheckpointOptions.from_storage(
+                {"aws_region": "eu-west-1", "aws_allow_http": "true"}
+            )
 
         assert options.fsspec == {}
         assert options.object_store == {}
@@ -147,7 +133,7 @@ class TestCheckpointStorageOptions:
         self, declared: str, object_store_value: str, botocore_value: bool
     ) -> None:
         """Both halves of the atomic write must read the same flag."""
-        options = checkpoint_options({"aws_sse_bucket_key_enabled": declared})
+        options = CheckpointOptions.from_storage({"aws_sse_bucket_key_enabled": declared})
 
         assert options.object_store["aws_sse_bucket_key_enabled"] == object_store_value
         assert options.fsspec["s3_additional_kwargs"]["BucketKeyEnabled"] is botocore_value
