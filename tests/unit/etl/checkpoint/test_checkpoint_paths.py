@@ -2,14 +2,23 @@
 
 from __future__ import annotations
 
+import pytest
+
+from loom.etl import CheckpointScope, RunAttempt
 from loom.etl.checkpoint._paths import CheckpointRoot
 
 
 class TestCheckpointRoot:
-    def test_run_folder(self) -> None:
-        assert CheckpointRoot("s3://bucket/tmp").run("run-1") == "s3://bucket/tmp/runs/run-1"
+    @pytest.mark.parametrize(
+        ("scope", "folder"),
+        [
+            pytest.param(CheckpointScope.ATTEMPT, "attempts/attempt-1", id="attempt"),
+            pytest.param(CheckpointScope.RUN_KEY, "run-keys/sales-2026", id="run_key"),
+        ],
+    )
+    def test_every_scope_has_its_folder(self, scope: CheckpointScope, folder: str) -> None:
+        attempt = RunAttempt(run_id="run-1", attempt_id="attempt-1", run_key="sales-2026")
 
-    def test_correlation_folder(self) -> None:
-        root = CheckpointRoot("s3://bucket/tmp/")
-
-        assert root.correlation("job-1") == "s3://bucket/tmp/correlations/job-1"
+        assert (
+            CheckpointRoot("s3://bucket/tmp/").folder(scope, attempt) == f"s3://bucket/tmp/{folder}"
+        )

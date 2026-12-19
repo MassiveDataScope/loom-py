@@ -434,40 +434,44 @@ class ETLRunner:
             include: If set, only steps whose names are in this sequence run.
             attempt: The attempt this call is. ``None`` opens a new run. A
                 retry passes :meth:`RunAttempt.next_attempt` of the failed one.
+
+        Raises:
+            InvalidUse: When a step writes a ``RUN_KEY`` temporary and *attempt*
+                has no run key. No step has run.
         """
         plan = self._compiler.compile(pipeline)
         if include is not None:
             _log.debug(EtlEvent.PLAN_FILTERED, extra={EtlKey.PIPELINE: pipeline.__name__})
             plan = filter_plan(plan, include)
         attempt = attempt or RunAttempt.first()
+        if plan.run_key_temps and not attempt.run_key:
+            raise InvalidUse(
+                f"IntoTemp {list(plan.run_key_temps)} with CheckpointScope.RUN_KEY needs a run "
+                "key. Pass attempt=RunAttempt.first(run_key=...) to ETLRunner.run()."
+            )
+        succeeded = False
         try:
             self._executor.run_pipeline(plan, params, attempt)
+            succeeded = True
         finally:
             try:
                 flush_runner(self)
             finally:
                 if self._checkpoint_store is not None:
-                    try:
-                        self._checkpoint_store.cleanup_run(attempt.attempt_id)
-                    except Exception:
-                        _log.warning(
-                            EtlEvent.CHECKPOINT_RUN_CLEANUP_FAILED,
-                            extra={EtlKey.RUN_ID: attempt.run_id},
-                            exc_info=True,
-                        )
+                    self._checkpoint_store.close_attempt(attempt, succeeded=succeeded)
 
     def flush(self) -> None:
         """Flush buffered ETL observability sinks after a run."""
         self._executor.flush()
 
-    def cleanup_correlation(self, correlation_id: str) -> None:
-        """Remove all CORRELATION-scope intermediates for *correlation_id*."""
+    def cleanup_run_key(self, run_key: str) -> None:
+        """Delete the ``RUN_KEY`` intermediates of a run abandoned after a failure."""
         if self._checkpoint_store is None:
             raise InvalidUse(
-                "cleanup_correlation() requires checkpoint_root (storage.temp.root) "
+                "cleanup_run_key() requires checkpoint_root (storage.temp.root) "
                 "to be configured in storage YAML."
             )
-        self._checkpoint_store.cleanup_correlation(correlation_id)
+        self._checkpoint_store.cleanup_run_key(run_key)
 
 
 __all__ = ["ETLRunner"]

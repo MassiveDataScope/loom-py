@@ -73,7 +73,7 @@ class PartB(ETLStep[MinAmountParams]):
 
 class KeepAcrossRetries(ETLStep[MinAmountParams]):
     sources = Sources(raw=FromTable("raw.orders"))
-    target = IntoTemp("kept", scope=CheckpointScope.CORRELATION)
+    target = IntoTemp("kept", scope=CheckpointScope.RUN_KEY)
 
     def execute(self, params: MinAmountParams, *, raw: Any) -> Any:  # type: ignore[override]
         return raw

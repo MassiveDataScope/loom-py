@@ -154,7 +154,7 @@ class TestHistorifyDoesNotAffectTempDispatch:
         from loom.etl.checkpoint import CheckpointScope
 
         writer = _writer()
-        temp = TempSpec(temp_name="x", temp_scope=CheckpointScope.RUN)
+        temp = TempSpec(temp_name="x", temp_scope=CheckpointScope.ATTEMPT)
         with pytest.raises(InternalError, match="temp targets"):
             writer.write([1], temp, None)  # type: ignore[arg-type]
 

@@ -82,13 +82,12 @@ event loom.etl.bson_mapping_failed
 event loom.etl.bson_mapping_unknown
 event loom.etl.bson_type_unknown
 event loom.etl.checkpoint_cleaned
+event loom.etl.checkpoint_cleanup_failed
 event loom.etl.checkpoint_cleanup_skipped
-event loom.etl.checkpoint_correlation_cleanup_failed
 event loom.etl.checkpoint_encryption_ignored
 event loom.etl.checkpoint_hit
 event loom.etl.checkpoint_missed
 event loom.etl.checkpoint_options_ignored
-event loom.etl.checkpoint_run_cleanup_failed
 event loom.etl.checkpoint_written
 event loom.etl.clickhouse_insert_started
 event loom.etl.clickhouse_table_truncated

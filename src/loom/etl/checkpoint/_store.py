@@ -18,36 +18,29 @@ parameter:
   lineage DAG; Photon-optimised.  Avoids competing with the shuffle memory
   pool that ``df.cache()`` would enter.
 
-Path structure
---------------
-RUN scope::
+Lifetime
+--------
+:class:`~loom.etl.CheckpointScope` names how long a result lives, and
+``CheckpointRoot`` maps each scope to its folder::
 
-    {root}/runs/{run_id}/{name}.arrow   ← Polars
-    {root}/runs/{run_id}/{name}/        ← Spark (Parquet dir)
+    {root}/attempts/{attempt_id}/   <- ATTEMPT
+    {root}/run-keys/{run_key}/      <- RUN_KEY
 
-CORRELATION scope::
-
-    {root}/correlations/{correlation_id}/{name}.arrow
-    {root}/correlations/{correlation_id}/{name}/
-
-Cleanup
--------
-* :meth:`cleanup_run` — removes the entire ``runs/{run_id}/`` tree.
-  Called in the ``finally`` of every pipeline run.
-
-* :meth:`cleanup_correlation` — removes ``correlations/{correlation_id}/``.
-  Called by the executor when an attempt succeeds, or
-  manually via :meth:`~loom.etl.ETLRunner.cleanup_correlation`.
+:meth:`CheckpointStore.close_attempt` deletes what an ended attempt leaves behind.
 """
 
 from __future__ import annotations
 
+import logging
 from typing import Any, Protocol, runtime_checkable
 
-from loom.core.errors import InvalidValue
+from loom.etl._run_attempt import RunAttempt
 from loom.etl.checkpoint._cleaners import FsspecTempCleaner, TempCleaner
 from loom.etl.checkpoint._paths import CheckpointRoot
 from loom.etl.declarative._checkpoint_scope import CheckpointScope
+from loom.etl.event import EtlEvent, EtlKey
+
+_log = logging.getLogger(__name__)
 
 
 @runtime_checkable
@@ -90,9 +83,10 @@ class CheckpointStore:
             root="s3://my-bucket/loom-checkpoints",
             backend=run_backends.checkpoint_io(),
         )
-        store.put("orders", run_id="abc", correlation_id=None,
-                  scope=CheckpointScope.RUN, data=polars_lazy_frame)
-        lf = store.get("orders", run_id="abc", correlation_id=None)
+        attempt = RunAttempt.first()
+        store.put("orders", attempt=attempt, scope=CheckpointScope.ATTEMPT, data=frame)
+        frame = store.get("orders", attempt=attempt)
+        store.close_attempt(attempt, succeeded=True)
     """
 
     def __init__(
@@ -109,8 +103,7 @@ class CheckpointStore:
         self,
         name: str,
         *,
-        run_id: str,
-        correlation_id: str | None,
+        attempt: RunAttempt,
         scope: CheckpointScope,
         data: Any,
         append: bool = False,
@@ -118,90 +111,65 @@ class CheckpointStore:
         """Materialise *data* as a named intermediate.
 
         Args:
-            name:           Logical name matching :class:`~loom.etl.IntoTemp`.
-            run_id:         UUID of the current pipeline run.
-            correlation_id: Logical job ID grouping retries.  Required when
-                            *scope* is :attr:`~CheckpointScope.CORRELATION`.
-            scope:          Whether to keep across retries.
-            data:           ``polars.LazyFrame`` or ``pyspark.sql.DataFrame``.
-            append:         When ``True``, writes a new partition file alongside
-                            any previously written parts for this name (fan-in).
-                            When ``False`` (default), the write is exclusive —
-                            any prior content for this name is overwritten.
+            name: Logical name matching :class:`~loom.etl.IntoTemp`.
+            attempt: The attempt that writes it.
+            scope: How long the result lives.
+            data: ``polars.LazyFrame`` or ``pyspark.sql.DataFrame``.
+            append: When ``True``, writes a new part alongside those already
+                written for this name (fan-in). When ``False`` (default), any
+                prior content for this name is overwritten.
 
         Raises:
-            InvalidValue: When *scope* is ``CORRELATION`` and *correlation_id*
-                        is ``None``.
+            InvalidValue: When *scope* is ``RUN_KEY`` and *attempt* has no run key.
             InvalidType: When *data* type does not match the configured backend.
         """
-        if scope is not CheckpointScope.CORRELATION:
-            base = self._root.run(run_id)
-        elif correlation_id:
-            base = self._root.correlation(correlation_id)
-        else:
-            raise InvalidValue(
-                f"IntoTemp({name!r}, scope=CORRELATION) requires a run key. "
-                "Pass attempt=RunAttempt.first(run_key=...) to ETLRunner.run()."
-            )
-        self._backend.write(name, base, data, append=append)
+        self._backend.write(name, self._root.folder(scope, attempt), data, append=append)
 
-    def get(
-        self,
-        name: str,
-        *,
-        run_id: str,
-        correlation_id: str | None,
-    ) -> Any:
+    def get(self, name: str, *, attempt: RunAttempt) -> Any:
         """Load a previously materialised intermediate.
 
-        Tries the RUN-scope path first, then falls back to the CORRELATION-scope
-        path.  This allows :class:`~loom.etl.FromTemp` consumers to be
-        scope-agnostic — they only declare the name.
-
-        Returns a :class:`polars.LazyFrame` for Polars intermediates, or a
-        ``pyspark.sql.DataFrame`` for Spark intermediates.
+        Looks in the folder of the attempt first, then in the one of its run
+        key, so a :class:`~loom.etl.FromTemp` consumer only declares the name.
 
         Args:
-            name:           Logical name matching :class:`~loom.etl.IntoTemp`.
-            run_id:         UUID of the pipeline run.
-            correlation_id: Logical job ID.  Checked when RUN path is absent.
+            name: Logical name matching :class:`~loom.etl.IntoTemp`.
+            attempt: The attempt that reads it.
+
+        Returns:
+            A :class:`polars.LazyFrame` or a ``pyspark.sql.DataFrame``.
 
         Raises:
-            FileNotFoundError: When no intermediate exists at either path.
+            FileNotFoundError: When no intermediate exists in either folder.
         """
-        run_base = self._root.run(run_id)
-        result = self._backend.probe(name, run_base)
-        if result is not None:
-            return result
-        if correlation_id is not None:
-            corr_base = self._root.correlation(correlation_id)
-            result = self._backend.probe(name, corr_base)
-            if result is not None:
-                return result
+        for folder in self._root.readable(attempt):
+            frame = self._backend.probe(name, folder)
+            if frame is not None:
+                return frame
         raise FileNotFoundError(
             f"Intermediate {name!r} not found. "
             f"Check that IntoTemp({name!r}) ran before FromTemp({name!r})."
         )
 
-    def cleanup_run(self, run_id: str) -> None:
-        """Remove all RUN-scope intermediates for *run_id*.
+    def close_attempt(self, attempt: RunAttempt, *, succeeded: bool) -> None:
+        """Delete what *attempt* no longer needs, now that it has ended.
 
-        Safe to call even when no intermediates were written.
+        The results of the attempt always go. Those of its run key go only when
+        it succeeded: after a failure, the next attempt reuses them.
 
-        Args:
-            run_id: Identifier of the attempt whose folder to remove.
+        A folder that cannot be deleted is logged and never raised, so cleanup
+        does not hide the outcome of the attempt.
         """
-        path = self._root.run(run_id)
-        self._cleaner.delete_tree(path)
+        own, *shared = self._root.readable(attempt)
+        for folder in (own, *shared) if succeeded else (own,):
+            try:
+                self._cleaner.delete_tree(folder)
+            except Exception:
+                _log.warning(
+                    EtlEvent.CHECKPOINT_CLEANUP_FAILED,
+                    extra={EtlKey.URI: folder, EtlKey.RUN_ID: attempt.run_id},
+                    exc_info=True,
+                )
 
-    def cleanup_correlation(self, correlation_id: str) -> None:
-        """Remove all CORRELATION-scope intermediates for *correlation_id*.
-
-        Call this after a successful attempt, or to reclaim space
-        after a permanently failed job.
-
-        Args:
-            correlation_id: Logical job ID whose intermediates to purge.
-        """
-        path = self._root.correlation(correlation_id)
-        self._cleaner.delete_tree(path)
+    def cleanup_run_key(self, run_key: str) -> None:
+        """Delete the results kept for *run_key*, for a run abandoned after a failure."""
+        self._cleaner.delete_tree(self._root.run_key(run_key))

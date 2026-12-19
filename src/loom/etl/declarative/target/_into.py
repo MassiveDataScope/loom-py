@@ -571,7 +571,7 @@ class IntoTemp:
         name:   Logical name identifying this intermediate.  By default the
                 name must be unique across the pipeline — the compiler raises
                 if two steps write to the same name.
-        scope:  Lifetime scope.  Defaults to :attr:`~loom.etl.CheckpointScope.RUN`.
+        scope:  Lifetime scope.  Defaults to :attr:`~loom.etl.CheckpointScope.ATTEMPT`.
         is_fan_in: When ``True``, multiple steps may write to this name; their
                    outputs are concatenated and exposed as one logical
                    intermediate.  All writers for a given name must agree on
@@ -593,7 +593,7 @@ class IntoTemp:
         self,
         name: str,
         *,
-        scope: CheckpointScope = CheckpointScope.RUN,
+        scope: CheckpointScope = CheckpointScope.ATTEMPT,
         is_fan_in: bool = False,
     ) -> None:
         self._name = name

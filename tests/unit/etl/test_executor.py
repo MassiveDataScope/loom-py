@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 from collections.abc import Callable
 from datetime import date
 from typing import Any
@@ -11,10 +10,9 @@ import pytest
 
 from loom.core.observability.observability import Observability
 from loom.etl import ETLPipeline, ETLProcess, ETLStep, FromTable, IntoTable, RunAttempt
-from loom.etl.checkpoint import CheckpointCleanupError, CheckpointStore
+from loom.etl.checkpoint import CheckpointStore
 from loom.etl.compiler import ETLCompiler
 from loom.etl.declarative.target import TableSpec
-from loom.etl.event import EtlEvent
 from loom.etl.executor import ETLExecutor, ThreadDispatcher
 from loom.etl.lineage._records import (
     EventName as LineageEventName,
@@ -23,7 +21,6 @@ from loom.etl.lineage._records import (
     RunStatus as LineageRunStatus,
 )
 from loom.etl.testing import InMemorySourceReader, InMemoryTargetWriter, RecordingRunObserver
-from loom.etl.testing._checkpoint import InMemoryCheckpointIO
 from tests.unit.etl.doubles import OrdersStagingAStep, RunDateIgnoredParams
 
 ExecutorFactory = Callable[..., tuple[ETLExecutor, InMemoryTargetWriter, RecordingRunObserver]]
@@ -79,21 +76,6 @@ class ProcFailing(ETLProcess[RunDateIgnoredParams]):
 
 class PipelineFailing(ETLPipeline[RunDateIgnoredParams]):
     processes = [ProcFailing]
-
-
-class RecordingCleaner:
-    """Records the trees it is asked to delete."""
-
-    def __init__(self) -> None:
-        self.deleted: list[str] = []
-
-    def delete_tree(self, path: str) -> None:
-        self.deleted.append(path)
-
-
-class FailingCleaner:
-    def delete_tree(self, path: str) -> None:
-        raise CheckpointCleanupError(path)
 
 
 class PipelineSeq(ETLPipeline[RunDateIgnoredParams]):
@@ -371,58 +353,6 @@ class TestRunPipeline:
         with pytest.raises(ValueError):
             executor.run_pipeline(plan, params)
         assert observer.pipeline_statuses == [LineageRunStatus.FAILED]
-
-    def test_run_pipeline_logs_instead_of_raising_when_temp_cleanup_fails(
-        self,
-        compiler: ETLCompiler,
-        params: RunDateIgnoredParams,
-        executor_factory: ExecutorFactory,
-        caplog: pytest.LogCaptureFixture,
-    ) -> None:
-        plan = compiler.compile(PipelineSeq)
-        store = CheckpointStore(
-            "memory://temps", backend=InMemoryCheckpointIO(), cleaner=FailingCleaner()
-        )
-        executor, _, _ = executor_factory(checkpoint_store=store)
-
-        executor.run_pipeline(plan, params)
-
-        assert EtlEvent.CHECKPOINT_RUN_CLEANUP_FAILED in caplog.messages
-
-    @pytest.mark.parametrize(
-        ("pipeline_type", "deleted"), [(PipelineSeq, True), (PipelineFailing, False)]
-    )
-    def test_only_a_success_deletes_the_temps_of_the_run_key(
-        self,
-        compiler: ETLCompiler,
-        params: RunDateIgnoredParams,
-        executor_factory: ExecutorFactory,
-        pipeline_type: type[ETLPipeline[RunDateIgnoredParams]],
-        deleted: bool,
-    ) -> None:
-        """A failure keeps them for the next attempt, whatever its number is."""
-        cleaner = RecordingCleaner()
-        store = CheckpointStore("memory://temps", backend=InMemoryCheckpointIO(), cleaner=cleaner)
-        executor, _, _ = executor_factory(checkpoint_store=store)
-        attempt = RunAttempt.first(run_key="orders-2024-01-01")
-
-        with contextlib.suppress(ValueError):
-            executor.run_pipeline(compiler.compile(pipeline_type), params, attempt)
-
-        assert any(attempt.attempt_id in path for path in cleaner.deleted)
-        assert any("orders-2024-01-01" in path for path in cleaner.deleted) is deleted
-
-    def test_a_run_without_a_key_deletes_only_the_temps_of_its_attempt(
-        self, compiler: ETLCompiler, params: RunDateIgnoredParams, executor_factory: ExecutorFactory
-    ) -> None:
-        cleaner = RecordingCleaner()
-        store = CheckpointStore("memory://temps", backend=InMemoryCheckpointIO(), cleaner=cleaner)
-        executor, _, _ = executor_factory(checkpoint_store=store)
-
-        executor.run_pipeline(compiler.compile(PipelineSeq), params)
-
-        [deleted] = cleaner.deleted
-        assert "/runs/" in deleted
 
 
 class TestFlush:

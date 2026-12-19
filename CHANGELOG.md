@@ -8,8 +8,20 @@
   `correlation_id`, `attempt` and `last_attempt` with
   `attempt=RunAttempt.first(run_key="...")`, and pass `failed.next_attempt()` to retry.
   `RunAttempt` is imported from `loom.etl`. `last_attempt` has no replacement: temps
-  with `CheckpointScope.CORRELATION` are deleted when an attempt succeeds and kept
+  with `CheckpointScope.RUN_KEY` are deleted when an attempt succeeds and kept
   when it fails, and the warning `loom.etl.correlation_not_cleaned` is gone.
+
+- **ETL:** a temp is scoped by the identifier it lives with. Replace
+  `CheckpointScope.RUN` with `CheckpointScope.ATTEMPT` (still the default),
+  `CheckpointScope.CORRELATION` with `CheckpointScope.RUN_KEY`, and
+  `runner.cleanup_correlation(id)` with `runner.cleanup_run_key(run_key)`. Temps are
+  stored under `attempts/` and `run-keys/`; delete the old `runs/` and
+  `correlations/` folders after the upgrade. `run()` refuses a `RUN_KEY` temp without
+  a run key before any step runs. `CheckpointStore.put` and `get` take `attempt=`, and
+  `close_attempt` replaces `cleanup_run`. The log event
+  `loom.etl.checkpoint_cleanup_failed` replaces `checkpoint_run_cleanup_failed` and
+  `checkpoint_correlation_cleanup_failed`. Only `ETLRunner.run` deletes temps;
+  `ETLExecutor.run_pipeline` no longer does.
 
 - **ETL:** the lineage tables and records have `run_key` in place of
   `correlation_id`, and a new `attempt_id`. A table that exists takes both columns on

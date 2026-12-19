@@ -70,8 +70,8 @@ class TestTableVariants:
             UPSERT,
             UPDATE,
             FileSpec(path="s3://bucket/out.csv", format=Format.CSV),
-            TempSpec(temp_name="normalized", temp_scope=CheckpointScope.RUN),
-            TempFanInSpec(temp_name="parts", temp_scope=CheckpointScope.RUN),
+            TempSpec(temp_name="normalized", temp_scope=CheckpointScope.ATTEMPT),
+            TempFanInSpec(temp_name="parts", temp_scope=CheckpointScope.ATTEMPT),
         ],
     )
     def test_all_variants_are_target_spec(self, spec: object) -> None:
@@ -204,15 +204,15 @@ class TestFileSpec:
 
 class TestTempVariants:
     def test_temp_spec(self) -> None:
-        spec = TempSpec(temp_name="norm", temp_scope=CheckpointScope.RUN)
+        spec = TempSpec(temp_name="norm", temp_scope=CheckpointScope.ATTEMPT)
         assert spec.temp_name == "norm"
-        assert spec.temp_scope is CheckpointScope.RUN
+        assert spec.temp_scope is CheckpointScope.ATTEMPT
 
     def test_temp_fan_in_spec(self) -> None:
-        spec = TempFanInSpec(temp_name="parts", temp_scope=CheckpointScope.RUN)
+        spec = TempFanInSpec(temp_name="parts", temp_scope=CheckpointScope.ATTEMPT)
         assert spec.temp_name == "parts"
 
     def test_temp_and_fan_in_are_distinct_types(self) -> None:
-        assert type(TempSpec(temp_name="x", temp_scope=CheckpointScope.RUN)) is not type(
-            TempFanInSpec(temp_name="x", temp_scope=CheckpointScope.RUN)
+        assert type(TempSpec(temp_name="x", temp_scope=CheckpointScope.ATTEMPT)) is not type(
+            TempFanInSpec(temp_name="x", temp_scope=CheckpointScope.ATTEMPT)
         )

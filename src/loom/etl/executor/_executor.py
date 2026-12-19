@@ -35,13 +35,12 @@ from typing import Any
 
 from loom.core.config import ConfigContext
 from loom.core.errors import InvalidType, InvalidUse, InvalidValue
-from loom.core.log_names import LogField
 from loom.core.observability.event import Scope
 from loom.core.observability.observability import Observability
 from loom.core.runner import SupportsFlush
 from loom.core.uuid7 import uuid7
 from loom.etl._run_attempt import RunAttempt
-from loom.etl.checkpoint import CheckpointCleanupError, CheckpointStore
+from loom.etl.checkpoint import CheckpointStore
 from loom.etl.compiler._plan import (
     AgentBinding,
     ConfigValueBinding,
@@ -59,7 +58,7 @@ from loom.etl.declarative.target._temp import TempFanInSpec, TempSpec
 from loom.etl.event import EtlEvent, EtlKey
 from loom.etl.executor._agents import AgentMapper
 from loom.etl.executor._dispatcher import ParallelDispatcher, ThreadDispatcher
-from loom.etl.lineage._records import RunStatus, WriteContext
+from loom.etl.lineage._records import WriteContext
 from loom.etl.pipeline._step_sql import StepSQL
 from loom.etl.ports.contracts import (
     AgentBatchRunner,
@@ -148,7 +147,8 @@ class ETLExecutor:
         """Execute a full pipeline plan.
 
         Processes run sequentially unless wrapped in a
-        :class:`~loom.etl.compiler.ParallelProcessGroup`.
+        :class:`~loom.etl.compiler.ParallelProcessGroup`.  The temporaries stay:
+        :meth:`~loom.etl.ETLRunner.run` deletes them when the attempt ends.
 
         Args:
             plan:   Compiled :class:`~loom.etl.compiler.PipelinePlan`.
@@ -164,23 +164,16 @@ class ETLExecutor:
             EtlEvent.PIPELINE_STARTED,
             extra={EtlKey.PIPELINE: plan.pipeline_type.__name__, EtlKey.RUN_ID: attempt.run_id},
         )
-        status = RunStatus.SUCCESS
-        try:
-            with self._observability.span(
-                Scope.PIPELINE,
-                plan.pipeline_type.__name__,
-                trace_id=attempt.run_id,
-                id=attempt.attempt_id,
-                nodes=len(plan.nodes),
-                **attempt.span_fields,
-            ):
-                for node in plan.nodes:
-                    self._run_pipeline_node(node, params, attempt)
-        except Exception:
-            status = RunStatus.FAILED
-            raise
-        finally:
-            self._cleanup_temps(attempt, status)
+        with self._observability.span(
+            Scope.PIPELINE,
+            plan.pipeline_type.__name__,
+            trace_id=attempt.run_id,
+            id=attempt.attempt_id,
+            nodes=len(plan.nodes),
+            **attempt.span_fields,
+        ):
+            for node in plan.nodes:
+                self._run_pipeline_node(node, params, attempt)
 
     def run_process(
         self,
@@ -409,11 +402,8 @@ class ETLExecutor:
     ) -> Any:
         if isinstance(spec, TempSourceSpec):
             _log.info(EtlEvent.TEMP_SOURCE_READ_STARTED, extra={EtlKey.CHECKPOINT: spec.temp_name})
-            return self._require_checkpoint_store(spec.temp_name).get(
-                spec.temp_name,
-                run_id=attempt.attempt_id,
-                correlation_id=attempt.run_key,
-            )
+            store = self._require_checkpoint_store(spec.temp_name)
+            return store.get(spec.temp_name, attempt=attempt)
         _log.info(
             EtlEvent.SOURCE_READ_STARTED,
             extra={EtlKey.KIND: spec.kind, **spec.location_fields},
@@ -446,8 +436,7 @@ class ETLExecutor:
             )
             self._require_checkpoint_store(spec.temp_name).put(
                 spec.temp_name,
-                run_id=attempt.attempt_id,
-                correlation_id=attempt.run_key,
+                attempt=attempt,
                 scope=spec.temp_scope,
                 data=result,
                 append=isinstance(spec, TempFanInSpec),
@@ -455,25 +444,6 @@ class ETLExecutor:
         else:
             _log.info(EtlEvent.TARGET_WRITE_STARTED, extra=spec.location_fields)
             self._writer.write(result, spec, params, streaming=streaming, write_ctx=write_ctx)
-
-    def _cleanup_temps(self, attempt: RunAttempt, status: RunStatus) -> None:
-        if self._checkpoint_store is None:
-            return
-        try:
-            self._checkpoint_store.cleanup_run(attempt.attempt_id)
-        except CheckpointCleanupError:
-            _log.exception(
-                EtlEvent.CHECKPOINT_RUN_CLEANUP_FAILED, extra={EtlKey.RUN_ID: attempt.run_id}
-            )
-        if attempt.run_key is None or status is not RunStatus.SUCCESS:
-            return
-        try:
-            self._checkpoint_store.cleanup_correlation(attempt.run_key)
-        except CheckpointCleanupError:
-            _log.exception(
-                EtlEvent.CHECKPOINT_CORRELATION_CLEANUP_FAILED,
-                extra={LogField.CORRELATION_ID: attempt.run_key},
-            )
 
     def _run_pipeline_node(
         self, node: PipelineProcessNode, params: Any, attempt: RunAttempt

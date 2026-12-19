@@ -294,8 +294,8 @@ class TestStableRuntimeContracts:
     ) -> None:
         scope = reload_module("loom.etl.declarative._checkpoint_scope").CheckpointScope
 
-        assert scope.RUN.value == "run"
-        assert scope.CORRELATION.value == "correlation"
+        assert scope.ATTEMPT.value == "attempt"
+        assert scope.RUN_KEY.value == "run_key"
 
     def test_public_root_exports_are_importable(self) -> None:
         import loom.etl as etl
