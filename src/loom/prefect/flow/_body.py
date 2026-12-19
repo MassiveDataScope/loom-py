@@ -65,7 +65,8 @@ class EtlFlowBody:
         pending = self._resolve_pending(processes, manifest)
 
         if not pending:
-            maybe_delete_manifest(self.manifest_store, run_key)
+            if not self._resolve_pending(None, manifest):
+                maybe_delete_manifest(self.manifest_store, run_key)
             return
 
         observers = build_observers(flow_run_id, self.manifest_store, manifest)
@@ -91,14 +92,25 @@ class EtlFlowBody:
         processes: tuple[str, ...] | None,
         manifest: RunManifest,
     ) -> list[str]:
+        """The selected steps to run, in order.
+
+        A finished step runs again when a pending one reads its ``ATTEMPT``
+        temporary, which was deleted with the attempt that wrote it.
+        """
         done = completed_steps(manifest)
-        return [
-            step.name
+        pending: list[str] = []
+        lost: set[str] = set()
+        selected = [
+            step
             for process in self.plan.processes
             if processes is None or process.name in processes
             for step in process.steps
-            if step.name not in done
         ]
+        for step in reversed(selected):
+            if step.name not in done or step.attempt_temp in lost:
+                pending.append(step.name)
+                lost |= step.temps_read
+        return pending[::-1]
 
     def _invoke_runner(
         self,

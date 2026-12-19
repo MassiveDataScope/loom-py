@@ -37,7 +37,8 @@ from loom.etl.testing import (
     InMemoryTargetWriter,
 )
 from loom.etl.testing._checkpoint import InMemoryCheckpointIO
-from tests.unit.etl.checkpoint.conftest import StoreBackend
+from loom.testing import make
+from tests.unit.etl.checkpoint.doubles import StoreBackend
 from tests.unit.etl.doubles import RunDateIgnoredParams
 
 
@@ -323,6 +324,23 @@ class TestRunnerTempCleanup:
 
         assert cleaner.deleted == ["mem://t/attempts/a-1", "mem://t/run-keys/sales-2026"]
         assert caplog.messages.count(EtlEvent.CHECKPOINT_CLEANUP_FAILED) == 2
+
+    def test_a_new_run_stops_when_it_cannot_delete_the_earlier_one(self) -> None:
+        writer = InMemoryTargetWriter()
+        runner = ETLRunner(
+            InMemorySourceReader({"raw": pl.LazyFrame({"id": [1]})}),
+            writer,
+            checkpoint_store=CheckpointStore("mem://t", InMemoryCheckpointIO(), FailingCleaner()),
+        )
+
+        with pytest.raises(PermissionError, match="access denied"):
+            runner.run(
+                RunKeyPipeline,
+                make(RunDateIgnoredParams),
+                attempt=RunAttempt.first(run_key="sales-2026"),
+            )
+
+        assert writer.written == []
 
     @pytest.mark.parametrize("run_key", [None, "sales-2026"], ids=["no-run-key", "run-key"])
     @pytest.mark.parametrize("include", [[], ["EmptyProcess"]], ids=["nothing", "empty-process"])

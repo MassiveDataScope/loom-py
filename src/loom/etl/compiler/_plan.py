@@ -195,6 +195,23 @@ class StepPlan:
         return self.step_type.__name__
 
     @property
+    def temps_read(self) -> frozenset[str]:
+        """Names of the temporaries the step reads."""
+        return frozenset(
+            binding.spec.temp_name
+            for binding in self.source_bindings
+            if isinstance(binding.spec, TempSourceSpec)
+        )
+
+    @property
+    def attempt_temp(self) -> str | None:
+        """The temporary the step writes, when it is deleted with the attempt."""
+        spec = self.target_binding.spec
+        if isinstance(spec, TempSpec | TempFanInSpec) and not spec.temp_scope.outlives_failure:
+            return spec.temp_name
+        return None
+
+    @property
     def fallible_json_columns(self) -> tuple[str, ...]:
         """The JSON columns that can refuse a document, each as ``owner.column as type``."""
         return tuple(

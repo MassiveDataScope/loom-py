@@ -37,8 +37,10 @@ from loom.prefect.flow._run_name import correlation_value
 from loom.prefect.flow._signature import (
     normalize_datetime_fields as _normalize_datetime_fields,
 )
-from loom.prefect.manifest import RunManifest, StepEntry
+from loom.prefect.manifest import RunManifest, StepEntry, mark_step
 from tests.unit.prefect.doubles import AcmeSampleParams, AcmeSharedTempPipeline
+
+_BOTH = ["AcmeCollectStep", "AcmePublishStep"]
 
 
 class AcmeSampleStep(ETLStep[AcmeSampleParams]):
@@ -117,11 +119,12 @@ class TestProcessesOfOneRun:
         assert [spec.table_ref.ref for _, spec in published.written] == ["staging.events"]
 
     @pytest.mark.parametrize(
-        ("done", "processes", "expected", "number"),
+        ("scope", "done", "processes", "expected", "number"),
         [
-            pytest.param((), None, ["AcmeCollectStep", "AcmePublishStep"], 1, id="every-step"),
-            pytest.param((), ["AcmePublishProcess"], ["AcmePublishStep"], 1, id="one-process"),
-            pytest.param(("AcmeCollectStep",), None, ["AcmePublishStep"], 2, id="resumed"),
+            pytest.param("attempt", (), None, _BOTH, 1, id="every-step"),
+            pytest.param("attempt", (), ["AcmePublishProcess"], _BOTH[1:], 1, id="one-process"),
+            pytest.param("run_key", _BOTH[:1], None, _BOTH[1:], 2, id="resumed"),
+            pytest.param("attempt", _BOTH[:1], None, _BOTH, 2, id="resumed-without-its-temp"),
         ],
     )
     def test_runs_the_steps_still_pending_in_the_selected_processes(
@@ -130,7 +133,8 @@ class TestProcessesOfOneRun:
         from_yaml: MagicMock,
         recording_manifest: Any,
         empty_manifest: RunManifest,
-        done: tuple[str, ...],
+        scope: str,
+        done: list[str],
         processes: list[str] | None,
         expected: list[str],
         number: int,
@@ -141,7 +145,7 @@ class TestProcessesOfOneRun:
         )
         flow_obj = etl_flow(
             name="sample-etl",
-            pipeline=AcmeSharedTempPipeline.over(CheckpointScope.ATTEMPT),
+            pipeline=AcmeSharedTempPipeline.over(CheckpointScope(scope)),
             params_type=AcmeSampleParams,
             config_path=str(sample_config),
             source_file=__file__,
@@ -156,6 +160,31 @@ class TestProcessesOfOneRun:
 
         run = from_yaml.return_value.run.call_args.kwargs
         assert (run["include"], run["attempt"].number) == (expected, number)
+
+    def test_selecting_only_finished_processes_keeps_the_manifest_of_the_rest(
+        self,
+        sample_config: Path,
+        from_yaml: MagicMock,
+        recording_manifest: Any,
+        empty_manifest: RunManifest,
+    ) -> None:
+        recording_manifest.stored = mark_step(empty_manifest, "AcmeCollectStep", RunStatus.SUCCESS)
+        flow_obj = etl_flow(
+            name="sample-etl",
+            pipeline=AcmeSharedTempPipeline.over(CheckpointScope.RUN_KEY),
+            params_type=AcmeSampleParams,
+            config_path=str(sample_config),
+            source_file=__file__,
+            manifest_store=recording_manifest,
+        )
+
+        flow_obj.fn(
+            updated_at_from=datetime(2024, 1, 1, tzinfo=UTC),
+            updated_at_to=datetime(2024, 1, 2, tzinfo=UTC),
+            processes=["AcmeCollectProcess"],
+        )
+
+        assert recording_manifest.deleted == []
 
 
 class TestEtlFlow:

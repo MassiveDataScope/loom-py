@@ -248,10 +248,13 @@ class TempSourceSpec:
     Args:
         alias:     Name matching the ``execute()`` parameter.
         temp_name: Logical intermediate name matching :class:`~loom.etl.IntoTemp`.
+        writers:   Names of the fan-in steps that run before the reader, set when the
+                   pipeline is compiled. Empty for an intermediate of one step.
     """
 
     alias: str
     temp_name: str
+    writers: tuple[str, ...] = ()
 
     @property
     def kind(self) -> SourceKind:

@@ -2,182 +2,64 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from datetime import date
-from pathlib import Path
-from typing import Any
-
 import pytest
 
 from loom.core.errors import InvalidType
-from loom.etl import (
-    CheckpointScope,
-    ETLPipeline,
-    ETLProcess,
-    ETLRunner,
-    ETLStep,
-    FromTable,
-    FromTemp,
-    IntoTable,
-    IntoTemp,
-    RunAttempt,
-)
-from loom.etl.checkpoint import CheckpointStore
-from loom.etl.testing import InMemorySourceReader, InMemoryTargetWriter
-from tests.unit.etl.checkpoint.conftest import StoreBackend
-from tests.unit.etl.doubles import RunDateIgnoredParams
+from tests.unit.etl.checkpoint.doubles import SalesRuns
 
-
-class StoreSalesStep(ETLStep[RunDateIgnoredParams]):
-    store = FromTable("raw.store_sales")
-    target = IntoTemp("sales", scope=CheckpointScope.RUN_KEY, is_fan_in=True)
-
-    def execute(self, params: RunDateIgnoredParams, *, store: Any) -> Any:  # type: ignore[override]
-        return store
-
-
-class WebSalesStep(ETLStep[RunDateIgnoredParams]):
-    web = FromTable("raw.web_sales")
-    target = IntoTemp("sales", scope=CheckpointScope.RUN_KEY, is_fan_in=True)
-
-    def execute(self, params: RunDateIgnoredParams, *, web: Any) -> Any:  # type: ignore[override]
-        return web
-
-
-class AllSalesStep(ETLStep[RunDateIgnoredParams]):
-    sales = FromTemp("sales")
-    target = IntoTable("mart.sales").replace()
-
-    def execute(self, params: RunDateIgnoredParams, *, sales: Any) -> Any:  # type: ignore[override]
-        return sales
-
-
-class SalesProcess(ETLProcess[RunDateIgnoredParams]):
-    steps = [StoreSalesStep, WebSalesStep, AllSalesStep]
-
-
-class SalesPipeline(ETLPipeline[RunDateIgnoredParams]):
-    processes = [SalesProcess]
-
-
-class RowsWriter(InMemoryTargetWriter):
-    """Reads the rows of each frame as it is written, or refuses it while *down*."""
-
-    def __init__(self, rows: Callable[[Any], list[dict[str, Any]]]) -> None:
-        super().__init__()
-        self._rows = rows
-        self.down = False
-        self.tables: list[list[dict[str, Any]]] = []
-
-    def write(self, frame: Any, *args: Any, **kwargs: Any) -> None:
-        if self.down:
-            raise InvalidType("the table is down")
-        self.tables.append(sorted(self._rows(frame), key=lambda row: row["id"]))
-
-
-class SalesRuns:
-    """Runs the sales pipeline over one checkpoint root, one attempt after another."""
-
-    def __init__(self, root: Path, backend: StoreBackend) -> None:
-        self._root = str(root)
-        self._backend = backend
-        self._writer = RowsWriter(backend.rows)
-        self.restart()
-
-    def restart(self) -> None:
-        """Continue in a new process, which remembers nothing of the earlier ones."""
-        self._store = CheckpointStore(self._root, self._backend.open_io())
-
-    def run(
-        self,
-        attempt: RunAttempt,
-        *,
-        store: list[dict[str, Any]],
-        web: list[dict[str, Any]],
-        include: list[str] | None = None,
-    ) -> list[dict[str, Any]]:
-        """Run one attempt and return the rows it left in the table."""
-        frames = {"store": self._backend.frame(store), "web": self._backend.frame(web)}
-        runner = ETLRunner(InMemorySourceReader(frames), self._writer, checkpoint_store=self._store)
-        params = RunDateIgnoredParams(run_date=date(2026, 1, 1))
-        runner.run(SalesPipeline, params, include=include, attempt=attempt)
-        return self._writer.tables[-1]
-
-    def fail(
-        self, attempt: RunAttempt, *, store: list[dict[str, Any]], web: list[dict[str, Any]]
-    ) -> None:
-        """Run one attempt whose writers finish and whose table cannot be written."""
-        self._writer.down = True
-        with pytest.raises(InvalidType, match="the table is down"):
-            self.run(attempt, store=store, web=web)
-        self._writer.down = False
-
-
-@pytest.fixture
-def runs(tmp_path: Path, backend: StoreBackend) -> SalesRuns:
-    return SalesRuns(tmp_path, backend)
+_SALES = {"store": [{"id": 1}], "web": [{"id": 2}]}
 
 
 class TestFanInOfARunKey:
     @pytest.mark.parametrize(
         "include",
-        [
-            pytest.param(None, id="every-writer"),
-            pytest.param(["WebSalesStep", "AllSalesStep"], id="one-writer"),
-        ],
+        [SalesRuns.STEPS, ("WebSalesStep", "AllSalesStep")],
+        ids=["every-writer", "one-writer"],
     )
     def test_a_writer_that_runs_again_replaces_its_own_rows(
-        self, runs: SalesRuns, include: list[str] | None
+        self, runs: SalesRuns, include: tuple[str, ...]
     ) -> None:
-        failed = RunAttempt.first(run_key="sales-2026")
-        runs.fail(failed, store=[{"id": 1}], web=[{"id": 2}])
+        failed = runs.first()
+        runs.fail(failed, **_SALES)
 
         rows = runs.run(failed.next_attempt(), store=[{"id": 1}], web=[{"id": 3}], include=include)
 
         assert rows == [{"id": 1}, {"id": 3}]
 
     def test_a_new_run_of_the_key_takes_its_own_columns(self, runs: SalesRuns) -> None:
-        runs.run(RunAttempt.first(run_key="sales-2026"), store=[{"id": 1}], web=[{"id": 2}])
+        runs.run(runs.first(), **_SALES)
 
         rows = runs.run(
-            RunAttempt.first(run_key="sales-2026"),
-            store=[{"id": 1, "shop": "north"}],
-            web=[{"id": 2, "shop": "web"}],
+            runs.first(), store=[{"id": 1, "shop": "north"}], web=[{"id": 2, "shop": "web"}]
         )
 
         assert rows == [{"id": 1, "shop": "north"}, {"id": 2, "shop": "web"}]
 
-    def test_a_writer_that_runs_again_in_a_new_process_leaves_the_columns_of_both(
-        self, runs: SalesRuns
-    ) -> None:
-        failed = RunAttempt.first(run_key="sales-2026")
-        web = [{"id": 2, "coupon": "none"}]
-        runs.fail(failed, store=[{"id": 1}], web=web)
-        runs.restart()
+    def test_the_temp_has_the_columns_of_every_writer(self, runs: SalesRuns) -> None:
+        rows = runs.run(runs.first(), store=[{"id": 1}], web=[{"id": 2, "loom_writer": "ana"}])
 
-        rows = runs.run(
-            failed.next_attempt(),
-            store=[{"id": 1}],
-            web=web,
-            include=["WebSalesStep", "AllSalesStep"],
-        )
-
-        assert rows == [{"id": 1, "coupon": None}, {"id": 2, "coupon": "none"}]
-
-    def test_a_new_run_of_the_key_ignores_what_a_failed_one_left(self, runs: SalesRuns) -> None:
-        sales = {"store": [{"id": 1}], "web": [{"id": 2}]}
-        runs.fail(RunAttempt.first(run_key="sales-2026"), **sales)
-
-        rows = runs.run(
-            RunAttempt.first(run_key="sales-2026"),
-            **sales,
-            include=["WebSalesStep", "AllSalesStep"],
-        )
-
-        assert rows == [{"id": 2}]
+        assert rows == [{"id": 1, "loom_writer": None}, {"id": 2, "loom_writer": "ana"}]
 
     def test_a_column_with_two_types_is_refused(self, runs: SalesRuns) -> None:
-        first = RunAttempt.first(run_key="sales-2026")
+        with pytest.raises(InvalidType, match="'sales'.*'amount'"):
+            runs.run(
+                runs.first(),
+                store=[{"id": 1, "amount": 5}],
+                web=[{"id": 2, "amount": "5 EUR"}],
+            )
 
-        with pytest.raises(Exception, match="(?s)BIGINT.*STRING|'amount'.*Int64.*String"):
-            runs.run(first, store=[{"id": 1, "amount": 5}], web=[{"id": 2, "amount": "5 EUR"}])
+    def test_a_new_run_without_every_writer_is_refused(self, runs: SalesRuns) -> None:
+        runs.fail(runs.first(), **_SALES)
+
+        with pytest.raises(FileNotFoundError, match="'sales'.*StoreSalesStep"):
+            runs.run(runs.first(), **_SALES, include=("WebSalesStep", "AllSalesStep"))
+
+    def test_a_new_run_forgets_the_key_even_when_its_first_steps_do_not_use_the_temp(
+        self, runs: SalesRuns
+    ) -> None:
+        runs.fail(runs.first(), **_SALES)
+        fresh = runs.first()
+        runs.fail(fresh, **_SALES, include=("OrdersStagingAStep",))
+
+        with pytest.raises(FileNotFoundError, match="'sales'.*StoreSalesStep"):
+            runs.run(fresh.next_attempt(), **_SALES, include=("WebSalesStep", "AllSalesStep"))

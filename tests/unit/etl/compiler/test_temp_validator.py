@@ -20,6 +20,7 @@ from loom.etl.checkpoint import CheckpointScope
 from loom.etl.compiler import ETLCompilationError, ETLCompiler, ETLErrorCode
 from loom.etl.compiler._plan import PipelinePlan, StepPlan, TargetBinding
 from loom.etl.compiler._validators_plan import WrittenTemps
+from loom.etl.declarative.source import TempSourceSpec
 from loom.etl.declarative.target._temp import TempFanInSpec, TempSpec
 from tests.unit.etl.doubles import RunDateETLParams
 
@@ -242,6 +243,24 @@ class TestFanInWriterNames:
             ETLCompiler().compile(TwinPipeline)
 
         assert exc_info.value.code is ETLErrorCode.DUPLICATE_FAN_IN_WRITER
+
+
+class TestFanInReaders:
+    def test_a_reader_sees_the_writers_that_run_before_it(self) -> None:
+        class EarlyAndLateProc(ETLProcess[RunDateETLParams]):
+            steps = [FanInFirstPart, [ConsumeParts, FanInSecondPart], ConsumeParts]
+
+        class EarlyAndLatePipeline(ETLPipeline[RunDateETLParams]):
+            processes = [EarlyAndLateProc]
+
+        plan = ETLCompiler().compile(EarlyAndLatePipeline)
+
+        assert [
+            binding.spec.writers
+            for step in plan.steps
+            for binding in step.source_bindings
+            if isinstance(binding.spec, TempSourceSpec)
+        ] == [("FanInFirstPart",), ("FanInFirstPart", "FanInSecondPart")]
 
 
 class ConsumeProc(ETLProcess[RunDateETLParams]):

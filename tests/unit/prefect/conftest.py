@@ -215,10 +215,11 @@ _STAGING = AcmeWindowStagingProcess.__name__
 
 
 class _RecordingManifestStore:
-    """Records the correlation id of every manifest a run loads, and every manifest saved."""
+    """Records the correlation id of every manifest a run loads or deletes, and every one saved."""
 
     def __init__(self) -> None:
         self.loaded: list[str] = []
+        self.deleted: list[str] = []
         self.saved: list[RunManifest] = []
         self.stored: RunManifest | None = None
         self.before_save: Callable[[], None] = lambda: None
@@ -232,7 +233,7 @@ class _RecordingManifestStore:
         self.saved.append(manifest)
 
     def delete(self, correlation_id: str) -> None:
-        del correlation_id
+        self.deleted.append(correlation_id)
 
 
 class _RecordingNotifier:

@@ -39,17 +39,29 @@
 - **ETL:** trying a run again leaves its temps as if it had never failed. Each step that
   writes a fan-in temp keeps its own part, named after the step, and replaces it when it
   runs again; before, a retry added its rows to the ones already there. A first attempt
-  (`RunAttempt.first`) that uses a `RUN_KEY` temp deletes what earlier runs of the key left,
-  and fails if it cannot; pass `failed.next_attempt()` to keep it. A Prefect flow continues
-  only when its manifest has a finished step. Without one it starts from scratch, so
-  selecting with `processes` only the steps that read a `RUN_KEY` temp no longer finds it.
+  (`RunAttempt.first`) of a pipeline with `RUN_KEY` temps deletes what earlier runs of the
+  key left, whatever steps it selects, and fails if it cannot; pass `failed.next_attempt()`
+  to keep it. Do not run one key twice at once: the two runs delete each other's temps.
+  A Prefect flow continues only when its manifest has a finished step, and then runs again
+  the finished steps whose `ATTEMPT` temp a pending step reads. Without one it starts from
+  scratch, so selecting with `processes` only the steps that read a `RUN_KEY` temp no longer
+  finds it. Selecting only finished processes no longer deletes the manifest of the others.
+
+- **ETL:** `FromTemp` reads a fan-in temp from the writers that run before it in the
+  pipeline, and fails if the part of one is missing; before, it read whatever was there.
+  Selecting with `include` the reader and only some writers of a new run is now an error.
+  Parts written by an earlier version are not read: start a run that failed before the
+  upgrade again with `RunAttempt.first`, and in Prefect delete its manifest.
 
 - **ETL:** a fan-in temp has every column of every writer, null where a writer lacks it.
   Before, the first writer fixed the columns: the others lost their extra ones, and values
-  that did not convert became null. A column with different types is now an error; cast it in
-  one of the steps. On Spark this includes `int` and `bigint`. Two writers of one temp need
-  step names that differ in more than upper case (`DUPLICATE_FAN_IN_WRITER`).
+  that did not convert became null. A column with different types is now an error
+  (`InvalidType`); cast it in one of the steps. On Spark this includes `int` and `bigint`.
+  Two writers of one temp need step names that differ in more than upper case
+  (`DUPLICATE_FAN_IN_WRITER`), so one step cannot be listed twice as a writer.
   `CheckpointIO.write` and `CheckpointStore.put` take `writer=` in place of `append=`.
+  `CheckpointIO.probe` takes `writer=` and returns one part, `CheckpointIO.union` is new and
+  joins them, and `CheckpointStore.get` takes the `writers` to join.
 
 - **ETL:** `ETLRunner.run` takes the attempt as one object. Replace `run_id`,
   `correlation_id`, `attempt` and `last_attempt` with

@@ -58,7 +58,7 @@ class TestSparkCheckpointIO:
     )
     @pytest.mark.parametrize(
         ("writer", "folder"),
-        [(None, "orders"), ("WebStep", "orders/loom_writer=WebStep")],
+        [(None, "orders"), ("WebStep", "orders/WebStep")],
         ids=["whole", "part"],
     )
     def test_write_stores_a_spark_frame_under_its_name(
@@ -74,13 +74,13 @@ class TestSparkCheckpointIO:
     def test_probe_finds_nothing_at_a_missing_path(self) -> None:
         backend = SparkCheckpointIO(FailingSession(AnalysisException("missing")))
 
-        assert backend.probe("orders", "/var/lib/loom/missing") is None
+        assert backend.probe("orders", "/var/lib/loom/missing", writer=None) is None
 
     def test_probe_raises_any_other_read_error(self) -> None:
         backend = SparkCheckpointIO(FailingSession(RuntimeError("boom")))
 
         with pytest.raises(RuntimeError, match="boom"):
-            backend.probe("orders", "/var/lib/loom/missing")
+            backend.probe("orders", "/var/lib/loom/missing", writer=None)
 
     def test_write_refuses_a_frame_that_is_not_from_spark(self) -> None:
         backend = SparkCheckpointIO(FailingSession(RuntimeError("unused")))

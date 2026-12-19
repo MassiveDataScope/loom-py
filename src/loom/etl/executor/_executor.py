@@ -306,7 +306,6 @@ class ETLExecutor:
             plan.target_binding.spec,
             params,
             attempt,
-            step=plan.name,
             streaming=plan.streaming,
             write_ctx=write_ctx,
         )
@@ -404,7 +403,7 @@ class ETLExecutor:
         if isinstance(spec, TempSourceSpec):
             _log.info(EtlEvent.TEMP_SOURCE_READ_STARTED, extra={EtlKey.CHECKPOINT: spec.temp_name})
             store = self._require_checkpoint_store(spec.temp_name)
-            return store.get(spec.temp_name, attempt=attempt)
+            return store.get(spec.temp_name, attempt=attempt, writers=spec.writers)
         _log.info(
             EtlEvent.SOURCE_READ_STARTED,
             extra={EtlKey.KIND: spec.kind, **spec.location_fields},
@@ -427,9 +426,8 @@ class ETLExecutor:
         params: Any,
         attempt: RunAttempt,
         *,
-        step: str,
-        streaming: bool = False,
-        write_ctx: WriteContext | None = None,
+        streaming: bool,
+        write_ctx: WriteContext,
     ) -> None:
         if isinstance(spec, (TempSpec, TempFanInSpec)):
             _log.info(
@@ -441,7 +439,7 @@ class ETLExecutor:
                 attempt=attempt,
                 scope=spec.temp_scope,
                 data=result,
-                writer=step if isinstance(spec, TempFanInSpec) else None,
+                writer=write_ctx.step if isinstance(spec, TempFanInSpec) else None,
             )
         else:
             _log.info(EtlEvent.TARGET_WRITE_STARTED, extra=spec.location_fields)

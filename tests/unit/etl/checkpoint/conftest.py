@@ -2,29 +2,19 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from pathlib import Path
+from typing import TYPE_CHECKING
 
 import polars as pl
 import pytest
 
-from loom.etl.checkpoint import CheckpointIO
 from loom.etl.engines.polars._checkpoint import PolarsCheckpointIO
 from loom.etl.engines.spark._checkpoint import SparkCheckpointIO
 from loom.etl.testing import InMemoryCatalog
+from tests.unit.etl.checkpoint.doubles import SalesRuns, StoreBackend
 
 if TYPE_CHECKING:
     from pyspark.sql import SparkSession
-
-
-@dataclass(frozen=True)
-class StoreBackend:
-    """How to open the I/O of an engine, build one of its frames and read the rows back."""
-
-    open_io: Callable[[], CheckpointIO]
-    frame: Callable[[list[dict[str, Any]]], Any]
-    rows: Callable[[Any], list[dict[str, Any]]]
 
 
 @pytest.fixture
@@ -54,3 +44,8 @@ def spark_backend(spark: SparkSession) -> StoreBackend:
 def backend(request: pytest.FixtureRequest) -> StoreBackend:
     chosen: StoreBackend = request.getfixturevalue(request.param)
     return chosen
+
+
+@pytest.fixture
+def runs(tmp_path: Path, backend: StoreBackend) -> SalesRuns:
+    return SalesRuns(tmp_path, backend)

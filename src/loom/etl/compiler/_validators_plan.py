@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from loom.core.schema import SchemaMode
 from loom.etl.compiler._errors import ETLCompilationError, ETLErrorCode
 from loom.etl.compiler._plan import (
     PipelinePlan,
+    PipelineProcessNode,
     ProcessPlan,
+    ProcessStepNode,
+    SourceBinding,
     StepPlan,
 )
 from loom.etl.declarative.expr._refs import TableRef
@@ -84,23 +87,30 @@ class CatalogTables:
 class WrittenTemps:
     """Temporaries written before a point of the plan, each with the first target that wrote it.
 
+    Each ``add`` returns its plan with the readers of a fan-in bound to the steps in
+    *writers* at that point, so a reader never depends on what else a store holds.
     Members of a parallel group cannot read each other's temporaries, but their names
     still must not clash.
     """
 
     targets: dict[str, TempSpec | TempFanInSpec] = field(default_factory=dict)
+    writers: frozenset[tuple[str, str]] = frozenset()
 
-    def add_pipeline(self, plan: PipelinePlan) -> None:
+    def add_pipeline(self, plan: PipelinePlan) -> PipelinePlan:
         self._refuse_shared_parts(plan)
+        nodes: list[PipelineProcessNode] = []
         for node in plan.nodes:
             if isinstance(node, ProcessPlan):
-                self.add_process(node)
+                nodes.append(self.add_process(node))
                 continue
-            before = dict(self.targets)
+            before = WrittenTemps(dict(self.targets), self.writers)
+            plans: list[ProcessPlan] = []
             for process in node.plans:
-                branch = WrittenTemps(dict(before))
-                branch.add_process(process)
-                self._join(branch, before, process.process_type)
+                branch = WrittenTemps(dict(before.targets), before.writers)
+                plans.append(branch.add_process(process))
+                self._join(branch, before.targets, process.process_type)
+            nodes.append(replace(node, plans=tuple(plans)))
+        return replace(plan, nodes=tuple(nodes))
 
     @staticmethod
     def _refuse_shared_parts(plan: PipelinePlan) -> None:
@@ -119,29 +129,42 @@ class WrittenTemps:
                 )
             parts.add(part)
 
-    def add_process(self, plan: ProcessPlan) -> None:
+    def add_process(self, plan: ProcessPlan) -> ProcessPlan:
+        nodes: list[ProcessStepNode] = []
         for node in plan.nodes:
             if isinstance(node, StepPlan):
-                self.add_step(node)
+                nodes.append(self.add_step(node))
                 continue
-            before = dict(self.targets)
+            before = WrittenTemps(dict(self.targets), self.writers)
+            plans: list[StepPlan] = []
             for step in node.plans:
-                branch = WrittenTemps(dict(before))
-                branch.add_step(step)
-                self._join(branch, before, step.step_type)
+                branch = WrittenTemps(dict(before.targets), before.writers)
+                plans.append(branch.add_step(step))
+                self._join(branch, before.targets, step.step_type)
+            nodes.append(replace(node, plans=tuple(plans)))
+        return replace(plan, nodes=tuple(nodes))
 
-    def add_step(self, step: StepPlan) -> None:
-        for binding in step.source_bindings:
-            source = binding.spec
-            if isinstance(source, TempSourceSpec) and source.temp_name not in self.targets:
-                raise ETLCompilationError.from_issue(
-                    ETLErrorCode.TEMP_NOT_PRODUCED.issue(
-                        component=step.step_type, alias=binding.alias, temp_name=source.temp_name
-                    )
-                )
+    def add_step(self, step: StepPlan) -> StepPlan:
+        bindings = tuple(self._bind(binding, step.step_type) for binding in step.source_bindings)
         target = step.target_binding.spec
         if isinstance(target, TempSpec | TempFanInSpec):
             self._add(target, step.step_type)
+        if isinstance(target, TempFanInSpec):
+            self.writers |= {(target.temp_name, step.name)}
+        return replace(step, source_bindings=bindings)
+
+    def _bind(self, binding: SourceBinding, component: type[Any]) -> SourceBinding:
+        source = binding.spec
+        if not isinstance(source, TempSourceSpec):
+            return binding
+        if source.temp_name not in self.targets:
+            raise ETLCompilationError.from_issue(
+                ETLErrorCode.TEMP_NOT_PRODUCED.issue(
+                    component=component, alias=binding.alias, temp_name=source.temp_name
+                )
+            )
+        writers = sorted(step for temp, step in self.writers if temp == source.temp_name)
+        return replace(binding, spec=replace(source, writers=tuple(writers)))
 
     def _join(
         self,
@@ -149,6 +172,7 @@ class WrittenTemps:
         before: Mapping[str, TempSpec | TempFanInSpec],
         component: type[Any],
     ) -> None:
+        self.writers |= branch.writers
         for name, target in branch.targets.items():
             if name not in before:
                 self._add(target, component)

@@ -5,16 +5,17 @@ Internal module — not part of the public API.
 
 from __future__ import annotations
 
+import functools
 import logging
+from collections.abc import Sequence
 from typing import Any
 
 from loom.core.errors import InvalidType
 from loom.etl._uri import join_uri
+from loom.etl.checkpoint._fan_in import FanInColumns
 from loom.etl.event import EtlEvent, EtlKey
 
 _log = logging.getLogger(__name__)
-
-_WRITER = "loom_writer"
 
 
 class SparkCheckpointIO:
@@ -32,22 +33,19 @@ class SparkCheckpointIO:
     def __init__(self, spark: Any) -> None:
         self._spark = spark
 
-    def probe(self, name: str, base: str) -> Any | None:
+    def probe(self, name: str, base: str, *, writer: str | None) -> Any | None:
         """Return a ``DataFrame`` reading *name* under *base*, or ``None`` if absent.
 
         Args:
             name: Logical intermediate name.
             base: Scope-level base directory path.
+            writer: The fan-in step whose part to read; ``None`` reads the whole.
 
         Returns:
             Spark DataFrame when found; ``None`` when the path does not exist.
-            The parts of several writers come together with every column. Spark
-            raises when two parts give one column different types.
         """
-        path = join_uri(base, name)
+        path = self._path(name, base, writer)
         frame = self._read(path)
-        if frame is not None and _WRITER in frame.columns:
-            frame = self._spark.read.option("mergeSchema", "true").parquet(path).drop(_WRITER)
         event = EtlEvent.CHECKPOINT_MISSED if frame is None else EtlEvent.CHECKPOINT_HIT
         _log.info(event, extra={EtlKey.CHECKPOINT: name, EtlKey.URI: path})
         return frame
@@ -70,11 +68,27 @@ class SparkCheckpointIO:
                 f"Spark backend expects pyspark.sql.DataFrame, got {type(data).__qualname__!r}. "
                 "Verify that CheckpointStore was constructed with a SparkSession."
             )
-        path = join_uri(base, name)
-        if writer is not None:
-            path = join_uri(path, f"{_WRITER}={writer}")
+        path = self._path(name, base, writer)
         data.write.mode("overwrite").parquet(path)
         _log.debug(EtlEvent.CHECKPOINT_WRITTEN, extra={EtlKey.CHECKPOINT: name, EtlKey.URI: path})
+
+    def union(self, name: str, parts: Sequence[Any]) -> Any:
+        """Every row of *parts* with every column, null in the rows of a part without it.
+
+        Raises:
+            InvalidType: When two parts give one column different types, also ``int``
+                and ``bigint``.
+        """
+        schemas = [{field.name: field.dataType for field in part.schema} for part in parts]
+        FanInColumns(name, schemas).require_one_type_each()
+        return functools.reduce(
+            lambda rows, part: rows.unionByName(part, allowMissingColumns=True), parts
+        )
+
+    @staticmethod
+    def _path(name: str, base: str, writer: str | None) -> str:
+        """The folder of the part of *writer*, or of the whole intermediate."""
+        return join_uri(base, name) if writer is None else join_uri(base, name, writer)
 
     @staticmethod
     def _is_dataframe(obj: Any) -> bool:

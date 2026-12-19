@@ -29,14 +29,15 @@ class TestCheckpointPolarsWriter:
             "WebStep.arrow",
         ]
 
+    @pytest.mark.parametrize("codes", [[None, "x"], ["x", None]], ids=["first", "last"])
     def test_a_column_without_values_takes_the_type_of_the_other_writer(
-        self, tmp_path: Path
+        self, codes: list[str | None]
     ) -> None:
-        backend = PolarsCheckpointIO(storage_options={})
-        backend.write("orders", str(tmp_path), pl.LazyFrame({"code": [None]}), writer="AStep")
-        backend.write("orders", str(tmp_path), pl.LazyFrame({"code": ["x"]}), writer="BStep")
+        parts = [pl.LazyFrame({"code": [code]}) for code in codes]
 
-        assert backend.probe("orders", str(tmp_path)).collect()["code"].to_list() == [None, "x"]
+        rows = PolarsCheckpointIO({}).union("orders", parts).collect()
+
+        assert rows["code"].to_list() == codes
 
     def test_a_single_write_is_one_file_named_after_the_intermediate(self, tmp_path: Path) -> None:
         backend = PolarsCheckpointIO(storage_options={})
@@ -44,7 +45,9 @@ class TestCheckpointPolarsWriter:
         backend.write("orders", str(tmp_path), pl.LazyFrame({"id": [1]}), writer=None)
 
         assert [p.name for p in tmp_path.iterdir()] == ["orders.arrow"]
-        assert backend.probe("orders", str(tmp_path)).collect().to_dicts() == [{"id": 1}]
+        assert backend.probe("orders", str(tmp_path), writer=None).collect().to_dicts() == [
+            {"id": 1}
+        ]
 
     def test_an_overwrite_keeps_its_own_columns(self, tmp_path: Path) -> None:
         backend = PolarsCheckpointIO(storage_options={})
@@ -52,7 +55,9 @@ class TestCheckpointPolarsWriter:
 
         backend.write("orders", str(tmp_path), pl.LazyFrame({"code": ["a"]}), writer=None)
 
-        assert backend.probe("orders", str(tmp_path)).collect().to_dicts() == [{"code": "a"}]
+        assert backend.probe("orders", str(tmp_path), writer=None).collect().to_dicts() == [
+            {"code": "a"}
+        ]
 
     def test_write_passes_encryption_to_sink_and_rename(
         self, monkeypatch: pytest.MonkeyPatch
@@ -117,6 +122,8 @@ class TestCheckpointPolarsWriter:
         scans: list[tuple[str, dict[str, object]]] = []
         monkeypatch.setattr(pl, "scan_ipc", lambda path, **kwargs: scans.append((path, kwargs)))
 
-        PolarsCheckpointIO({"aws_server_side_encryption": "aws:kms"}).probe("orders", base)
+        PolarsCheckpointIO({"aws_server_side_encryption": "aws:kms"}).probe(
+            "orders", base, writer=None
+        )
 
         assert scans == [(f"{base}/orders.arrow", {"memory_map": memory_map})]

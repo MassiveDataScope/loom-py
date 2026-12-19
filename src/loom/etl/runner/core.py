@@ -429,8 +429,9 @@ class ETLRunner:
         calls gets several attempts, each with its own temporaries. The
         ``RUN_KEY`` temporaries are deleted when the attempt succeeds; a
         selection that keeps no step runs nothing and leaves them. They are also
-        deleted before a first attempt that uses them, so a new run never reads
-        what an earlier one left.
+        deleted before a first attempt, whatever steps it selects, so a new run
+        never reads what an earlier one left. Do not run one key twice at once:
+        the two runs delete each other's ``RUN_KEY`` temporaries.
 
         Args:
             pipeline: ETLPipeline class to compile and execute.
@@ -459,7 +460,8 @@ class ETLRunner:
                 f"Temporaries {sorted(needed)} have CheckpointScope.RUN_KEY and need a run key. "
                 "Pass attempt=RunAttempt.first(run_key=...) to ETLRunner.run()."
             )
-        if needed and self._checkpoint_store is not None:
+        keeps_temps = plan.steps and compiled.run_key_temp_names
+        if keeps_temps and self._checkpoint_store is not None:
             self._checkpoint_store.discard_earlier_runs(attempt)
         succeeded = False
         try:
