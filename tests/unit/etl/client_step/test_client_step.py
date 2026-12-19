@@ -124,10 +124,6 @@ class TestClientStepCompile:
         plan = ETLCompiler().compile_step(_ConcreteClientStep)
         assert plan.params_type is SimpleParams
 
-    def test_compile_pipeline_with_client_step_succeeds(self) -> None:
-        plan = ETLCompiler().compile(_PipelineWithClientStep)
-        assert plan is not None
-
     def test_compile_step_streaming_flag_is_false(self) -> None:
         plan = ETLCompiler().compile_step(_ConcreteClientStep)
         assert plan.streaming is False

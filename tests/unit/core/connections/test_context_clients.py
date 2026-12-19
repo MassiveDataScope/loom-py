@@ -7,6 +7,7 @@ driver only from the API; the ETL and the streaming sinks dropped them.
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 from unittest.mock import MagicMock
@@ -85,13 +86,23 @@ class TestEtlContextClients:
         ["ClickHouseSourceReader", "ClickHouseTargetWriter", "ClickHouseClientExecutor"],
     )
     def test_a_component_without_a_connection_says_how_to_give_one(self, component: str) -> None:
-        from loom.etl.engines.polars.sources import _clickhouse as sources
-        from loom.etl.engines.polars.targets import _clickhouse as targets
+        from loom.etl import FromClickHouse
+        from loom.etl.engines.polars.sources._clickhouse import ClickHouseSourceReader
+        from loom.etl.engines.polars.targets._clickhouse import (
+            ClickHouseClientExecutor,
+            ClickHouseTargetWriter,
+        )
 
-        build = getattr(sources if component == "ClickHouseSourceReader" else targets, component)
+        reader, executor = ClickHouseSourceReader(), ClickHouseClientExecutor()
+        spec = FromClickHouse("t").unbounded()._to_spec("t")
+        first_use: dict[str, Callable[[], object]] = {
+            "ClickHouseSourceReader": lambda: reader.read(spec, None),
+            "ClickHouseTargetWriter": ClickHouseTargetWriter,
+            "ClickHouseClientExecutor": lambda: executor.command(lambda _client: None),
+        }
 
         with pytest.raises(InvalidUse) as raised:
-            build().command(lambda _client: None)
+            first_use[component]()
 
         assert str(raised.value) == (
             f"{component} has no ClickHouse connection. Configure storage.clickhouse, "
