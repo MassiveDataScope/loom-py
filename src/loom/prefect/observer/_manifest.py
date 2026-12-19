@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import threading
+from contextlib import AbstractContextManager
 from typing import Any
 
 from loom.core.log_names import LogField
@@ -29,12 +30,19 @@ class ManifestObserver:
         initial: The manifest at flow body entry. Subsequent
             ``on_event`` calls produce new manifests via
             :func:`mark_step` so this object is never mutated externally.
+        lock: Held while one update is applied and saved. A new lock by
+            default.
     """
 
-    def __init__(self, store: ManifestStore, initial: RunManifest) -> None:
+    def __init__(
+        self,
+        store: ManifestStore,
+        initial: RunManifest,
+        lock: AbstractContextManager[Any] | None = None,
+    ) -> None:
         self._store = store
         self._manifest = initial
-        self._lock = threading.Lock()
+        self._lock = lock or threading.Lock()
 
     def on_event(self, event: Any) -> None:
         """Handle one lifecycle event from the ``Observability``.
