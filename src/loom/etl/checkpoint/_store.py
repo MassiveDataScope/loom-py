@@ -36,7 +36,7 @@ Cleanup
   Called in the ``finally`` of every pipeline run.
 
 * :meth:`cleanup_correlation` — removes ``correlations/{correlation_id}/``.
-  Called by :class:`~loom.etl.ETLRunner` when an attempt succeeds, or
+  Called by the executor when an attempt succeeds, or
   manually via :meth:`~loom.etl.ETLRunner.cleanup_correlation`.
 """
 

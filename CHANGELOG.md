@@ -20,8 +20,9 @@
 - **ETL:** lifecycle log records carry `loom.lifecycle.meta.run_key` and
   `loom.lifecycle.meta.attempt_id`, and their `loom.correlation_id` is now empty. The
   `loom.lifecycle.event_id` of a pipeline is its `attempt_id`; it was the `run_id`.
-  The `target` of a step is the table or path, such as `staging.orders`, and empty
-  when it has neither.
+  The `loom.lifecycle.meta.target` of a step is the table or path, such as
+  `staging.orders`; it is `client` for a `ClientStep` and empty for a temp or
+  ClickHouse target.
   `RecordingRunObserver` events have `run_key` in place of `correlation_id`.
 
 - **ETL:** `run_id`, `process_run_id` and `step_run_id` are UUIDv7. Under Prefect,

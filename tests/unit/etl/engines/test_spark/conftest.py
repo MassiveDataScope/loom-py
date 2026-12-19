@@ -24,7 +24,9 @@ from loom.core.plugins.entrypoints import InstalledEntryPoints  # noqa: E402
 from loom.etl.declarative.expr._refs import TableRef  # noqa: E402
 from loom.etl.engines.spark._reader import SparkSourceReader  # noqa: E402
 from loom.etl.engines.spark._writer import SparkTargetWriter  # noqa: E402
+from loom.etl.lineage._records import RunStatus, StepRunRecord  # noqa: E402
 from loom.etl.testing.spark import SparkStepRunner  # noqa: E402
+from loom.testing import make  # noqa: E402
 from tests.unit.etl.engine_doubles import COUNTING_REAL_SPARK_ENGINE  # noqa: E402
 from tests.unit.etl.engines.doubles import table_path
 from tests.unit.etl.spark_engine_double import CountingSparkEtlEngine  # noqa: E402
@@ -35,6 +37,12 @@ def counting_spark_installed(installed: InstalledEntryPoints) -> InstalledEntryP
     """An installed set whose Spark engine records construction."""
     CountingSparkEtlEngine.instances = 0
     return installed.with_entries(COUNTING_REAL_SPARK_ENGINE)
+
+
+@pytest.fixture
+def record() -> StepRunRecord:
+    """Lineage record of one successful step, run without a key."""
+    return make(StepRunRecord, attempt_id="attempt-1", run_key=None, status=RunStatus.SUCCESS)
 
 
 @pytest.fixture

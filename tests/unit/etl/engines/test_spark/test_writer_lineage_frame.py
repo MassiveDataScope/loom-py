@@ -12,15 +12,11 @@ from pyspark.sql import types as T
 from loom.core.model.redaction import Dsn
 from loom.etl.engines.spark._writer import SparkTargetWriter
 from loom.etl.lineage._config import LineageConfig
-from loom.etl.lineage._records import (
-    RunStatus,
-    StepRunRecord,
-)
+from loom.etl.lineage._records import StepRunRecord
 from loom.etl.lineage.sinks import TableLineageStore
 from loom.etl.runner._engines import EtlEngines
 from loom.etl.schema import SchemaNotFoundError
 from loom.etl.storage import MissingTablePolicy, StorageConfig
-from loom.testing import make
 from tests.unit.etl.doubles import lake
 
 
@@ -32,11 +28,6 @@ class _FakeSpark:
     def create_data_frame(self, rows: list[dict[str, Any]], schema: T.StructType) -> object:
         self.calls.append((rows, schema))
         return {"rows": rows, "schema": schema}
-
-
-@pytest.fixture
-def record() -> StepRunRecord:
-    return make(StepRunRecord, attempt_id="attempt-1", run_key=None, status=RunStatus.SUCCESS)
 
 
 class TestSparkLineageFrame:

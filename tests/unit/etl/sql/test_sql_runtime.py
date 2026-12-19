@@ -171,12 +171,24 @@ class TestStepSqlExecution:
         assert reader.captured_frames == {"frame": source_frame}
         assert writer.written is sentinel
 
-    def test_sql_that_is_not_text_is_refused_by_name(self, sql_run_params: SqlParams) -> None:
-        class _Numeric(StepSQL[SqlParams, Any]):
-            sql = staticmethod(lambda params: 7)  # type: ignore[assignment]
+    @pytest.mark.parametrize(
+        "body",
+        [
+            {"sql": staticmethod(lambda params: 7)},
+            {"sql": "SELECT 1", "render_sql": lambda self, params: 7},
+        ],
+        ids=["sql", "render_sql"],
+    )
+    def test_a_query_that_is_not_text_never_reaches_the_reader(
+        self, sql_run_params: SqlParams, body: dict[str, Any]
+    ) -> None:
+        plan = ETLCompiler().compile_step(type("_Numeric", (_RouteStep,), body))
+        reader = _ExecReader(object(), object())
 
-        with pytest.raises(InvalidType, match=r"_Numeric\.sql must return str"):
-            _Numeric().render_sql(sql_run_params)
+        with pytest.raises(InvalidType, match=r"_Numeric\.render_sql\(\) must return str"):
+            ETLExecutor(reader, _ExecWriter()).run_step(plan, sql_run_params)
+
+        assert reader.captured_query is None
 
     def test_base_stepsql_execute_raises_not_implemented(self, sql_run_params: SqlParams) -> None:
         step_sql = StepSQL()

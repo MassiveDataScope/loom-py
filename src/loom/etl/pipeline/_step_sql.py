@@ -12,7 +12,6 @@ from __future__ import annotations
 import typing
 from typing import Any, ClassVar, Generic, TypeVar, cast
 
-from loom.core.errors import InvalidType
 from loom.etl.pipeline._sql import resolve_sql
 from loom.etl.pipeline._step import ETLStep
 
@@ -54,18 +53,9 @@ class StepSQL(ETLStep[ParamsT], Generic[ParamsT, FrameT]):
         )
 
     def render_sql(self, params: Any) -> str:
-        """Render SQL for current params instance.
-
-        Raises:
-            InvalidType: When ``sql`` is callable and does not return text.
-        """
+        """Render SQL for current params instance."""
         raw: Any = type(self).sql
-        query = raw(params) if callable(raw) else resolve_sql(raw, params)
-        if not isinstance(query, str):
-            raise InvalidType(
-                f"{type(self).__qualname__}.sql must return str, got {type(query)!r}."
-            )
-        return query
+        return cast(str, raw(params)) if callable(raw) else resolve_sql(raw, params)
 
     @classmethod
     def _declared_types(cls) -> tuple[type | None, type | None]:
@@ -86,4 +76,5 @@ class StepSQL(ETLStep[ParamsT], Generic[ParamsT, FrameT]):
             return StepSQL.execute(self, params, **frames)
 
         execute.__annotations__["return"] = return_type
-        cls.execute = execute  # type: ignore[method-assign]
+        annotated: Any = execute
+        cls.execute = annotated  # type: ignore[method-assign]

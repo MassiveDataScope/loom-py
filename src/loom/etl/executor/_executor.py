@@ -293,7 +293,11 @@ class ETLExecutor:
     ) -> None:
         step = plan.step_type()
         if isinstance(step, StepSQL):
-            query = step.render_sql(params)
+            query: Any = step.render_sql(params)
+            if not isinstance(query, str):
+                raise InvalidType(
+                    f"{type(step).__qualname__}.render_sql() must return str, got {type(query)!r}."
+                )
             sql_reader = self._require_sql_executor(step)
             result = sql_reader.execute_sql(frames, query)
         else:

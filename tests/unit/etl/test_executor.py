@@ -180,6 +180,7 @@ class TestRunStep:
         start_event = next(data for name, data in observer.events if name == "step_start")
         assert start_event["step"] == "OrdersStagingAStep"
         assert start_event["run_id"] == "fixed-run-id"
+        assert start_event["meta"]["target"] == "staging.a"
 
     def test_run_step_forwards_streaming_flag_to_writer(
         self,
