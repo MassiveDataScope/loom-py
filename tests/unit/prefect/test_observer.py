@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import threading
 from datetime import UTC, datetime
+from types import SimpleNamespace
 
 import prefect.artifacts
 import pytest
@@ -13,7 +14,7 @@ from loom.core.observability.diagnostic import ObservabilityEvent
 from loom.core.observability.event import LifecycleEvent, LifecycleStatus, Scope
 from loom.prefect.event import PrefectEvent
 from loom.prefect.manifest import RunManifest, completed_steps
-from loom.prefect.observer import ManifestObserver, PrefectObserver
+from loom.prefect.observer import ManifestObserver, PrefectObserver, _manifest
 
 _STDLIB_LOGGER = "loom.core.observability.observer.log"
 _RUN_LOGGER = "prefect.flow_runs"
@@ -124,11 +125,28 @@ class TestPrefectObserver:
         assert published == [{"key": "pipeline-summary", "markdown": summary}]
 
 
+class _ContendedLock:
+    """Lock that announces when a second thread has to wait for it."""
+
+    def __init__(self, contended: threading.Event) -> None:
+        self._lock = threading.Lock()
+        self._contended = contended
+
+    def __enter__(self) -> None:
+        if not self._lock.acquire(blocking=False):
+            self._contended.set()
+            self._lock.acquire()
+
+    def __exit__(self, *_: object) -> None:
+        self._lock.release()
+
+
 class _OverlappingStore:
-    """Manifest store whose first save gives another step time to finish."""
+    """Manifest store whose first save runs while another step finishes."""
 
     def __init__(self) -> None:
         self.overlap: threading.Thread | None = None
+        self.settled = threading.Event()
         self.saved: RunManifest | None = None
 
     def load(self, correlation_id: str) -> RunManifest | None:
@@ -139,7 +157,7 @@ class _OverlappingStore:
         overlap, self.overlap = self.overlap, None
         if overlap is not None:
             overlap.start()
-            overlap.join(timeout=0.2)
+            assert self.settled.wait(timeout=5)
         self.saved = manifest
 
     def delete(self, correlation_id: str) -> None:
@@ -163,9 +181,14 @@ class TestManifestObserver:
 
         assert PrefectEvent.MANIFEST_SAVE_FAILED in caplog.messages
 
-    def test_a_slow_save_does_not_drop_a_step_that_finished_meanwhile(self) -> None:
+    def test_a_slow_save_does_not_drop_a_step_that_finished_meanwhile(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """A step of a parallel process stays recorded, so a retry does not repeat it."""
         store = _OverlappingStore()
+        monkeypatch.setattr(
+            _manifest, "threading", SimpleNamespace(Lock=lambda: _ContendedLock(store.settled))
+        )
         observer = ManifestObserver(
             store, RunManifest(correlation_id="corr-1", steps=(), updated_at=datetime.now(tz=UTC))
         )
@@ -175,7 +198,12 @@ class TestManifestObserver:
             )
             for name in ("Orders", "Published")
         )
-        overlap = threading.Thread(target=observer.on_event, args=(second,))
+
+        def finish_second() -> None:
+            observer.on_event(second)
+            store.settled.set()
+
+        overlap = threading.Thread(target=finish_second)
         store.overlap = overlap
 
         observer.on_event(first)
