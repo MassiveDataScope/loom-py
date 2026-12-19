@@ -4,7 +4,7 @@
 it. With neither, the environment is :attr:`Environment.PRODUCTION`: a
 container started without the variable runs with the secure defaults, and a
 developer who forgot it locally meets the deploy checks, whose failure says to
-set ``LOOM_ENV=development``. An unknown value is a startup error, never a
+set ``LOOM_ENV=local``. An unknown value is a startup error, never a
 silent fallback.
 
 This is the only loom module that reads loom's process variables, whose
@@ -53,12 +53,13 @@ class Environment(StrEnum):
     PRODUCTION = "production"
     STAGING = "staging"
     DEVELOPMENT = "development"
+    LOCAL = "local"
     TEST = "test"
 
     @property
     def is_deployed(self) -> bool:
-        """Whether this environment serves real traffic and runs the deploy checks."""
-        return self in (Environment.PRODUCTION, Environment.STAGING)
+        """Whether this environment runs on shared infrastructure and runs the deploy checks."""
+        return self not in (Environment.LOCAL, Environment.TEST)
 
     @classmethod
     def resolve(cls, explicit: Environment | str | None = None) -> Environment:
@@ -93,7 +94,8 @@ class Environment(StrEnum):
         such as the keys of a per-environment configuration block.
 
         Args:
-            raw: Environment name; surrounding blanks and case are ignored.
+            raw: Environment name or abbreviation (``prod``, ``stg``, ``dev`` or
+                ``develop``); surrounding blanks and case are ignored.
             source: Where *raw* comes from, named in the error.
 
         Returns:
@@ -102,8 +104,9 @@ class Environment(StrEnum):
         Raises:
             ConfigError: When *raw* names no environment.
         """
+        name = raw.strip().lower()
         try:
-            return cls(raw.strip().lower())
+            return cls(_ABBREVIATIONS.get(name, name))
         except ValueError:
             raise ConfigError(
                 f"unknown environment {raw!r} from {source}. Valid values: {_VALID}."
@@ -147,7 +150,8 @@ class Environment(StrEnum):
         then the overlay ``<environment>.yaml`` when present, so the overlay wins.
 
         Raises:
-            ConfigError: When a directory has no ``base.yaml``.
+            ConfigError: When a directory has no ``base.yaml``, or holds an overlay
+                named by an abbreviation of this environment, which would not load.
         """
         source_path = Path(source)
         if not source_path.is_dir():
@@ -157,10 +161,27 @@ class Environment(StrEnum):
         if not base.is_file():
             raise ConfigError(f"config directory {str(directory)!r} has no {_BASE_CONFIG_FILE}")
         overlay = directory / f"{self.value}.yaml"
+        for abbreviation, name in _ABBREVIATIONS.items():
+            abbreviated = directory / f"{abbreviation}.yaml"
+            if name == self.value and abbreviated.is_file():
+                raise ConfigError(
+                    f"config directory {str(directory)!r} has {abbreviated.name}, which is not "
+                    f"loaded: name the overlay {overlay.name}"
+                )
         return (str(base), str(overlay)) if overlay.is_file() else (str(base),)
 
 
-_VALID = ", ".join(member.value for member in Environment)
+_ABBREVIATIONS: Final = {
+    "prod": Environment.PRODUCTION.value,
+    "stg": Environment.STAGING.value,
+    "dev": Environment.DEVELOPMENT.value,
+    "develop": Environment.DEVELOPMENT.value,
+}
+
+_VALID = ", ".join(
+    [member.value for member in Environment]
+    + [f"{abbreviation} ({name})" for abbreviation, name in _ABBREVIATIONS.items()]
+)
 
 
 class _ProcessVariables:

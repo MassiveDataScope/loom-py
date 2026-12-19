@@ -74,7 +74,7 @@ class TestSparkSessionEngine:
     def test_from_dict_reads_a_route_as_a_spark_catalog_table(
         self, spark: SparkSession, catalog_orders: str
     ) -> None:
-        runner = ETLRunner.from_dict(_SALES_ROUTE, spark=spark, environment="development")
+        runner = ETLRunner.from_dict(_SALES_ROUTE, spark=spark, environment="local")
 
         assert _sales_rows(runner) == 2
 
@@ -84,6 +84,6 @@ class TestSparkSessionEngine:
         path = tmp_path / "loom.yaml"
         path.write_text(f"storage:\n  tables:\n    sales:\n      ref: {_ORDERS}\n")
 
-        runner = ETLRunner.from_yaml(str(path), spark=spark, environment="development")
+        runner = ETLRunner.from_yaml(str(path), spark=spark, environment="local")
 
         assert _sales_rows(runner) == 2

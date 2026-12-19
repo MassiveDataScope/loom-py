@@ -262,7 +262,7 @@ stores:
     url: ${oc.env:DATABASE_URL,sqlite+aiosqlite:///store.db}
 ```
 
-`signing: ephemeral` is for `development.yaml` only; `production.yaml` configures keys.
+`signing: ephemeral` is for `local.yaml` only; `production.yaml` configures keys.
 
 ```python
 # main.py
@@ -271,7 +271,7 @@ from loom.http.fastapi.app import create_app
 app = create_app("config/api.yaml")
 ```
 
-Run it with `LOOM_ENV=development`. Without it loom starts as production, runs
+Run it with `LOOM_ENV=local`. Without it loom starts as production, runs
 the deploy checks, and refuses an API that authenticates nobody
 (`loom.rest.E001`). See
 [Environments, configuration and deploy checks](../getting-started/environments.md).

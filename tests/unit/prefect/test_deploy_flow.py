@@ -194,7 +194,7 @@ class TestDeployFlow:
         _expose(monkeypatch, daily_orders=flow)
         _, deploy = _stub_prefect(flow)
 
-        deploy_flow_from_deploy(flow, env="development", work_pool="loom-docker")
+        deploy_flow_from_deploy(flow, env="local", work_pool="loom-docker")
 
         kwargs = deploy.call_args.kwargs
         assert kwargs["work_pool_name"] == "loom-docker"
@@ -208,10 +208,8 @@ class TestDeployFlow:
         _expose(monkeypatch, daily_orders=flow)
         from_source, _ = _stub_prefect(flow)
 
-        with pytest.raises(
-            ValueError, match="no work pool for flow 'daily-orders' in env 'development'"
-        ):
-            deploy_flow(flow, env="development")
+        with pytest.raises(ValueError, match="no work pool for flow 'daily-orders' in env 'local'"):
+            deploy_flow(flow, env="local")
 
         from_source.assert_not_called()
 

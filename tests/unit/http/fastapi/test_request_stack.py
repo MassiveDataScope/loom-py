@@ -22,7 +22,7 @@ class TestRequestObservabilityStack:
     def test_the_request_stack_always_mounts_the_trace_middleware(
         self, fixture_project: ProjectFactory
     ) -> None:
-        app = create_app(fixture_project(), environment="development")
+        app = create_app(fixture_project(), environment="local")
 
         assert TraceIdMiddleware in [m.cls for m in app.user_middleware]
 
@@ -33,7 +33,7 @@ class TestRequestObservabilityStack:
             rest={"cors": {"allow_origins": ["https://app.example"]}},
             observability={"prometheus": {"enabled": True}},
         )
-        app = create_app(path, metrics_registry=CollectorRegistry(), environment="development")
+        app = create_app(path, metrics_registry=CollectorRegistry(), environment="local")
 
         assert [m.cls for m in app.user_middleware] == [
             CORSMiddleware,
@@ -48,7 +48,7 @@ class TestRequestObservabilityStack:
         config_path = fixture_project(observability={"log": {"enabled": False}})
         root_handlers = list(logging.getLogger().handlers)
 
-        create_app(config_path, environment="development")
+        create_app(config_path, environment="local")
 
         assert logging.getLogger().handlers == root_handlers
 
@@ -60,9 +60,7 @@ class TestRequestObservabilityStack:
             prefix="/records",
             route_path="/{record_id}",
         )
-        app = create_app(
-            config_path, metrics_registry=CollectorRegistry(), environment="development"
-        )
+        app = create_app(config_path, metrics_registry=CollectorRegistry(), environment="local")
 
         with TestClient(app) as client:
             response = client.get("/records/42")
@@ -96,16 +94,14 @@ class TestRequestObservabilityStack:
                 "prometheus": {"enabled": True, **prometheus},
             },
         )
-        app = create_app(
-            config_path, metrics_registry=CollectorRegistry(), environment="development"
-        )
+        app = create_app(config_path, metrics_registry=CollectorRegistry(), environment="local")
 
         with TestClient(app) as client:
             scrape, trailing = client.get("/metrics"), client.get("/metrics/")
 
         assert (scrape.status_code, trailing.status_code) == answer
 
-    def test_public_docs_and_metrics_emit_no_exposure_warning_in_development(
+    def test_public_docs_and_metrics_emit_no_exposure_warning_in_local(
         self, fixture_project: ProjectFactory, jwt_section: JwtSection
     ) -> None:
         config_path = fixture_project(
@@ -115,7 +111,7 @@ class TestRequestObservabilityStack:
 
         with warnings.catch_warnings(record=True) as raised:
             warnings.simplefilter("always")
-            create_app(config_path, metrics_registry=CollectorRegistry(), environment="development")
+            create_app(config_path, metrics_registry=CollectorRegistry(), environment="local")
 
         assert [
             str(warning.message)

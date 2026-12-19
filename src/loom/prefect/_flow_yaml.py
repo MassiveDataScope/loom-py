@@ -78,12 +78,17 @@ def extract_pool_config(raw_cfg: Mapping[str, Any]) -> dict[Environment, dict[st
 
     Raises:
         ConfigError: When a key of ``environments`` names no
-            :class:`~loom.core.environment.Environment`.
+            :class:`~loom.core.environment.Environment`, or two keys name
+            the same one, as ``dev`` and ``development`` do.
     """
     environments = raw_cfg.get("environments") or {}
     out: dict[Environment, dict[str, Any]] = {}
+    declared: set[Environment] = set()
     for env_name, env_block in environments.items():
         environment = Environment.parse(str(env_name), source="the environments block")
+        if environment in declared:
+            raise ConfigError(f"the environments block declares {environment.value!r} twice")
+        declared.add(environment)
         if not isinstance(env_block, dict):
             continue
         raw_variables = env_block.get("job_variables", {}) or {}

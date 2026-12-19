@@ -150,7 +150,7 @@ def stdout_json() -> Output:
 @pytest.fixture
 def stdout_text() -> Output:
     stream = io.StringIO()
-    configured(TEXT_SETTINGS, environment=Environment.DEVELOPMENT, stream=stream, **APP)
+    configured(TEXT_SETTINGS, environment=Environment.LOCAL, stream=stream, **APP)
     return make(Output, read=stream.getvalue, parse=logfmt_fields)
 
 

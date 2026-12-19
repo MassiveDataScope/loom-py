@@ -114,7 +114,7 @@ def _run_child(source: str, *args: str, cwd: Path) -> dict[str, Any]:
     paths = [os.environ["LOOM_BENCH_SRC"]] if os.environ.get("LOOM_BENCH_SRC") else []
     env = {
         **os.environ,
-        "LOOM_ENV": "development",
+        "LOOM_ENV": "local",
         "PYTHONPATH": os.pathsep.join([*paths, str(cwd)]),
     }
     completed = subprocess.run(

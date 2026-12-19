@@ -330,4 +330,4 @@ class TestDeployFlow:
         deployment_modules.orders_ledger__daily = deployment_flows(deployment="replay")
 
         with pytest.raises(ValueError, match="'orders-ledger/daily'.*'orders_ledger__daily'"):
-            deploy_flow(daily, env="development")
+            deploy_flow(daily, env="local")

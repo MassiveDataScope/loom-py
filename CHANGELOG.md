@@ -4,6 +4,16 @@
 
 ## 💥 Breaking
 
+- **Config:** `development` is a deployed environment: it runs the deploy checks, refuses
+  unsigned cursors, limits the `LOOM__*` overrides and logs JSON. A developer's machine
+  uses the new environment `local`: set `LOOM_ENV=local`, rename `development.yaml` to
+  `local.yaml`, and rename the `development` key of a Prefect `environments` block that
+  deploys to a local pool.
+
+- **Config:** an environment may be named by its abbreviation: `prod`, `stg`, `dev` or
+  `develop`. A config directory with `dev.yaml` in place of `development.yaml` is a
+  `ConfigError`, and so is an `environments` block that names one environment twice.
+
 - **ETL:** a compiled plan answers for its own processes and steps. In
   `loom.etl.compiler`, `iter_processes(plan)` is `plan.processes`,
   `iter_steps_in_process(process)` is `process.steps` and `iter_all_steps(plan)` is

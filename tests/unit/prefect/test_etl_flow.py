@@ -78,7 +78,7 @@ def sample_config(write_yaml: Callable[[str, str], Path]) -> Path:
             job_variables:
               task_definition_arn: arn:aws:ecs:::task-definition/sample:1
               cpu: "1024"
-          development:
+          local:
             work_pool: loom-docker
             job_variables:
               image: sample:dev
@@ -203,8 +203,8 @@ class TestEtlFlow:
         }
         assert meta.pool_config["production"]["work_pool"] == "loom-fargate"
         assert meta.pool_config["production"]["job_variables"]["cpu"] == "1024"
-        assert meta.pool_config["development"]["work_pool"] == "loom-docker"
-        assert meta.pool_config["development"]["job_variables"]["image"] == "sample:dev"
+        assert meta.pool_config["local"]["work_pool"] == "loom-docker"
+        assert meta.pool_config["local"]["job_variables"]["image"] == "sample:dev"
 
     def test_captures_tags_when_present(self, tmp_path: Path) -> None:
         content = textwrap.dedent(

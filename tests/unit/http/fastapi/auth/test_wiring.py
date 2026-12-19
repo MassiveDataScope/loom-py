@@ -62,7 +62,7 @@ class TestDeployedClaims:
         with pytest.raises(ConfigError, match=re.escape(message)):
             create_app(path, environment="production")
 
-    def test_development_does_not_read_written_checks(
+    def test_local_does_not_read_written_checks(
         self, fixture_project: ProjectFactory, jwt_section: JwtSection
     ) -> None:
         jwt = jwt_section(audience="orders-api", issuer="orders-idp")
@@ -72,7 +72,7 @@ class TestDeployedClaims:
             sections={"checks": {"unknown": True}},
         )
 
-        assert isinstance(create_app(path, environment="development"), FastAPI)
+        assert isinstance(create_app(path, environment="local"), FastAPI)
 
     @pytest.mark.parametrize(
         ("environment", "claim", "check"),
@@ -93,8 +93,8 @@ class TestDeployedClaims:
 
     @pytest.mark.parametrize(
         ("environment", "silenced"),
-        [("development", ()), ("production", ("loom.rest.E002", "loom.rest.E003"))],
-        ids=["development", "silenced"],
+        [("local", ()), ("production", ("loom.rest.E002", "loom.rest.E003"))],
+        ids=["local", "silenced"],
     )
     def test_claims_resolved_to_nothing_start_where_no_check_applies(
         self,

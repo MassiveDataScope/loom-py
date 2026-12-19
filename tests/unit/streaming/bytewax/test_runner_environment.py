@@ -1,7 +1,7 @@
 """``StreamingRunner`` resolves the environment through the central resolver.
 
 The runner takes the logger defaults from the environment and runs the
-deploy checks in production and staging, whichever way it gets its
+deploy checks in a deployed environment, whichever way it gets its
 configuration.
 """
 
@@ -131,7 +131,7 @@ class TestDeployedRunnerChecks:
 
         with pytest.raises(ConfigError, match="Unknown store plugin 'none'"):
             StreamingRunner.from_dict(
-                bytewax_stream_flow, config, environment="development", installed=NO_PLUGIN
+                bytewax_stream_flow, config, environment="local", installed=NO_PLUGIN
             )
 
 
@@ -139,9 +139,7 @@ class TestLocalRunner:
     def test_a_local_runner_runs_no_check(
         self, bytewax_stream_flow: StreamFlow[AcmeOrder, AcmeResult], check: FailingCheckModule
     ) -> None:
-        runner = StreamingRunner.from_dict(
-            bytewax_stream_flow, _config(check), environment="development"
-        )
+        runner = StreamingRunner.from_dict(bytewax_stream_flow, _config(check), environment="local")
 
         assert isinstance(runner, StreamingRunner)
 
@@ -206,9 +204,7 @@ class TestRuntimeOverrideVariable:
         path.write_text(yaml.safe_dump({"kafka": _KAFKA}), encoding="utf-8")
         monkeypatch.setenv("LOOM__STREAMING__RUNTIME__WORKERS_PER_PROCESS", "3")
 
-        runner = StreamingRunner.from_yaml(
-            bytewax_stream_flow, str(path), environment="development"
-        )
+        runner = StreamingRunner.from_yaml(bytewax_stream_flow, str(path), environment="local")
 
         assert runner._runtime.workers_per_process == 3
 
@@ -220,10 +216,8 @@ class TestConfigDirectoryOverlay:
         base = {"kafka": _KAFKA, "streaming": {"runtime": {"workers_per_process": 1}}}
         (tmp_path / "base.yaml").write_text(yaml.safe_dump(base), encoding="utf-8")
         overlay = {"streaming": {"runtime": {"workers_per_process": 4}}}
-        (tmp_path / "development.yaml").write_text(yaml.safe_dump(overlay), encoding="utf-8")
+        (tmp_path / "local.yaml").write_text(yaml.safe_dump(overlay), encoding="utf-8")
 
-        runner = StreamingRunner.from_yaml(
-            bytewax_stream_flow, str(tmp_path), environment="development"
-        )
+        runner = StreamingRunner.from_yaml(bytewax_stream_flow, str(tmp_path), environment="local")
 
         assert runner._runtime.workers_per_process == 4

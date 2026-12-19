@@ -66,16 +66,16 @@ observability:
     enabled: false
 ```
 
-`signing: ephemeral` is for `development.yaml` only; `production.yaml` configures keys.
+`signing: ephemeral` is for `local.yaml` only; `production.yaml` configures keys.
 
 Start it. There is no `main.py`: the factory reads `./config` (or the
 directory `LOOM_CONFIG_DIR` names) by itself.
 
 ```bash
-LOOM_ENV=development uvicorn --lifespan on --factory loom.http.fastapi.app:create_app
+LOOM_ENV=local uvicorn --lifespan on --factory loom.http.fastapi.app:create_app
 ```
 
-Run it with `LOOM_ENV=development`. Without the variable loom starts in
+Run it with `LOOM_ENV=local`. Without the variable loom starts in
 production and runs the deploy checks, and this API authenticates nobody
 (`loom.rest.E001`). See [Environments and deploy checks](environments.md).
 
@@ -414,12 +414,12 @@ observability:
       path: /metrics
 ```
 
-`signing: ephemeral` is for `development.yaml` only; `production.yaml` configures keys.
+`signing: ephemeral` is for `local.yaml` only; `production.yaml` configures keys.
 
 Start it with no `main.py`:
 
 ```bash
-LOOM_ENV=development uvicorn --lifespan on --factory loom.http.fastapi.app:create_app
+LOOM_ENV=local uvicorn --lifespan on --factory loom.http.fastapi.app:create_app
 ```
 
 The factory reads `base.yaml`, then `<LOOM_ENV>.yaml`, from `./config` or
@@ -429,10 +429,10 @@ The factory reads `base.yaml`, then `<LOOM_ENV>.yaml`, from `./config` or
 ### Local development
 
 ```bash
-loom serve config --env development --reload
+loom serve config --env local --reload
 ```
 
-- Set the log level in `config/development.yaml`:
+- Set the log level in `config/local.yaml`:
 
   ```yaml
   observability:
@@ -488,7 +488,7 @@ stores:
 
 Cursor pagination is off until `stores.settings.cursors` is configured; the
 section then needs a signing key in every environment. The samples on this page
-are development configurations and opt in with
+are local configurations and opt in with
 `stores.settings.cursors.signing: ephemeral`, which logs a WARNING;
 `production.yaml` configures keys instead. Keys, rotation and the opt-outs are
 described in

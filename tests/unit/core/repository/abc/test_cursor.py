@@ -602,7 +602,7 @@ class TestOptOutsInADeployedEnvironment:
         assert container.resolve(CursorCodec) is CursorCodec.disabled()
 
     def test_an_opt_out_registers_outside_a_deployed_environment(self) -> None:
-        container = self._container(Environment.DEVELOPMENT)
+        container = self._container(Environment.LOCAL)
 
         CursorCodec(signing="unsigned").register_in(container)
 

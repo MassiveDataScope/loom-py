@@ -36,7 +36,7 @@ class TestServe:
                 id="defaults",
             ),
             pytest.param(
-                [".", "--env", "staging", "--host", "0.0.0.0", "--port", "9000"]
+                [".", "--env", "stg", "--host", "0.0.0.0", "--port", "9000"]
                 + ["--workers", "3", "--reload"],
                 {"host": "0.0.0.0", "port": 9000, "workers": 3, "reload": True},
                 {"LOOM_CONFIG_DIR": ".", "LOOM_ENV": "staging"},
@@ -100,7 +100,9 @@ class TestServe:
     @pytest.mark.parametrize(
         ("arguments", "refusal"),
         [
-            pytest.param(["--env", "bogus"], "'bogus' is not one of", id="unknown-environment"),
+            pytest.param(
+                ["--env", "bogus"], "unknown environment 'bogus'", id="unknown-environment"
+            ),
             pytest.param(["no-such-directory"], "does not exist", id="missing-directory"),
             pytest.param([__file__], "is a file", id="file-instead-of-directory"),
         ],

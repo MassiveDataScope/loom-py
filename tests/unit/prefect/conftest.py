@@ -68,7 +68,7 @@ def prefect_run_context() -> Iterator[None]:
 @pytest.fixture
 def deployment_storage(write_yaml, tmp_path, monkeypatch):
     """Seed a local Delta table and keep deployment test runs off external services."""
-    monkeypatch.setenv("LOOM_ENV", "development")
+    monkeypatch.setenv("LOOM_ENV", "local")
     monkeypatch.delenv("LOOM_STORAGE_CONFIG_PATH", raising=False)
     monkeypatch.delenv("PROMETHEUS_PUSHGATEWAY_URL", raising=False)
     raw = tmp_path / "raw"
@@ -150,7 +150,7 @@ def deploy_recorded(monkeypatch, deployment_modules):
     monkeypatch.setattr(Flow, "from_source", recorder)
 
     def deploy(flow):
-        deploy_flow(flow, env="development")
+        deploy_flow(flow, env="local")
         return {**recorder.deploy.call_args.kwargs, **recorder.calls[-1]}
 
     return deploy
@@ -207,7 +207,7 @@ _YAML = textwrap.dedent(
     tags: [ads]
     params: {}
     environments:
-      development:
+      local:
         work_pool: loom-fargate
     """
 )

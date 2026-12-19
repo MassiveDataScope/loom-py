@@ -1,6 +1,6 @@
 """Deploy checks: a registry of id-tagged checks run at startup when deployed.
 
-Each check has a stable id ``<area>.<E|W><nnn>``. In production and staging an
+Each check has a stable id ``<area>.<E|W><nnn>``. In a deployed environment an
 error fails startup and a warning is logged; ``checks.silenced`` lists the ids
 accepted on purpose, and the startup log says which ones they are.
 """
@@ -252,7 +252,7 @@ class TestInstalledSetsRun:
         assert [r.id for r in first.results] == ["billing.gateway.E001"]
         assert second.results == ()
 
-    @pytest.mark.parametrize("environment", [Environment.DEVELOPMENT, Environment.TEST])
+    @pytest.mark.parametrize("environment", [Environment.LOCAL, Environment.TEST])
     def test_a_local_environment_loads_no_check_set(self, environment: Environment) -> None:
         report = make(
             CheckRun,
@@ -311,7 +311,7 @@ class TestRunDeployChecks:
 
 
 class TestEnforceDeployChecks:
-    @pytest.mark.parametrize("environment", [Environment.DEVELOPMENT, Environment.TEST])
+    @pytest.mark.parametrize("environment", [Environment.LOCAL, Environment.TEST])
     def test_local_environments_run_no_check_and_say_so_once(
         self,
         environment: Environment,
@@ -354,7 +354,7 @@ class TestEnforceDeployChecks:
         assert f"{_ERROR_ID}: sample is unsafe" in message
         assert "set sample.safe" in message
         assert f"'{environment}'" in message
-        assert "LOOM_ENV=development" in message
+        assert "LOOM_ENV=local" in message
         assert "checks.silenced" in message
 
     def test_a_warning_is_logged_and_startup_goes_on(

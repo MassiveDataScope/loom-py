@@ -26,7 +26,7 @@ holding its own checks under ``checks.modules``; they register in
 and in ``loom check --deploy``.
 
 The application factories call :meth:`CheckRun.enforce`, which runs the
-checks only in production and staging. ``loom check --deploy`` calls
+checks only in a deployed environment. ``loom check --deploy`` calls
 :meth:`CheckRun.run` through ``Project.check`` in any environment.
 A check that needs the installed entry points registers with
 :meth:`CheckSet.register_run_check` and receives the run. A set whose checks
@@ -488,9 +488,9 @@ class DeployCheckError(ConfigError):
         lines = "\n".join(f"  {result.describe()}" for result in self.results)
         super().__init__(
             f"deploy checks failed in the {str(environment)!r} environment:\n{lines}\n"
-            f"Deploy checks run in production and staging; {ENVIRONMENT_VARIABLE} unset "
-            f"means production. For local work set "
-            f"{ENVIRONMENT_VARIABLE}={Environment.DEVELOPMENT.value}. To accept a "
+            f"Deploy checks run in every environment but local and test; "
+            f"{ENVIRONMENT_VARIABLE} unset means production. For local work set "
+            f"{ENVIRONMENT_VARIABLE}={Environment.LOCAL.value}. To accept a "
             f"finding on purpose, list its id under {SILENCED_KEY}."
         )
 

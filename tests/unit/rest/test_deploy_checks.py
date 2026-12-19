@@ -287,10 +287,10 @@ class TestCreateAppInADeployedEnvironment:
             create_app(config)
 
         assert AUTHENTICATION_CHECK in str(caught.value)
-        assert f"{ENVIRONMENT_VARIABLE}=development" in str(caught.value)
+        assert f"{ENVIRONMENT_VARIABLE}=local" in str(caught.value)
 
     def test_a_local_environment_runs_no_check(self, tmp_path: Path) -> None:
-        app = create_app(write_project(tmp_path), environment="development")
+        app = create_app(write_project(tmp_path), environment="local")
 
         assert app.title == "Loom API"
 
@@ -396,7 +396,7 @@ class TestOverridesFromVariables:
         config = write_project(tmp_path)
         monkeypatch.setenv("LOOM__APP__REST__TITLE", "From A Variable")
 
-        app = create_app(config, environment="development")
+        app = create_app(config, environment="local")
 
         assert app.title == "From A Variable"
 
@@ -418,7 +418,7 @@ class TestOverridesFromVariables:
         monkeypatch.setenv(variable, "null")
 
         with pytest.raises(ConfigError, match=typo):
-            create_app(config, environment="development")
+            create_app(config, environment="local")
 
     def test_a_misspelt_key_inside_a_known_section_stops_startup(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -427,20 +427,20 @@ class TestOverridesFromVariables:
         monkeypatch.setenv("LOOM__OBSERVABILITY__LOG__LEVLE", "DEBUG")
 
         with pytest.raises(ConfigError, match="levle"):
-            create_app(config, environment="development")
+            create_app(config, environment="local")
 
 
 class TestCreateAppFromAConfigDirectory:
     def test_the_overlay_of_the_environment_overrides_the_base(self, config_dir: Path) -> None:
 
-        app = create_app(config_dir=str(config_dir), environment="development")
+        app = create_app(config_dir=str(config_dir), environment="local")
 
         assert app.title == "Local API"
 
     def test_the_variable_selects_the_overlay(
         self, config_dir: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setenv(ENVIRONMENT_VARIABLE, "development")
+        monkeypatch.setenv(ENVIRONMENT_VARIABLE, "local")
 
         app = create_app(config_dir=str(config_dir))
 
@@ -517,7 +517,7 @@ class TestUnknownConfigurationKeys:
         config = write_project(tmp_path, observability=observability)
 
         with pytest.raises(ConfigError, match="environment"):
-            create_app(config, environment="development")
+            create_app(config, environment="local")
 
     def test_a_misspelt_celery_key_stops_startup(self, tmp_path: Path) -> None:
         config = write_project(
@@ -525,7 +525,7 @@ class TestUnknownConfigurationKeys:
         )
 
         with pytest.raises(ConfigError, match="broker_urll"):
-            create_app(config, environment="development")
+            create_app(config, environment="local")
 
 
 class TestUseCaseReceivesTheResolvedEnvironment:
@@ -547,17 +547,17 @@ class TestUseCaseReceivesTheResolvedEnvironment:
                         "default": {"backend": "sqlalchemy", "url": "sqlite+aiosqlite:///"},
                         "settings": {"cursors": {"signing": "ephemeral"}},
                     },
-                    # The default "signed" needs a key; in development no deploy
+                    # The default "signed" needs a key; in local no deploy
                     # check runs.
                 }
             ),
             encoding="utf-8",
         )
 
-        with TestClient(create_app(str(config), environment="development")) as client:
+        with TestClient(create_app(str(config), environment="local")) as client:
             response = client.get("/environment/")
 
-        assert response.json() == "development"
+        assert response.json() == "local"
 
 
 class TestAudienceAndIssuerChecks:

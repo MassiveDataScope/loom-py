@@ -85,7 +85,7 @@ _NOT_ENABLED: Final = "cursor pagination is not enabled"
 CURSORS_SECTION: Final = f"{ConfigSection.STORES_SETTINGS}.cursors"
 """Dotted path of the cursor signing section."""
 
-_OPT_OUT: Final = f"{CURSORS_SECTION}.signing: ephemeral in development.yaml"
+_OPT_OUT: Final = f"{CURSORS_SECTION}.signing: ephemeral in local.yaml"
 _CARRIED_TYPES: Final = (datetime, date, time, UUID, Decimal)
 _SORTABLE_TYPES: Final = (bool, int, float, str, datetime, date, time, UUID, Decimal, Enum)
 
@@ -167,7 +167,7 @@ class CursorConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_f
         signing: ``signed`` (the default when absent) signs with ``keys``;
             ``ephemeral`` signs with a random per-process key; ``unsigned``
             signs nothing. Both opt-outs are set explicitly per environment
-            file (``development.yaml``, ``test.yaml``) and warn at startup.
+            file (``local.yaml``, ``test.yaml``) and warn at startup.
         current_key_id: Key that signs new cursors; it must be in ``keys``.
         keys: Every key that verifies cursors, by key id. Older ids stay
             here during a rotation so cursors they signed keep verifying.
@@ -508,7 +508,7 @@ def _keyring(
     if not keys:
         raise ConfigError(
             f"cursor signing needs a key: set {CURSORS_SECTION}.current_key_id and "
-            f"{CURSORS_SECTION}.keys, or opt out for development with {_OPT_OUT}"
+            f"{CURSORS_SECTION}.keys, or opt out for local work with {_OPT_OUT}"
         )
     for key_id, key in keys.items():
         if _KEY_ID.fullmatch(key_id) is None:

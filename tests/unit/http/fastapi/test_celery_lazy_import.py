@@ -35,7 +35,7 @@ class TestCeleryStaysUnimported:
         project = Path(config_path).parent
         env = {
             **os.environ,
-            "LOOM_ENV": "development",
+            "LOOM_ENV": "local",
             "PYTHONPATH": os.pathsep.join([str(project), str(_REPO_ROOT)]),
         }
 

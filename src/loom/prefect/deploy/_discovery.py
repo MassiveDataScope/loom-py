@@ -39,7 +39,7 @@ def discover_and_deploy_etls(
     ``etl_flow``) or from ``config`` (YAML declarations rebuilt at run time
     through :mod:`loom.prefect.deploy.entrypoint`). Each deployment targets
     ``work_pool`` (an ECS-typed pool in production, a docker-typed pool in
-    development) and carries the per-ETL ``job_variables`` from the YAML's
+    local work) and carries the per-ETL ``job_variables`` from the YAML's
     ``environments.<env>`` block. Each deployment records the environment
     as its ``env`` parameter; a run confirms it against the worker's
     ``LOOM_ENV`` and fails on a worker in another environment.
@@ -51,7 +51,7 @@ def discover_and_deploy_etls(
         flows_package: Dotted package containing one module per ETL.
         config: Local path, cloud URI or glob of ETL declaration files.
         work_pool: Prefect work pool name. Default matches the production
-            ECS pool; override with ``loom-docker`` for development.
+            ECS pool; override with ``loom-docker`` for local work.
         env: Environment to deploy for: picks ``environments.<env>`` from
             each ETL's YAML. ``None`` resolves it like any loom process
             (``LOOM_ENV``, else production).
@@ -136,7 +136,7 @@ def deploy_flow(
         from loom.prefect import deploy_flow, etl_flow
 
         daily_orders = etl_flow(name="daily-orders", ...)
-        deployment_id = deploy_flow(daily_orders, env="development", work_pool="loom-docker")
+        deployment_id = deploy_flow(daily_orders, env="local", work_pool="loom-docker")
     """
     meta = getattr(flow, LOOM_ETL_META_ATTR, None)
     if not isinstance(meta, ETLFlowMeta):

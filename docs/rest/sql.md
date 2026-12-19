@@ -520,8 +520,8 @@ app:
       jwt:
         secret: ${secrets:/myapp/jwt}   # a Secret: no repr, log or dump shows it
         algorithms: [HS256]
-        audience: loom-api            # required in staging and production (loom.rest.E002)
-        issuer: https://idp.example.com  # required in staging and production (loom.rest.E003)
+        audience: loom-api            # required in a deployed environment (loom.rest.E002)
+        issuer: https://idp.example.com  # required in a deployed environment (loom.rest.E003)
         leeway_seconds: 0             # at most 300
         accepted_types: []            # e.g. [at+jwt] for an RFC 9068 identity provider
         roles_claim: loom_sql_roles

@@ -89,7 +89,7 @@ class TestJsonInstallation:
             named_levels={"acme_library": LogLevel.ERROR},
         )
 
-        configured(settings, environment=Environment.DEVELOPMENT)
+        configured(settings, environment=Environment.LOCAL)
 
         assert pristine_root_logger.level == logging.WARNING
         assert logging.getLogger("acme_library").level == logging.ERROR

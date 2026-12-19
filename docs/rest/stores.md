@@ -56,7 +56,7 @@ stores:
 
 A store takes no `settings` of its own: a `stores.<name>.settings` key fails
 startup with a `ConfigError` pointing to `stores.settings`. `LOOM__STORES__SETTINGS__*`
-variables are refused in production and staging unless a `config.overridable`
+variables are refused in a deployed environment unless a `config.overridable`
 entry spells `stores.settings` out; a `stores.*` entry never opens it.
 
 ## Migrating from `database` and `persistence`
@@ -445,7 +445,7 @@ stores:
 | `current_key_id` | Signs new tokens. |
 | `keys` | Every key that still verifies. |
 
-In `development.yaml`:
+In `local.yaml`:
 
 ```yaml
 stores:
@@ -476,15 +476,15 @@ the tokens it signed no longer matter: tokens are short-lived page pointers,
 so one deployment cycle is usually enough.
 
 A section without a key fails startup in every environment with a `ConfigError`
-naming the `development.yaml` opt-out. The two opt-outs log a WARNING at startup:
+naming the `local.yaml` opt-out. The two opt-outs log a WARNING at startup:
 
 - `signing: ephemeral` signs with a random key generated per process. Tokens
   do not survive a restart and another instance refuses them. For
-  `development.yaml`.
+  `local.yaml`.
 - `signing: unsigned` signs nothing, so a token can be read and written by
   hand. For `test.yaml` and debugging only.
 
-Production uses `signed`. In production and staging the deploy check
+Production uses `signed`. In a deployed environment the deploy check
 `loom.cursors.E001` fails startup, and `loom check --deploy` fails, when
 `stores.settings.cursors` is configured and `signing` is anything but
 `signed` or `current_key_id` names no entry of `keys`; it checks nothing

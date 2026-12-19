@@ -40,10 +40,24 @@ ConfigArgument = Annotated[
         "right; defaults to LOOM_CONFIG_DIR, else ./config."
     ),
 ]
+
+
+def _parse_environment(raw: str) -> Environment:
+    """Parse the value of ``--env``; an unknown one is a usage error."""
+    try:
+        return Environment.parse(raw, source="--env")
+    except ConfigError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+
+
 EnvOption = Annotated[
     Environment | None,
     typer.Option(
-        "--env", case_sensitive=False, help="Environment picking the overlay; defaults to LOOM_ENV."
+        "--env",
+        parser=_parse_environment,
+        metavar="NAME",
+        help="Environment picking the overlay, or its abbreviation (prod, stg, dev); "
+        "defaults to LOOM_ENV.",
     ),
 ]
 SkipOption = Annotated[

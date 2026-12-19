@@ -1,13 +1,25 @@
 # Environments, configuration and deploy checks
 
-A loom application runs in one of four environments: `production`, `staging`,
-`development` or `test`. One selector picks it, and the environment then picks
-the configuration overlay, the logger defaults and whether the deploy checks
+A loom application runs in one of five environments: `production`, `staging`,
+`development`, `local` or `test`. One selector picks it, and the environment
+then picks the configuration overlay, the logger defaults and whether the deploy checks
 run. The pattern is the one Django, Spring and Rails use: secure defaults live
 in code, configuration files override them, and nothing guesses the
 environment on its own.
 
 `LOOM_ENV` is the only variable loom requires.
+
+| Environment | Abbreviation | Where it runs | Deployed |
+|---|---|---|---|
+| `production` | `prod` | live infrastructure | yes |
+| `staging` | `stg` | shared infrastructure | yes |
+| `development` | `dev`, `develop` | shared infrastructure, such as the development account | yes |
+| `local` | | a developer's machine | no |
+| `test` | | the test suite | no |
+
+A deployed environment runs the deploy checks, refuses the insecure options and
+limits the `LOOM__*` overrides. An abbreviation is accepted wherever an
+environment is named; loom always reports the full name.
 
 ## Selecting the environment
 
@@ -26,7 +38,7 @@ listing the valid ones. It never falls back to another environment.
 Production is the default so that a container started without the variable
 runs with the secure defaults. Locally, the same default makes a forgotten
 variable visible: the deploy checks run, and an error among them stops startup
-with a message saying to set `LOOM_ENV=development`.
+with a message saying to set `LOOM_ENV=local`.
 
 The application factories resolve the environment once and register it in the
 container, so a use case that needs it injects it:
@@ -49,7 +61,8 @@ architecture test enforces it.
 
 The `env` parameter of every loom flow and the keys of a flow YAML's
 `environments` block are environments too: `production`, `staging`,
-`development` or `test`. Any other key or value fails. `deploy_flow` and
+`development`, `local` or `test`, or an abbreviation. Any other key or value
+fails, and so do two keys naming the same environment. `deploy_flow` and
 `discover_and_deploy_etls` resolve `env` like the factories (default:
 `LOOM_ENV`, else production), pick `environments.<env>`, and record the
 environment as the deployment's `env` parameter.
@@ -57,7 +70,7 @@ environment as the deployment's `env` parameter.
 A run takes its environment from the worker (`LOOM_ENV`, else production);
 `env` only confirms it. A run whose `env` differs fails before anything runs,
 so a deployment run on a worker of another environment fails loudly, and a
-custom run cannot turn a production worker into a development one. Set
+custom run cannot turn a production worker into a local one. Set
 `LOOM_ENV` on each worker to the environment of its deployments.
 
 ## Configuration sources
@@ -82,10 +95,11 @@ Keep one directory with a base and one overlay per environment:
 ```text
 config/
   base.yaml          # everything shared
-  development.yaml   # local overrides
+  local.yaml         # a developer's machine
+  development.yaml   # deployed overrides of the development account
   test.yaml          # test-suite overrides
   production.yaml    # deployed overrides
-.env                 # LOOM_ENV=development, for local runs (see below)
+.env                 # LOOM_ENV=local, for local runs (see below)
 ```
 
 ```bash
@@ -93,8 +107,9 @@ uvicorn --lifespan on --factory loom.http.fastapi.app:create_app
 ```
 
 The factory reads `./config`, or the directory `LOOM_CONFIG_DIR` names. It
-loads `base.yaml`, then `<environment>.yaml` when
-it exists. An environment without an overlay runs on the base alone; a
+loads `base.yaml`, then `<environment>.yaml` when it exists. An overlay takes
+the full name: `dev.yaml` is a startup error when the environment is
+`development`. An environment without an overlay runs on the base alone; a
 directory without `base.yaml` is a startup error. The Celery
 `create_app(config_dir=...)` and `bootstrap_worker(config_dir=...)` do the
 same, and so do `ETLRunner.from_yaml`, `StreamingRunner.from_yaml`, the
@@ -129,7 +144,7 @@ stores:
     url: ${oc.env:DATABASE_URL}
 ```
 
-In `config/development.yaml`:
+In `config/local.yaml`:
 
 ```yaml
 stores:
@@ -179,7 +194,7 @@ stores:
 
 ```bash
 # .env
-LOOM_ENV=development
+LOOM_ENV=local
 ```
 
 The logger section refuses a key it does not declare, a removed one included
@@ -214,8 +229,8 @@ running application could disagree silently. A missing directory is a
 
 A configuration key can be overridden from a variable named `LOOM__` plus
 its path, with a double underscore between levels, as in ASP.NET Core and
-pydantic-settings. In development and test any leaf can; in production and
-staging only an allowlisted key can (below):
+pydantic-settings. In local and test any leaf can; in a deployed environment
+only an allowlisted key can (below):
 
 ```bash
 LOOM__OBSERVABILITY__LOG__LEVEL=DEBUG     # observability.log.level
@@ -241,7 +256,7 @@ LOOM__CELERY__WORKER_CONCURRENCY=8                # celery.worker_concurrency
   as a mapping or a list holding mappings, whether the new value is null, a
   scalar or a list: an override cannot replace a structure. A list of
   scalars is a leaf.
-- In production and staging an override may set only an allowlisted key:
+- In a deployed environment an override may set only an allowlisted key:
   the operational keys loom ships (log levels, Celery and streaming worker
   counts and timeouts, SQL and store pool sizes, driver and DynamoDB
   timeouts; the full list and
@@ -418,12 +433,12 @@ The log format follows the environment unless `observability.log.format` sets it
 | Environment | Format |
 |---|---|
 | inside AWS Lambda | `lambda` (the runtime's own JSON) |
-| `production`, `staging` | `json` |
-| `development`, `test` | `text` |
+| `production`, `staging`, `development` | `json` |
+| `local`, `test` | `text` |
 
 ## Deploy checks
 
-In `production` and `staging`, every entry point runs the deploy checks on
+In a deployed environment, every entry point runs the deploy checks on
 its final configuration before any resource of the application or the runner
 is built (for `create_app` and the worker, right after discovery, so
 `checks.modules` may name the application's modules), in the spirit of Django's

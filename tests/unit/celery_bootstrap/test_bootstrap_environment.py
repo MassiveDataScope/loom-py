@@ -1,7 +1,7 @@
 """``bootstrap_worker`` resolves the environment like ``create_app`` does.
 
 A worker loads ``base.yaml`` plus the overlay of its environment from a config
-directory, runs the deploy checks in production and staging except the REST
+directory, runs the deploy checks in a deployed environment except the REST
 ones (a worker serves no HTTP), and registers the environment in its container.
 """
 
@@ -51,11 +51,11 @@ class TestBootstrapEnvironment:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         config = _write(tmp_path / "worker.yaml", {"celery": _CELERY})
-        monkeypatch.setenv(ENVIRONMENT_VARIABLE, "development")
+        monkeypatch.setenv(ENVIRONMENT_VARIABLE, "local")
 
         result = bootstrap_worker(config)
 
-        assert result.container.resolve(Environment) is Environment.DEVELOPMENT
+        assert result.container.resolve(Environment) is Environment.LOCAL
 
     def test_a_deployed_worker_runs_the_deploy_checks_but_not_the_rest_ones(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
@@ -101,7 +101,7 @@ class TestBootstrapEnvironment:
         )
 
         with pytest.raises(ConfigError, match="environment"):
-            bootstrap_worker(config, environment="development")
+            bootstrap_worker(config, environment="local")
 
     def test_an_override_variable_reaches_the_worker(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -109,6 +109,6 @@ class TestBootstrapEnvironment:
         config = _write(tmp_path / "worker.yaml", {"celery": _CELERY})
         monkeypatch.setenv("LOOM__CELERY__BROKER_URL", "memory://overridden")
 
-        result = bootstrap_worker(config, environment="development")
+        result = bootstrap_worker(config, environment="local")
 
         assert result.celery_app.conf.broker_url == "memory://overridden"

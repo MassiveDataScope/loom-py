@@ -228,10 +228,10 @@ def get_report(mounted_app: MountedApp, rest_interface: RestInterfaceFactory) ->
 
 @pytest.fixture
 def config_dir(tmp_path: Path) -> Path:
-    """The fixture project as ``base.yaml`` plus a development overlay renaming its API."""
+    """The fixture project as ``base.yaml`` plus a local overlay renaming its API."""
     base = Path(write_project(tmp_path, rest={**NO_DOCS, "title": "Base API"}))
     base.rename(tmp_path / "base.yaml")
-    (tmp_path / "development.yaml").write_text(
+    (tmp_path / "local.yaml").write_text(
         yaml.safe_dump({"app": {"rest": {"title": "Local API"}}}), encoding="utf-8"
     )
     return tmp_path

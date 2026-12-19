@@ -10,7 +10,7 @@ records in loom's log format. It needs the `rest` extra
 (`pip install "loom-kernel[rest]"`).
 
 ```bash
-loom serve config --env development --port 8000
+loom serve config --env local --port 8000
 ```
 
 | Option | Default | Meaning |
