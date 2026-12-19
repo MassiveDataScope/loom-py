@@ -117,6 +117,12 @@ def recording_manifest():
 
 
 @pytest.fixture
+def empty_manifest() -> RunManifest:
+    """A run that has not finished any step yet."""
+    return make(RunManifest, steps=())
+
+
+@pytest.fixture
 def recording_notifier():
     """Record the events emitted by the Prefect hook."""
     return _RecordingNotifier()
