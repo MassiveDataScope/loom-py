@@ -649,7 +649,7 @@ sequence = [
 ]
 
 [tool.importlinter]
-root_package = "loom"
+root_packages = ["loom", "loom.core"]
 include_external_packages = true
 
 [[tool.importlinter.contracts]]
