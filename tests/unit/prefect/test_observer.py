@@ -11,6 +11,7 @@ import pytest
 
 from loom.core.observability.diagnostic import ObservabilityEvent
 from loom.core.observability.event import LifecycleEvent, LifecycleStatus, Scope
+from loom.prefect.event import PrefectEvent
 from loom.prefect.manifest import RunManifest, completed_steps
 from loom.prefect.observer import ManifestObserver, PrefectObserver
 
@@ -145,7 +146,23 @@ class _OverlappingStore:
         del correlation_id
 
 
+class _FailingStore(_OverlappingStore):
+    """Manifest store that cannot save."""
+
+    def save(self, manifest: RunManifest) -> None:
+        raise OSError("bucket unavailable")
+
+
 class TestManifestObserver:
+    def test_a_failed_save_is_logged_and_does_not_stop_the_run(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        manifest = RunManifest(correlation_id="corr-1", steps=(), updated_at=datetime.now(tz=UTC))
+
+        ManifestObserver(_FailingStore(), manifest).on_event(_error_event())
+
+        assert PrefectEvent.MANIFEST_SAVE_FAILED in caplog.messages
+
     def test_a_slow_save_does_not_drop_a_step_that_finished_meanwhile(self) -> None:
         """A step of a parallel process stays recorded, so a retry does not repeat it."""
         store = _OverlappingStore()
