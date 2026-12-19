@@ -166,6 +166,10 @@ class CheckpointStore:
 
         A folder that cannot be deleted is logged and never raised, so cleanup
         does not hide the outcome of the attempt.
+
+        Raises:
+            InvalidValue: When an id of *attempt* cannot name a folder, which
+                :meth:`open_attempt` refuses before the attempt runs.
         """
         for scope, folder in self._root.folders(attempt).items():
             if succeeded or not scope.outlives_failure:

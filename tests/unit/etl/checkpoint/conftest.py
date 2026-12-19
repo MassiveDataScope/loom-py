@@ -12,6 +12,7 @@ import pytest
 from loom.etl.checkpoint import CheckpointIO
 from loom.etl.engines.polars._checkpoint import PolarsCheckpointIO
 from loom.etl.engines.spark._checkpoint import SparkCheckpointIO
+from loom.etl.testing import InMemoryCatalog
 
 if TYPE_CHECKING:
     from pyspark.sql import SparkSession
@@ -24,6 +25,11 @@ class StoreBackend:
     io: CheckpointIO
     frame: Any
     ids: Callable[[Any], list[int]]
+
+
+@pytest.fixture
+def catalog() -> InMemoryCatalog:
+    return InMemoryCatalog(tables={"raw.orders": (), "mart.summary": ()})
 
 
 @pytest.fixture

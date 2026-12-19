@@ -26,7 +26,6 @@ from loom.etl.compiler import ETLCompiler, InvalidStageError, filter_plan, iter_
 from loom.etl.compiler._plan import (
     ParallelProcessGroup,
     ParallelStepGroup,
-    PipelinePlan,
     ProcessPlan,
     StepPlan,
 )
@@ -86,10 +85,6 @@ def runner_factory() -> RunnerFactory:
     return _make
 
 
-def _compile(pipeline_type: type[ETLPipeline[RunDateIgnoredParams]]) -> PipelinePlan:
-    return ETLCompiler().compile(pipeline_type)
-
-
 class TestFilterPlan:
     @pytest.mark.parametrize(
         "include,expected_process,expected_steps",
@@ -114,7 +109,7 @@ class TestFilterPlan:
         expected_process: type[ETLProcess[RunDateIgnoredParams]],
         expected_steps: tuple[str, ...],
     ) -> None:
-        filtered = filter_plan(_compile(PipelineAll), include)
+        filtered = filter_plan(ETLCompiler().compile(PipelineAll), include)
         assert len(filtered.nodes) == 1
         proc = filtered.nodes[0]
         assert isinstance(proc, ProcessPlan)
@@ -153,7 +148,7 @@ class TestFilterPlan:
         expected_len: int,
         first_step: str | None,
     ) -> None:
-        filtered = filter_plan(_compile(pipeline_type), include)
+        filtered = filter_plan(ETLCompiler().compile(pipeline_type), include)
         top_node = filtered.nodes[0]
 
         if pipeline_type is PipelineParallelSteps:
@@ -176,20 +171,20 @@ class TestFilterPlan:
         assert top_node.process_type is ProcC
 
     def test_filter_no_match_raises(self) -> None:
-        plan = _compile(PipelineAll)
+        plan = ETLCompiler().compile(PipelineAll)
         stages = frozenset({"NonExistent"})
         with pytest.raises(InvalidStageError):
             filter_plan(plan, stages)
 
     def test_filter_reports_every_unknown_name_in_sorted_order(self) -> None:
-        plan = _compile(PipelineAll)
+        plan = ETLCompiler().compile(PipelineAll)
         with pytest.raises(InvalidStageError) as exc_info:
             filter_plan(plan, ["OrdersStagingAStep", "Phantom", "Ghost"])
         assert exc_info.value.unknown == frozenset({"Ghost", "Phantom"})
         assert "names: ['Ghost', 'Phantom']" in str(exc_info.value)
 
     def test_filter_refuses_a_bare_string(self) -> None:
-        plan = _compile(PipelineAll)
+        plan = ETLCompiler().compile(PipelineAll)
 
         with pytest.raises(
             TypeError,
@@ -198,7 +193,7 @@ class TestFilterPlan:
             filter_plan(plan, "OrdersStagingAStep")
 
     def test_filter_accepts_any_iterable_of_names(self) -> None:
-        plan = _compile(PipelineAll)
+        plan = ETLCompiler().compile(PipelineAll)
         filtered = filter_plan(
             plan, (name for name in ["OrdersStagingBStep", "OrdersStagingCStep"])
         )
@@ -208,7 +203,7 @@ class TestFilterPlan:
         ]
 
     def test_filter_returns_a_new_plan_and_leaves_the_input_untouched(self) -> None:
-        plan = _compile(PipelineAll)
+        plan = ETLCompiler().compile(PipelineAll)
         filtered = filter_plan(plan, {"OrdersStagingCStep"})
         assert filtered is not plan
         assert filtered.pipeline_type is plan.pipeline_type
@@ -220,7 +215,7 @@ class TestFilterPlan:
         ]
 
     def test_filter_with_an_empty_include_keeps_nothing(self) -> None:
-        assert filter_plan(_compile(PipelineAll), ()).nodes == ()
+        assert filter_plan(ETLCompiler().compile(PipelineAll), ()).nodes == ()
 
 
 class TestRunnerRun:

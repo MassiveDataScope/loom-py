@@ -36,15 +36,6 @@ from loom.etl.declarative.target._temp import TempFanInSpec, TempSpec
 _ORDERS = TableRef("staging.orders")
 
 
-def _same_spec(spec: object, expected: object) -> bool:
-    """Whether *spec* holds the same fields as *expected*, compared by ``repr``.
-
-    ``==`` cannot tell: it compares a ``ParamExpr`` field with ``ParamExpr.__eq__``,
-    which builds a predicate expression that is always truthy.
-    """
-    return repr(spec) == repr(expected)
-
-
 _MERGE_COLUMNS: dict[str, Any] = {
     "partitions": ("year", "month"),
     "never_update": ("created_at",),
@@ -53,6 +44,15 @@ _MERGE_COLUMNS: dict[str, Any] = {
 
 
 class TestIntoTableModes:
+    @staticmethod
+    def _same_spec(spec: object, expected: object) -> bool:
+        """Whether *spec* holds the same fields as *expected*, compared by ``repr``.
+
+        ``==`` cannot tell: it compares a ``ParamExpr`` field with ``ParamExpr.__eq__``,
+        which builds a predicate expression that is always truthy.
+        """
+        return repr(spec) == repr(expected)
+
     @pytest.mark.parametrize(
         ("build", "expected"),
         [
@@ -153,7 +153,7 @@ class TestIntoTableModes:
     def test_each_mode_declares_its_spec(
         self, build: Callable[[IntoTable], IntoTable], expected: object
     ) -> None:
-        assert _same_spec(build(IntoTable("staging.orders"))._to_spec(), expected)
+        assert self._same_spec(build(IntoTable("staging.orders"))._to_spec(), expected)
 
     @pytest.mark.parametrize(
         ("declare", "message"),

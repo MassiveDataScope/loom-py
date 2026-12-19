@@ -27,7 +27,7 @@ class CheckpointRoot:
             InvalidValue: When an id of *attempt* cannot name a folder.
         """
         folders = {CheckpointScope.ATTEMPT: self._child("attempts", attempt.attempt_id)}
-        if attempt.run_key:
+        if attempt.run_key is not None:
             folders[CheckpointScope.RUN_KEY] = self.run_key(attempt.run_key)
         return folders
 
@@ -35,13 +35,14 @@ class CheckpointRoot:
         """The folder *attempt* keeps its checkpoints of *scope* in.
 
         Raises:
-            InvalidValue: When *scope* is ``RUN_KEY`` and *attempt* has no run key.
+            InvalidValue: When *attempt* has no id for *scope*, such as ``RUN_KEY``
+                without a run key, or the id cannot name a folder.
         """
         folder = self.folders(attempt).get(scope)
         if folder is None:
             raise InvalidValue(
-                "CheckpointScope.RUN_KEY requires a run key. "
-                "Pass attempt=RunAttempt.first(run_key=...) to ETLRunner.run()."
+                f"CheckpointScope.{scope.name} needs an id that this attempt does not have. "
+                "For a run key, pass attempt=RunAttempt.first(run_key=...) to ETLRunner.run()."
             )
         return folder
 

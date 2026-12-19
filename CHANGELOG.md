@@ -13,13 +13,17 @@
 
 - **ETL:** a temp is scoped by the identifier it lives with. Replace
   `CheckpointScope.RUN` with `CheckpointScope.ATTEMPT` (still the default),
-  `CheckpointScope.CORRELATION` with `CheckpointScope.RUN_KEY`, and
+  `CheckpointScope.CORRELATION` with `CheckpointScope.RUN_KEY` (their values are now
+  `"attempt"` and `"run_key"`), and
   `runner.cleanup_correlation(id)` with `runner.cleanup_run_key(run_key)`. Temps are
   stored under `attempts/` and `run-keys/`; delete the old `runs/` and
   `correlations/` folders after the upgrade. `run()` refuses a `RUN_KEY` temp without
   a run key before any step runs, also when the selected steps only read it; the error
-  is `InvalidUse`, it was `InvalidValue` at the first write. A run key that is `.` or
-  `..` or has a `/` is refused too: it could delete the temps of other runs. `CheckpointStore.put` and `get` take `attempt=`,
+  is `InvalidUse`, it was `InvalidValue` at the first write. With temps
+  configured, a run key that is empty, `.` or `..`, or has a `/`, is refused too: it
+  could delete the temps of other runs. In Prefect this applies to a `correlation_id`
+  set by hand; the ones loom computes do not change. `CheckpointStore.put` and `get`
+  take `attempt=`,
   `close_attempt` replaces `cleanup_run`, and `cleanup_run_key` replaces
   `cleanup_correlation`. The log event
   `loom.etl.checkpoint_cleanup_failed` replaces `checkpoint_run_cleanup_failed` and
@@ -93,8 +97,9 @@
   store yourself.
 
 - **ETL:** a `CheckpointScope` pickled with an earlier version no longer loads,
-  because the enum is defined in another module. Store its value (`"run"` or
-  `"correlation"`) and rebuild it with `CheckpointScope(value)`. Importing it from
+  because the enum is defined in another module. Rebuild it as
+  `CheckpointScope.ATTEMPT` if it was `RUN`, or as `CheckpointScope.RUN_KEY` if it was
+  `CORRELATION`. Importing it from
   `loom.etl` or `loom.etl.checkpoint` does not change.
 
 - **ETL:** the checkpoint backends log under new names. Update any logging

@@ -96,9 +96,28 @@ class RunKeyPipeline(ETLPipeline[RunDateIgnoredParams]):
     processes = [RunKeyProcess]
 
 
-@pytest.fixture
-def catalog() -> InMemoryCatalog:
-    return InMemoryCatalog(tables={"raw.orders": (), "mart.summary": ()})
+class OrphanProcess(ETLProcess[RunDateIgnoredParams]):
+    steps = [NormalizedConsumeStep]
+
+
+class OrphanPipeline(ETLPipeline[RunDateIgnoredParams]):
+    processes = [OrphanProcess]
+
+
+class SameGroupProcess(ETLProcess[RunDateIgnoredParams]):
+    steps = [[NormalizedProduceStep, NormalizedConsumeStep]]
+
+
+class SameGroupPipeline(ETLPipeline[RunDateIgnoredParams]):
+    processes = [SameGroupProcess]
+
+
+class GroupThenConsumeProcess(ETLProcess[RunDateIgnoredParams]):
+    steps = [[NormalizedProduceStep], NormalizedConsumeStep]
+
+
+class GroupThenConsumePipeline(ETLPipeline[RunDateIgnoredParams]):
+    processes = [GroupThenConsumeProcess]
 
 
 class TestTempSpecConstruction:
@@ -150,35 +169,18 @@ class TestCompilerTempValidation:
     def test_compile_pipeline_with_temp_passes(self, catalog: InMemoryCatalog) -> None:
         assert ETLCompiler(catalog).compile(TempPipeline) is not None
 
-    @pytest.mark.parametrize(
-        "pipeline_builder,error",
-        [
-            (
-                lambda: _build_orphan_pipeline(),
-                "normalized",
-            ),
-            (
-                lambda: _build_parallel_same_group_pipeline(),
-                "normalized",
-            ),
-        ],
-    )
+    @pytest.mark.parametrize("pipeline", [OrphanPipeline, SameGroupPipeline])
     def test_compile_pipeline_temp_errors(
-        self,
-        catalog: InMemoryCatalog,
-        pipeline_builder: Callable[[], type[ETLPipeline[RunDateIgnoredParams]]],
-        error: str,
+        self, catalog: InMemoryCatalog, pipeline: type[ETLPipeline[RunDateIgnoredParams]]
     ) -> None:
-        compiler = ETLCompiler(catalog)
-        pipeline = pipeline_builder()
-        with pytest.raises(ETLCompilationError, match=error):
-            compiler.compile(pipeline)
+        with pytest.raises(ETLCompilationError, match="normalized"):
+            ETLCompiler(catalog).compile(pipeline)
 
     def test_compile_pipeline_sequential_step_sees_prior_parallel_temp(
         self,
         catalog: InMemoryCatalog,
     ) -> None:
-        ETLCompiler(catalog).compile(_build_parallel_then_consume_pipeline())
+        ETLCompiler(catalog).compile(GroupThenConsumePipeline)
 
 
 class TestCheckpointStore:
@@ -250,22 +252,33 @@ class TestCheckpointStore:
 
 class TestRunnerTempCleanup:
     @pytest.mark.parametrize(
-        ("frames", "run_key", "deleted"),
+        ("frames", "run_key", "outcome", "deleted"),
         [
             pytest.param(
                 {"raw": pl.LazyFrame({"id": [1]})},
                 "sales-2026",
+                contextlib.nullcontext(),
                 ["attempts/a-1", "run-keys/sales-2026"],
                 id="success",
             ),
             pytest.param(
-                {"raw": pl.LazyFrame({"id": [1]})}, None, ["attempts/a-1"], id="success-no-key"
+                {"raw": pl.LazyFrame({"id": [1]})},
+                None,
+                contextlib.nullcontext(),
+                ["attempts/a-1"],
+                id="success-no-key",
             ),
-            pytest.param({}, "sales-2026", ["attempts/a-1"], id="failure"),
+            pytest.param(
+                {}, "sales-2026", pytest.raises(InvalidType), ["attempts/a-1"], id="failure"
+            ),
         ],
     )
     def test_each_folder_is_deleted_once_when_the_attempt_ends(
-        self, frames: dict[str, Any], run_key: str | None, deleted: list[str]
+        self,
+        frames: dict[str, Any],
+        run_key: str | None,
+        outcome: contextlib.AbstractContextManager[Any],
+        deleted: list[str],
     ) -> None:
         cleaner = RecordingCleaner()
         runner = ETLRunner(
@@ -275,7 +288,7 @@ class TestRunnerTempCleanup:
         )
         attempt = RunAttempt(run_id="r-1", attempt_id="a-1", run_key=run_key)
 
-        with contextlib.suppress(InvalidType):
+        with outcome:
             runner.run(
                 TempPipeline, RunDateIgnoredParams(run_date=date(2026, 1, 1)), attempt=attempt
             )
@@ -345,7 +358,11 @@ class TestRunnerTempCleanup:
 
         assert EtlEvent.PIPELINE_STARTED not in caplog.messages
 
-    def test_a_run_key_that_is_no_folder_name_is_refused_before_any_step(self) -> None:
+    @pytest.mark.parametrize("run_key", ["", ".."], ids=["empty", "parent"])
+    def test_a_run_key_that_is_no_folder_name_is_refused_before_any_step(
+        self, run_key: str, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        caplog.set_level(logging.INFO)
         cleaner = RecordingCleaner()
         writer = InMemoryTargetWriter()
         runner = ETLRunner(
@@ -358,56 +375,13 @@ class TestRunnerTempCleanup:
             runner.run(
                 TempPipeline,
                 RunDateIgnoredParams(run_date=date(2026, 1, 1)),
-                attempt=RunAttempt.first(run_key=".."),
+                attempt=RunAttempt.first(run_key=run_key),
             )
 
         assert (writer.written, cleaner.deleted) == ([], [])
+        assert EtlEvent.PIPELINE_STARTED not in caplog.messages
 
     def test_cleanup_run_key_needs_a_temp_store(self) -> None:
         runner = ETLRunner(InMemorySourceReader({}), InMemoryTargetWriter())
         with pytest.raises(InvalidUse, match="storage.temp.root"):
             runner.cleanup_run_key("sales-2026")
-
-
-def _build_orphan_pipeline() -> type[ETLPipeline[RunDateIgnoredParams]]:
-    class OrphanProcess(ETLProcess[RunDateIgnoredParams]):
-        steps = [NormalizedConsumeStep]
-
-    class OrphanPipeline(ETLPipeline[RunDateIgnoredParams]):
-        processes = [OrphanProcess]
-
-    return OrphanPipeline
-
-
-def _build_parallel_same_group_pipeline() -> type[ETLPipeline[RunDateIgnoredParams]]:
-    class ParallelProcess(ETLProcess[RunDateIgnoredParams]):
-        steps = [[NormalizedProduceStep, NormalizedConsumeStep]]
-
-    class ParallelPipeline(ETLPipeline[RunDateIgnoredParams]):
-        processes = [ParallelProcess]
-
-    return ParallelPipeline
-
-
-def _build_parallel_then_consume_pipeline() -> type[ETLPipeline[RunDateIgnoredParams]]:
-    class ProduceA(ETLStep[RunDateIgnoredParams]):
-        sources = Sources(raw=FromTable("raw.orders"))
-        target = IntoTemp("norm_a")
-
-        def execute(self, params: RunDateIgnoredParams, *, raw: Any) -> Any:  # type: ignore[override]
-            return raw
-
-    class ConsumeA(ETLStep[RunDateIgnoredParams]):
-        norm_a = FromTemp("norm_a")
-        target = IntoTable("mart.summary").replace()
-
-        def execute(self, params: RunDateIgnoredParams, *, norm_a: Any) -> Any:  # type: ignore[override]
-            return norm_a
-
-    class Proc(ETLProcess[RunDateIgnoredParams]):
-        steps = [[ProduceA], ConsumeA]
-
-    class Pipeline(ETLPipeline[RunDateIgnoredParams]):
-        processes = [Proc]
-
-    return Pipeline
