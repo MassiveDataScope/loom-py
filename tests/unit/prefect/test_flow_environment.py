@@ -314,6 +314,13 @@ class TestDeployments:
 
         assert deploy.call_args.kwargs["parameters"]["env"] == "production"
 
+    def test_an_abbreviated_env_is_recorded_by_its_full_name(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        deploy = self._deploy(tmp_path, monkeypatch, env="prod")
+
+        assert deploy.call_args.kwargs["parameters"]["env"] == "production"
+
     def test_an_unknown_env_fails_the_deployment(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

@@ -45,10 +45,11 @@ class TestFormatFor:
         [
             (Environment.PRODUCTION, "json"),
             (Environment.STAGING, "json"),
+            (Environment.DEVELOPMENT, "json"),
             (Environment.LOCAL, "text"),
             (Environment.TEST, "text"),
         ],
-        ids=["production-json", "staging-json", "local-text", "test-text"],
+        ids=["production-json", "staging-json", "development-json", "local-text", "test-text"],
     )
     def test_the_environment_picks_json_or_text(
         self, environment: Environment, expected: str

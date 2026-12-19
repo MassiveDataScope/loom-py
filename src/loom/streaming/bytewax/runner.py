@@ -207,7 +207,7 @@ class StreamingRunner:
 
         Raises:
             DeployCheckError: When a deploy check of level error fails in
-                production or staging.
+                a deployed environment.
         """
         if installed is None:
             installed = InstalledEntryPoints.read()

@@ -16,7 +16,7 @@ loom serve config --env local --port 8000
 | Option | Default | Meaning |
 |---|---|---|
 | `CONFIG_DIR` (argument) | `LOOM_CONFIG_DIR`, else `./config` | Directory with `base.yaml` and the overlay of the environment. |
-| `--env` | `LOOM_ENV`, else production | Environment that picks the overlay. |
+| `--env` | `LOOM_ENV`, else production | Environment that picks the overlay, or its abbreviation. |
 | `--host` | `127.0.0.1` | Interface to bind. |
 | `--port` | `8000` | Port to bind. |
 | `--workers` | `1` | Worker processes. |

@@ -56,8 +56,8 @@ EnvOption = Annotated[
         "--env",
         parser=_parse_environment,
         metavar="NAME",
-        help="Environment picking the overlay, or its abbreviation (prod, stg, dev); "
-        "defaults to LOOM_ENV.",
+        help="Environment picking the overlay: local, test, development (dev, develop), "
+        "staging (stg) or production (prod); defaults to LOOM_ENV.",
     ),
 ]
 SkipOption = Annotated[

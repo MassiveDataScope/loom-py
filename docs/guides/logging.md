@@ -146,7 +146,7 @@ out of the configuration file through a placeholder. Changing it changes every
 | Format | Output | Default when |
 |---|---|---|
 | `lambda` | The Lambda runtime's handler, given loom's JSON line under both log formats (`Text` and `JSON`); loom sets the level | `AWS_LAMBDA_FUNCTION_NAME` is set |
-| `json` | One JSON object per line on stdout; fields at the top level; `exception.type`, `loom.error.code`, `exception.stacktrace` | a deployed environment (`production`, `staging`) |
+| `json` | One JSON object per line on stdout; fields at the top level; `exception.type`, `loom.error.code`, `exception.stacktrace` | a deployed environment |
 | `text` | A readable line with a UTC timestamp and logfmt `key=value` fields; a value holding a space, `=` or `"` is quoted, line breaks are escaped | any other environment |
 
 The settings are validated at startup and by `loom check` as written

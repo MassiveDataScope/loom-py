@@ -78,7 +78,7 @@ nothing reads them any more. The whole `persistence` section is gone.
 | model `__database__ = "<name>"` | model `__store__ = "<name>"` |
 | `persistence.cursors` | `stores.settings.cursors` |
 | `persistence.rollback_timeout` | `stores.settings.rollback_timeout` |
-| `LOOM__PERSISTENCE__CURSORS__*` | refused: `stores.settings.cursors` cannot be set from a variable in production or staging |
+| `LOOM__PERSISTENCE__CURSORS__*` | refused: `stores.settings.cursors` cannot be set from a variable in a deployed environment |
 
 ## Writing a backend
 

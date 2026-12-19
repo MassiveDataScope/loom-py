@@ -117,7 +117,7 @@ def create_app(
             when the environment is unknown, or when ``app.rest.auth.custom: true``
             has no usable installer binding.
         DeployCheckError: When a deploy check of level error fails in
-            production or staging.
+            a deployed environment.
         ReservedBindingError: When an installer binds a framework-owned key.
 
     Example — config directory, overlay chosen by ``LOOM_ENV``::

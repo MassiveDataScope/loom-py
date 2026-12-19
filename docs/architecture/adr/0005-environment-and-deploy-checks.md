@@ -83,8 +83,7 @@ variable (`LOOM_CONFIG_DIR`, `LOOM_STORAGE_CONFIG_PATH`, `LOOM_ETL_CONFIG`,
   of the closed-world rule has one self-test, and one fixture shows the
   allowed shape;
   `tests/unit/test_domain_containment.py` fails when any other module of loom
-  names an environment (`prod`, `production`, `staging`, `dev`,
-  `development`), with one exemption keyed by file and literal for a literal
+  names an environment, in full or abbreviated (`test` aside), with one exemption keyed by file and literal for a literal
   that is not one.
 
 Precedents: Rails' `RAILS_ENV` and Spring's active profile select the
@@ -456,12 +455,12 @@ unknown fields.
   configures it, sets `LOOM_ENV=local`, or silences `loom.rest.E001`.
 - Installers own custom authenticator registration and resource checks. The same
   entry point starts JWT and custom configurations.
-- Flow YAML `environments` keys must be environment names; `prod`, `dev` and
-  `local` must be renamed.
+- Flow YAML `environments` keys must be environment names or their
+  abbreviations; two keys that name one environment are refused.
 - An unknown key under a single-reader section, a malformed `observability`
   section, or a `LOOM__` variable that names no known section, sets a
   mapping, replaces a declared structure, names `config`, names a key off
-  the allowlist in production or staging, or holds `${`
+  the allowlist in a deployed environment, or holds `${`
   stops startup, as does a `config.overridable` entry that is malformed,
   starts with `*`, or lies inside `checks` or `config`.
 - The SQL timeouts, `pool.size` and `executor_threads`, the Celery

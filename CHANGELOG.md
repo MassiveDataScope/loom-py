@@ -8,7 +8,8 @@
   unsigned cursors, limits the `LOOM__*` overrides and logs JSON. A developer's machine
   uses the new environment `local`: set `LOOM_ENV=local`, rename `development.yaml` to
   `local.yaml`, and rename the `development` key of a Prefect `environments` block that
-  deploys to a local pool.
+  deploys to a local pool. Deploy those flows again with `env="local"`: a registered
+  deployment keeps `env=development`, and its runs fail on a local worker.
 
 - **Config:** an environment may be named by its abbreviation: `prod`, `stg`, `dev` or
   `develop`. A config directory with `dev.yaml` in place of `development.yaml` is a
@@ -484,7 +485,7 @@
   anonymous scrapes, regardless of authentication configuration. Its finding
   names the setting. `loom.rest.W001` reads `docs_url`, `redoc_url`, and
   `openapi_url` as written, including when `docs_public: false` locks the pages.
-  Startup runs deploy checks in staging and production. Run
+  Startup runs deploy checks in a deployed environment. Run
   `loom check --deploy` in any environment.
 - **core:** `UseCaseFactory(container)` over a container on the default reading
   (`LoomContainer()`) raises `InvalidUse`; the `DeprecationWarning` and the
@@ -2869,7 +2870,7 @@
   `LOOM__PERSISTENCE__CURSORS__*` is now `LOOM__STORES__SETTINGS__CURSORS__*`,
   protected from `config.overridable` as before, and
   `LOOM__STORES__SETTINGS__POOL__SIZE` and its siblings are refused in
-  production and staging: `stores.settings` is no store, so no `stores.*`
+  a deployed environment: `stores.settings` is no store, so no `stores.*`
   entry opens it. **Migration:**
 
   | Old key | New key |
@@ -2877,7 +2878,7 @@
   | `persistence.cursors.*` | `stores.settings.cursors.*` |
   | `persistence.rollback_timeout` | `stores.settings.rollback_timeout` |
   | `persistence:` | removed; loading it is a `ConfigError` naming `stores.settings` |
-  | `LOOM__PERSISTENCE__CURSORS__*` | `LOOM__STORES__SETTINGS__CURSORS__*` (still refused outside development and test) |
+  | `LOOM__PERSISTENCE__CURSORS__*` | `LOOM__STORES__SETTINGS__CURSORS__*` (still refused outside local and test) |
   | `spec.settings()` | `spec.section()` |
   | (new) `stores.settings` | reserved; a store named `settings` is a `ConfigError` |
 - **stores:** cursor paging is on only when `stores.settings.cursors` is

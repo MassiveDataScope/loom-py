@@ -133,7 +133,7 @@ def bootstrap_worker(
             are given, the environment is unknown, or a required
             configuration section is missing or fails validation.
         DeployCheckError: When a deploy check of level error fails in
-            production or staging.
+            a deployed environment.
         RuntimeError: If no ``app.packages`` config is provided and no
             ``jobs`` are declared.
         AgentCompilationError: When a compiled use case declares an
