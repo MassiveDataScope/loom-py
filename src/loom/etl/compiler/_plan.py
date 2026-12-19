@@ -6,7 +6,6 @@ zero reflection at execution time.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
@@ -189,6 +188,11 @@ class StepPlan:
     agent_bindings: tuple[AgentBinding, ...] = ()
 
     @property
+    def name(self) -> str:
+        """Class name of the step, the one ``include=`` takes."""
+        return self.step_type.__name__
+
+    @property
     def fallible_json_columns(self) -> tuple[str, ...]:
         """The JSON columns that can refuse a document, each as ``owner.column as type``."""
         return tuple(
@@ -226,6 +230,20 @@ class ProcessPlan:
     params_type: type[Any]
     nodes: tuple[ProcessStepNode, ...]
 
+    @property
+    def name(self) -> str:
+        """Class name of the process, the one ``include=`` takes."""
+        return self.process_type.__name__
+
+    @property
+    def steps(self) -> tuple[StepPlan, ...]:
+        """Every step in declaration order, parallel groups flattened."""
+        return tuple(
+            step
+            for node in self.nodes
+            for step in (node.plans if isinstance(node, ParallelStepGroup) else (node,))
+        )
+
 
 @dataclass(frozen=True)
 class ParallelProcessGroup:
@@ -255,155 +273,22 @@ class PipelinePlan:
     params_type: type[Any]
     nodes: tuple[PipelineProcessNode, ...]
 
+    @property
+    def processes(self) -> tuple[ProcessPlan, ...]:
+        """Every process in declaration order, parallel groups flattened."""
+        return tuple(
+            process
+            for node in self.nodes
+            for process in (node.plans if isinstance(node, ParallelProcessGroup) else (node,))
+        )
 
-def iter_processes(plan: PipelinePlan) -> Iterator[ProcessPlan]:
-    """Yield every concrete process plan in pipeline execution order.
+    @property
+    def steps(self) -> tuple[StepPlan, ...]:
+        """Every step in declaration order; one listed by two processes appears twice."""
+        return tuple(step for process in self.processes for step in process.steps)
 
-    Flattens top-level :class:`ParallelProcessGroup` nodes while preserving
-    the declared order within each group.
-
-    Args:
-        plan: Compiled pipeline plan.
-
-    Yields:
-        Each :class:`ProcessPlan` of *plan*, once.
-    """
-    for node in plan.nodes:
-        match node:
-            case ProcessPlan():
-                yield node
-            case ParallelProcessGroup(plans=plans):
-                yield from plans
-
-
-def iter_steps_in_process(plan: ProcessPlan) -> Iterator[StepPlan]:
-    """Yield every concrete step plan in process execution order.
-
-    Flattens :class:`ParallelStepGroup` nodes while preserving the declared
-    order within each group.
-
-    Args:
-        plan: Compiled process plan, e.g. one yielded by :func:`iter_processes`.
-
-    Yields:
-        Each :class:`StepPlan` of *plan*, once.
-    """
-    for node in plan.nodes:
-        match node:
-            case StepPlan():
-                yield node
-            case ParallelStepGroup(plans=plans):
-                yield from plans
-
-
-def iter_all_steps(plan: PipelinePlan) -> Iterator[StepPlan]:
-    """Yield every concrete step plan in a pipeline, in execution order.
-
-    Equivalent to :func:`iter_steps_in_process` over each process yielded by
-    :func:`iter_processes`.
-
-    Args:
-        plan: Compiled pipeline plan.
-
-    Yields:
-        Each :class:`StepPlan` of *plan*; a step class listed by two
-        processes is yielded once per process.
-    """
-    for proc in iter_processes(plan):
-        yield from iter_steps_in_process(proc)
-
-
-def visit_pipeline_nodes(
-    nodes: tuple[PipelineProcessNode, ...],
-    on_process: Callable[[ProcessPlan], None],
-    *,
-    on_parallel_group: Callable[[tuple[ProcessPlan, ...]], None] | None = None,
-) -> None:
-    """Visit pipeline nodes with optional custom handling for parallel groups.
-
-    Args:
-        nodes: Pipeline-level nodes to visit.
-        on_process: Callback for each concrete :class:`ProcessPlan`.
-        on_parallel_group: Optional callback for each
-            :class:`ParallelProcessGroup`. When omitted, groups are flattened
-            and ``on_process`` is called for every process in the group.
-    """
-    for node in nodes:
-        match node:
-            case ProcessPlan():
-                on_process(node)
-            case ParallelProcessGroup(plans=plans):
-                if on_parallel_group is None:
-                    for proc in plans:
-                        on_process(proc)
-                else:
-                    on_parallel_group(plans)
-
-
-def visit_process_nodes(
-    nodes: tuple[ProcessStepNode, ...],
-    on_step: Callable[[StepPlan], None],
-    *,
-    on_parallel_group: Callable[[tuple[StepPlan, ...]], None] | None = None,
-) -> None:
-    """Visit process nodes with optional custom handling for parallel groups.
-
-    Args:
-        nodes: Process-level nodes to visit.
-        on_step: Callback for each concrete :class:`StepPlan`.
-        on_parallel_group: Optional callback for each
-            :class:`ParallelStepGroup`. When omitted, groups are flattened and
-            ``on_step`` is called for every step in the group.
-    """
-    for node in nodes:
-        match node:
-            case StepPlan():
-                on_step(node)
-            case ParallelStepGroup(plans=plans):
-                if on_parallel_group is None:
-                    for step in plans:
-                        on_step(step)
-                else:
-                    on_parallel_group(plans)
-
-
-def flatten_step_names(
-    plan: PipelinePlan,
-    processes: tuple[str, ...] | None = None,
-) -> tuple[str, ...]:
-    """Flatten a compiled plan into the ordered tuple of step class names.
-
-    Steps are returned in their planned execution order (parallel groups
-    are flattened in declaration order). When *processes* is given, only
-    processes whose ``ProcessPlan.process_type.__name__`` is in that
-    tuple contribute their step names.
-
-    Args:
-        plan: The compiled pipeline plan.
-        processes: Optional whitelist of process class names. ``None``
-            (the default) includes every process.
-
-    Returns:
-        Ordered tuple of step class names ready to be passed to
-        :class:`~loom.etl.runner.ETLRunner.run` via ``include=``.
-
-    Example::
-
-        >>> from loom.etl.compiler import ETLCompiler, flatten_step_names
-        >>> plan = ETLCompiler().compile(MyPipeline)
-        >>> flatten_step_names(plan)
-        ('ExtractStep', 'TransformStep', 'LoadStep')
-    """
-    names: list[str] = []
-
-    def _add_process(proc: ProcessPlan) -> None:
-        if processes is not None and proc.process_type.__name__ not in processes:
-            return
-
-        def _add_step(step: StepPlan) -> None:
-            names.append(step.step_type.__name__)
-
-        visit_process_nodes(proc.nodes, _add_step)
-
-    visit_pipeline_nodes(plan.nodes, _add_process)
-    return tuple(names)
+    @property
+    def stage_names(self) -> frozenset[str]:
+        """Names of every process and step, the ones ``include=`` takes."""
+        processes = frozenset(process.name for process in self.processes)
+        return processes.union(step.name for step in self.steps)

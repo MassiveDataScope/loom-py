@@ -18,8 +18,6 @@ from loom.etl.compiler._plan import (
     ProcessPlan,
     ProcessStepNode,
     StepPlan,
-    iter_all_steps,
-    iter_processes,
 )
 
 
@@ -69,10 +67,10 @@ def filter_plan(plan: PipelinePlan, include: Iterable[str]) -> PipelinePlan:
 
     Example::
 
-        from loom.etl.compiler import ETLCompiler, filter_plan, iter_all_steps
+        from loom.etl.compiler import ETLCompiler, filter_plan
 
         plan = filter_plan(ETLCompiler().compile(MyPipeline), {"LoadStep"})
-        [step.step_type.__name__ for step in iter_all_steps(plan)]  # ["LoadStep"]
+        [step.name for step in plan.steps]  # ["LoadStep"]
     """
     if isinstance(include, str):
         raise InvalidType(
@@ -80,7 +78,7 @@ def filter_plan(plan: PipelinePlan, include: Iterable[str]) -> PipelinePlan:
             "wrap it in a collection, e.g. include={'name'}."
         )
     names = frozenset(include)
-    unknown = names - _collect_all_names(plan)
+    unknown = names - plan.stage_names
     if unknown:
         raise InvalidStageError(unknown)
     nodes = _map_pipeline_nodes(plan.nodes, lambda proc: _filter_process(proc, names))
@@ -92,11 +90,11 @@ def filter_plan(plan: PipelinePlan, include: Iterable[str]) -> PipelinePlan:
 
 
 def _filter_process(plan: ProcessPlan, include: frozenset[str]) -> ProcessPlan | None:
-    if plan.process_type.__name__ in include:
+    if plan.name in include:
         return plan
     nodes = _map_process_nodes(
         plan.nodes,
-        lambda step: step if step.step_type.__name__ in include else None,
+        lambda step: step if step.name in include else None,
     )
     if not nodes:
         return None
@@ -105,13 +103,6 @@ def _filter_process(plan: ProcessPlan, include: frozenset[str]) -> ProcessPlan |
         params_type=plan.params_type,
         nodes=nodes,
     )
-
-
-def _collect_all_names(plan: PipelinePlan) -> frozenset[str]:
-    """Collect every step and process class name reachable from *plan*."""
-    names = {proc.process_type.__name__ for proc in iter_processes(plan)}
-    names.update(step.step_type.__name__ for step in iter_all_steps(plan))
-    return frozenset(names)
 
 
 def _map_pipeline_nodes(

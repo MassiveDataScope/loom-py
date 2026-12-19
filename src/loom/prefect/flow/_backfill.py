@@ -14,7 +14,7 @@ from loom.prefect._meta import FlowIdentity
 from loom.prefect.flow._assemble import load_flow_settings
 from loom.prefect.flow._backfill_body import BackfillBody, BackfillChunk
 from loom.prefect.flow._signature import synthesise_flow_signature
-from loom.prefect.flow._stages import known_stage_names, validate_stage_names
+from loom.prefect.flow._stages import validate_stage_names
 from loom.prefect.manifest import ManifestStore
 
 
@@ -99,7 +99,7 @@ def backfill_flow(
     settings = load_flow_settings(config_path)
     identity = FlowIdentity.named(name, deployment)
 
-    known = known_stage_names(ETLCompiler().compile(pipeline))
+    known = ETLCompiler().compile(pipeline).stage_names
     validate_stage_names(per_chunk_processes, known, field="per_chunk_processes")
     validate_stage_names(finalize_processes, known, field="finalize_processes")
 

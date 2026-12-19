@@ -44,21 +44,14 @@ from loom.etl.compiler._plan import (
     ProcessPlan,
     ProcessStepNode,
     StepPlan,
-    iter_all_steps,
-    iter_steps_in_process,
 )
-from loom.etl.compiler._validators import (
-    validate_params_compat,
-    validate_plan_catalog,
-    validate_plan_temps,
-    validate_process_catalog,
-    validate_step_catalog,
-)
+from loom.etl.compiler._validators import validate_params_compat
 from loom.etl.compiler._validators_agents import (
     validate_plan_agents,
     validate_process_agents,
     validate_step_agents,
 )
+from loom.etl.compiler._validators_plan import CatalogTables, WrittenTemps
 from loom.etl.compiler._validators_step import StepCompilationContext, validate_step
 from loom.etl.declarative.target import AppendSpec
 from loom.etl.event import EtlEvent, EtlKey
@@ -125,10 +118,11 @@ class ETLCompiler:
             for item in pipeline_type.processes
         )
         plan = PipelinePlan(pipeline_type=pipeline_type, params_type=params_type, nodes=nodes)
-        validate_plan_temps(plan)
+        WrittenTemps().add_pipeline(plan)
         if self._catalog is not None:
-            validate_plan_catalog(plan, self._catalog)
-        self._check_config_values(iter_all_steps(plan))
+            CatalogTables(self._catalog).add_pipeline(plan)
+        if self._config_context is not None:
+            self._check_config_values(plan.steps, self._config_context)
         if self._validates_agents:
             validate_plan_agents(plan, self._agents)
         _log.debug(EtlEvent.PIPELINE_COMPILED, extra={EtlKey.PIPELINE: pipeline_type.__name__})
@@ -150,8 +144,9 @@ class ETLCompiler:
         """
         plan = self._get_or_build_process(process_type)
         if self._catalog is not None:
-            validate_process_catalog(plan, self._catalog)
-        self._check_config_values(iter_steps_in_process(plan))
+            CatalogTables(self._catalog).add_process(plan)
+        if self._config_context is not None:
+            self._check_config_values(plan.steps, self._config_context)
         if self._validates_agents:
             validate_process_agents(plan, self._agents)
         return plan
@@ -172,19 +167,18 @@ class ETLCompiler:
         """
         plan = self._get_or_build_step(step_type)
         if self._catalog is not None:
-            validate_step_catalog(plan, self._catalog)
-        self._check_config_values((plan,))
+            CatalogTables(self._catalog).add_step(plan)
+        if self._config_context is not None:
+            self._check_config_values((plan,), self._config_context)
         if self._validates_agents:
             validate_step_agents(plan, self._agents)
         return plan
 
-    def _check_config_values(self, steps: Iterable[StepPlan]) -> None:
-        """Refuse the first ``FromConfig`` of *steps* the config context cannot supply."""
-        if self._config_context is None:
-            return
+    def _check_config_values(self, steps: Iterable[StepPlan], context: ConfigContext) -> None:
+        """Refuse the first ``FromConfig`` of *steps* that *context* cannot supply."""
         for step in steps:
             for binding in step.config_bindings:
-                failure = binding.failure(self._config_context)
+                failure = binding.failure(context)
                 if failure is not None:
                     raise ETLCompilationError.from_issue(
                         ETLErrorCode.UNRESOLVED_CONFIG_VALUE.issue(

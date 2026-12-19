@@ -14,8 +14,6 @@ from loom.etl.compiler._plan import (
     PipelinePlan,
     ProcessPlan,
     StepPlan,
-    iter_all_steps,
-    iter_steps_in_process,
 )
 from loom.etl.ports.contracts import AgentBatchRunner, AgentIssueKind
 
@@ -62,11 +60,11 @@ def validate_step_agents(plan: StepPlan, runner: AgentBatchRunner | None) -> Non
 
 def validate_process_agents(plan: ProcessPlan, runner: AgentBatchRunner | None) -> None:
     """Run :func:`validate_step_agents` on every step of a process plan."""
-    for step in iter_steps_in_process(plan):
+    for step in plan.steps:
         validate_step_agents(step, runner)
 
 
 def validate_plan_agents(plan: PipelinePlan, runner: AgentBatchRunner | None) -> None:
     """Run :func:`validate_step_agents` on every step of a pipeline plan."""
-    for step in iter_all_steps(plan):
+    for step in plan.steps:
         validate_step_agents(step, runner)

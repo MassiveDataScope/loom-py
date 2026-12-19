@@ -20,7 +20,7 @@ from loom.etl import (
     Sources,
 )
 from loom.etl.checkpoint import CheckpointStore
-from loom.etl.compiler import ETLCompilationError, ETLCompiler
+from loom.etl.compiler import ETLCompilationError, ETLCompiler, ETLErrorCode
 from loom.etl.declarative.source import SourceKind
 from loom.etl.engines.polars._checkpoint import PolarsCheckpointIO
 from loom.etl.testing import InMemoryCatalog, InMemorySourceReader, InMemoryTargetWriter
@@ -126,8 +126,10 @@ class TestCompilerTempValidation:
     ) -> None:
         compiler = ETLCompiler(catalog)
         pipeline = pipeline_builder()
-        with pytest.raises(ETLCompilationError, match=error):
+        with pytest.raises(ETLCompilationError, match=error) as exc_info:
             compiler.compile(pipeline)
+
+        assert exc_info.value.code is ETLErrorCode.TEMP_NOT_PRODUCED
 
     def test_compile_pipeline_sequential_step_sees_prior_parallel_temp(
         self,

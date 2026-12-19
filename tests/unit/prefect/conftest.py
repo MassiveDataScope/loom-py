@@ -220,11 +220,12 @@ class _RecordingManifestStore:
     def __init__(self) -> None:
         self.loaded: list[str] = []
         self.saved: list[RunManifest] = []
+        self.stored: RunManifest | None = None
         self.before_save: Callable[[], None] = lambda: None
 
     def load(self, correlation_id: str) -> RunManifest | None:
         self.loaded.append(correlation_id)
-        return None
+        return self.stored
 
     def save(self, manifest: RunManifest) -> None:
         self.before_save()

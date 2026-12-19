@@ -23,11 +23,10 @@ from loom.etl import (
     IntoTable,
     RunAttempt,
 )
-from loom.etl.compiler import ETLCompiler, InvalidStageError, filter_plan, iter_all_steps
+from loom.etl.compiler import ETLCompiler, InvalidStageError, filter_plan
 from loom.etl.compiler._plan import (
     ParallelProcessGroup,
     ParallelStepGroup,
-    PipelinePlan,
     ProcessPlan,
     StepPlan,
 )
@@ -87,10 +86,6 @@ def runner_factory() -> RunnerFactory:
     return _make
 
 
-def _compile(pipeline_type: type[ETLPipeline[RunDateIgnoredParams]]) -> PipelinePlan:
-    return ETLCompiler().compile(pipeline_type)
-
-
 class TestFilterPlan:
     @pytest.mark.parametrize(
         "include,expected_process,expected_steps",
@@ -115,7 +110,7 @@ class TestFilterPlan:
         expected_process: type[ETLProcess[RunDateIgnoredParams]],
         expected_steps: tuple[str, ...],
     ) -> None:
-        filtered = filter_plan(_compile(PipelineAll), include)
+        filtered = filter_plan(ETLCompiler().compile(PipelineAll), include)
         assert len(filtered.nodes) == 1
         proc = filtered.nodes[0]
         assert isinstance(proc, ProcessPlan)
@@ -126,71 +121,66 @@ class TestFilterPlan:
         assert step_names == expected_steps
 
     @pytest.mark.parametrize(
-        "pipeline_type,include,expect_parallel,expected_len,first_step",
+        "include, expected",
         [
-            (
-                PipelineParallelSteps,
-                frozenset({"OrdersStagingAStep"}),
-                False,
-                1,
-                "OrdersStagingAStep",
+            pytest.param({"OrdersStagingAStep"}, ["OrdersStagingAStep"], id="one-left"),
+            pytest.param(
+                {"OrdersStagingBStep", "OrdersStagingAStep"},
+                [("OrdersStagingAStep", "OrdersStagingBStep")],
+                id="group-kept",
             ),
-            (
-                PipelineParallelSteps,
-                frozenset({"OrdersStagingAStep", "OrdersStagingBStep"}),
-                True,
-                2,
-                None,
-            ),
-            (PipelineParallelProcs, frozenset({"ProcC"}), False, 1, None),
-            (PipelineParallelProcs, frozenset({"OrdersStagingABProcess", "ProcC"}), True, 2, None),
         ],
     )
-    def test_filter_parallel_shapes(
-        self,
-        pipeline_type: type[ETLPipeline[RunDateIgnoredParams]],
-        include: frozenset[str],
-        expect_parallel: bool,
-        expected_len: int,
-        first_step: str | None,
+    def test_filter_keeps_a_step_group_only_while_it_has_several(
+        self, include: set[str], expected: list[str | tuple[str, ...]]
     ) -> None:
-        filtered = filter_plan(_compile(pipeline_type), include)
-        top_node = filtered.nodes[0]
+        (process,) = filter_plan(ETLCompiler().compile(PipelineParallelSteps), include).processes
 
-        if pipeline_type is PipelineParallelSteps:
-            assert isinstance(top_node, ProcessPlan)
-            node = top_node.nodes[0]
-            if expect_parallel:
-                assert isinstance(node, ParallelStepGroup)
-                assert len(node.plans) == expected_len
-            else:
-                assert isinstance(node, StepPlan)
-                assert node.step_type.__name__ == first_step
-            return
+        assert [
+            tuple(step.name for step in node.plans)
+            if isinstance(node, ParallelStepGroup)
+            else node.name
+            for node in process.nodes
+        ] == expected
 
-        if expect_parallel:
-            assert isinstance(top_node, ParallelProcessGroup)
-            assert len(top_node.plans) == expected_len
-            return
+    @pytest.mark.parametrize(
+        "include, expected",
+        [
+            pytest.param({"ProcC"}, ["ProcC"], id="one-left"),
+            pytest.param(
+                {"ProcC", "OrdersStagingABProcess"},
+                [("OrdersStagingABProcess", "ProcC")],
+                id="group-kept",
+            ),
+        ],
+    )
+    def test_filter_keeps_a_process_group_only_while_it_has_several(
+        self, include: set[str], expected: list[str | tuple[str, ...]]
+    ) -> None:
+        plan = filter_plan(ETLCompiler().compile(PipelineParallelProcs), include)
 
-        assert isinstance(top_node, ProcessPlan)
-        assert top_node.process_type is ProcC
+        assert [
+            tuple(process.name for process in node.plans)
+            if isinstance(node, ParallelProcessGroup)
+            else node.name
+            for node in plan.nodes
+        ] == expected
 
     def test_filter_no_match_raises(self) -> None:
-        plan = _compile(PipelineAll)
+        plan = ETLCompiler().compile(PipelineAll)
         stages = frozenset({"NonExistent"})
         with pytest.raises(InvalidStageError):
             filter_plan(plan, stages)
 
     def test_filter_reports_every_unknown_name_in_sorted_order(self) -> None:
-        plan = _compile(PipelineAll)
+        plan = ETLCompiler().compile(PipelineAll)
         with pytest.raises(InvalidStageError) as exc_info:
             filter_plan(plan, ["OrdersStagingAStep", "Phantom", "Ghost"])
         assert exc_info.value.unknown == frozenset({"Ghost", "Phantom"})
         assert "names: ['Ghost', 'Phantom']" in str(exc_info.value)
 
     def test_filter_refuses_a_bare_string(self) -> None:
-        plan = _compile(PipelineAll)
+        plan = ETLCompiler().compile(PipelineAll)
 
         with pytest.raises(
             TypeError,
@@ -199,29 +189,29 @@ class TestFilterPlan:
             filter_plan(plan, "OrdersStagingAStep")
 
     def test_filter_accepts_any_iterable_of_names(self) -> None:
-        plan = _compile(PipelineAll)
+        plan = ETLCompiler().compile(PipelineAll)
         filtered = filter_plan(
             plan, (name for name in ["OrdersStagingBStep", "OrdersStagingCStep"])
         )
-        assert [step.step_type.__name__ for step in iter_all_steps(filtered)] == [
+        assert [step.name for step in filtered.steps] == [
             "OrdersStagingBStep",
             "OrdersStagingCStep",
         ]
 
     def test_filter_returns_a_new_plan_and_leaves_the_input_untouched(self) -> None:
-        plan = _compile(PipelineAll)
+        plan = ETLCompiler().compile(PipelineAll)
         filtered = filter_plan(plan, {"OrdersStagingCStep"})
         assert filtered is not plan
         assert filtered.pipeline_type is plan.pipeline_type
         assert filtered.params_type is plan.params_type
-        assert [step.step_type.__name__ for step in iter_all_steps(plan)] == [
+        assert [step.name for step in plan.steps] == [
             "OrdersStagingAStep",
             "OrdersStagingBStep",
             "OrdersStagingCStep",
         ]
 
     def test_filter_with_an_empty_include_keeps_nothing(self) -> None:
-        assert filter_plan(_compile(PipelineAll), ()).nodes == ()
+        assert filter_plan(ETLCompiler().compile(PipelineAll), ()).nodes == ()
 
 
 class TestRunnerRun:
