@@ -8,7 +8,7 @@ from typing import Protocol, runtime_checkable
 
 import fsspec.core
 
-from loom.etl.checkpoint._options import checkpoint_options
+from loom.etl.checkpoint._options import CheckpointOptions
 from loom.etl.event import EtlEvent, EtlKey
 
 _log = logging.getLogger(__name__)
@@ -27,7 +27,7 @@ class FsspecTempCleaner:
     """Delete checkpoint trees via fsspec (s3, gs, abfss, etc)."""
 
     def __init__(self, storage_options: Mapping[str, str] | None = None) -> None:
-        self._storage_options = checkpoint_options(storage_options or {}).fsspec
+        self._storage_options = CheckpointOptions.from_storage(storage_options or {}).fsspec
 
     def delete_tree(self, path: str) -> None:
         """Remove *path* and its contents from cloud storage, best effort.

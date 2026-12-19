@@ -99,7 +99,7 @@ class TestModuleReloadContracts:
         module = reload_module(module_name)
         assert getattr(module, attribute_name) is not None
 
-        temp_scope = reload_module("loom.etl.checkpoint._scope")
+        temp_scope = reload_module("loom.etl.declarative._checkpoint_scope")
         assert temp_scope.CheckpointScope.RUN.value == "run"
 
     def test_reload_sql_and_compiler_definition_modules_with_basic_usage(
@@ -192,54 +192,6 @@ class TestModuleReloadContracts:
 
         temp_target = target_mod.IntoTemp("parts", is_fan_in=True)._to_spec()
         assert temp_target.temp_name == "parts"
-
-    def test_reload_checkpoint_store_module_and_helpers(
-        self, reload_module: Callable[[str], ModuleType]
-    ) -> None:
-        reload_module("loom.etl.checkpoint._store")
-        polars_temp_mod = reload_module("loom.etl.checkpoint._io._polars")
-        spark_temp_mod = reload_module("loom.etl.checkpoint._io._spark")
-
-        import polars as pl
-
-        real_polars = pl.DataFrame().lazy()
-        fake_spark = type("DataFrame", (), {"__module__": "pyspark.sql.dataframe"})()
-
-        assert polars_temp_mod._is_polars_lazy_frame(real_polars)
-        assert not polars_temp_mod._is_polars_lazy_frame(object())
-        assert spark_temp_mod._is_spark_dataframe(fake_spark)
-
-        base = "/var/lib/loom/test"
-        single = polars_temp_mod._arrow_path("orders", base)
-        part = polars_temp_mod._arrow_part("orders", base)
-        assert single.endswith("/orders.arrow")
-        assert "/orders/" in part
-        assert part.endswith(".arrow")
-
-        class _Reader:
-            def parquet(self, _path: str) -> object:
-                analysis_exc = type(
-                    "AnalysisException",
-                    (Exception,),
-                    {"__module__": "pyspark.sql.utils"},
-                )
-                raise analysis_exc("missing")
-
-        class _Spark:
-            read = _Reader()
-
-        assert spark_temp_mod._probe_spark(_Spark(), "/var/lib/loom/missing") is None
-
-        class _ReaderUnexpected:
-            def parquet(self, _path: str) -> object:
-                raise RuntimeError("boom")
-
-        class _SparkUnexpected:
-            read = _ReaderUnexpected()
-
-        unexpected = _SparkUnexpected()
-        with pytest.raises(RuntimeError, match="boom"):
-            spark_temp_mod._probe_spark(unexpected, "/var/lib/loom/missing")
 
     @pytest.mark.parametrize(
         "case",
@@ -391,7 +343,7 @@ class TestStableRuntimeContracts:
         assert isinstance(_Writer(), TargetWriter)
 
     def test_temp_scope_enum_values_are_stable(self) -> None:
-        from loom.etl.checkpoint._scope import CheckpointScope
+        from loom.etl.declarative._checkpoint_scope import CheckpointScope
 
         assert CheckpointScope.RUN.value == "run"
         assert CheckpointScope.CORRELATION.value == "correlation"

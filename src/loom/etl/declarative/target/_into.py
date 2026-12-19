@@ -30,7 +30,7 @@ from loom.core.expr.nodes import (
     ExprNode,
 )
 from loom.core.schema import SchemaMode
-from loom.etl.checkpoint import CheckpointScope
+from loom.etl.declarative._checkpoint_scope import CheckpointScope
 from loom.etl.declarative._declared_table import DeclaredTable, TableDeclaration
 from loom.etl.declarative._format import Format
 from loom.etl.declarative._utils import _clone_slots

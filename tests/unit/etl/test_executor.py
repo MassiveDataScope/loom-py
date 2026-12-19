@@ -24,6 +24,7 @@ from loom.etl.lineage._records import (
     RunStatus as LineageRunStatus,
 )
 from loom.etl.testing import InMemorySourceReader, InMemoryTargetWriter, RecordingRunObserver
+from loom.etl.testing._checkpoint import InMemoryCheckpointIO
 from tests.unit.etl.doubles import OrdersStagingAStep, RunDateIgnoredParams
 
 ExecutorFactory = Callable[..., tuple[ETLExecutor, InMemoryTargetWriter, RecordingRunObserver]]
@@ -373,7 +374,9 @@ class TestRunPipeline:
         caplog: pytest.LogCaptureFixture,
     ) -> None:
         plan = compiler.compile(PipelineSeq)
-        store = CheckpointStore("memory://temps", cleaner=FailingCleaner())
+        store = CheckpointStore(
+            "memory://temps", backend=InMemoryCheckpointIO(), cleaner=FailingCleaner()
+        )
         executor, _, _ = executor_factory(checkpoint_store=store)
 
         executor.run_pipeline(plan, params)

@@ -17,7 +17,7 @@ from loom.core.config import ConfigError  # noqa: E402
 from loom.core.connections import ClickHouseConnection  # noqa: E402
 from loom.core.errors import InvalidUse  # noqa: E402
 from loom.core.model.redaction import Dsn, RedactedMap, Secret  # noqa: E402
-from loom.etl.checkpoint._io._spark import _SparkCheckpointIO  # noqa: E402
+from loom.etl.engines.spark._checkpoint import SparkCheckpointIO  # noqa: E402
 from loom.etl.engines.spark.engine import SparkEtlEngine  # noqa: E402
 from loom.etl.event import EtlEvent, EtlKey  # noqa: E402
 from loom.etl.lineage._config import LineageConfig  # noqa: E402
@@ -265,7 +265,7 @@ class TestEtlEngineCheckpointIO:
 
         result = etl_engines.load("spark").for_run(config, MagicMock()).checkpoint_io()
 
-        assert isinstance(result, _SparkCheckpointIO)
+        assert isinstance(result, SparkCheckpointIO)
 
     def test_the_spark_engine_warns_encryption_is_lost(
         self, caplog: pytest.LogCaptureFixture, etl_engines: EtlEngines

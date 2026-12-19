@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from loom.etl.checkpoint import CheckpointScope
+from loom.etl.declarative._checkpoint_scope import CheckpointScope
 
 
 @dataclass(frozen=True)

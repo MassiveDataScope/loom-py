@@ -11,7 +11,7 @@ import polars as pl
 import pytest
 
 from loom.core.model.redaction import Dsn, RedactedMap
-from loom.etl.checkpoint._io._polars import _PolarsCheckpointIO
+from loom.etl.engines.polars._checkpoint import PolarsCheckpointIO
 from loom.etl.engines.polars.engine import PolarsEtlEngine
 from loom.etl.storage._config import StorageConfig, TempConfig
 from loom.testing import make
@@ -19,7 +19,7 @@ from loom.testing import make
 
 class TestCheckpointPolarsWriter:
     def test_append_aligns_to_existing_schema(self, tmp_path: Path) -> None:
-        backend = _PolarsCheckpointIO(storage_options={})
+        backend = PolarsCheckpointIO(storage_options={})
         base = str(tmp_path / "checkpoints")
 
         # Create base directory only (cloud storage doesn't need pre-created subdirs)
@@ -98,7 +98,7 @@ class TestCheckpointPolarsWriter:
             pl, "scan_ipc", lambda _path, **kwargs: scanned.update(kwargs) or MagicMock()
         )
 
-        backend = _PolarsCheckpointIO(storage_options={"aws_server_side_encryption": "aws:kms"})
+        backend = PolarsCheckpointIO(storage_options={"aws_server_side_encryption": "aws:kms"})
         backend.probe("orders", "s3://bucket/tmp")
 
         assert "storage_options" not in scanned
@@ -124,7 +124,7 @@ class TestCheckpointPolarsWriter:
             pl, "scan_ipc", lambda _path, **kwargs: scanned.update(kwargs) or MagicMock()
         )
 
-        _PolarsCheckpointIO(storage_options={}).probe("orders", base)
+        PolarsCheckpointIO(storage_options={}).probe("orders", base)
 
         assert scanned["memory_map"] is memory_map
 
@@ -149,7 +149,7 @@ class TestCheckpointPolarsWriter:
         monkeypatch.setattr(fsspec_core, "url_to_fs", _url_to_fs)
 
         frame = MagicMock(spec=pl.LazyFrame)
-        backend = _PolarsCheckpointIO(storage_options={"aws_sse_bucket_key_enabled": declared})
+        backend = PolarsCheckpointIO(storage_options={"aws_sse_bucket_key_enabled": declared})
         backend.write("orders", "s3://bucket/tmp", frame, append=False)
 
         sunk = frame.sink_ipc.call_args.kwargs["storage_options"]

@@ -22,6 +22,7 @@ from loom.etl import (
 from loom.etl.checkpoint import CheckpointStore
 from loom.etl.compiler import ETLCompilationError, ETLCompiler
 from loom.etl.declarative.source import SourceKind
+from loom.etl.engines.polars._checkpoint import PolarsCheckpointIO
 from loom.etl.testing import InMemoryCatalog, InMemorySourceReader, InMemoryTargetWriter
 from tests.unit.etl.doubles import RunDateIgnoredParams
 
@@ -136,6 +137,10 @@ class TestCompilerTempValidation:
 
 
 class TestCheckpointStore:
+    def test_a_store_needs_a_backend(self, tmp_path: Path) -> None:
+        with pytest.raises(TypeError, match="backend"):
+            CheckpointStore(str(tmp_path))  # type: ignore[call-arg]
+
     @pytest.mark.parametrize(
         "cleanup_fn,subdir,key",
         [
@@ -154,14 +159,16 @@ class TestCheckpointStore:
         subdir: str,
         key: str,
     ) -> None:
-        store = CheckpointStore(root=str(tmp_path))
+        store = CheckpointStore(root=str(tmp_path), backend=PolarsCheckpointIO({}))
         directory = tmp_path / subdir / key
         directory.mkdir(parents=True)
         cleanup_fn(store, key)
         assert not directory.exists()
 
     def test_cleanup_run_is_noop_when_missing(self, tmp_path: Path) -> None:
-        CheckpointStore(root=str(tmp_path)).cleanup_run("does-not-exist")
+        CheckpointStore(root=str(tmp_path), backend=PolarsCheckpointIO({})).cleanup_run(
+            "does-not-exist"
+        )
 
     @pytest.mark.parametrize(
         "scope,data,error,match",
@@ -183,12 +190,12 @@ class TestCheckpointStore:
         error: type[Exception],
         match: str,
     ) -> None:
-        store = CheckpointStore(root=str(tmp_path))
+        store = CheckpointStore(root=str(tmp_path), backend=PolarsCheckpointIO({}))
         with pytest.raises(error, match=match):
             store.put("x", run_id="r", correlation_id=None, scope=scope, data=data)
 
     def test_store_get_raises_when_missing(self, tmp_path: Path) -> None:
-        store = CheckpointStore(root=str(tmp_path))
+        store = CheckpointStore(root=str(tmp_path), backend=PolarsCheckpointIO({}))
         with pytest.raises(FileNotFoundError):
             store.get("missing", run_id="r", correlation_id=None)
 

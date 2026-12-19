@@ -6,14 +6,10 @@ from typing import Any
 
 import polars as pl
 
-from loom.etl.checkpoint._io._polars import (
-    _align_lazy_to_schema,
-    _checkpoint_key,
-    _require_polars_lazy_frame,
-)
+from loom.etl.engines.polars._checkpoint import CheckpointAddress, FanInFrames
 
 
-class _InMemoryCheckpointIO:
+class InMemoryCheckpointIO:
     """Polars checkpoint backend holding collected frames in a dict.
 
     Keeps the checks of the Arrow IPC backend: only a ``LazyFrame`` is accepted,
@@ -26,12 +22,12 @@ class _InMemoryCheckpointIO:
 
     def __init__(self) -> None:
         self._parts: dict[str, list[pl.DataFrame]] = {}
-        self._schemas: dict[str, pl.Schema] = {}
+        self._frames = FanInFrames()
         self._last_key: str | None = None
 
     def probe(self, name: str, base: str) -> pl.LazyFrame | None:
         """Return the concatenated parts stored for *name* under *base*, or ``None``."""
-        return self._probe_key(_checkpoint_key(name, base))
+        return self._probe_key(CheckpointAddress(name, base).key)
 
     def probe_last(self) -> pl.LazyFrame | None:
         """Return the intermediate of the last :meth:`write`, or ``None`` before any."""
@@ -39,14 +35,8 @@ class _InMemoryCheckpointIO:
 
     def write(self, name: str, base: str, data: Any, *, append: bool) -> None:
         """Store *data* for *name* under *base*, appending a part in fan-in mode."""
-        frame = _require_polars_lazy_frame(data)
-        key = _checkpoint_key(name, base)
-        existing = self._schemas.get(key)
-        if existing is None:
-            self._schemas[key] = frame.collect_schema()
-        elif append:
-            frame = _align_lazy_to_schema(frame, existing)
-        collected = frame.collect()
+        key = CheckpointAddress(name, base).key
+        collected = self._frames.admit(key, data, append=append).collect()
         if append:
             self._parts.setdefault(key, []).append(collected)
         else:
