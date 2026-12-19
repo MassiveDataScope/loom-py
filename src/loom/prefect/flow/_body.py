@@ -97,33 +97,19 @@ class EtlFlowBody:
         observers: list[Any],
         environment: Environment,
     ) -> None:
-        import prefect  # noqa: PLC0415
-
         runner = ETLRunner.from_yaml(
             config_path,
             extra_observers=observers,
             environment=environment,
             installed=InstalledEntryPoints.read(),
         )
-        pending_set = set(pending)
-
-        for proc in iter_processes(self.plan):
-            proc_step_names = [s.step_type.__name__ for s in iter_steps_in_process(proc)]
-            proc_pending = [s for s in proc_step_names if s in pending_set]
-            if not proc_pending:
-                continue
-
-            @prefect.task(name=proc.process_type.__name__)
-            def _run_proc(steps: list[str] = proc_pending) -> None:
-                runner.run(
-                    self.pipeline,
-                    params_obj,
-                    include=steps,
-                    run_id=ctx.run_id,
-                    correlation_id=ctx.correlation_id,
-                )
-
-            _run_proc()
+        runner.run(
+            self.pipeline,
+            params_obj,
+            include=pending,
+            run_id=ctx.run_id,
+            correlation_id=ctx.correlation_id,
+        )
 
     def _etl_summary(self, pending: list[str]) -> str:
         """Build a one-line completion summary from the pipeline plan.

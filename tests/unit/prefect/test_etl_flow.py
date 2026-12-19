@@ -11,7 +11,16 @@ from pathlib import Path
 
 import pytest
 
-from loom.etl import ETLParams, ETLPipeline, ETLProcess, ETLStep, FromTable, IntoTable
+from loom.etl import (
+    CheckpointScope,
+    ETLParams,
+    ETLPipeline,
+    ETLProcess,
+    ETLStep,
+    FromTable,
+    IntoTable,
+)
+from loom.etl.testing import InMemoryTargetWriter
 from loom.prefect import etl_flow
 from loom.prefect._flow_yaml import read_yaml
 from loom.prefect._meta import LOOM_ETL_META_ATTR as _LOOM_ETL_META_ATTR
@@ -23,7 +32,7 @@ from loom.prefect.flow._run_name import compute_correlation_id
 from loom.prefect.flow._signature import (
     normalize_datetime_fields as _normalize_datetime_fields,
 )
-from tests.unit.prefect.doubles import AcmeSampleParams
+from tests.unit.prefect.doubles import AcmeSampleParams, AcmeSharedTempPipeline
 
 
 class AcmeSampleStep(ETLStep[AcmeSampleParams]):
@@ -79,6 +88,27 @@ class AcmeOptionalDatetimeParams(ETLParams, frozen=True):  # type: ignore[misc]
     updated_at_from: datetime | None = None
     label: str = "x"
     count: int = 0
+
+
+class TestProcessesOfOneRun:
+    @pytest.mark.parametrize("scope", CheckpointScope)
+    def test_a_process_reads_the_temp_an_earlier_process_wrote(
+        self, tmp_path: Path, published: InMemoryTargetWriter, scope: CheckpointScope
+    ) -> None:
+        flow_obj = etl_flow(
+            name="sample-etl",
+            pipeline=AcmeSharedTempPipeline.over(scope),
+            params_type=AcmeSampleParams,
+            config_path=str(_write_cfg(tmp_path)),
+            source_file=__file__,
+        )
+
+        flow_obj.fn(
+            updated_at_from=datetime(2024, 1, 1, tzinfo=UTC),
+            updated_at_to=datetime(2024, 1, 2, tzinfo=UTC),
+        )
+
+        assert [spec.table_ref.ref for _, spec in published.written] == ["staging.events"]
 
 
 class TestEtlFlow:
