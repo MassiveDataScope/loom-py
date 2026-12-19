@@ -44,8 +44,6 @@ from loom.etl.compiler._plan import (
     ProcessPlan,
     ProcessStepNode,
     StepPlan,
-    iter_all_steps,
-    iter_steps_in_process,
 )
 from loom.etl.compiler._validators import (
     validate_params_compat,
@@ -128,7 +126,7 @@ class ETLCompiler:
         validate_plan_temps(plan)
         if self._catalog is not None:
             validate_plan_catalog(plan, self._catalog)
-        self._check_config_values(iter_all_steps(plan))
+        self._check_config_values(plan.steps)
         if self._validates_agents:
             validate_plan_agents(plan, self._agents)
         _log.debug(EtlEvent.PIPELINE_COMPILED, extra={EtlKey.PIPELINE: pipeline_type.__name__})
@@ -151,7 +149,7 @@ class ETLCompiler:
         plan = self._get_or_build_process(process_type)
         if self._catalog is not None:
             validate_process_catalog(plan, self._catalog)
-        self._check_config_values(iter_steps_in_process(plan))
+        self._check_config_values(plan.steps)
         if self._validates_agents:
             validate_process_agents(plan, self._agents)
         return plan

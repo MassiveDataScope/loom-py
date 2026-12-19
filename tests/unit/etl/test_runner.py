@@ -23,7 +23,7 @@ from loom.etl import (
     IntoTable,
     RunAttempt,
 )
-from loom.etl.compiler import ETLCompiler, InvalidStageError, filter_plan, iter_all_steps
+from loom.etl.compiler import ETLCompiler, InvalidStageError, filter_plan
 from loom.etl.compiler._plan import (
     ParallelProcessGroup,
     ParallelStepGroup,
@@ -203,7 +203,7 @@ class TestFilterPlan:
         filtered = filter_plan(
             plan, (name for name in ["OrdersStagingBStep", "OrdersStagingCStep"])
         )
-        assert [step.step_type.__name__ for step in iter_all_steps(filtered)] == [
+        assert [step.name for step in filtered.steps] == [
             "OrdersStagingBStep",
             "OrdersStagingCStep",
         ]
@@ -214,7 +214,7 @@ class TestFilterPlan:
         assert filtered is not plan
         assert filtered.pipeline_type is plan.pipeline_type
         assert filtered.params_type is plan.params_type
-        assert [step.step_type.__name__ for step in iter_all_steps(plan)] == [
+        assert [step.name for step in plan.steps] == [
             "OrdersStagingAStep",
             "OrdersStagingBStep",
             "OrdersStagingCStep",

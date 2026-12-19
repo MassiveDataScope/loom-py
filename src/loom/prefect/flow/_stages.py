@@ -5,18 +5,18 @@ from __future__ import annotations
 from typing import Any
 
 from loom.core.errors import InvalidType, InvalidValue
-from loom.etl.compiler._plan import PipelinePlan, iter_all_steps, iter_processes
+from loom.etl.compiler._plan import PipelinePlan
 
 
 def known_process_names(plan: PipelinePlan) -> frozenset[str]:
     """Process class names in *plan* — the vocabulary of the ``processes`` kwarg."""
-    return frozenset(proc.process_type.__name__ for proc in iter_processes(plan))
+    return frozenset(process.name for process in plan.processes)
 
 
 def known_stage_names(plan: PipelinePlan) -> frozenset[str]:
     """Process AND step class names — what ``ETLRunner.run(include=...)`` accepts."""
-    names = {proc.process_type.__name__ for proc in iter_processes(plan)}
-    names.update(step.step_type.__name__ for step in iter_all_steps(plan))
+    names = {process.name for process in plan.processes}
+    names.update(step.name for step in plan.steps)
     return frozenset(names)
 
 

@@ -8,11 +8,11 @@ from typing import Any, Protocol, TypeGuard
 from loom.core.schema import SchemaMode
 from loom.etl.compiler._errors import ETLCompilationError, ETLErrorCode
 from loom.etl.compiler._plan import (
+    ParallelProcessGroup,
+    ParallelStepGroup,
     PipelinePlan,
     ProcessPlan,
     StepPlan,
-    visit_pipeline_nodes,
-    visit_process_nodes,
 )
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.source._specs import TableSourceSpec, TempSourceSpec
@@ -42,11 +42,12 @@ def validate_process_catalog(plan: ProcessPlan, catalog: TableDiscovery) -> None
 def validate_plan_catalog(plan: PipelinePlan, catalog: TableDiscovery) -> None:
     """Walk the plan validating all table references against the catalog."""
     will_create: set[str] = set()
-    visit_pipeline_nodes(
-        plan.nodes,
-        lambda proc: _walk_process_catalog(proc, catalog, will_create),
-        on_parallel_group=lambda plans: _walk_parallel_process_group(plans, catalog, will_create),
-    )
+    for node in plan.nodes:
+        match node:
+            case ProcessPlan():
+                _walk_process_catalog(node, catalog, will_create)
+            case ParallelProcessGroup(plans=plans):
+                _walk_parallel_process_group(plans, catalog, will_create)
 
 
 def _walk_process_catalog(
@@ -54,11 +55,12 @@ def _walk_process_catalog(
     catalog: TableDiscovery,
     will_create: set[str],
 ) -> None:
-    visit_process_nodes(
-        plan.nodes,
-        lambda step: _validate_step_catalog(step, catalog, will_create),
-        on_parallel_group=lambda plans: _walk_parallel_step_group(plans, catalog, will_create),
-    )
+    for node in plan.nodes:
+        match node:
+            case StepPlan():
+                _validate_step_catalog(node, catalog, will_create)
+            case ParallelStepGroup(plans=plans):
+                _walk_parallel_step_group(plans, catalog, will_create)
 
 
 def _walk_parallel_process_group(
@@ -175,19 +177,21 @@ _CONFLICT: dict[tuple[bool, bool], Callable[[type, str], None]] = {
 def validate_plan_temps(plan: PipelinePlan) -> None:
     """Walk the plan validating temp forward-references and name uniqueness."""
     seen: dict[str, bool] = {}
-    visit_pipeline_nodes(
-        plan.nodes,
-        lambda proc: _walk_process_temps(proc, seen),
-        on_parallel_group=lambda plans: _walk_parallel_process_group_temps(plans, seen),
-    )
+    for node in plan.nodes:
+        match node:
+            case ProcessPlan():
+                _walk_process_temps(node, seen)
+            case ParallelProcessGroup(plans=plans):
+                _walk_parallel_process_group_temps(plans, seen)
 
 
 def _walk_process_temps(plan: ProcessPlan, seen: dict[str, bool]) -> None:
-    visit_process_nodes(
-        plan.nodes,
-        lambda step: _validate_step_temps(step, seen),
-        on_parallel_group=lambda plans: _walk_parallel_step_group_temps(plans, seen),
-    )
+    for node in plan.nodes:
+        match node:
+            case StepPlan():
+                _validate_step_temps(node, seen)
+            case ParallelStepGroup(plans=plans):
+                _walk_parallel_step_group_temps(plans, seen)
 
 
 def _walk_parallel_process_group_temps(

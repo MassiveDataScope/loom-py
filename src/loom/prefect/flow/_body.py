@@ -11,8 +11,7 @@ from loom.core.environment import Environment, process_variables
 from loom.core.environment_variables import STORAGE_CONFIG_VARIABLE
 from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.etl._run_attempt import RunAttempt
-from loom.etl.compiler import flatten_step_names
-from loom.etl.compiler._plan import PipelinePlan, iter_processes, iter_steps_in_process
+from loom.etl.compiler._plan import PipelinePlan
 from loom.etl.pipeline import ETLPipeline
 from loom.etl.runner import ETLRunner
 from loom.prefect._meta import FlowIdentity
@@ -81,8 +80,13 @@ class EtlFlowBody:
         manifest: RunManifest,
     ) -> list[str]:
         done = completed_steps(manifest)
-        all_step_names = flatten_step_names(self.plan, processes)
-        return [s for s in all_step_names if s not in done]
+        return [
+            step.name
+            for process in self.plan.processes
+            if processes is None or process.name in processes
+            for step in process.steps
+            if step.name not in done
+        ]
 
     def _invoke_runner(
         self,
@@ -113,12 +117,12 @@ class EtlFlowBody:
         """
         pending_set = set(pending)
         parts = []
-        for proc in iter_processes(self.plan):
-            step_names = [s.step_type.__name__ for s in iter_steps_in_process(proc)]
+        for process in self.plan.processes:
+            step_names = [step.name for step in process.steps]
             total = len(step_names)
             ran = sum(1 for s in step_names if s not in pending_set)
             mark = "✓" if ran == total else f"{ran}/{total}"
-            parts.append(f"{proc.process_type.__name__} → {total} steps {mark}")
+            parts.append(f"{process.name} → {total} steps {mark}")
         return "   ".join(parts)
 
 

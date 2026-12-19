@@ -4,6 +4,12 @@
 
 ## 💥 Breaking
 
+- **ETL:** a compiled plan answers for its own processes and steps. In
+  `loom.etl.compiler`, `iter_processes(plan)` is `plan.processes`,
+  `iter_steps_in_process(process)` is `process.steps` and `iter_all_steps(plan)` is
+  `plan.steps`; they are tuples, not iterators. `flatten_step_names(plan)` is gone: use
+  `[step.name for step in plan.steps]`.
+
 - **ETL:** `ETLRunner.run` takes the attempt as one object. Replace `run_id`,
   `correlation_id`, `attempt` and `last_attempt` with
   `attempt=RunAttempt.first(run_key="...")`, and pass `failed.next_attempt()` to retry.
