@@ -6,8 +6,10 @@ import inspect
 import sys
 import textwrap
 import time
+from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -51,8 +53,11 @@ class AcmeSamplePipeline(ETLPipeline[AcmeSampleParams]):
     processes = [AcmeSampleProcess]
 
 
-def _write_cfg(tmp_path: Path) -> Path:
-    content = textwrap.dedent(
+@pytest.fixture
+def sample_config(write_yaml: Callable[[str, str], Path]) -> Path:
+    """The YAML of one ETL deployment."""
+    return write_yaml(
+        "etl.yaml",
         """\
         etl: sample-etl
         correlation_field: updated_at_from
@@ -73,11 +78,8 @@ def _write_cfg(tmp_path: Path) -> Path:
             work_pool: loom-docker
             job_variables:
               image: sample:dev
-        """
+        """,
     )
-    yaml_path = tmp_path / "etl.yaml"
-    yaml_path.write_text(content, encoding="utf-8")
-    return yaml_path
 
 
 class AcmeDateParams(ETLParams, frozen=True):  # type: ignore[misc]
@@ -93,13 +95,13 @@ class AcmeOptionalDatetimeParams(ETLParams, frozen=True):  # type: ignore[misc]
 class TestProcessesOfOneRun:
     @pytest.mark.parametrize("scope", CheckpointScope)
     def test_a_process_reads_the_temp_an_earlier_process_wrote(
-        self, tmp_path: Path, published: InMemoryTargetWriter, scope: CheckpointScope
+        self, sample_config: Path, published: InMemoryTargetWriter, scope: CheckpointScope
     ) -> None:
         flow_obj = etl_flow(
             name="sample-etl",
             pipeline=AcmeSharedTempPipeline.over(scope),
             params_type=AcmeSampleParams,
-            config_path=str(_write_cfg(tmp_path)),
+            config_path=str(sample_config),
             source_file=__file__,
         )
 
@@ -112,24 +114,20 @@ class TestProcessesOfOneRun:
 
 
 class TestEtlFlow:
-    def test_name_matches_the_argument(self, tmp_path: Path) -> None:
-        flow_obj = etl_flow(
+    @pytest.fixture
+    def flow_obj(self, sample_config: Path) -> Any:
+        return etl_flow(
             name="sample-etl",
             pipeline=AcmeSamplePipeline,
             params_type=AcmeSampleParams,
-            config_path=str(_write_cfg(tmp_path)),
+            config_path=str(sample_config),
             source_file=__file__,
         )
+
+    def test_name_matches_the_argument(self, flow_obj: Any) -> None:
         assert flow_obj.name == "sample-etl"
 
-    def test_synthesizes_a_typed_signature(self, tmp_path: Path) -> None:
-        flow_obj = etl_flow(
-            name="sample-etl",
-            pipeline=AcmeSamplePipeline,
-            params_type=AcmeSampleParams,
-            config_path=str(_write_cfg(tmp_path)),
-            source_file=__file__,
-        )
+    def test_synthesizes_a_typed_signature(self, flow_obj: Any) -> None:
         sig = flow_obj.fn.__signature__
         parameters = sig.parameters
         assert list(parameters.keys()) == [
@@ -145,18 +143,10 @@ class TestEtlFlow:
         assert parameters["processes"].default is None
         assert parameters["processes"].annotation == list[str] | None
 
-    def test_attaches_discovery_metadata(self, tmp_path: Path) -> None:
-        cfg = _write_cfg(tmp_path)
-        flow_obj = etl_flow(
-            name="sample-etl",
-            pipeline=AcmeSamplePipeline,
-            params_type=AcmeSampleParams,
-            config_path=str(cfg),
-            source_file=__file__,
-        )
+    def test_attaches_discovery_metadata(self, flow_obj: Any, sample_config: Path) -> None:
         meta = getattr(flow_obj, _LOOM_ETL_META_ATTR)
         assert meta.name == "sample-etl"
-        assert meta.config_path == str(cfg.resolve())
+        assert meta.config_path == str(sample_config.resolve())
         assert meta.source_file == str(Path(__file__).resolve())
         assert meta.correlation_field == "updated_at_from"
         assert meta.schedule == {
@@ -196,14 +186,7 @@ class TestEtlFlow:
         meta = getattr(flow_obj, _LOOM_ETL_META_ATTR)
         assert meta.tags == ("mongo", "daily", "team:data-platform")
 
-    def test_tags_default_to_an_empty_tuple(self, tmp_path: Path) -> None:
-        flow_obj = etl_flow(
-            name="sample-etl",
-            pipeline=AcmeSamplePipeline,
-            params_type=AcmeSampleParams,
-            config_path=str(_write_cfg(tmp_path)),
-            source_file=__file__,
-        )
+    def test_tags_default_to_an_empty_tuple(self, flow_obj: Any) -> None:
         meta = getattr(flow_obj, _LOOM_ETL_META_ATTR)
         assert meta.tags == ()
 
@@ -417,36 +400,34 @@ class TestDatetimeFieldNormalisation:
 
 
 class TestBuildEtlFlow:
-    def test_rejects_a_non_struct_params_type(self, tmp_path: Path) -> None:
+    def test_rejects_a_non_struct_params_type(self, sample_config: Path) -> None:
         class NotAStruct:
             pass
 
-        config_path = str(_write_cfg(tmp_path))
         with pytest.raises((TypeError, ValueError)):
             etl_flow(
                 name="bad-etl",
                 pipeline=AcmeSamplePipeline,
                 params_type=NotAStruct,  # type: ignore[arg-type]
-                config_path=config_path,
+                config_path=str(sample_config),
                 source_file=__file__,
             )
 
-    def test_from_mapping_matches_file_metadata(self, tmp_path: Path) -> None:
-        cfg = _write_cfg(tmp_path)
+    def test_from_mapping_matches_file_metadata(self, sample_config: Path) -> None:
         from_file = etl_flow(
             name="sample-etl",
             pipeline=AcmeSamplePipeline,
             params_type=AcmeSampleParams,
-            config_path=str(cfg),
+            config_path=str(sample_config),
             source_file=__file__,
         )
-        settings = flow_settings_from_mapping(read_yaml(str(cfg)))
+        settings = flow_settings_from_mapping(read_yaml(str(sample_config)))
         from_mapping = build_etl_flow(
             name="sample-etl",
             pipeline=AcmeSamplePipeline,
             params_type=AcmeSampleParams,
             settings=settings,
-            config_path=str(cfg),
+            config_path=str(sample_config),
             source_file=__file__,
         )
         assert getattr(from_mapping, _LOOM_ETL_META_ATTR) == getattr(from_file, _LOOM_ETL_META_ATTR)
@@ -455,8 +436,8 @@ class TestBuildEtlFlow:
         assert from_mapping.retry_delay_seconds == from_file.retry_delay_seconds
         assert inspect.signature(from_mapping) == inspect.signature(from_file)
 
-    def test_keeps_a_cloud_uri_config_path_verbatim(self, tmp_path: Path) -> None:
-        settings = flow_settings_from_mapping(read_yaml(str(_write_cfg(tmp_path))))
+    def test_keeps_a_cloud_uri_config_path_verbatim(self, sample_config: Path) -> None:
+        settings = flow_settings_from_mapping(read_yaml(str(sample_config)))
         flow_obj = build_etl_flow(
             name="sample-etl",
             pipeline=AcmeSamplePipeline,
@@ -471,12 +452,12 @@ class TestBuildEtlFlow:
         assert flow_attribute_name("daily-orders") == "daily_orders"
         assert flow_attribute_name("daily_orders") == "daily_orders"
 
-    def test_dashed_name_keeps_prefect_flow_name_and_identifier(self, tmp_path: Path) -> None:
+    def test_dashed_name_keeps_prefect_flow_name_and_identifier(self, sample_config: Path) -> None:
         flow_obj = etl_flow(
             name="daily-orders",
             pipeline=AcmeSamplePipeline,
             params_type=AcmeSampleParams,
-            config_path=str(_write_cfg(tmp_path)),
+            config_path=str(sample_config),
             source_file=__file__,
         )
         assert flow_obj.name == "daily-orders"

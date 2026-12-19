@@ -142,25 +142,25 @@ class _BusyLock:
 
 class TestManifestObserver:
     def test_a_failed_save_is_logged_and_does_not_stop_the_run(
-        self, recording_manifest: Any, manifest: RunManifest, caplog: pytest.LogCaptureFixture
+        self, recording_manifest: Any, empty_manifest: RunManifest, caplog: pytest.LogCaptureFixture
     ) -> None:
         def refuse() -> None:
             raise OSError("bucket unavailable")
 
         recording_manifest.before_save = refuse
 
-        ManifestObserver(recording_manifest, manifest).on_event(_error_event())
+        ManifestObserver(recording_manifest, empty_manifest).on_event(_error_event())
 
         assert PrefectEvent.MANIFEST_SAVE_FAILED in caplog.messages
 
     def test_steps_that_finish_together_are_all_saved_one_at_a_time(
-        self, recording_manifest: Any, manifest: RunManifest
+        self, recording_manifest: Any, empty_manifest: RunManifest
     ) -> None:
         """A step of a parallel process stays recorded, so a retry does not repeat it."""
         lock = _BusyLock()
         held: list[bool] = []
         recording_manifest.before_save = lambda: held.append(lock.held)
-        observer = ManifestObserver(recording_manifest, manifest, lock)
+        observer = ManifestObserver(recording_manifest, empty_manifest, lock)
         first, second = (
             LifecycleEvent.end(
                 scope=Scope.STEP, name=name, duration_ms=1.0, status=LifecycleStatus.SUCCESS

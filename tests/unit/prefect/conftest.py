@@ -7,7 +7,6 @@ import sys
 import textwrap
 import urllib.request
 from collections.abc import Callable, Iterator
-from datetime import UTC, datetime
 from importlib.metadata import EntryPoints, entry_points
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -118,9 +117,9 @@ def recording_manifest():
 
 
 @pytest.fixture
-def manifest() -> RunManifest:
+def empty_manifest() -> RunManifest:
     """A run that has not finished any step yet."""
-    return RunManifest(correlation_id="corr-1", steps=(), updated_at=datetime.now(tz=UTC))
+    return make(RunManifest, steps=())
 
 
 @pytest.fixture
