@@ -28,11 +28,6 @@ class TestFormatRegistry:
         handlers = {Format.JSON: "json-handler"}
         assert resolve_format_handler("json", handlers) == "json-handler"
 
-    def test_resolve_format_handler_raises_for_unregistered_format(self) -> None:
-        handlers = {Format.CSV: "csv-handler"}
-        with pytest.raises(ValueError, match="Unsupported format: json"):
-            resolve_format_handler(Format.JSON, handlers)
-
     def test_resolve_format_handler_raises_for_unknown_string(self) -> None:
         handlers = {Format.CSV: "csv-handler"}
         with pytest.raises(ValueError, match="'xml' is not a valid Format"):

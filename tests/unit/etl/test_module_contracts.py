@@ -5,6 +5,7 @@ from __future__ import annotations
 import tomllib
 from collections.abc import Callable
 from datetime import UTC, datetime
+from importlib.util import find_spec
 from pathlib import Path
 from types import ModuleType
 
@@ -137,6 +138,7 @@ class TestModuleReloadContracts:
         import loom.etl.runner
 
         assert loom.etl.runner.__all__ == ["ETLRunner"]
+        assert find_spec("loom.etl.runner.errors") is None
         assert loom.etl.InvalidStageError is loom.etl.compiler.InvalidStageError
 
     def test_reload_source_and_target_modules_with_real_builder_calls(

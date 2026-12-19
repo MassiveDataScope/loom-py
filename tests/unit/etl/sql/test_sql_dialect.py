@@ -87,7 +87,9 @@ class TestPartitionFiltering:
     def test_matching_rows_refuses_to_match_nothing(
         self, rows: list[dict[str, object]], partitions: tuple[str, ...]
     ) -> None:
-        with pytest.raises(InvalidValue, match="at least one row and one column"):
+        with pytest.raises(
+            InvalidValue, match=r"^matching_rows: needs at least one row and one column\.$"
+        ):
             SqlPredicateDialect.matching_rows(rows, partitions)
 
 

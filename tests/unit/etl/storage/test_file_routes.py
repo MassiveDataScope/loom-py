@@ -11,11 +11,12 @@ from loom.etl.declarative._format import Format
 from loom.etl.declarative.source import FileSourceSpec
 from loom.etl.declarative.target import FileSpec
 from loom.etl.storage._file_locator import FileLocation, FileRoutes, MappingFileLocator
+from loom.testing import make
 from tests.unit.etl.doubles import RunDateETLParams
 
-PARAMS = RunDateETLParams(run_date=date(2026, 8, 3))
-SOURCE = FileSourceSpec(alias="orders", path="exports", format=Format.CSV, is_alias=True)
-TARGET = FileSpec(path="exports", format=Format.CSV, is_alias=True)
+PARAMS = make(RunDateETLParams, run_date=date(2026, 8, 3))
+SOURCE = make(FileSourceSpec, alias="orders", path="exports", format=Format.CSV, is_alias=True)
+TARGET = make(FileSpec, path="exports", format=Format.CSV, is_alias=True)
 
 
 class TestFileRoutes:
