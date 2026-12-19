@@ -134,7 +134,7 @@ class TestEtlFlow:
         deployment_flows(manifest_store=recording_manifest).fn(**_WINDOW)
 
         runs = pl.read_delta(tmp_path / "lineage" / "pipeline_runs")
-        assert runs["correlation_id"].to_list() == ["orders-ledger-20240101T000000"]
+        assert runs["run_key"].to_list() == ["orders-ledger-20240101T000000"]
         assert recording_manifest.loaded == ["orders-ledger-20240101T000000"]
 
     def test_two_deployments_of_one_flow_and_day_load_different_manifests(
@@ -148,11 +148,8 @@ class TestEtlFlow:
             "orders-ledger__daily-20240101T000000",
             "orders-ledger__replay-model-by-day-20240101T000000",
         ]
-        assert sorted(runs["correlation_id"].to_list()) == sorted(recording_manifest.loaded)
-        assert sorted(run_id.rpartition("-")[0] for run_id in runs["run_id"]) == [
-            "orders-ledger__daily",
-            "orders-ledger__replay-model-by-day",
-        ]
+        assert sorted(runs["run_key"].to_list()) == sorted(recording_manifest.loaded)
+        assert runs["run_id"].n_unique() == 2
 
 
 class TestBuildRejectsMalformedNames:
@@ -262,7 +259,7 @@ class TestBackfillFlow:
         assert flow.fn.__name__ == attribute
         assert recording_manifest.loaded == expected
         runs = pl.read_delta(tmp_path / "lineage" / "pipeline_runs")
-        assert sorted(runs["correlation_id"].to_list()) == sorted(expected)
+        assert sorted(runs["run_key"].to_list()) == sorted(expected)
 
 
 class TestDeployFlow:

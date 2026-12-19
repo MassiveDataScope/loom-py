@@ -24,7 +24,7 @@ class TestPolarsLineageFrame:
         record = StepRunRecord(
             event=EventName.STEP_END,
             run_id="run-1",
-            correlation_id=None,
+            attempt_id="attempt-1",
             attempt=1,
             step_run_id="step-1",
             step="MyStep",
@@ -35,7 +35,7 @@ class TestPolarsLineageFrame:
 
         frame = writer.build_lineage_frame([record]).collect()
 
-        assert frame.shape == (1, 11)
+        assert frame.shape == (1, 12)
         assert frame.schema["status"] == pl.String
         assert frame.schema["error_code"] == pl.String
         assert frame.select("status").item() == "success"
@@ -50,7 +50,7 @@ class TestPolarsLineageFrame:
         step = StepRunRecord(
             event=EventName.STEP_END,
             run_id="run-1",
-            correlation_id=None,
+            attempt_id="attempt-1",
             attempt=1,
             step_run_id="step-1",
             step="MyStep",
@@ -61,7 +61,7 @@ class TestPolarsLineageFrame:
         pipeline = PipelineRunRecord(
             event=EventName.PIPELINE_END,
             run_id="run-1",
-            correlation_id=None,
+            attempt_id="attempt-1",
             attempt=1,
             pipeline="MyPipeline",
             started_at=datetime.now(tz=UTC),

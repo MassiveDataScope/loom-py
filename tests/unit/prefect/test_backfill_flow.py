@@ -129,12 +129,10 @@ class TestBackfillFlow:
         ]
 
     def test_finalize_runs_once_with_start_of_current_chunk(
-        self, tmp_path: Path, runner: MagicMock, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, runner: MagicMock
     ) -> None:
-        monkeypatch.setattr(
-            _backfill_body, "_now_utc", lambda: datetime(2024, 7, 24, 15, 30, tzinfo=UTC)
-        )
         flow = _build_flow(tmp_path)
+        started = datetime.now(tz=UTC)
         flow.fn(
             updated_at_from=datetime(2024, 1, 1, tzinfo=UTC),
             updated_at_to=datetime(2024, 1, 3, tzinfo=UTC),
@@ -144,8 +142,11 @@ class TestBackfillFlow:
         ]
         assert len(finalize_calls) == 1
         finalize_params = finalize_calls[0].args[1]
-        # start of the current day chunk, not now.
-        assert finalize_params.updated_at_to == datetime(2024, 7, 24, tzinfo=UTC)
+        # start of the current day chunk, not now; the run may cross midnight.
+        assert finalize_params.updated_at_to in {
+            now.replace(hour=0, minute=0, second=0, microsecond=0)
+            for now in (started, datetime.now(tz=UTC))
+        }
 
     def test_start_from_skips_earlier_days(self, tmp_path: Path, runner: MagicMock) -> None:
         flow = _build_flow(tmp_path)
@@ -197,7 +198,7 @@ class TestBackfillFlow:
             updated_at_to=datetime(2024, 1, 3, tzinfo=UTC),
         )
         corr_ids = [
-            c.kwargs["correlation_id"]
+            c.kwargs["attempt"].run_key
             for c in runner.run.call_args_list
             if c.kwargs["include"] == [_CHUNK_PROCESS]
         ]
@@ -279,7 +280,7 @@ class TestBackfillFlow:
             updated_at_to=datetime(2025, 1, 1, tzinfo=UTC),
         )
         corr_ids = [
-            c.kwargs["correlation_id"]
+            c.kwargs["attempt"].run_key
             for c in runner.run.call_args_list
             if c.kwargs["include"] == [_CHUNK_PROCESS]
         ]

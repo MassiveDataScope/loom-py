@@ -5,9 +5,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from loom.etl.declarative._located import LocatedSpec
+
 
 @dataclass(frozen=True)
-class ClickHouseTableSpec:
+class ClickHouseTableSpec(LocatedSpec):
     """Compiled spec for a ClickHouse write target.
 
     Produced by :meth:`IntoClickHouse._to_spec`. Consumed by the executor

@@ -369,12 +369,12 @@ def client(monkeypatch: pytest.MonkeyPatch, events: list[str]) -> AcmePrefectCli
 
 @pytest.fixture
 def invoked(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, Any]]:
-    """Captures ``(params, ctx)`` of every runner invocation of ``etl_flow``."""
+    """Captures ``(params, run_key)`` of every runner invocation of ``etl_flow``."""
     calls: list[tuple[Any, Any]] = []
     monkeypatch.setattr(
         _body.EtlFlowBody,
         "_invoke_runner",
-        lambda _self, _path, params, _pending, ctx, *_rest, **_kw: calls.append((params, ctx)),
+        lambda _self, _path, params, _pending, key, *_rest, **_kw: calls.append((params, key)),
     )
     monkeypatch.setattr(_body, "build_observers", lambda *a, **k: [])
     return calls

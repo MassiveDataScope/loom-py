@@ -4,6 +4,31 @@
 
 ## 💥 Breaking
 
+- **ETL:** `ETLRunner.run` takes the attempt as one object. Replace `run_id`,
+  `correlation_id`, `attempt` and `last_attempt` with
+  `attempt=RunAttempt.first(run_key="...")`, and pass `failed.next_attempt()` to retry.
+  `RunAttempt` is imported from `loom.etl`. `last_attempt` has no replacement: temps
+  with `CheckpointScope.CORRELATION` are deleted when an attempt succeeds and kept
+  when it fails, and the warning `loom.etl.correlation_not_cleaned` is gone.
+
+- **ETL:** the lineage tables and records have `run_key` in place of
+  `correlation_id`, and a new `attempt_id`. A table that exists takes both columns on
+  the next append and keeps `correlation_id` for its old rows; read history with
+  `coalesce(run_key, correlation_id)`. `process_runs` and `step_runs` now store the
+  attempt number passed to `run` instead of always 1; under Prefect it is still 1.
+
+- **ETL:** lifecycle log records carry `loom.lifecycle.meta.run_key` and
+  `loom.lifecycle.meta.attempt_id`, and their `loom.correlation_id` is now empty. The
+  `loom.lifecycle.event_id` of a pipeline is its `attempt_id`; it was the `run_id`.
+  The `loom.lifecycle.meta.target` of a step is the table or path, such as
+  `staging.orders`; it is `client` for a `ClientStep` and empty for a temp or
+  ClickHouse target.
+  `RecordingRunObserver` events have `run_key` in place of `correlation_id`.
+
+- **ETL:** `run_id`, `process_run_id` and `step_run_id` are UUIDv7. Under Prefect,
+  `run_id` was `<deployment>-<8 hex>`; filter by `run_key` to find a deployment. The
+  audit column `_loom_run_id` takes the new format too.
+
 - **Prefect:** the `retry` block of a deployment counts attempts, the first one
   included. Replace `flow_retries: 2` with `max_attempts: 3`, and
   `flow_retry_delay_seconds` with `delay_seconds`. The defaults keep their meaning:

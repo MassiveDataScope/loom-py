@@ -10,10 +10,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from loom.etl.declarative._checkpoint_scope import CheckpointScope
+from loom.etl.declarative._located import LocatedSpec
 
 
 @dataclass(frozen=True)
-class TempSpec:
+class TempSpec(LocatedSpec):
     """Write result to a checkpoint store.  Exactly one writer per name.
 
     Args:
@@ -26,7 +27,7 @@ class TempSpec:
 
 
 @dataclass(frozen=True)
-class TempFanInSpec:
+class TempFanInSpec(LocatedSpec):
     """Write result to a checkpoint store in fan-in mode.
 
     Multiple steps may write to the same ``temp_name``; their outputs are

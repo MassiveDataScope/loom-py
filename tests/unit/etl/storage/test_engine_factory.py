@@ -211,7 +211,7 @@ class TestLineageWiring:
         record = PipelineRunRecord(
             event=EventName.PIPELINE_END,
             run_id="run-1",
-            correlation_id=None,
+            attempt_id="attempt-1",
             attempt=1,
             pipeline="DailyPipeline",
             started_at=datetime.now(UTC),

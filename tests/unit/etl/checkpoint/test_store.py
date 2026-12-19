@@ -179,7 +179,7 @@ class TestCheckpointStore:
                 TypeError,
                 "Polars backend expects polars.LazyFrame",
             ),
-            (CheckpointScope.CORRELATION, object(), ValueError, "correlation_id"),
+            (CheckpointScope.CORRELATION, object(), ValueError, "run key"),
         ],
     )
     def test_store_put_validation(

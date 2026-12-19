@@ -19,7 +19,6 @@ class EtlEvent(LogEvent):
     CHECKPOINT_ENCRYPTION_IGNORED = "loom.etl.checkpoint_encryption_ignored"
     CHECKPOINT_RUN_CLEANUP_FAILED = "loom.etl.checkpoint_run_cleanup_failed"
     CHECKPOINT_CORRELATION_CLEANUP_FAILED = "loom.etl.checkpoint_correlation_cleanup_failed"
-    CORRELATION_NOT_CLEANED = "loom.etl.correlation_not_cleaned"
 
     PIPELINE_COMPILED = "loom.etl.pipeline_compiled"
     STEP_COMPILED = "loom.etl.step_compiled"

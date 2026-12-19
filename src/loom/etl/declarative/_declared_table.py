@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, TypeAlias
+from typing import TYPE_CHECKING, ClassVar, TypeAlias
 
 from loom.core.model import BaseModel
 from loom.core.model.introspection import ModelDeclaration
 from loom.core.routing import LogicalRef
+from loom.etl.declarative._located import LocatedSpec
 from loom.etl.declarative.expr._refs import TableRef
+from loom.etl.event import EtlKey
 from loom.etl.schema import ModelTable
 
 if TYPE_CHECKING:
@@ -49,7 +51,7 @@ class DeclaredTable:
 
 
 @dataclass(frozen=True)
-class ModelBoundSpec:
+class ModelBoundSpec(LocatedSpec):
     """What every table spec shares: the table it names, and the model it was declared with.
 
     Args:
@@ -58,8 +60,15 @@ class ModelBoundSpec:
             translates it to lake types and refuses what the lake cannot store.
     """
 
+    location_key: ClassVar[EtlKey | None] = EtlKey.TABLE
+
     table_ref: TableRef = field(kw_only=True)
     model: type[BaseModel] | None = field(default=None, kw_only=True)
+
+    @property
+    def location(self) -> str:
+        """The logical reference of the table."""
+        return self.table_ref.ref
 
     @property
     def model_table(self) -> ModelTable | None:

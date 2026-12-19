@@ -36,7 +36,7 @@ Cleanup
   Called in the ``finally`` of every pipeline run.
 
 * :meth:`cleanup_correlation` — removes ``correlations/{correlation_id}/``.
-  Called by :class:`~loom.etl.ETLRunner` on successful last attempt, or
+  Called by the executor when an attempt succeeds, or
   manually via :meth:`~loom.etl.ETLRunner.cleanup_correlation`.
 """
 
@@ -140,8 +140,8 @@ class CheckpointStore:
             base = self._root.correlation(correlation_id)
         else:
             raise InvalidValue(
-                f"IntoTemp({name!r}, scope=CORRELATION) requires a correlation_id. "
-                "Pass correlation_id= to ETLRunner.run()."
+                f"IntoTemp({name!r}, scope=CORRELATION) requires a run key. "
+                "Pass attempt=RunAttempt.first(run_key=...) to ETLRunner.run()."
             )
         self._backend.write(name, base, data, append=append)
 
@@ -189,7 +189,7 @@ class CheckpointStore:
         Safe to call even when no intermediates were written.
 
         Args:
-            run_id: UUID of the pipeline run to clean.
+            run_id: Identifier of the attempt whose folder to remove.
         """
         path = self._root.run(run_id)
         self._cleaner.delete_tree(path)
@@ -197,7 +197,7 @@ class CheckpointStore:
     def cleanup_correlation(self, correlation_id: str) -> None:
         """Remove all CORRELATION-scope intermediates for *correlation_id*.
 
-        Call this after the final successful attempt, or to reclaim space
+        Call this after a successful attempt, or to reclaim space
         after a permanently failed job.
 
         Args:

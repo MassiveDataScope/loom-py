@@ -8,6 +8,7 @@ from typing import Any
 import polars as pl
 import pytest
 
+from loom.core.errors import InvalidType
 from loom.etl import col, params
 from loom.etl.compiler import ETLCompiler
 from loom.etl.declarative.expr._sql_dialect import SqlPredicateDialect
@@ -15,7 +16,7 @@ from loom.etl.declarative.source import FromTable, Sources
 from loom.etl.declarative.target import IntoTable
 from loom.etl.executor import ETLExecutor
 from loom.etl.pipeline._sql import resolve_sql
-from loom.etl.pipeline._step_sql import StepSQL, _extract_stepsql_types
+from loom.etl.pipeline._step_sql import StepSQL
 from tests.unit.etl.sql.doubles import SqlParams
 
 
@@ -170,11 +171,24 @@ class TestStepSqlExecution:
         assert reader.captured_frames == {"frame": source_frame}
         assert writer.written is sentinel
 
-    def test_stepsql_extract_types_on_non_stepsql_class_returns_none(self) -> None:
-        class _Plain:
-            pass
+    @pytest.mark.parametrize(
+        "body",
+        [
+            {"sql": staticmethod(lambda params: 7)},
+            {"sql": "SELECT 1", "render_sql": lambda self, params: 7},
+        ],
+        ids=["sql", "render_sql"],
+    )
+    def test_a_query_that_is_not_text_never_reaches_the_reader(
+        self, sql_run_params: SqlParams, body: dict[str, Any]
+    ) -> None:
+        plan = ETLCompiler().compile_step(type("_Numeric", (_RouteStep,), body))
+        reader = _ExecReader(object(), object())
 
-        assert _extract_stepsql_types(_Plain) == (None, None)
+        with pytest.raises(InvalidType, match=r"_Numeric\.render_sql\(\) must return str"):
+            ETLExecutor(reader, _ExecWriter()).run_step(plan, sql_run_params)
+
+        assert reader.captured_query is None
 
     def test_base_stepsql_execute_raises_not_implemented(self, sql_run_params: SqlParams) -> None:
         step_sql = StepSQL()
