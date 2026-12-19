@@ -450,7 +450,7 @@ class ETLRunner:
         attempt = attempt or RunAttempt.first()
         if self._checkpoint_store is not None:
             self._checkpoint_store.open_attempt(attempt)
-        if not attempt.run_key and (needed := compiled.run_key_temps & plan.temp_names):
+        if not attempt.run_key and (needed := compiled.run_key_temp_names & plan.temp_names):
             raise InvalidUse(
                 f"Temporaries {sorted(needed)} have CheckpointScope.RUN_KEY and need a run key. "
                 "Pass attempt=RunAttempt.first(run_key=...) to ETLRunner.run()."

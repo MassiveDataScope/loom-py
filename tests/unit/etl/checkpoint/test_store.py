@@ -356,7 +356,7 @@ class TestRunnerTempCleanup:
         class FanInPipeline(ETLPipeline[RunDateIgnoredParams]):
             processes = [FanInProcess]
 
-        assert ETLCompiler(catalog).compile(FanInPipeline).run_key_temps == {"normalized"}
+        assert ETLCompiler(catalog).compile(FanInPipeline).run_key_temp_names == {"normalized"}
 
     @pytest.mark.parametrize(
         "include",

@@ -306,7 +306,7 @@ class PipelinePlan:
         )
 
     @property
-    def run_key_temps(self) -> frozenset[str]:
+    def run_key_temp_names(self) -> frozenset[str]:
         """Names of the temporaries written to outlive a failed attempt; they need a run key."""
         return frozenset(
             spec.temp_name

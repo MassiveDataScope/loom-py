@@ -61,7 +61,6 @@ class TestModuleReloadContracts:
             "loom.etl.storage-StorageConfig",
             "loom.etl.checkpoint-CheckpointStore",
             "loom.etl.testing-PolarsStepRunner",
-            "loom.etl.compiler-validate_plan_catalog",
             "loom.etl.compiler-filter_plan",
             "loom.etl.compiler-InvalidStageError",
             "loom.etl.lineage-LineageConfig",

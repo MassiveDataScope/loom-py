@@ -160,6 +160,14 @@ class ETLErrorCode(IssueCode):
             field="{name}",
         ),
     )
+    INVALID_TEMP_SCOPE_MIX = (
+        "INVALID_TEMP_SCOPE_MIX",
+        Template(
+            "{component}: IntoTemp({name!r}) mixes the scopes {first} and {second}. All writers "
+            "for the same intermediate must use the same scope.",
+            field="{name}",
+        ),
+    )
     UNKNOWN_PARAM_FIELD = (
         "UNKNOWN_PARAM_FIELD",
         Template(

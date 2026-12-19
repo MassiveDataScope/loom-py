@@ -14,10 +14,9 @@ from loom.etl.compiler import (
     ETLCompilationError,
     ETLCompiler,
     ETLErrorCode,
-    validate_plan_catalog,
-    validate_step_catalog,
 )
 from loom.etl.compiler._plan import PipelinePlan, TargetBinding
+from loom.etl.compiler._validators_plan import CatalogTables
 from loom.etl.declarative.target import SchemaMode
 from loom.etl.testing import InMemoryCatalog
 from tests.unit.etl.doubles import RunDateIgnoredParams
@@ -98,31 +97,31 @@ def custom_target_plan() -> Callable[[SchemaMode], PipelinePlan]:
 class TestValidatePlanCatalogValid:
     def test_valid_catalog_passes(self) -> None:
         catalog = InMemoryCatalog({"raw.orders": (), "staging.out": (), "mart.summary": ()})
-        validate_plan_catalog(ETLCompiler().compile(ReplacePipeline), catalog)
+        CatalogTables(catalog).add_pipeline(ETLCompiler().compile(ReplacePipeline))
 
     def test_overwrite_target_creates_for_next_step(self) -> None:
         catalog = InMemoryCatalog({"raw.orders": (), "mart.summary": ()})
-        validate_plan_catalog(ETLCompiler().compile(OverwritePipeline), catalog)
+        CatalogTables(catalog).add_pipeline(ETLCompiler().compile(OverwritePipeline))
 
     def test_a_process_reads_what_an_earlier_parallel_group_created(self) -> None:
         plan = ETLCompiler().compile(ParallelCreateThenConsumePipeline)
 
-        validate_plan_catalog(plan, InMemoryCatalog({"raw.orders": (), "mart.summary": ()}))
+        CatalogTables(InMemoryCatalog({"raw.orders": (), "mart.summary": ()})).add_pipeline(plan)
 
     def test_a_target_without_a_table_is_not_checked(self) -> None:
-        target = cast(Any, SimpleNamespace(table_ref=None, schema_mode=SchemaMode.OVERWRITE))
+        target = cast(Any, SimpleNamespace(table_ref=None, schema_mode=SchemaMode.STRICT))
         step = replace(
             ETLCompiler().compile(ReplacePipeline).steps[0], target_binding=TargetBinding(target)
         )
 
-        validate_step_catalog(step, InMemoryCatalog({"raw.orders": ()}))
+        CatalogTables(InMemoryCatalog({"raw.orders": ()})).add_step(step)
 
     def test_a_custom_target_creates_its_table_for_the_next_step(
         self, custom_target_plan: Callable[[SchemaMode], PipelinePlan]
     ) -> None:
         plan = custom_target_plan(SchemaMode.OVERWRITE)
 
-        validate_plan_catalog(plan, InMemoryCatalog({"raw.orders": (), "mart.summary": ()}))
+        CatalogTables(InMemoryCatalog({"raw.orders": (), "mart.summary": ()})).add_pipeline(plan)
 
 
 class TestValidatePlanCatalogErrors:
@@ -131,7 +130,9 @@ class TestValidatePlanCatalogErrors:
     ) -> None:
         plan = custom_target_plan(SchemaMode.STRICT)
         with pytest.raises(ETLCompilationError, match="staging.out") as exc_info:
-            validate_plan_catalog(plan, InMemoryCatalog({"raw.orders": (), "mart.summary": ()}))
+            CatalogTables(InMemoryCatalog({"raw.orders": (), "mart.summary": ()})).add_pipeline(
+                plan
+            )
 
         assert exc_info.value.code is ETLErrorCode.UNKNOWN_TARGET_TABLE
 
@@ -139,7 +140,7 @@ class TestValidatePlanCatalogErrors:
         catalog = InMemoryCatalog({"staging.out": (), "mart.summary": ()})
         plan = ETLCompiler().compile(ReplacePipeline)
         with pytest.raises(ETLCompilationError, match="raw.orders") as exc_info:
-            validate_plan_catalog(plan, catalog)
+            CatalogTables(catalog).add_pipeline(plan)
 
         assert exc_info.value.code is ETLErrorCode.UNKNOWN_SOURCE_TABLE
 
@@ -147,7 +148,7 @@ class TestValidatePlanCatalogErrors:
         catalog = InMemoryCatalog({"raw.orders": (), "mart.summary": ()})
         plan = ETLCompiler().compile(ReplacePipeline)
         with pytest.raises(ETLCompilationError, match="staging.out") as exc_info:
-            validate_plan_catalog(plan, catalog)
+            CatalogTables(catalog).add_pipeline(plan)
 
         assert exc_info.value.code is ETLErrorCode.UNKNOWN_TARGET_TABLE
 
@@ -155,7 +156,7 @@ class TestValidatePlanCatalogErrors:
         catalog = InMemoryCatalog({"raw.orders": (), "mart.summary": ()})
         plan = ETLCompiler().compile(ParallelCreateConsumePipeline)
         with pytest.raises(ETLCompilationError, match="staging.out") as exc_info:
-            validate_plan_catalog(plan, catalog)
+            CatalogTables(catalog).add_pipeline(plan)
 
         assert exc_info.value.code is ETLErrorCode.UNKNOWN_SOURCE_TABLE
 
@@ -163,7 +164,7 @@ class TestValidatePlanCatalogErrors:
         catalog = InMemoryCatalog({"staging.out": (), "mart.summary": ()})
         plan = ETLCompiler().compile(ReplacePipeline)
         with pytest.raises(ETLCompilationError) as exc_info:
-            validate_plan_catalog(plan, catalog)
+            CatalogTables(catalog).add_pipeline(plan)
         message = str(exc_info.value)
         assert "source 'orders'" in message
         assert "raw.orders" in message

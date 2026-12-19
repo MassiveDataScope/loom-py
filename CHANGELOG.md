@@ -11,11 +11,19 @@
   `tuple(step.name for step in plan.steps)`, and to keep only some processes read
   `process.steps` of each `plan.processes` whose `process.name` you want.
   `plan.stage_names` is new: every process and step name `include=` accepts.
-  So are `plan.temp_names`, every temp a step writes or reads, and `plan.run_key_temps`,
+  So are `plan.temp_names`, every temp a step writes or reads, and `plan.run_key_temp_names`,
   the ones written with `CheckpointScope.RUN_KEY`.
+  `validate_step_catalog`, `validate_process_catalog`, `validate_plan_catalog` and
+  `validate_plan_temps` are gone: `ETLCompiler(catalog)` runs those checks in `compile_step`,
+  `compile_process` and `compile`.
 
   A target whose class extends `TempSpec` or `TempFanInSpec` now counts as a temp the
   step writes, as it already did when the step ran; reading it no longer fails to compile.
+
+- **ETL:** every step that writes the same fan-in temp must give it the same `scope`.
+  A pipeline that mixes `ATTEMPT` and `RUN_KEY` for one name no longer compiles
+  (`INVALID_TEMP_SCOPE_MIX`): each scope has its own folder and `FromTemp` read only one,
+  so the rows of the other writers were lost without an error.
 
 - **ETL:** `ETLRunner.run` takes the attempt as one object. Replace `run_id`,
   `correlation_id`, `attempt` and `last_attempt` with
