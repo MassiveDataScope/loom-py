@@ -12,13 +12,11 @@ parameter:
 * **Polars** :class:`polars.LazyFrame` — Arrow IPC written via ``sink_ipc()``
   (streaming, no in-memory collect) and read back via ``scan_ipc()`` (lazy,
   memory-mapped, predicate pushdown).
-  Backend: :class:`~loom.etl.engines.polars._checkpoint.PolarsCheckpointIO`.
 
 * **Spark** ``pyspark.sql.DataFrame`` — Parquet directory written via
   ``df.write.parquet()`` and read via ``spark.read.parquet()``.  Cuts the
   lineage DAG; Photon-optimised.  Avoids competing with the shuffle memory
   pool that ``df.cache()`` would enter.
-  Backend: :class:`~loom.etl.engines.spark._checkpoint.SparkCheckpointIO`.
 
 Path structure
 --------------
@@ -82,8 +80,7 @@ class CheckpointStore:
         backend: Physical I/O backend, the checkpoint I/O of the run's engine.
             Without storage options it writes through the ambient credential
             chain and under the bucket default encryption key.  Declare
-            ``storage_options`` — as the example does, or through
-            ``storage.temp.storage_options`` in the config — to write with an
+            ``storage.temp.storage_options`` in the config to write with an
             explicit endpoint, explicit credentials or a chosen CMK.
         cleaner: Cleaner implementation used to delete checkpoint trees.
 
@@ -91,12 +88,7 @@ class CheckpointStore:
 
         store = CheckpointStore(
             root="s3://my-bucket/loom-checkpoints",
-            backend=PolarsCheckpointIO(
-                storage_options={
-                    "aws_server_side_encryption": "aws:kms",
-                    "aws_sse_kms_key_id": "alias/loom-temp",
-                }
-            ),
+            backend=run_backends.checkpoint_io(),
         )
         store.put("orders", run_id="abc", correlation_id=None,
                   scope=CheckpointScope.RUN, data=polars_lazy_frame)

@@ -40,6 +40,31 @@ class TestCheckpointPolarsWriter:
         assert out.schema["amount"] == pl.Float64
         assert out.to_dict(as_series=False) == {"id": [1, 2], "amount": [10.5, None]}
 
+    def test_a_single_write_is_one_file_named_after_the_intermediate(self, tmp_path: Path) -> None:
+        backend = PolarsCheckpointIO(storage_options={})
+
+        backend.write("orders", str(tmp_path), pl.LazyFrame({"id": [1]}), append=False)
+
+        assert [p.name for p in tmp_path.iterdir()] == ["orders.arrow"]
+        assert backend.probe("orders", str(tmp_path)).collect().to_dicts() == [{"id": 1}]
+
+    def test_each_fan_in_write_is_a_file_in_the_intermediate_folder(self, tmp_path: Path) -> None:
+        backend = PolarsCheckpointIO(storage_options={})
+
+        for value in (1, 2):
+            backend.write("orders", str(tmp_path), pl.LazyFrame({"id": [value]}), append=True)
+
+        assert [p.name for p in tmp_path.iterdir()] == ["orders"]
+        assert [p.suffix for p in (tmp_path / "orders").iterdir()] == [".arrow", ".arrow"]
+
+    def test_an_overwrite_keeps_its_own_columns(self, tmp_path: Path) -> None:
+        backend = PolarsCheckpointIO(storage_options={})
+        backend.write("orders", str(tmp_path), pl.LazyFrame({"id": [1]}), append=False)
+
+        backend.write("orders", str(tmp_path), pl.LazyFrame({"code": ["a"]}), append=False)
+
+        assert backend.probe("orders", str(tmp_path)).collect().to_dicts() == [{"code": "a"}]
+
     def test_write_passes_encryption_to_sink_and_rename(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -101,7 +126,7 @@ class TestCheckpointPolarsWriter:
         backend = PolarsCheckpointIO(storage_options={"aws_server_side_encryption": "aws:kms"})
         backend.probe("orders", "s3://bucket/tmp")
 
-        assert "storage_options" not in scanned
+        assert scanned == {"memory_map": False}
 
     @pytest.mark.parametrize(
         ("base", "memory_map"),

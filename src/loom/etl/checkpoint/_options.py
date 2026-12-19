@@ -11,12 +11,6 @@ from loom.etl.event import EtlEvent, EtlKey
 
 _log = logging.getLogger(__name__)
 
-_ENCRYPTION_KEYS = (
-    "aws_server_side_encryption",
-    "aws_sse_kms_key_id",
-    "aws_sse_bucket_key_enabled",
-)
-
 _BOOLEAN_KEYS = frozenset({"aws_sse_bucket_key_enabled"})
 
 _S3_ENCRYPTION_PARAMS = {
@@ -48,7 +42,7 @@ class CheckpointEncryption:
         that every consumer derives its own spelling from the same parse.
         """
         found: dict[str, str] = {}
-        for name in _ENCRYPTION_KEYS:
+        for name in _S3_ENCRYPTION_PARAMS:
             value = storage_options.get(name) or storage_options.get(name.upper(), "")
             if not value:
                 continue
@@ -132,7 +126,7 @@ class CheckpointOptions(NamedTuple):
         if encryption.options:
             fsspec_opts["s3_additional_kwargs"] = encryption.botocore_kwargs()
             object_store_opts |= encryption.options
-        consumed |= set(_ENCRYPTION_KEYS) | {name.upper() for name in _ENCRYPTION_KEYS}
+        consumed |= set(_S3_ENCRYPTION_PARAMS) | {name.upper() for name in _S3_ENCRYPTION_PARAMS}
 
         dropped = sorted(set(storage_options) - consumed)
         if dropped:

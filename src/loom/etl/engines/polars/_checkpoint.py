@@ -42,6 +42,11 @@ class CheckpointAddress:
         """The file of an intermediate written by one step."""
         return join_uri(self.base, f"{self.name}.arrow")
 
+    @property
+    def parts(self) -> str:
+        """The glob matching every part of a fan-in intermediate."""
+        return join_uri(self.base, self.name, "*.arrow")
+
     def new_part(self) -> str:
         """A new file, named at random, for one part of a fan-in intermediate."""
         return join_uri(self.base, self.name, f"{uuid.uuid4().hex}.arrow")
@@ -50,12 +55,11 @@ class CheckpointAddress:
 class FanInFrames:
     """The frames a Polars backend accepts, aligned per intermediate to its first write.
 
-    Safe to share between threads.
+    Not thread-safe: a backend shared between threads guards it with a lock.
     """
 
     def __init__(self) -> None:
         self._schemas: dict[str, pl.Schema] = {}
-        self._lock = threading.Lock()
 
     def admit(self, key: str, data: Any, *, append: bool) -> pl.LazyFrame:
         """Return *data* ready to write for *key*.
@@ -71,11 +75,11 @@ class FanInFrames:
                 f"Polars backend expects polars.LazyFrame, got {type(data).__qualname__!r}. "
                 "Verify that CheckpointStore was constructed without a SparkSession."
             )
-        with self._lock:
-            existing = self._schemas.get(key)
-            if existing is None:
-                self._schemas[key] = data.collect_schema()
-        if existing is None or not append:
+        existing = self._schemas.get(key)
+        if existing is None:
+            self._schemas[key] = data.collect_schema()
+            return data
+        if not append:
             return data
         columns = data.collect_schema().names()
         return data.select(
@@ -92,6 +96,7 @@ class PolarsCheckpointIO:
     def __init__(self, storage_options: dict[str, str]) -> None:
         self._options = CheckpointOptions.from_storage(storage_options)
         self._frames = FanInFrames()
+        self._lock = threading.Lock()
 
     def probe(self, name: str, base: str) -> Any | None:
         """Return LazyFrame scanning *name* under *base*, or None if absent."""
@@ -109,7 +114,8 @@ class PolarsCheckpointIO:
     def write(self, name: str, base: str, data: Any, *, append: bool) -> None:
         """Sink *data* as Arrow IPC atomically (write-then-rename)."""
         address = CheckpointAddress(name, base)
-        frame = self._frames.admit(address.key, data, append=append)
+        with self._lock:
+            frame = self._frames.admit(address.key, data, append=append)
         final = address.new_part() if append else address.single
         self._write_atomic(frame, final)
         _log.info(EtlEvent.CHECKPOINT_WRITTEN, extra={EtlKey.CHECKPOINT: name, EtlKey.URI: final})
@@ -131,10 +137,10 @@ class PolarsCheckpointIO:
 
     def _find_arrow(self, name: str, base: str) -> str | None:
         """Return scan path for *name* under *base*, or None if absent."""
-        fs, bp = fsspec.core.url_to_fs(base, **self._options.fsspec)
-        if fs.exists(join_uri(bp, f"{name}.arrow")):
-            return CheckpointAddress(name, base).single
-        dp = join_uri(bp, name)
-        if fs.exists(dp) and fs.glob(join_uri(dp, "*.arrow")):
-            return join_uri(base, name, "*.arrow")
+        fs, stored_base = fsspec.core.url_to_fs(base, **self._options.fsspec)
+        address, stored = CheckpointAddress(name, base), CheckpointAddress(name, stored_base)
+        if fs.exists(stored.single):
+            return address.single
+        if fs.exists(join_uri(stored_base, name)) and fs.glob(stored.parts):
+            return address.parts
         return None
