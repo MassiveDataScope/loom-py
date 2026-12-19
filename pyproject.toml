@@ -685,7 +685,6 @@ type = "forbidden"
 source_modules = ["loom.etl"]
 forbidden_modules = ["loom.etl.engines", "loom.etl.engines.**"]
 as_packages = false
-allow_indirect_imports = true
 
 [tool.commitizen]
 name = "cz_conventional_commits"

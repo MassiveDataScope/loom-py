@@ -242,7 +242,10 @@ class TestClientStepExecution:
         plan = ETLCompiler().compile_step(_ConcreteClientStep)
 
         params = SimpleParams(value=1)
-        with pytest.raises(InvalidUse, match="ClientCommandExecutor"):
+        with pytest.raises(
+            InvalidUse,
+            match="ETLRunner or ETLExecutor. With the Polars engine, .*storage.clickhouse",
+        ):
             executor.run_step(plan, params)
 
     def test_from_config_runner_runs_client_step_without_missing_executor_error(
@@ -279,15 +282,6 @@ class TestClientStepExecution:
 
 
 class TestClickHouseClientExecutor:
-    def test_command_calls_fn_with_client(self) -> None:
-        mock_client = MagicMock()
-        executor = ClickHouseClientExecutor(client=mock_client)
-
-        received: list[Any] = []
-        executor.command(lambda c: received.append(c))
-
-        assert received == [mock_client]
-
     def test_command_passes_client_to_step_execute(self) -> None:
         mock_client = MagicMock()
         executor = ClickHouseClientExecutor(client=mock_client)
@@ -301,11 +295,6 @@ class TestClickHouseClientExecutor:
 
         mock_client.command.assert_called_once_with("OPTIMIZE TABLE orders FINAL")
         assert executed_commands == ["optimize"]
-
-    def test_no_url_and_no_client_raises_on_command(self) -> None:
-        executor = ClickHouseClientExecutor()
-        with pytest.raises(InvalidUse, match="url.*client"):
-            executor.command(lambda _: None)
 
     def test_implements_client_command_executor_protocol(self) -> None:
         mock_client = MagicMock()

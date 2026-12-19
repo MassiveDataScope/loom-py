@@ -6,6 +6,8 @@ driver only from the API; the ETL and the streaming sinks dropped them.
 
 from __future__ import annotations
 
+import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -13,6 +15,7 @@ import pytest
 
 from loom.connections.aws import AwsClients
 from loom.core.connections import AwsClientConfig, ClickHouseConnection
+from loom.core.errors import InvalidUse
 from loom.core.model.redaction import Dsn, Secret
 from tests.helpers.aws import OTHER_REGION
 
@@ -76,6 +79,47 @@ class TestEtlContextClients:
 
         with pytest.raises(ValueError, match="'url' or 'connection', not both"):
             ClickHouseClientExecutor("clickhouse://h/db", connection=_CONNECTION)
+
+    @pytest.mark.parametrize(
+        "component",
+        ["ClickHouseSourceReader", "ClickHouseTargetWriter", "ClickHouseClientExecutor"],
+    )
+    def test_a_component_without_a_connection_says_how_to_give_one(self, component: str) -> None:
+        from loom.etl.engines.polars.sources import _clickhouse as sources
+        from loom.etl.engines.polars.targets import _clickhouse as targets
+
+        build = getattr(sources if component == "ClickHouseSourceReader" else targets, component)
+
+        with pytest.raises(InvalidUse) as raised:
+            build().command(lambda _client: None)
+
+        assert str(raised.value) == (
+            f"{component} has no ClickHouse connection. Configure storage.clickhouse, "
+            "or pass 'url' or 'connection'."
+        )
+
+    def test_concurrent_first_uses_open_one_client(self, get_client: MagicMock) -> None:
+        from loom.etl.engines.polars._clickhouse_connection import ClickHouseAccess
+
+        def open_slowly(**_options: Any) -> object:
+            time.sleep(0.05)
+            return object()
+
+        get_client.side_effect = open_slowly
+        access = ClickHouseAccess(connection=_CONNECTION, owner="reader")
+        with ThreadPoolExecutor(4) as pool:
+            opened = list(pool.map(lambda _: access.open(), range(4)))
+
+        assert get_client.call_count == 1
+        assert all(client is opened[0] for client in opened)
+
+    def test_a_given_client_wins_over_the_connection(self, get_client: MagicMock) -> None:
+        from loom.etl.engines.polars._clickhouse_connection import ClickHouseAccess
+
+        client = object()
+
+        assert ClickHouseAccess(None, _CONNECTION, client, owner="reader").open() is client
+        get_client.assert_not_called()
 
 
 class TestStreamingSinkClients:

@@ -8,9 +8,12 @@
   `FromClickHouse` and `IntoClickHouse` from `loom.etl`. The document readers and the
   ClickHouse writer are now part of the Polars engine and are not public.
 
-- **ETL:** `ClickHouseClientExecutor` is no longer public. Configure
-  `storage.clickhouse` and the runner builds it, or pass your own
-  `ClientCommandExecutor` as `client_executor`.
+- **ETL:** `ClickHouseClientExecutor` is no longer public. With the Polars engine,
+  configure `storage.clickhouse` and `ETLRunner.from_config` builds it. Otherwise
+  pass your own `ClientCommandExecutor` as `client_executor`.
+
+- **ETL:** a ClickHouse writer without a connection raises `InvalidUse` instead of
+  `InvalidValue`, with the same message as the reader and the client executor.
 
 - **ETL:** the document sources and the ClickHouse target log under new names. Update
   any logging configuration that names them: `loom.etl.io.sources.*` is now

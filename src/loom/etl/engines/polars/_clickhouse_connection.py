@@ -51,8 +51,8 @@ class ClickHouseAccess:
             if self._client is None:
                 if self._connection is None:
                     raise InvalidUse(
-                        f"{self._owner} requires storage.clickhouse to be configured, or "
-                        "'url', 'connection' or 'client' at construction time."
+                        f"{self._owner} has no ClickHouse connection. Configure "
+                        "storage.clickhouse, or pass 'url' or 'connection'."
                     )
                 self._client = clickhouse_island().build_clickhouse_client(self._connection)
             return self._client

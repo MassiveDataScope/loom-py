@@ -34,8 +34,8 @@ class IntoClickHouse:
 
     Example::
 
-        target = IntoClickHouse("motos").replace()
-        target = IntoClickHouse("moto_features", database="analytics").append()
+        target = IntoClickHouse("orders").replace()
+        target = IntoClickHouse("order_features", database="analytics").append()
     """
 
     __slots__ = ("_table", "_database", "_write_mode")
