@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import cast
 
 import pytest
 
@@ -14,8 +13,6 @@ from loom.etl.lineage._records import (
     ProcessRunRecord,
     RunStatus,
     StepRunRecord,
-    get_lineage_schema,
-    get_lineage_table_name,
 )
 
 
@@ -26,7 +23,8 @@ class TestLineageRecords:
         pipeline = PipelineRunRecord(
             event=EventName.PIPELINE_END,
             run_id="run-1",
-            correlation_id="corr-1",
+            attempt_id="attempt-1",
+            run_key="orders-2024-01-01",
             attempt=2,
             pipeline="DailyPipeline",
             started_at=started_at,
@@ -36,7 +34,7 @@ class TestLineageRecords:
         process = ProcessRunRecord(
             event=EventName.PROCESS_END,
             run_id="run-1",
-            correlation_id=None,
+            attempt_id="attempt-1",
             attempt=1,
             process_run_id="proc-1",
             process="Build",
@@ -49,7 +47,8 @@ class TestLineageRecords:
         step = StepRunRecord(
             event=EventName.STEP_END,
             run_id="run-1",
-            correlation_id="corr-1",
+            attempt_id="attempt-1",
+            run_key="orders-2024-01-01",
             attempt=1,
             step_run_id="step-1",
             step="Transform",
@@ -74,23 +73,9 @@ class TestLineageRecords:
             (StepRunRecord, "step_runs"),
         ],
     )
-    def test_lineage_lookups_resolve_known_types(
+    def test_each_record_names_its_table(
         self,
         record_type: type[LineageRecord],
         expected: str,
     ) -> None:
-        schema = get_lineage_schema(record_type)
-        table_name = get_lineage_table_name(record_type)
-
-        assert schema
-        assert table_name == expected
-
-    def test_lineage_lookups_reject_unknown_types(self) -> None:
-        unknown_type = type("UnknownRecord", (), {})
-        unknown_record_type = cast(type[LineageRecord], unknown_type)
-
-        with pytest.raises(KeyError):
-            get_lineage_schema(unknown_record_type)
-
-        with pytest.raises(KeyError):
-            get_lineage_table_name(unknown_record_type)
+        assert record_type.table == expected

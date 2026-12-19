@@ -45,6 +45,7 @@ the public API and may change without notice.
 """
 
 from loom.core.observability.config import OtelConfig
+from loom.etl._run_attempt import RunAttempt
 from loom.etl.checkpoint import (
     CheckpointScope,
     CheckpointStore,
@@ -165,6 +166,7 @@ __all__ = [
     "ETLProcess",
     "ETLPipeline",
     "ETLRunner",
+    "RunAttempt",
     "InvalidStageError",
     "ConfigValueError",
     "Sources",

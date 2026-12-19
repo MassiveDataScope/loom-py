@@ -42,7 +42,7 @@ from loom.etl.declarative.target._history import HistorifyRepairReport, Historif
 from loom.etl.engines._historify import HistorifyOps, scd2_transform
 from loom.etl.engines._merge import MergePlan
 from loom.etl.event import EtlEvent, EtlKey
-from loom.etl.lineage._records import LineageRecord, get_lineage_schema
+from loom.etl.lineage._records import LineageRecord
 from loom.etl.ports.contracts import TargetWriter
 from loom.etl.schema._schema import ColumnSchema, SchemaNotFoundError, StructType
 from loom.etl.storage._config import AuditConfig, MissingTablePolicy
@@ -165,7 +165,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
                 "types per batch."
             )
         rows = [record.to_row() for record in records]
-        return self._lineage_frame(rows, get_lineage_schema(record_type))
+        return self._lineage_frame(rows, record_type.schema)
 
     def write(
         self,

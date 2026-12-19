@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import uuid
 from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Protocol, cast
@@ -22,13 +21,13 @@ from loom.core.observability.protocol import LifecycleObserver
 from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.core.plugins.optional import import_optional
 from loom.core.runner import flush_runner
+from loom.etl._run_attempt import RunAttempt
 from loom.etl.checkpoint import CheckpointStore, FsspecTempCleaner, TempCleaner
 from loom.etl.compiler import ETLCompiler, filter_plan
 from loom.etl.event import EtlEvent, EtlKey
 from loom.etl.executor import ETLExecutor, ParallelDispatcher
 from loom.etl.lineage._config import ETLObservabilityConfig
 from loom.etl.lineage._observer import LineageObserver
-from loom.etl.lineage._records import RunContext
 from loom.etl.lineage.sinks import TableLineageStore
 from loom.etl.pipeline._pipeline import ETLPipeline
 from loom.etl.ports.contracts import (
@@ -419,51 +418,41 @@ class ETLRunner:
         params: Any,
         *,
         include: Sequence[str] | None = None,
-        correlation_id: str | None = None,
-        run_id: str | None = None,
-        attempt: int = 1,
-        last_attempt: bool = True,
+        attempt: RunAttempt | None = None,
     ) -> None:
         """Compile, optionally filter, and execute *pipeline*.
 
         With a config context, compilation checks every ``FromConfig`` key of
         the pipeline before any step runs.
 
+        One call is one attempt. A caller that splits an attempt into several
+        calls gets several attempts, each with its own temporaries.
+
         Args:
             pipeline: ETLPipeline class to compile and execute.
             params: ETLParams instance for this run.
             include: If set, only steps whose names are in this sequence run.
-            correlation_id: Logical business unit identifier, stable across retries.
-            run_id: Execution-specific identifier for lineage records. If None,
-                a random UUID is generated. Callers that share a traceability
-                identifier with an orchestrator (e.g. Prefect) should pass it
-                explicitly so lineage and orchestrator records align.
-            attempt: Current attempt number (1-based).
-            last_attempt: Whether this is the final allowed attempt.
+            attempt: The attempt this call is. ``None`` opens a new run. A
+                retry passes :meth:`RunAttempt.next_attempt` of the failed one.
         """
         plan = self._compiler.compile(pipeline)
         if include is not None:
             _log.debug(EtlEvent.PLAN_FILTERED, extra={EtlKey.PIPELINE: pipeline.__name__})
             plan = filter_plan(plan, include)
-        ctx = RunContext(
-            run_id=run_id if run_id is not None else str(uuid.uuid4()),
-            correlation_id=correlation_id,
-            attempt=attempt,
-            last_attempt=last_attempt,
-        )
+        attempt = attempt or RunAttempt.first()
         try:
-            self._executor.run_pipeline(plan, params, ctx)
+            self._executor.run_pipeline(plan, params, attempt)
         finally:
             try:
                 flush_runner(self)
             finally:
                 if self._checkpoint_store is not None:
                     try:
-                        self._checkpoint_store.cleanup_run(ctx.run_id)
+                        self._checkpoint_store.cleanup_run(attempt.attempt_id)
                     except Exception:
                         _log.warning(
                             EtlEvent.CHECKPOINT_RUN_CLEANUP_FAILED,
-                            extra={EtlKey.RUN_ID: ctx.run_id},
+                            extra={EtlKey.RUN_ID: attempt.run_id},
                             exc_info=True,
                         )
 

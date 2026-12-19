@@ -183,7 +183,7 @@ class TestEtlRunParams:
         assert _params._RECORD_TIMEOUT_SECONDS <= 10
 
     @pytest.mark.usefixtures("in_run")
-    def test_a_resubmitted_run_keeps_its_correlation_id_and_makes_no_call(
+    def test_a_resubmitted_run_keeps_its_run_key_and_makes_no_call(
         self,
         run_etl: Callable[..., None],
         client: AcmePrefectClient,
@@ -196,7 +196,7 @@ class TestEtlRunParams:
         run_etl(**recorded)
 
         first, retry = invoked
-        assert retry[1].correlation_id == first[1].correlation_id
+        assert retry[1] == first[1]
         assert retry[0] == first[0]
         client.update_flow_run.assert_not_called()
 

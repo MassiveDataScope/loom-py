@@ -8,7 +8,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 
+import polars as pl
 import pytest
+from deltalake import write_deltalake
 
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.lineage._records import EventName, PipelineRunRecord, RunStatus
@@ -22,7 +24,8 @@ from loom.etl.storage import (
 _RECORD = PipelineRunRecord(
     event=EventName.PIPELINE_END,
     run_id="run-1",
-    correlation_id=None,
+    attempt_id="attempt-1",
+    run_key="orders-2024-01-01",
     attempt=1,
     pipeline="DailyPipeline",
     started_at=datetime(2024, 1, 1, tzinfo=UTC),
@@ -77,6 +80,27 @@ class TestPolarsLineageStore:
         polars_lineage_store(MissingTablePolicy.CREATE).write_record(_RECORD)
 
         assert [path.name for path in tmp_path.iterdir()] == ["runs"]
+
+    def test_a_table_written_by_loom_11_takes_the_new_columns_and_keeps_its_rows(
+        self, tmp_path: Path, polars_lineage_store: Callable[[MissingTablePolicy], LineageStore]
+    ) -> None:
+        table = str(tmp_path / "runs" / "pipeline_runs")
+        old = {k: v for k, v in _RECORD.to_row().items() if k not in {"attempt_id", "run_key"}}
+        write_deltalake(
+            table,
+            pl.DataFrame(
+                [{**old, "correlation_id": "orders-2023-12-31"}],
+                schema_overrides={"error_type": pl.String, "error_code": pl.String},
+            ),
+        )
+
+        polars_lineage_store(MissingTablePolicy.ERROR).write_record(_RECORD)
+
+        rows = pl.read_delta(table).select("correlation_id", "run_key", "attempt_id").rows()
+        assert sorted(rows, key=str) == [
+            ("orders-2023-12-31", None, None),
+            (None, "orders-2024-01-01", "attempt-1"),
+        ]
 
     def test_the_error_policy_refuses_to_create_a_missing_lineage_table(
         self, polars_lineage_store: Callable[[MissingTablePolicy], LineageStore]

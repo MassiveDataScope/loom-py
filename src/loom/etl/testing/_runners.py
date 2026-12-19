@@ -11,6 +11,7 @@ import polars as pl
 
 from loom.core.config import ConfigContext
 from loom.core.errors import InvalidUse, InvalidValue
+from loom.etl._run_attempt import RunAttempt
 from loom.etl.checkpoint import CheckpointScope, CheckpointStore
 from loom.etl.compiler import ETLCompiler
 from loom.etl.declarative.expr._sql_dialect import SqlPredicateDialect
@@ -23,7 +24,6 @@ from loom.etl.engines.polars._dtype import frame_type_to_polars
 from loom.etl.engines.polars._reader import execute_sql
 from loom.etl.engines.polars._writer import _check_null_dtype_columns
 from loom.etl.executor import ETLExecutor
-from loom.etl.lineage._records import RunContext
 from loom.etl.ports.contracts import SourceReader, TargetWriter
 from loom.etl.schema._schema import ColumnSchema, FrameType, SchemaError
 from loom.etl.testing._checkpoint import InMemoryCheckpointIO
@@ -201,7 +201,7 @@ class PolarsStepRunner:
         self._tables: dict[str, pl.LazyFrame] = {}
         self._temp_backend = InMemoryCheckpointIO()
         self._temps = CheckpointStore(_TEMP_ROOT, backend=self._temp_backend)
-        self._context = RunContext(run_id="step-runner-run", correlation_id="step-runner")
+        self._attempt = RunAttempt.first(run_key="step-runner")
         self._writer = _CapturingWriter()
         self._config_context: ConfigContext | None = None
         self._delta = _DeltaRoot(delta_root) if delta_root is not None else None
@@ -315,8 +315,8 @@ class PolarsStepRunner:
             raise InvalidValue(f"seed_temp({name!r}) needs data.")
         self._temps.put(
             name,
-            run_id=self._context.run_id,
-            correlation_id=self._context.correlation_id,
+            run_id=self._attempt.attempt_id,
+            correlation_id=self._attempt.run_key,
             scope=CheckpointScope.RUN,
             data=SeedTypes(schema).temp_frame(data, columns),
         )
@@ -363,7 +363,7 @@ class PolarsStepRunner:
             self._writer,
             checkpoint_store=self._temps,
             config_context=self._config_context,
-        ).run_step(plan, params, self._context)
+        ).run_step(plan, params, self._attempt)
         if self._writer.frame is not None:
             merged = self._delta.last_merge if self._delta is not None else None
             return StepResult(self._writer.frame, target=self._writer.spec, merge_metrics=merged)

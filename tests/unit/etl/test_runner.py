@@ -14,7 +14,15 @@ from loom.core.errors import InvalidUse
 from loom.core.model.redaction import Dsn
 from loom.core.observability.observability import Observability
 from loom.core.runner import SupportsFlush
-from loom.etl import ETLParams, ETLPipeline, ETLProcess, ETLStep, FromTable, IntoTable
+from loom.etl import (
+    ETLParams,
+    ETLPipeline,
+    ETLProcess,
+    ETLStep,
+    FromTable,
+    IntoTable,
+    RunAttempt,
+)
 from loom.etl.compiler import ETLCompiler, InvalidStageError, filter_plan, iter_all_steps
 from loom.etl.compiler._plan import (
     ParallelProcessGroup,
@@ -579,7 +587,7 @@ class TestRunnerCleaner:
         class _Pipeline(ETLPipeline[_P]):
             processes = [_Proc]
 
-        runner.run(_Pipeline, _P(), run_id="test-run-abc")
+        runner.run(_Pipeline, _P(), attempt=RunAttempt(run_id="run-1", attempt_id="test-run-abc"))
 
         assert any("test-run-abc" in path for path in deleted)
 
@@ -624,6 +632,8 @@ class TestRunnerCleaner:
 
         params = _P()
         with pytest.raises(RuntimeError, match="intentional failure"):
-            runner.run(_Pipeline, params, run_id="fail-run-xyz")
+            runner.run(
+                _Pipeline, params, attempt=RunAttempt(run_id="run-1", attempt_id="fail-run-xyz")
+            )
 
         assert any("fail-run-xyz" in path for path in deleted)

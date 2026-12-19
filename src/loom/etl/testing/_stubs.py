@@ -201,7 +201,7 @@ class RecordingRunObserver(LifecycleObserver):
             "kind": event.kind,
             "name": event.name,
             "trace_id": event.trace_id,
-            "correlation_id": event.correlation_id,
+            "run_key": event.meta.get("run_key"),
             "id": event.id,
             "status": _run_status(event),
             "duration_ms": event.duration_ms,
@@ -247,7 +247,7 @@ class RecordingRunObserver(LifecycleObserver):
                 self.events.append(
                     (
                         EventName.PIPELINE_END,
-                        {"run_id": event.id, "status": RunStatus.FAILED},
+                        {"run_id": event.meta.get("run_id"), "status": RunStatus.FAILED},
                     )
                 )
                 self._synthesized_terminal_events.add(event_key)

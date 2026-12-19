@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Callable
 from datetime import date
 from typing import Any
@@ -9,7 +10,7 @@ from typing import Any
 import pytest
 
 from loom.core.observability.observability import Observability
-from loom.etl import ETLPipeline, ETLProcess, ETLStep, FromTable, IntoTable
+from loom.etl import ETLPipeline, ETLProcess, ETLStep, FromTable, IntoTable, RunAttempt
 from loom.etl.checkpoint import CheckpointCleanupError, CheckpointStore
 from loom.etl.compiler import ETLCompiler
 from loom.etl.declarative.target import TableSpec
@@ -17,9 +18,6 @@ from loom.etl.event import EtlEvent
 from loom.etl.executor import ETLExecutor, ThreadDispatcher
 from loom.etl.lineage._records import (
     EventName as LineageEventName,
-)
-from loom.etl.lineage._records import (
-    RunContext as LineageRunContext,
 )
 from loom.etl.lineage._records import (
     RunStatus as LineageRunStatus,
@@ -73,6 +71,24 @@ class OrdersCustomersProcess(ETLProcess[RunDateIgnoredParams]):
 
 class OrdersCustomersParallelProcess(ETLProcess[RunDateIgnoredParams]):
     steps = [[OrdersStagingAStep, CustomersStagingBStep]]
+
+
+class ProcFailing(ETLProcess[RunDateIgnoredParams]):
+    steps = [FailingStep]
+
+
+class PipelineFailing(ETLPipeline[RunDateIgnoredParams]):
+    processes = [ProcFailing]
+
+
+class RecordingCleaner:
+    """Records the trees it is asked to delete."""
+
+    def __init__(self) -> None:
+        self.deleted: list[str] = []
+
+    def delete_tree(self, path: str) -> None:
+        self.deleted.append(path)
 
 
 class FailingCleaner:
@@ -156,8 +172,8 @@ class TestRunStep:
     ) -> None:
         plan = compiler.compile_step(OrdersStagingAStep)
         executor, _, observer = executor_factory()
-        context = LineageRunContext(run_id="fixed-run-id")
-        executor.run_step(plan, params, context)
+        attempt = RunAttempt(run_id="fixed-run-id", attempt_id="fixed-attempt-id")
+        executor.run_step(plan, params, attempt)
 
         assert observer.event_names == [LineageEventName.STEP_START, LineageEventName.STEP_END]
         assert observer.step_statuses == [LineageRunStatus.SUCCESS]
@@ -349,13 +365,7 @@ class TestRunPipeline:
         params: RunDateIgnoredParams,
         executor_factory: ExecutorFactory,
     ) -> None:
-        class ProcFail(ETLProcess[RunDateIgnoredParams]):
-            steps = [FailingStep]
-
-        class PipelineFail(ETLPipeline[RunDateIgnoredParams]):
-            processes = [ProcFail]
-
-        plan = compiler.compile(PipelineFail)
+        plan = compiler.compile(PipelineFailing)
         executor, _, observer = executor_factory()
         with pytest.raises(ValueError):
             executor.run_pipeline(plan, params)
@@ -377,6 +387,29 @@ class TestRunPipeline:
         executor.run_pipeline(plan, params)
 
         assert EtlEvent.CHECKPOINT_RUN_CLEANUP_FAILED in caplog.messages
+
+    @pytest.mark.parametrize(
+        ("pipeline_type", "deleted"), [(PipelineSeq, True), (PipelineFailing, False)]
+    )
+    def test_only_a_success_deletes_the_temps_of_the_run_key(
+        self,
+        compiler: ETLCompiler,
+        params: RunDateIgnoredParams,
+        executor_factory: ExecutorFactory,
+        pipeline_type: type[ETLPipeline[RunDateIgnoredParams]],
+        deleted: bool,
+    ) -> None:
+        """A failure keeps them for the next attempt, whatever its number is."""
+        cleaner = RecordingCleaner()
+        store = CheckpointStore("memory://temps", backend=InMemoryCheckpointIO(), cleaner=cleaner)
+        executor, _, _ = executor_factory(checkpoint_store=store)
+        attempt = RunAttempt.first(run_key="orders-2024-01-01")
+
+        with contextlib.suppress(ValueError):
+            executor.run_pipeline(compiler.compile(pipeline_type), params, attempt)
+
+        assert any(attempt.attempt_id in path for path in cleaner.deleted)
+        assert any("orders-2024-01-01" in path for path in cleaner.deleted) is deleted
 
 
 class TestFlush:

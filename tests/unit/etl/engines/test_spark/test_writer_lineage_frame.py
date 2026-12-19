@@ -39,7 +39,7 @@ def _record() -> StepRunRecord:
     return StepRunRecord(
         event=EventName.STEP_END,
         run_id="run-1",
-        correlation_id=None,
+        attempt_id="attempt-1",
         attempt=1,
         step_run_id="step-1",
         step="MyStep",
@@ -62,17 +62,7 @@ class TestSparkLineageFrame:
         assert rows[0]["status"] == "success"
         assert "event" not in rows[0]
         assert [field.name for field in schema.fields] == [
-            "run_id",
-            "correlation_id",
-            "attempt",
-            "step_run_id",
-            "step",
-            "started_at",
-            "status",
-            "duration_ms",
-            "process_run_id",
-            "error_type",
-            "error_code",
+            column.name for column in StepRunRecord.schema
         ]
 
 
@@ -88,3 +78,42 @@ class TestSparkLineageStore:
 
         with pytest.raises(SchemaNotFoundError):
             store.write_record(_record())
+
+    def test_a_table_written_by_loom_11_takes_the_new_columns_and_keeps_its_rows(
+        self, spark: SparkSession, tmp_path: Path, etl_engines: EtlEngines
+    ) -> None:
+        record = _record()
+        table = str(tmp_path / "runs" / "step_runs")
+        new = {"attempt_id", "run_key"}
+        old_schema = ", ".join(
+            f"{column} {kind}"
+            for column, kind in (
+                ("run_id", "string"),
+                ("correlation_id", "string"),
+                ("attempt", "bigint"),
+                ("step_run_id", "string"),
+                ("step", "string"),
+                ("started_at", "timestamp"),
+                ("status", "string"),
+                ("duration_ms", "bigint"),
+                ("process_run_id", "string"),
+                ("error_type", "string"),
+                ("error_code", "string"),
+            )
+        )
+        old = {k: v for k, v in record.to_row().items() if k not in new}
+        spark.createDataFrame(
+            [{**old, "correlation_id": "orders-2023-12-31"}], old_schema
+        ).write.format("delta").save(table)
+        storage = StorageConfig(missing_table_policy=MissingTablePolicy.ERROR)
+        lineage = LineageConfig(enabled=True, root=Dsn(str(tmp_path / "runs")))
+
+        TableLineageStore(
+            etl_engines.load("spark").for_run(storage, spark).lineage_writer(lineage)
+        ).write_record(record)
+
+        rows = spark.read.format("delta").load(table).select("correlation_id", "attempt_id")
+        assert {tuple(row) for row in rows.collect()} == {
+            ("orders-2023-12-31", None),
+            (None, "attempt-1"),
+        }

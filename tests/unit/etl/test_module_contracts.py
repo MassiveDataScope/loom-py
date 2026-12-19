@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import tomllib
 from collections.abc import Callable
-from datetime import UTC, datetime
 from importlib.util import find_spec
 from pathlib import Path
 from types import ModuleType
@@ -83,7 +82,7 @@ class TestModuleReloadContracts:
     @pytest.mark.parametrize(
         "case",
         [
-            "loom.etl.lineage._records-RunContext",
+            "loom.etl.lineage._records-WriteContext",
             "loom.core.observability.protocol-LifecycleObserver",
             "loom.etl.lineage.sinks._protocol-LineageStore",
             "loom.etl.pipeline._params-ETLParams",
@@ -250,54 +249,6 @@ class TestStableRuntimeContracts:
         )
         assert schema[0].nullable is False
         assert isinstance(schema[1].dtype, StructType)
-
-    def test_observer_event_records_hold_runtime_data(self) -> None:
-        from loom.etl.lineage._records import (
-            EventName,
-            PipelineRunRecord,
-            ProcessRunRecord,
-            RunContext,
-            RunStatus,
-            StepRunRecord,
-        )
-
-        now = datetime.now(UTC)
-        ctx = RunContext(run_id="run-1", correlation_id="corr-1", attempt=2, last_attempt=False)
-        pipeline = PipelineRunRecord(
-            event=EventName.PIPELINE_END,
-            run_id=ctx.run_id,
-            correlation_id=ctx.correlation_id,
-            attempt=ctx.attempt,
-            pipeline="MyPipeline",
-            started_at=now,
-            status=RunStatus.SUCCESS,
-            duration_ms=100,
-        )
-        process = ProcessRunRecord(
-            event=EventName.PROCESS_END,
-            run_id=ctx.run_id,
-            correlation_id=ctx.correlation_id,
-            attempt=ctx.attempt,
-            process_run_id="proc-1",
-            process="MyProcess",
-            started_at=now,
-            status=RunStatus.SUCCESS,
-            duration_ms=50,
-        )
-        step = StepRunRecord(
-            event=EventName.STEP_END,
-            run_id=ctx.run_id,
-            correlation_id=ctx.correlation_id,
-            attempt=ctx.attempt,
-            step_run_id="step-1",
-            step="MyStep",
-            started_at=now,
-            status=RunStatus.SUCCESS,
-            duration_ms=10,
-        )
-        assert pipeline.pipeline == "MyPipeline"
-        assert process.process_run_id == "proc-1"
-        assert step.step_run_id == "step-1"
 
     def test_storage_protocols_runtime_checkable_contracts(self) -> None:
         from loom.etl.declarative.expr._refs import TableRef

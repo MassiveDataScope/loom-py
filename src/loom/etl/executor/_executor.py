@@ -31,9 +31,6 @@ from __future__ import annotations
 
 import functools
 import logging
-import time
-import uuid
-from collections.abc import Callable
 from typing import Any
 
 from loom.core.config import ConfigContext
@@ -42,6 +39,8 @@ from loom.core.log_names import LogField
 from loom.core.observability.event import Scope
 from loom.core.observability.observability import Observability
 from loom.core.runner import SupportsFlush
+from loom.core.uuid7 import uuid7
+from loom.etl._run_attempt import RunAttempt
 from loom.etl.checkpoint import CheckpointCleanupError, CheckpointStore
 from loom.etl.compiler._plan import (
     AgentBinding,
@@ -60,7 +59,7 @@ from loom.etl.declarative.target._temp import TempFanInSpec, TempSpec
 from loom.etl.event import EtlEvent, EtlKey
 from loom.etl.executor._agents import AgentMapper
 from loom.etl.executor._dispatcher import ParallelDispatcher, ThreadDispatcher
-from loom.etl.lineage._records import RunContext, RunStatus, WriteContext
+from loom.etl.lineage._records import RunStatus, WriteContext
 from loom.etl.pipeline._step_sql import StepSQL
 from loom.etl.ports.contracts import (
     AgentBatchRunner,
@@ -144,7 +143,7 @@ class ETLExecutor:
         self,
         plan: PipelinePlan,
         params: Any,
-        ctx: RunContext | None = None,
+        attempt: RunAttempt | None = None,
     ) -> None:
         """Execute a full pipeline plan.
 
@@ -154,44 +153,40 @@ class ETLExecutor:
         Args:
             plan:   Compiled :class:`~loom.etl.compiler.PipelinePlan`.
             params: Concrete params instance for this run.
-            ctx:    Run context carrying ``run_id``, ``correlation_id``, and
-                    ``attempt``.  Generated with a fresh UUID4 when omitted.
+            attempt: The attempt this execution is.  A new run when omitted.
 
         Raises:
             Exception: First unhandled exception from any step, after all
                        observers have received the ``pipeline_end(FAILED)`` event.
         """
-        ctx = ctx or RunContext(run_id=_new_run_id())
+        attempt = attempt or RunAttempt.first()
         _log.info(
             EtlEvent.PIPELINE_STARTED,
-            extra={EtlKey.PIPELINE: plan.pipeline_type.__name__, EtlKey.RUN_ID: ctx.run_id},
+            extra={EtlKey.PIPELINE: plan.pipeline_type.__name__, EtlKey.RUN_ID: attempt.run_id},
         )
         status = RunStatus.SUCCESS
         try:
             with self._observability.span(
                 Scope.PIPELINE,
                 plan.pipeline_type.__name__,
-                trace_id=ctx.run_id,
-                correlation_id=ctx.correlation_id,
-                id=ctx.run_id,
-                run_id=ctx.run_id,
-                attempt=ctx.attempt,
-                last_attempt=ctx.last_attempt,
+                trace_id=attempt.run_id,
+                id=attempt.attempt_id,
                 nodes=len(plan.nodes),
+                **attempt.span_fields,
             ):
                 for node in plan.nodes:
-                    self._run_pipeline_node(node, params, ctx)
+                    self._run_pipeline_node(node, params, attempt)
         except Exception:
             status = RunStatus.FAILED
             raise
         finally:
-            self._cleanup_temps(ctx, status)
+            self._cleanup_temps(attempt, status)
 
     def run_process(
         self,
         plan: ProcessPlan,
         params: Any,
-        ctx: RunContext | None = None,
+        attempt: RunAttempt | None = None,
     ) -> None:
         """Execute a single process plan.
 
@@ -201,36 +196,36 @@ class ETLExecutor:
         Args:
             plan:   Compiled :class:`~loom.etl.compiler.ProcessPlan`.
             params: Concrete params instance for this run.
-            ctx:    Run context from the parent pipeline, or a fresh one.
+            attempt: The attempt of the parent pipeline.  A new run when omitted.
 
         Raises:
             Exception: First unhandled exception from any step.
         """
-        ctx = ctx or RunContext(run_id=_new_run_id())
-        process_run_id = _new_run_id()
+        attempt = attempt or RunAttempt.first()
+        process_run_id = str(uuid7())
         _log.info(
             EtlEvent.PROCESS_STARTED,
-            extra={EtlKey.PROCESS: plan.process_type.__name__, EtlKey.RUN_ID: ctx.run_id},
+            extra={EtlKey.PROCESS: plan.process_type.__name__, EtlKey.RUN_ID: attempt.run_id},
         )
-        process_ctx = ctx.for_process(process_run_id)
         with self._observability.span(
             Scope.PROCESS,
             plan.process_type.__name__,
-            trace_id=ctx.run_id,
-            correlation_id=ctx.correlation_id,
+            trace_id=attempt.run_id,
             id=process_run_id,
-            run_id=ctx.run_id,
             process_run_id=process_run_id,
             steps=len(plan.nodes),
+            **attempt.span_fields,
         ):
             for node in plan.nodes:
-                self._run_process_node(node, params, process_ctx)
+                self._run_process_node(node, params, attempt, process_run_id)
 
     def run_step(
         self,
         plan: StepPlan,
         params: Any,
-        ctx: RunContext | None = None,
+        attempt: RunAttempt | None = None,
+        *,
+        process_run_id: str | None = None,
     ) -> None:
         """Execute a single step plan.
 
@@ -241,7 +236,8 @@ class ETLExecutor:
         Args:
             plan:   Compiled :class:`~loom.etl.compiler.StepPlan`.
             params: Concrete params instance for this run.
-            ctx:    Run context from the parent pipeline, or a fresh one.
+            attempt: The attempt of the parent pipeline.  A new run when omitted.
+            process_run_id: The process run the step belongs to, if any.
 
         Raises:
             ConfigValueError: When a ``FromConfig`` value is missing,
@@ -250,24 +246,23 @@ class ETLExecutor:
                        after all observers have received ``on_step_error`` and
                        ``on_step_end(FAILED)``.
         """
-        ctx = ctx or RunContext(run_id=_new_run_id())
-        step_run_id = _new_run_id()
+        attempt = attempt or RunAttempt.first()
+        step_run_id = str(uuid7())
         _log.info(
             EtlEvent.STEP_STARTED,
-            extra={EtlKey.STEP: plan.step_type.__name__, EtlKey.RUN_ID: ctx.run_id},
+            extra={EtlKey.STEP: plan.step_type.__name__, EtlKey.RUN_ID: attempt.run_id},
         )
         with self._observability.span(
             Scope.STEP,
             plan.step_type.__name__,
-            trace_id=ctx.run_id,
-            correlation_id=ctx.correlation_id,
+            trace_id=attempt.run_id,
             id=step_run_id,
-            run_id=ctx.run_id,
-            process_run_id=ctx.process_run_id,
+            process_run_id=process_run_id,
             step_run_id=step_run_id,
             sources=[b.alias for b in plan.source_bindings],
             target=_span_target_label(plan.target_binding.spec),
             streaming=plan.streaming,
+            **attempt.span_fields,
         ):
             values = {**self._resolve_config_values(plan), **self._bind_agents(plan)}
             if isinstance(plan.target_binding.spec, ClientSpec):
@@ -277,11 +272,11 @@ class ETLExecutor:
                 return
 
             frames = {
-                b.alias: self._read_source(b.spec, params, ctx, streaming=plan.streaming)
+                b.alias: self._read_source(b.spec, params, attempt, streaming=plan.streaming)
                 for b in plan.source_bindings
             }
             try:
-                self._execute_and_write(plan, params, ctx, frames, values)
+                self._execute_and_write(plan, params, attempt, process_run_id, frames, values)
             except Exception as error:
                 if plan.fallible_json_columns and self._is_json_decode_failure(error):
                     raise self._json_decode_error(plan) from error
@@ -291,7 +286,8 @@ class ETLExecutor:
         self,
         plan: StepPlan,
         params: Any,
-        ctx: RunContext,
+        attempt: RunAttempt,
+        process_run_id: str | None,
         frames: dict[str, Any],
         values: dict[str, Any],
     ) -> None:
@@ -303,16 +299,16 @@ class ETLExecutor:
         else:
             result = step.execute(params, **frames, **values)
         write_ctx = WriteContext(
-            run_id=ctx.run_id,
+            run_id=attempt.run_id,
             step=plan.step_type.__name__,
-            attempt=ctx.attempt,
-            process_run_id=ctx.process_run_id,
+            attempt=attempt.number,
+            process_run_id=process_run_id,
         )
         self._write_target(
             result,
             plan.target_binding.spec,
             params,
-            ctx,
+            attempt,
             streaming=plan.streaming,
             write_ctx=write_ctx,
         )
@@ -405,14 +401,14 @@ class ETLExecutor:
         )
 
     def _read_source(
-        self, spec: Any, params: Any, ctx: RunContext, *, streaming: bool = False
+        self, spec: Any, params: Any, attempt: RunAttempt, *, streaming: bool = False
     ) -> Any:
         if isinstance(spec, TempSourceSpec):
             _log.info(EtlEvent.TEMP_SOURCE_READ_STARTED, extra={EtlKey.CHECKPOINT: spec.temp_name})
             return self._require_checkpoint_store(spec.temp_name).get(
                 spec.temp_name,
-                run_id=ctx.run_id,
-                correlation_id=ctx.correlation_id,
+                run_id=attempt.attempt_id,
+                correlation_id=attempt.run_key,
             )
         _log.info(
             EtlEvent.SOURCE_READ_STARTED,
@@ -434,7 +430,7 @@ class ETLExecutor:
         result: Any,
         spec: Any,
         params: Any,
-        ctx: RunContext,
+        attempt: RunAttempt,
         *,
         streaming: bool = False,
         write_ctx: WriteContext | None = None,
@@ -446,8 +442,8 @@ class ETLExecutor:
             )
             self._require_checkpoint_store(spec.temp_name).put(
                 spec.temp_name,
-                run_id=ctx.run_id,
-                correlation_id=ctx.correlation_id,
+                run_id=attempt.attempt_id,
+                correlation_id=attempt.run_key,
                 scope=spec.temp_scope,
                 data=result,
                 append=isinstance(spec, TempFanInSpec),
@@ -456,60 +452,46 @@ class ETLExecutor:
             _log.info(EtlEvent.TARGET_WRITE_STARTED, extra=_location_fields(spec))
             self._writer.write(result, spec, params, streaming=streaming, write_ctx=write_ctx)
 
-    def _cleanup_temps(self, ctx: RunContext, status: RunStatus) -> None:
+    def _cleanup_temps(self, attempt: RunAttempt, status: RunStatus) -> None:
         if self._checkpoint_store is None:
             return
         try:
-            self._checkpoint_store.cleanup_run(ctx.run_id)
+            self._checkpoint_store.cleanup_run(attempt.attempt_id)
         except CheckpointCleanupError:
             _log.exception(
-                EtlEvent.CHECKPOINT_RUN_CLEANUP_FAILED, extra={EtlKey.RUN_ID: ctx.run_id}
+                EtlEvent.CHECKPOINT_RUN_CLEANUP_FAILED, extra={EtlKey.RUN_ID: attempt.run_id}
             )
-        if ctx.correlation_id is None:
+        if attempt.run_key is None or status is not RunStatus.SUCCESS:
             return
-        if status is RunStatus.SUCCESS and ctx.last_attempt:
-            try:
-                self._checkpoint_store.cleanup_correlation(ctx.correlation_id)
-            except CheckpointCleanupError:
-                _log.exception(
-                    EtlEvent.CHECKPOINT_CORRELATION_CLEANUP_FAILED,
-                    extra={LogField.CORRELATION_ID: ctx.correlation_id},
-                )
-        elif status is RunStatus.FAILED and ctx.last_attempt:
-            _log.warning(
-                EtlEvent.CORRELATION_NOT_CLEANED,
-                extra={LogField.CORRELATION_ID: ctx.correlation_id},
+        try:
+            self._checkpoint_store.cleanup_correlation(attempt.run_key)
+        except CheckpointCleanupError:
+            _log.exception(
+                EtlEvent.CHECKPOINT_CORRELATION_CLEANUP_FAILED,
+                extra={LogField.CORRELATION_ID: attempt.run_key},
             )
 
-    def _dispatch_parallel(
-        self,
-        run_fn: Callable[..., None],
-        plans: tuple[Any, ...],
-        params: Any,
-        ctx: RunContext,
+    def _run_pipeline_node(
+        self, node: PipelineProcessNode, params: Any, attempt: RunAttempt
     ) -> None:
-        """Dispatch *plans* concurrently via the configured dispatcher."""
-        tasks = [functools.partial(run_fn, p, params, ctx) for p in plans]
-        self._dispatcher.run_all(tasks)
-
-    def _run_pipeline_node(self, node: PipelineProcessNode, params: Any, ctx: RunContext) -> None:
+        run = functools.partial(self.run_process, params=params, attempt=attempt)
         match node:
             case ParallelProcessGroup(plans=plans):
-                self._dispatch_parallel(self.run_process, plans, params, ctx)
+                self._dispatcher.run_all([functools.partial(run, plan) for plan in plans])
             case ProcessPlan():
-                self.run_process(node, params, ctx)
+                run(node)
 
-    def _run_process_node(self, node: ProcessStepNode, params: Any, ctx: RunContext) -> None:
+    def _run_process_node(
+        self, node: ProcessStepNode, params: Any, attempt: RunAttempt, process_run_id: str
+    ) -> None:
+        run = functools.partial(
+            self.run_step, params=params, attempt=attempt, process_run_id=process_run_id
+        )
         match node:
             case ParallelStepGroup(plans=plans):
-                self._dispatch_parallel(self.run_step, plans, params, ctx)
+                self._dispatcher.run_all([functools.partial(run, plan) for plan in plans])
             case StepPlan():
-                self.run_step(node, params, ctx)
-
-
-def _new_run_id() -> str:
-    """Generate a fresh UUID4 run identifier."""
-    return str(uuid.uuid4())
+                run(node)
 
 
 def _location_fields(spec: Any) -> dict[str, str]:
@@ -526,11 +508,6 @@ def _span_target_label(spec: Any) -> str:
     if isinstance(spec, ClientSpec):
         return "client"
     return str(getattr(spec, "table_ref", None) or getattr(spec, "path", None))
-
-
-def _ms(start: float) -> int:
-    """Elapsed milliseconds since ``start`` (from ``time.monotonic()``)."""
-    return int((time.monotonic() - start) * 1000)
 
 
 def _render_sql_query(step: Any, params: Any) -> str:

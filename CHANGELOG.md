@@ -4,6 +4,23 @@
 
 ## 💥 Breaking
 
+- **ETL:** `ETLRunner.run` takes the attempt as one object. Replace `run_id`,
+  `correlation_id`, `attempt` and `last_attempt` with
+  `attempt=RunAttempt.first(run_key="...")`, and pass `failed.next_attempt()` to retry.
+  `RunAttempt` is imported from `loom.etl`. `last_attempt` has no replacement: temps
+  with `CheckpointScope.CORRELATION` are deleted when an attempt succeeds and kept
+  when it fails, and the warning `loom.etl.correlation_not_cleaned` is gone.
+
+- **ETL:** the lineage tables and records have `run_key` in place of
+  `correlation_id`, and a new `attempt_id`. A table that exists takes both columns on
+  the next append and keeps `correlation_id` for its old rows; read history with
+  `coalesce(run_key, correlation_id)`. `process_runs` and `step_runs` now store the
+  real attempt number instead of always 1. ETL lifecycle records carry `run_key` and
+  `attempt_id` instead of `correlation_id`.
+
+- **ETL:** `run_id`, `process_run_id` and `step_run_id` are UUIDv7. Under Prefect,
+  `run_id` was `<deployment>-<8 hex>`; filter by `run_key` to find a deployment.
+
 - **Prefect:** the `retry` block of a deployment counts attempts, the first one
   included. Replace `flow_retries: 2` with `max_attempts: 3`, and
   `flow_retry_delay_seconds` with `delay_seconds`. The defaults keep their meaning:

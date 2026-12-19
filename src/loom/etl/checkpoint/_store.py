@@ -140,8 +140,8 @@ class CheckpointStore:
             base = self._root.correlation(correlation_id)
         else:
             raise InvalidValue(
-                f"IntoTemp({name!r}, scope=CORRELATION) requires a correlation_id. "
-                "Pass correlation_id= to ETLRunner.run()."
+                f"IntoTemp({name!r}, scope=CORRELATION) requires a run key. "
+                "Pass attempt=RunAttempt.first(run_key=...) to ETLRunner.run()."
             )
         self._backend.write(name, base, data, append=append)
 

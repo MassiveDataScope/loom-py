@@ -8,7 +8,6 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
-from uuid import uuid4
 
 import msgspec
 
@@ -17,6 +16,7 @@ from loom.core.environment_variables import STORAGE_CONFIG_VARIABLE
 from loom.core.errors import InvalidValue
 from loom.core.log_names import LogField
 from loom.core.plugins.entrypoints import InstalledEntryPoints
+from loom.etl._run_attempt import RunAttempt
 from loom.etl.pipeline import ETLPipeline
 from loom.etl.runner import ETLRunner
 from loom.prefect._meta import FlowIdentity
@@ -122,7 +122,6 @@ class BackfillBody:
         actual_path = (
             process_variables.loom_variable(STORAGE_CONFIG_VARIABLE) or self.storage_config_path
         )
-        run_id_base = f"{self.identity.key}-{uuid4().hex[:8]}"
         for index, (chunk_start, chunk_end) in enumerate(windows, start=1):
             chunk_params = msgspec.structs.replace(
                 params, **{self.window_start_field: chunk_start, self.window_end_field: chunk_end}
@@ -143,8 +142,7 @@ class BackfillBody:
                 actual_path,
                 chunk_params,
                 self.per_chunk_processes,
-                correlation_id=f"{self.identity.key}-{label}",
-                run_id=f"{run_id_base}-{label}",
+                f"{self.identity.key}-{label}",
                 flow_run_id=flow_run_id,
                 environment=environment,
                 installed=installed,
@@ -166,8 +164,7 @@ class BackfillBody:
             actual_path,
             finalize_params,
             self.finalize_processes,
-            correlation_id=f"{self.identity.key}-finalize",
-            run_id=f"{run_id_base}-finalize",
+            f"{self.identity.key}-finalize",
             flow_run_id=flow_run_id,
             environment=environment,
             installed=installed,
@@ -183,19 +180,18 @@ class BackfillBody:
         config_path: str,
         params: Any,
         include: list[str],
+        run_key: str,
         *,
-        correlation_id: str,
-        run_id: str,
         flow_run_id: uuid.UUID | None,
         environment: Environment,
         installed: InstalledEntryPoints,
     ) -> None:
         """Run one backfill slice (a chunk or the finalize pass) as an isolated unit.
 
-        Each slice loads its own manifest under ``correlation_id`` — for
+        Each slice loads its own manifest under ``run_key`` — for
         observability only — so manifests never leak across chunks.
         """
-        manifest = load_or_init_manifest(self.manifest_store, correlation_id)
+        manifest = load_or_init_manifest(self.manifest_store, run_key)
         observers = build_observers(flow_run_id, self.manifest_store, manifest)
         runner = ETLRunner.from_yaml(
             config_path,
@@ -207,10 +203,9 @@ class BackfillBody:
             self.pipeline,
             params,
             include=include,
-            correlation_id=correlation_id,
-            run_id=run_id,
+            attempt=RunAttempt.first(run_key=run_key),
         )
-        maybe_delete_manifest(self.manifest_store, correlation_id)
+        maybe_delete_manifest(self.manifest_store, run_key)
 
 
 def _chunk_windows(

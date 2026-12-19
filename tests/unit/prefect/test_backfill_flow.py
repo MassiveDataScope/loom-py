@@ -197,7 +197,7 @@ class TestBackfillFlow:
             updated_at_to=datetime(2024, 1, 3, tzinfo=UTC),
         )
         corr_ids = [
-            c.kwargs["correlation_id"]
+            c.kwargs["attempt"].run_key
             for c in runner.run.call_args_list
             if c.kwargs["include"] == [_CHUNK_PROCESS]
         ]
@@ -279,7 +279,7 @@ class TestBackfillFlow:
             updated_at_to=datetime(2025, 1, 1, tzinfo=UTC),
         )
         corr_ids = [
-            c.kwargs["correlation_id"]
+            c.kwargs["attempt"].run_key
             for c in runner.run.call_args_list
             if c.kwargs["include"] == [_CHUNK_PROCESS]
         ]

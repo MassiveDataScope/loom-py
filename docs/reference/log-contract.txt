@@ -93,7 +93,6 @@ event loom.etl.checkpoint_written
 event loom.etl.clickhouse_insert_started
 event loom.etl.clickhouse_table_truncated
 event loom.etl.compile_cache_hit
-event loom.etl.correlation_not_cleaned
 event loom.etl.create_skipped_empty
 event loom.etl.delta_commit_unreadable
 event loom.etl.delta_merge_unchanged

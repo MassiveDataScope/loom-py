@@ -19,12 +19,9 @@ class CheckpointScope(StrEnum):
 
     * ``CORRELATION`` — Survives a failed run so that the next retry attempt
                         can reuse already-materialised intermediates.  Cleaned
-                        automatically on success when ``last_attempt=True`` in
-                        :class:`loom.etl.lineage.RunContext`.  On
-                        failure the executor emits a structured warning; the
-                        caller must invoke
-                        :meth:`~loom.etl.ETLRunner.cleanup_correlation`
-                        explicitly after the final failed attempt.
+                        when an attempt with the same ``run_key`` succeeds.
+                        For a run abandoned after a failure, call
+                        :meth:`~loom.etl.ETLRunner.cleanup_correlation`.
 
     Example::
 

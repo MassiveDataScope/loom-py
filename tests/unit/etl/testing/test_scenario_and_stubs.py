@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
 from typing import Any
 
 from loom.core.observability.event import LifecycleEvent, LifecycleStatus, Scope
+from loom.etl import RunAttempt
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.source import TableSourceSpec
 from loom.etl.declarative.target._table import ReplaceSpec
-from loom.etl.lineage._records import EventName, RunContext, RunStatus
+from loom.etl.lineage._records import EventName, RunStatus
 from loom.etl.schema._schema import ColumnSchema, LoomDtype
 from loom.etl.testing._scenario import ETLScenario, StepRunnerProto
 from loom.etl.testing._stubs import (
@@ -96,24 +96,14 @@ class TestInMemoryIO:
 class TestRecordingRunObserver:
     def test_recording_run_observer_records_full_lifecycle_and_status_helpers(self) -> None:
         observer = RecordingRunObserver()
-        ctx = RunContext(
-            run_id="run-1",
-            correlation_id="corr-1",
-            attempt=2,
-            last_attempt=False,
-        )
+        attempt = RunAttempt.first(run_key="orders-2024-01-01").next_attempt()
 
         observer.on_event(
             LifecycleEvent.start(
                 scope=Scope.PIPELINE,
                 name="Pipe",
-                id=ctx.run_id,
-                correlation_id=ctx.correlation_id,
-                meta={
-                    "run_id": ctx.run_id,
-                    "attempt": ctx.attempt,
-                    "last_attempt": ctx.last_attempt,
-                },
+                id=attempt.attempt_id,
+                meta=attempt.span_fields,
             )
         )
         observer.on_event(
@@ -121,8 +111,7 @@ class TestRecordingRunObserver:
                 scope=Scope.PROCESS,
                 name="Proc",
                 id="proc-1",
-                correlation_id=ctx.correlation_id,
-                meta={"run_id": ctx.run_id, "attempt": ctx.attempt},
+                meta=attempt.span_fields,
             )
         )
         observer.on_event(
@@ -130,12 +119,7 @@ class TestRecordingRunObserver:
                 scope=Scope.STEP,
                 name="MyStep",
                 id="step-1",
-                correlation_id=ctx.correlation_id,
-                meta={
-                    "run_id": ctx.run_id,
-                    "attempt": ctx.attempt,
-                    "process_run_id": "proc-1",
-                },
+                meta={**attempt.span_fields, "process_run_id": "proc-1"},
             )
         )
         observer.on_event(
@@ -143,13 +127,8 @@ class TestRecordingRunObserver:
                 scope=Scope.STEP,
                 name="MyStep",
                 id="step-1",
-                correlation_id=ctx.correlation_id,
                 error=ValueError(),
-                meta={
-                    "run_id": ctx.run_id,
-                    "attempt": ctx.attempt,
-                    "process_run_id": "proc-1",
-                },
+                meta={**attempt.span_fields, "process_run_id": "proc-1"},
             )
         )
         observer.on_event(
@@ -157,14 +136,9 @@ class TestRecordingRunObserver:
                 scope=Scope.STEP,
                 name="MyStep",
                 id="step-1",
-                correlation_id=ctx.correlation_id,
                 duration_ms=5,
                 status=LifecycleStatus.FAILURE,
-                meta={
-                    "run_id": ctx.run_id,
-                    "attempt": ctx.attempt,
-                    "process_run_id": "proc-1",
-                },
+                meta={**attempt.span_fields, "process_run_id": "proc-1"},
             )
         )
         observer.on_event(
@@ -172,21 +146,19 @@ class TestRecordingRunObserver:
                 scope=Scope.PROCESS,
                 name="Proc",
                 id="proc-1",
-                correlation_id=ctx.correlation_id,
                 duration_ms=6,
                 status=LifecycleStatus.FAILURE,
-                meta={"run_id": ctx.run_id, "attempt": ctx.attempt},
+                meta=attempt.span_fields,
             )
         )
         observer.on_event(
             LifecycleEvent.end(
                 scope=Scope.PIPELINE,
                 name="Pipe",
-                id=ctx.run_id,
-                correlation_id=ctx.correlation_id,
+                id=attempt.attempt_id,
                 duration_ms=7,
                 status=LifecycleStatus.FAILURE,
-                meta={"run_id": ctx.run_id, "attempt": ctx.attempt},
+                meta=attempt.span_fields,
             )
         )
 
@@ -201,10 +173,3 @@ class TestRecordingRunObserver:
         ]
         assert observer.step_statuses == [RunStatus.FAILED]
         assert observer.pipeline_statuses == [RunStatus.FAILED]
-
-    def test_run_context_defaults_are_stable(self) -> None:
-        ctx = RunContext(run_id="run-2")
-        assert ctx.correlation_id is None
-        assert ctx.attempt == 1
-        assert ctx.last_attempt is True
-        assert isinstance(datetime.now(tz=UTC), datetime)

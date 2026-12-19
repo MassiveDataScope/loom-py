@@ -4,18 +4,17 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any
-from uuid import uuid4
 
 import msgspec
 
 from loom.core.environment import Environment, process_variables
 from loom.core.environment_variables import STORAGE_CONFIG_VARIABLE
 from loom.core.plugins.entrypoints import InstalledEntryPoints
+from loom.etl._run_attempt import RunAttempt
 from loom.etl.compiler import flatten_step_names
 from loom.etl.compiler._plan import PipelinePlan, iter_processes, iter_steps_in_process
 from loom.etl.pipeline import ETLPipeline
 from loom.etl.runner import ETLRunner
-from loom.prefect._ctx import FlowCtx
 from loom.prefect._meta import FlowIdentity
 from loom.prefect._summary import set_run_summary
 from loom.prefect.flow._common import prefect_flow_run_id, prefect_run_anchor
@@ -54,30 +53,27 @@ class EtlFlowBody:
         params_obj = resolve_run_params(kwargs, self.params_type, anchor=prefect_run_anchor())
         decoded = msgspec.structs.asdict(params_obj)
         record_run_params(decoded)
-        ctx = FlowCtx(
-            correlation_id=(
-                explicit_correlation
-                or compute_correlation_id(self.identity.key, self.correlation_field, decoded)
-            ),
-            run_id=f"{self.identity.key}-{uuid4().hex[:8]}",
-            processes=processes,
+        run_key = explicit_correlation or compute_correlation_id(
+            self.identity.key, self.correlation_field, decoded
         )
 
         actual_config_path = (
             process_variables.loom_variable(STORAGE_CONFIG_VARIABLE) or self.storage_config_path
         )
 
-        manifest = load_or_init_manifest(self.manifest_store, ctx.correlation_id)
-        pending = self._resolve_pending(ctx.processes, manifest)
+        manifest = load_or_init_manifest(self.manifest_store, run_key)
+        pending = self._resolve_pending(processes, manifest)
 
         if not pending:
-            maybe_delete_manifest(self.manifest_store, ctx.correlation_id)
+            maybe_delete_manifest(self.manifest_store, run_key)
             return
 
         observers = build_observers(flow_run_id, self.manifest_store, manifest)
-        self._invoke_runner(actual_config_path, params_obj, pending, ctx, observers, environment)
+        self._invoke_runner(
+            actual_config_path, params_obj, pending, run_key, observers, environment
+        )
         set_run_summary(self._etl_summary(pending))
-        maybe_delete_manifest(self.manifest_store, ctx.correlation_id)
+        maybe_delete_manifest(self.manifest_store, run_key)
 
     def _resolve_pending(
         self,
@@ -93,7 +89,7 @@ class EtlFlowBody:
         config_path: str,
         params_obj: Any,
         pending: list[str],
-        ctx: FlowCtx,
+        run_key: str,
         observers: list[Any],
         environment: Environment,
     ) -> None:
@@ -107,8 +103,7 @@ class EtlFlowBody:
             self.pipeline,
             params_obj,
             include=pending,
-            run_id=ctx.run_id,
-            correlation_id=ctx.correlation_id,
+            attempt=RunAttempt.first(run_key=run_key),
         )
 
     def _etl_summary(self, pending: list[str]) -> str:
