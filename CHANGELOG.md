@@ -41,8 +41,9 @@
   `correlations/` folders after the upgrade. `run()` refuses a `RUN_KEY` temp without
   a run key before any step runs, also when the selected steps only read it; the error
   is `InvalidUse`, it was `InvalidValue` at the first write. With temps
-  configured, a run key that is empty, `.` or `..`, or has a `/` or `::`, is refused
-  too: it could delete the temps of other runs. In Prefect this applies to a `correlation_id`
+  configured, a run key may only have ASCII letters, digits, `-`, `_` and `.`, and may
+  not start with `.`; any other is refused too, because keys such as `..`, `sales::file`
+  or `*` could delete the temps of other runs. In Prefect this applies to a `correlation_id`
   set by hand; the ones loom computes do not change. `CheckpointStore.put` and `get`
   take `attempt=`,
   `close_attempt` replaces `cleanup_run`, and `cleanup_run_key` replaces

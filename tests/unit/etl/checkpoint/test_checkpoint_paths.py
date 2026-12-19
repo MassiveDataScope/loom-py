@@ -24,7 +24,27 @@ class TestCheckpointRoot:
             CheckpointRoot("s3://bucket/tmp/").folder(scope, attempt) == f"s3://bucket/tmp/{folder}"
         )
 
-    @pytest.mark.parametrize("run_key", ["", ".", "..", "sales/2026", "sales::file"])
+    @pytest.mark.parametrize("run_key", ["sales-2026_12", "sales.v2", "2026-12-19"])
+    def test_a_plain_run_key_names_its_folder(self, run_key: str) -> None:
+        folder = CheckpointRoot("s3://bucket/tmp").run_key(run_key)
+
+        assert folder == f"s3://bucket/tmp/run-keys/{run_key}"
+
+    @pytest.mark.parametrize(
+        "run_key",
+        [
+            "",
+            ".",
+            "..",
+            "sales/2026",
+            "sales::file",
+            "*",
+            "sale?",
+            "[s]ales",
+            "sales\\2026",
+            "sales\n",
+        ],
+    )
     def test_a_run_key_that_could_reach_other_runs_is_refused(self, run_key: str) -> None:
         with pytest.raises(InvalidValue, match="checkpoint folder"):
             CheckpointRoot("s3://bucket/tmp").run_key(run_key)
