@@ -23,9 +23,7 @@ from loom.core.plugins.optional import import_optional
 from loom.core.runner import flush_runner
 from loom.etl._run_attempt import RunAttempt
 from loom.etl.checkpoint import CheckpointStore, FsspecTempCleaner, TempCleaner
-from loom.etl.compiler import ETLCompiler, PipelinePlan, filter_plan, iter_all_steps
-from loom.etl.declarative.source import TempSourceSpec
-from loom.etl.declarative.target._temp import TempFanInSpec, TempSpec
+from loom.etl.compiler import ETLCompiler, filter_plan
 from loom.etl.event import EtlEvent, EtlKey
 from loom.etl.executor import ETLExecutor, ParallelDispatcher
 from loom.etl.lineage._config import ETLObservabilityConfig
@@ -452,8 +450,11 @@ class ETLRunner:
         attempt = attempt or RunAttempt.first()
         if self._checkpoint_store is not None:
             self._checkpoint_store.open_attempt(attempt)
-        if not attempt.run_key:
-            self._refuse_run_key_temps(compiled, plan)
+        if not attempt.run_key and (needed := compiled.run_key_temps & plan.temp_names):
+            raise InvalidUse(
+                f"Temporaries {sorted(needed)} have CheckpointScope.RUN_KEY and need a run key. "
+                "Pass attempt=RunAttempt.first(run_key=...) to ETLRunner.run()."
+            )
         succeeded = False
         try:
             self._executor.run_pipeline(plan, params, attempt)
@@ -464,30 +465,6 @@ class ETLRunner:
             finally:
                 if self._checkpoint_store is not None:
                     self._checkpoint_store.close_attempt(attempt, succeeded=succeeded)
-
-    @staticmethod
-    def _refuse_run_key_temps(compiled: PipelinePlan, selected: PipelinePlan) -> None:
-        """Refuse a selection that uses a ``RUN_KEY`` temporary of *compiled*.
-
-        Only the writer declares the scope, and a selection may keep just the reader.
-        """
-        targets = (step.target_binding.spec for step in iter_all_steps(compiled))
-        kept = {
-            spec.temp_name
-            for spec in targets
-            if isinstance(spec, (TempSpec, TempFanInSpec)) and spec.temp_scope.outlives_failure
-        }
-        used = {
-            spec.temp_name
-            for step in iter_all_steps(selected)
-            for spec in (step.target_binding.spec, *(b.spec for b in step.source_bindings))
-            if isinstance(spec, (TempSpec, TempFanInSpec, TempSourceSpec))
-        }
-        if needed := sorted(kept & used):
-            raise InvalidUse(
-                f"Temporaries {needed} have CheckpointScope.RUN_KEY and need a run key. "
-                "Pass attempt=RunAttempt.first(run_key=...) to ETLRunner.run()."
-            )
 
     def flush(self) -> None:
         """Flush buffered ETL observability sinks after a run."""

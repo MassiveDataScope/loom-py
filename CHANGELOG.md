@@ -4,6 +4,19 @@
 
 ## 💥 Breaking
 
+- **ETL:** a compiled plan answers for its own processes and steps. In
+  `loom.etl.compiler`, `iter_processes(plan)` is `plan.processes`,
+  `iter_steps_in_process(process)` is `process.steps` and `iter_all_steps(plan)` is
+  `plan.steps`; they are tuples, not iterators. `flatten_step_names(plan)` is gone: use
+  `tuple(step.name for step in plan.steps)`, and to keep only some processes read
+  `process.steps` of each `plan.processes` whose `process.name` you want.
+  `plan.stage_names` is new: every process and step name `include=` accepts.
+  So are `plan.temp_names`, every temp a step writes or reads, and `plan.run_key_temps`,
+  the ones written with `CheckpointScope.RUN_KEY`.
+
+  A target whose class extends `TempSpec` or `TempFanInSpec` now counts as a temp the
+  step writes, as it already did when the step ran; reading it no longer fails to compile.
+
 - **ETL:** `ETLRunner.run` takes the attempt as one object. Replace `run_id`,
   `correlation_id`, `attempt` and `last_attempt` with
   `attempt=RunAttempt.first(run_key="...")`, and pass `failed.next_attempt()` to retry.

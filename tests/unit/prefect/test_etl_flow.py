@@ -10,7 +10,9 @@ from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from unittest.mock import MagicMock
 
+import msgspec
 import pytest
 
 from loom.etl import (
@@ -22,6 +24,7 @@ from loom.etl import (
     FromTable,
     IntoTable,
 )
+from loom.etl.lineage._records import RunStatus
 from loom.etl.testing import InMemoryTargetWriter
 from loom.prefect import etl_flow
 from loom.prefect._flow_yaml import read_yaml
@@ -34,6 +37,7 @@ from loom.prefect.flow._run_name import compute_correlation_id
 from loom.prefect.flow._signature import (
     normalize_datetime_fields as _normalize_datetime_fields,
 )
+from loom.prefect.manifest import RunManifest, StepEntry
 from tests.unit.prefect.doubles import AcmeSampleParams, AcmeSharedTempPipeline
 
 
@@ -111,6 +115,45 @@ class TestProcessesOfOneRun:
         )
 
         assert [spec.table_ref.ref for _, spec in published.written] == ["staging.events"]
+
+    @pytest.mark.parametrize(
+        ("done", "processes", "expected"),
+        [
+            pytest.param((), None, ["AcmeCollectStep", "AcmePublishStep"], id="every-step"),
+            pytest.param((), ["AcmePublishProcess"], ["AcmePublishStep"], id="one-process"),
+            pytest.param(("AcmeCollectStep",), None, ["AcmePublishStep"], id="resumed"),
+        ],
+    )
+    def test_runs_the_steps_still_pending_in_the_selected_processes(
+        self,
+        sample_config: Path,
+        from_yaml: MagicMock,
+        recording_manifest: Any,
+        empty_manifest: RunManifest,
+        done: tuple[str, ...],
+        processes: list[str] | None,
+        expected: list[str],
+    ) -> None:
+        recording_manifest.stored = msgspec.structs.replace(
+            empty_manifest,
+            steps=tuple(StepEntry(step=name, status=RunStatus.SUCCESS) for name in done),
+        )
+        flow_obj = etl_flow(
+            name="sample-etl",
+            pipeline=AcmeSharedTempPipeline.over(CheckpointScope.ATTEMPT),
+            params_type=AcmeSampleParams,
+            config_path=str(sample_config),
+            source_file=__file__,
+            manifest_store=recording_manifest,
+        )
+
+        flow_obj.fn(
+            updated_at_from=datetime(2024, 1, 1, tzinfo=UTC),
+            updated_at_to=datetime(2024, 1, 2, tzinfo=UTC),
+            processes=processes,
+        )
+
+        assert from_yaml.return_value.run.call_args.kwargs["include"] == expected
 
 
 class TestEtlFlow:
@@ -468,9 +511,9 @@ class TestValidateProcesses:
     @pytest.fixture
     def known(self) -> frozenset[str]:
         from loom.etl.compiler import ETLCompiler
-        from loom.prefect.flow._stages import known_process_names
 
-        return known_process_names(ETLCompiler().compile(AcmeSamplePipeline))
+        plan = ETLCompiler().compile(AcmeSamplePipeline)
+        return frozenset(process.name for process in plan.processes)
 
     def test_accepts_known_name(self, known: frozenset[str]) -> None:
         from loom.prefect.flow._stages import validate_stage_names

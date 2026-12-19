@@ -198,11 +198,11 @@ class ETLExecutor:
         process_run_id = str(uuid7())
         _log.info(
             EtlEvent.PROCESS_STARTED,
-            extra={EtlKey.PROCESS: plan.process_type.__name__, EtlKey.RUN_ID: attempt.run_id},
+            extra={EtlKey.PROCESS: plan.name, EtlKey.RUN_ID: attempt.run_id},
         )
         with self._observability.span(
             Scope.PROCESS,
-            plan.process_type.__name__,
+            plan.name,
             trace_id=attempt.run_id,
             id=process_run_id,
             process_run_id=process_run_id,
@@ -243,11 +243,11 @@ class ETLExecutor:
         step_run_id = str(uuid7())
         _log.info(
             EtlEvent.STEP_STARTED,
-            extra={EtlKey.STEP: plan.step_type.__name__, EtlKey.RUN_ID: attempt.run_id},
+            extra={EtlKey.STEP: plan.name, EtlKey.RUN_ID: attempt.run_id},
         )
         with self._observability.span(
             Scope.STEP,
-            plan.step_type.__name__,
+            plan.name,
             trace_id=attempt.run_id,
             id=step_run_id,
             process_run_id=process_run_id,
@@ -297,7 +297,7 @@ class ETLExecutor:
             result = step.execute(params, **frames, **values)
         write_ctx = WriteContext(
             run_id=attempt.run_id,
-            step=plan.step_type.__name__,
+            step=plan.name,
             attempt=attempt.number,
             process_run_id=process_run_id,
         )
@@ -320,7 +320,7 @@ class ETLExecutor:
     def _json_decode_error(plan: StepPlan) -> InvalidValue:
         declared = ", ".join(plan.fallible_json_columns)
         return InvalidValue(
-            f"Step {plan.step_type.__name__!r} failed to decode a JSON column: a document is "
+            f"Step {plan.name!r} failed to decode a JSON column: a document is "
             f"malformed or does not match its declared type. Columns that can refuse a document: "
             f"{declared}. "
             "If the documents vary, read the column with "

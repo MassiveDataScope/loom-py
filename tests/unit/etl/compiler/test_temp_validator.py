@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -15,8 +16,11 @@ from loom.etl import (
     IntoTable,
     IntoTemp,
 )
+from loom.etl.checkpoint import CheckpointScope
 from loom.etl.compiler import ETLCompilationError, ETLCompiler, ETLErrorCode
+from loom.etl.compiler._plan import PipelinePlan, StepPlan, TargetBinding
 from loom.etl.compiler._validators import validate_plan_temps
+from loom.etl.declarative.target._temp import TempFanInSpec, TempSpec
 from tests.unit.etl.doubles import RunDateETLParams
 
 
@@ -45,9 +49,31 @@ class ValidPipeline(ETLPipeline[RunDateETLParams]):
 
 
 class TestValidTempFlow:
-    def test_valid_temp_flow_passes(self) -> None:
+    @staticmethod
+    def _rewired(plan: PipelinePlan, *steps: StepPlan) -> PipelinePlan:
+        return replace(plan, nodes=(replace(plan.processes[0], nodes=steps),))
+
+    def test_a_subclass_of_the_temp_target_counts_as_written(self) -> None:
+        class AuditedTempSpec(TempSpec):
+            """A temp target declared outside loom."""
+
         plan = ETLCompiler().compile(ValidPipeline)
-        validate_plan_temps(plan)
+        produce, consume = plan.steps
+        audited = AuditedTempSpec(temp_name="orders_temp", temp_scope=CheckpointScope.ATTEMPT)
+        writer = replace(produce, target_binding=TargetBinding(audited))
+
+        validate_plan_temps(self._rewired(plan, writer, consume))
+
+    def test_several_steps_can_write_a_subclass_of_the_fan_in_target(self) -> None:
+        class AuditedFanInSpec(TempFanInSpec):
+            """A fan-in target declared outside loom."""
+
+        plan = ETLCompiler().compile(ValidPipeline)
+        produce, consume = plan.steps
+        audited = AuditedFanInSpec(temp_name="orders_temp", temp_scope=CheckpointScope.ATTEMPT)
+        writer = replace(produce, target_binding=TargetBinding(audited))
+
+        validate_plan_temps(self._rewired(plan, writer, writer, consume))
 
 
 class ConsumeFirstProc(ETLProcess[RunDateETLParams]):
@@ -103,16 +129,10 @@ class DuplicateStrictPipeline(ETLPipeline[RunDateETLParams]):
 class TestDuplicateStrictTemp:
     def test_duplicate_strict_temp_raises(self) -> None:
         compiler = ETLCompiler()
-        with pytest.raises(ETLCompilationError, match="already written"):
+        with pytest.raises(ETLCompilationError, match="already written") as exc_info:
             compiler.compile(DuplicateStrictPipeline)
 
-    def test_duplicate_strict_temp_error_code(self) -> None:
-        from loom.etl.compiler._errors import ETLErrorCode
-
-        compiler = ETLCompiler()
-        with pytest.raises(ETLCompilationError) as exc_info:
-            compiler.compile(DuplicateStrictPipeline)
-        assert exc_info.value.code == ETLErrorCode.DUPLICATE_TEMP_NAME
+        assert exc_info.value.code is ETLErrorCode.DUPLICATE_TEMP_NAME
 
 
 class FanInFirstPart(ETLStep[RunDateETLParams]):
@@ -174,13 +194,50 @@ class MixedModePipeline(ETLPipeline[RunDateETLParams]):
 class TestMixedFanInModes:
     def test_mixed_fan_in_modes_raises(self) -> None:
         compiler = ETLCompiler()
-        with pytest.raises(ETLCompilationError, match="mixes is_fan_in"):
+        with pytest.raises(ETLCompilationError, match="mixes is_fan_in") as exc_info:
             compiler.compile(MixedModePipeline)
 
-    def test_mixed_fan_in_modes_error_code(self) -> None:
-        from loom.etl.compiler._errors import ETLErrorCode
+        assert exc_info.value.code is ETLErrorCode.INVALID_TEMP_FAN_IN_MIX
 
-        compiler = ETLCompiler()
+
+class ConsumeProc(ETLProcess[RunDateETLParams]):
+    steps = [OrdersTempConsumeStep]
+
+
+class ProduceProc(ETLProcess[RunDateETLParams]):
+    steps = [OrdersTempProduceStep]
+
+
+class ProduceAgainProc(ETLProcess[RunDateETLParams]):
+    steps = [ProduceStep2]
+
+
+class MixedProc(ETLProcess[RunDateETLParams]):
+    steps = [MixedFanInStep]
+
+
+class TestParallelProcesses:
+    @pytest.mark.parametrize(
+        ("sibling", "code"),
+        [
+            pytest.param(ConsumeProc, ETLErrorCode.TEMP_NOT_PRODUCED, id="reads-sibling"),
+            pytest.param(ProduceAgainProc, ETLErrorCode.DUPLICATE_TEMP_NAME, id="same-name"),
+            pytest.param(MixedProc, ETLErrorCode.INVALID_TEMP_FAN_IN_MIX, id="mixed-modes"),
+        ],
+    )
+    def test_siblings_neither_share_nor_clash(
+        self, sibling: type[ETLProcess[RunDateETLParams]], code: ETLErrorCode
+    ) -> None:
+        class SiblingsPipeline(ETLPipeline[RunDateETLParams]):
+            processes = [[ProduceProc, sibling]]
+
         with pytest.raises(ETLCompilationError) as exc_info:
-            compiler.compile(MixedModePipeline)
-        assert exc_info.value.code == ETLErrorCode.INVALID_TEMP_FAN_IN_MIX
+            ETLCompiler().compile(SiblingsPipeline)
+
+        assert exc_info.value.code is code
+
+    def test_a_later_process_reads_what_the_group_wrote(self) -> None:
+        class GroupThenRead(ETLPipeline[RunDateETLParams]):
+            processes = [[ProduceProc, FanInProc], ConsumeProc]
+
+        assert len(ETLCompiler().compile(GroupThenRead).processes) == 3

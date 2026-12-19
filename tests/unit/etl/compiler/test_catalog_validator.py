@@ -2,13 +2,22 @@
 
 from __future__ import annotations
 
-from typing import Any
+from collections.abc import Callable
+from dataclasses import replace
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 
 from loom.etl import ETLPipeline, ETLProcess, ETLStep, FromTable, IntoTable
-from loom.etl.compiler import ETLCompilationError, ETLCompiler, ETLErrorCode, validate_plan_catalog
-from loom.etl.compiler._plan import PipelinePlan
+from loom.etl.compiler import (
+    ETLCompilationError,
+    ETLCompiler,
+    ETLErrorCode,
+    validate_plan_catalog,
+    validate_step_catalog,
+)
+from loom.etl.compiler._plan import PipelinePlan, TargetBinding
 from loom.etl.declarative.target import SchemaMode
 from loom.etl.testing import InMemoryCatalog
 from tests.unit.etl.doubles import RunDateIgnoredParams
@@ -46,6 +55,22 @@ class OverwriteProcess(ETLProcess[RunDateIgnoredParams]):
     steps = [OverwriteStepA, StagingSummaryStep]
 
 
+class OverwriteOnlyProcess(ETLProcess[RunDateIgnoredParams]):
+    steps = [OverwriteStepA]
+
+
+class SummaryProcess(ETLProcess[RunDateIgnoredParams]):
+    steps = [StagingSummaryStep]
+
+
+class ParallelCreateConsumePipeline(ETLPipeline[RunDateIgnoredParams]):
+    processes = [[OverwriteOnlyProcess, SummaryProcess]]
+
+
+class ParallelCreateThenConsumePipeline(ETLPipeline[RunDateIgnoredParams]):
+    processes = [[OverwriteOnlyProcess], SummaryProcess]
+
+
 class ReplacePipeline(ETLPipeline[RunDateIgnoredParams]):
     processes = [ReplaceProcess]
 
@@ -54,24 +79,65 @@ class OverwritePipeline(ETLPipeline[RunDateIgnoredParams]):
     processes = [OverwriteProcess]
 
 
-def _plan(pipeline_type: type[ETLPipeline[RunDateIgnoredParams]]) -> PipelinePlan:
-    return ETLCompiler().compile(pipeline_type)
+@pytest.fixture
+def custom_target_plan() -> Callable[[SchemaMode], PipelinePlan]:
+    """Plan whose first step writes ``staging.out`` through a target declared outside loom."""
+
+    def build(schema_mode: SchemaMode) -> PipelinePlan:
+        plan = ETLCompiler().compile(OverwritePipeline)
+        process = plan.processes[0]
+        target = SimpleNamespace(
+            table_ref=SimpleNamespace(ref="staging.out"), schema_mode=schema_mode
+        )
+        first = replace(process.steps[0], target_binding=TargetBinding(cast(Any, target)))
+        return replace(plan, nodes=(replace(process, nodes=(first, *process.steps[1:])),))
+
+    return build
 
 
 class TestValidatePlanCatalogValid:
     def test_valid_catalog_passes(self) -> None:
         catalog = InMemoryCatalog({"raw.orders": (), "staging.out": (), "mart.summary": ()})
-        validate_plan_catalog(_plan(ReplacePipeline), catalog)
+        validate_plan_catalog(ETLCompiler().compile(ReplacePipeline), catalog)
 
     def test_overwrite_target_creates_for_next_step(self) -> None:
         catalog = InMemoryCatalog({"raw.orders": (), "mart.summary": ()})
-        validate_plan_catalog(_plan(OverwritePipeline), catalog)
+        validate_plan_catalog(ETLCompiler().compile(OverwritePipeline), catalog)
+
+    def test_a_process_reads_what_an_earlier_parallel_group_created(self) -> None:
+        plan = ETLCompiler().compile(ParallelCreateThenConsumePipeline)
+
+        validate_plan_catalog(plan, InMemoryCatalog({"raw.orders": (), "mart.summary": ()}))
+
+    def test_a_target_without_a_table_is_not_checked(self) -> None:
+        target = cast(Any, SimpleNamespace(table_ref=None, schema_mode=SchemaMode.OVERWRITE))
+        step = replace(
+            ETLCompiler().compile(ReplacePipeline).steps[0], target_binding=TargetBinding(target)
+        )
+
+        validate_step_catalog(step, InMemoryCatalog({"raw.orders": ()}))
+
+    def test_a_custom_target_creates_its_table_for_the_next_step(
+        self, custom_target_plan: Callable[[SchemaMode], PipelinePlan]
+    ) -> None:
+        plan = custom_target_plan(SchemaMode.OVERWRITE)
+
+        validate_plan_catalog(plan, InMemoryCatalog({"raw.orders": (), "mart.summary": ()}))
 
 
 class TestValidatePlanCatalogErrors:
+    def test_a_custom_target_needs_its_table(
+        self, custom_target_plan: Callable[[SchemaMode], PipelinePlan]
+    ) -> None:
+        plan = custom_target_plan(SchemaMode.STRICT)
+        with pytest.raises(ETLCompilationError, match="staging.out") as exc_info:
+            validate_plan_catalog(plan, InMemoryCatalog({"raw.orders": (), "mart.summary": ()}))
+
+        assert exc_info.value.code is ETLErrorCode.UNKNOWN_TARGET_TABLE
+
     def test_missing_source_raises(self) -> None:
         catalog = InMemoryCatalog({"staging.out": (), "mart.summary": ()})
-        plan = _plan(ReplacePipeline)
+        plan = ETLCompiler().compile(ReplacePipeline)
         with pytest.raises(ETLCompilationError, match="raw.orders") as exc_info:
             validate_plan_catalog(plan, catalog)
 
@@ -79,15 +145,23 @@ class TestValidatePlanCatalogErrors:
 
     def test_missing_non_overwrite_target_raises(self) -> None:
         catalog = InMemoryCatalog({"raw.orders": (), "mart.summary": ()})
-        plan = _plan(ReplacePipeline)
+        plan = ETLCompiler().compile(ReplacePipeline)
         with pytest.raises(ETLCompilationError, match="staging.out") as exc_info:
             validate_plan_catalog(plan, catalog)
 
         assert exc_info.value.code is ETLErrorCode.UNKNOWN_TARGET_TABLE
 
+    def test_a_process_cannot_read_what_a_parallel_sibling_creates(self) -> None:
+        catalog = InMemoryCatalog({"raw.orders": (), "mart.summary": ()})
+        plan = ETLCompiler().compile(ParallelCreateConsumePipeline)
+        with pytest.raises(ETLCompilationError, match="staging.out") as exc_info:
+            validate_plan_catalog(plan, catalog)
+
+        assert exc_info.value.code is ETLErrorCode.UNKNOWN_SOURCE_TABLE
+
     def test_error_message_includes_table_name(self) -> None:
         catalog = InMemoryCatalog({"staging.out": (), "mart.summary": ()})
-        plan = _plan(ReplacePipeline)
+        plan = ETLCompiler().compile(ReplacePipeline)
         with pytest.raises(ETLCompilationError) as exc_info:
             validate_plan_catalog(plan, catalog)
         message = str(exc_info.value)

@@ -27,7 +27,7 @@ from loom.etl import (
     Sources,
 )
 from loom.etl.checkpoint import CheckpointStore
-from loom.etl.compiler import ETLCompilationError, ETLCompiler
+from loom.etl.compiler import ETLCompilationError, ETLCompiler, ETLErrorCode
 from loom.etl.declarative.source import SourceKind
 from loom.etl.engines.polars._checkpoint import PolarsCheckpointIO
 from loom.etl.event import EtlEvent
@@ -173,8 +173,10 @@ class TestCompilerTempValidation:
     def test_compile_pipeline_temp_errors(
         self, catalog: InMemoryCatalog, pipeline: type[ETLPipeline[RunDateIgnoredParams]]
     ) -> None:
-        with pytest.raises(ETLCompilationError, match="normalized"):
+        with pytest.raises(ETLCompilationError, match="normalized") as exc_info:
             ETLCompiler(catalog).compile(pipeline)
+
+        assert exc_info.value.code is ETLErrorCode.TEMP_NOT_PRODUCED
 
     def test_compile_pipeline_sequential_step_sees_prior_parallel_temp(
         self,
@@ -333,6 +335,19 @@ class TestRunnerTempCleanup:
         )
 
         assert cleaner.deleted == ["mem://t/attempts/a-1"]
+
+    def test_a_fan_in_run_key_temp_needs_a_run_key_too(self, catalog: InMemoryCatalog) -> None:
+        class FanInProduceStep(NormalizedProduceStep):
+            sources = Sources(raw=FromTable("raw.orders"))
+            target = IntoTemp("normalized", scope=CheckpointScope.RUN_KEY, is_fan_in=True)
+
+        class FanInProcess(ETLProcess[RunDateIgnoredParams]):
+            steps = [FanInProduceStep]
+
+        class FanInPipeline(ETLPipeline[RunDateIgnoredParams]):
+            processes = [FanInProcess]
+
+        assert ETLCompiler(catalog).compile(FanInPipeline).run_key_temps == {"normalized"}
 
     @pytest.mark.parametrize(
         "include",
