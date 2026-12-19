@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 from typing import Any
 
 from loom.core.log_names import LogField
@@ -20,7 +21,8 @@ class ManifestObserver:
     snapshot. On full success the flow body deletes the manifest
     entirely; on failure it stays and the next attempt loads it via
     :func:`loom.prefect.manifest.completed_steps` to skip already-SUCCESS
-    steps.
+    steps. Steps of parallel processes report from several threads, so each
+    update is saved before the next one starts.
 
     Args:
         store: Backend that persists each updated manifest.
@@ -32,6 +34,7 @@ class ManifestObserver:
     def __init__(self, store: ManifestStore, initial: RunManifest) -> None:
         self._store = store
         self._manifest = initial
+        self._lock = threading.Lock()
 
     def on_event(self, event: Any) -> None:
         """Handle one lifecycle event from the ``Observability``.
@@ -52,15 +55,16 @@ class ManifestObserver:
         else:
             return
 
-        self._manifest = mark_step(self._manifest, event.name, status)
-        try:
-            self._store.save(self._manifest)
-        except Exception:  # noqa: BLE001
-            _log.warning(
-                PrefectEvent.MANIFEST_SAVE_FAILED,
-                extra={LogField.NAME: event.name, LogField.STATUS: status},
-                exc_info=True,
-            )
+        with self._lock:
+            self._manifest = mark_step(self._manifest, event.name, status)
+            try:
+                self._store.save(self._manifest)
+            except Exception:  # noqa: BLE001
+                _log.warning(
+                    PrefectEvent.MANIFEST_SAVE_FAILED,
+                    extra={LogField.NAME: event.name, LogField.STATUS: status},
+                    exc_info=True,
+                )
 
 
 __all__ = ["ManifestObserver"]

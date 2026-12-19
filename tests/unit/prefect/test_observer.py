@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import logging
+import threading
+from datetime import UTC, datetime
 
 import prefect.artifacts
 import pytest
 
 from loom.core.observability.diagnostic import ObservabilityEvent
 from loom.core.observability.event import LifecycleEvent, LifecycleStatus, Scope
-from loom.prefect.observer import PrefectObserver
+from loom.prefect.manifest import RunManifest, completed_steps
+from loom.prefect.observer import ManifestObserver, PrefectObserver
 
 _STDLIB_LOGGER = "loom.core.observability.observer.log"
 _RUN_LOGGER = "prefect.flow_runs"
@@ -118,3 +121,48 @@ class TestPrefectObserver:
 
         summary = "## Nightly\n\n- Status: success\n- Duration: 123.0ms\n"
         assert published == [{"key": "pipeline-summary", "markdown": summary}]
+
+
+class _OverlappingStore:
+    """Manifest store whose first save gives another step time to finish."""
+
+    def __init__(self) -> None:
+        self.overlap: threading.Thread | None = None
+        self.saved: RunManifest | None = None
+
+    def load(self, correlation_id: str) -> RunManifest | None:
+        del correlation_id
+        return self.saved
+
+    def save(self, manifest: RunManifest) -> None:
+        overlap, self.overlap = self.overlap, None
+        if overlap is not None:
+            overlap.start()
+            overlap.join(timeout=0.2)
+        self.saved = manifest
+
+    def delete(self, correlation_id: str) -> None:
+        del correlation_id
+
+
+class TestManifestObserver:
+    def test_a_slow_save_does_not_drop_a_step_that_finished_meanwhile(self) -> None:
+        """A step of a parallel process stays recorded, so a retry does not repeat it."""
+        store = _OverlappingStore()
+        observer = ManifestObserver(
+            store, RunManifest(correlation_id="corr-1", steps=(), updated_at=datetime.now(tz=UTC))
+        )
+        first, second = (
+            LifecycleEvent.end(
+                scope=Scope.STEP, name=name, duration_ms=1.0, status=LifecycleStatus.SUCCESS
+            )
+            for name in ("Orders", "Published")
+        )
+        overlap = threading.Thread(target=observer.on_event, args=(second,))
+        store.overlap = overlap
+
+        observer.on_event(first)
+        overlap.join(timeout=5)
+
+        assert store.saved is not None
+        assert completed_steps(store.saved) == {"Orders", "Published"}
