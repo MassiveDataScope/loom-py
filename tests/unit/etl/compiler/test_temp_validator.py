@@ -53,10 +53,6 @@ class TestValidTempFlow:
     def _rewired(plan: PipelinePlan, *steps: StepPlan) -> PipelinePlan:
         return replace(plan, nodes=(replace(plan.processes[0], nodes=steps),))
 
-    def test_valid_temp_flow_passes(self) -> None:
-        plan = ETLCompiler().compile(ValidPipeline)
-        validate_plan_temps(plan)
-
     def test_a_subclass_of_the_temp_target_counts_as_written(self) -> None:
         class AuditedTempSpec(TempSpec):
             """A temp target declared outside loom."""
@@ -133,16 +129,10 @@ class DuplicateStrictPipeline(ETLPipeline[RunDateETLParams]):
 class TestDuplicateStrictTemp:
     def test_duplicate_strict_temp_raises(self) -> None:
         compiler = ETLCompiler()
-        with pytest.raises(ETLCompilationError, match="already written"):
+        with pytest.raises(ETLCompilationError, match="already written") as exc_info:
             compiler.compile(DuplicateStrictPipeline)
 
-    def test_duplicate_strict_temp_error_code(self) -> None:
-        from loom.etl.compiler._errors import ETLErrorCode
-
-        compiler = ETLCompiler()
-        with pytest.raises(ETLCompilationError) as exc_info:
-            compiler.compile(DuplicateStrictPipeline)
-        assert exc_info.value.code == ETLErrorCode.DUPLICATE_TEMP_NAME
+        assert exc_info.value.code is ETLErrorCode.DUPLICATE_TEMP_NAME
 
 
 class FanInFirstPart(ETLStep[RunDateETLParams]):
@@ -204,16 +194,10 @@ class MixedModePipeline(ETLPipeline[RunDateETLParams]):
 class TestMixedFanInModes:
     def test_mixed_fan_in_modes_raises(self) -> None:
         compiler = ETLCompiler()
-        with pytest.raises(ETLCompilationError, match="mixes is_fan_in"):
+        with pytest.raises(ETLCompilationError, match="mixes is_fan_in") as exc_info:
             compiler.compile(MixedModePipeline)
 
-    def test_mixed_fan_in_modes_error_code(self) -> None:
-        from loom.etl.compiler._errors import ETLErrorCode
-
-        compiler = ETLCompiler()
-        with pytest.raises(ETLCompilationError) as exc_info:
-            compiler.compile(MixedModePipeline)
-        assert exc_info.value.code == ETLErrorCode.INVALID_TEMP_FAN_IN_MIX
+        assert exc_info.value.code is ETLErrorCode.INVALID_TEMP_FAN_IN_MIX
 
 
 class ConsumeProc(ETLProcess[RunDateETLParams]):

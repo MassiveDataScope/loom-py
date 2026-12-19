@@ -67,16 +67,16 @@ class ParallelCreateConsumePipeline(ETLPipeline[RunDateIgnoredParams]):
     processes = [[OverwriteOnlyProcess, SummaryProcess]]
 
 
+class ParallelCreateThenConsumePipeline(ETLPipeline[RunDateIgnoredParams]):
+    processes = [[OverwriteOnlyProcess], SummaryProcess]
+
+
 class ReplacePipeline(ETLPipeline[RunDateIgnoredParams]):
     processes = [ReplaceProcess]
 
 
 class OverwritePipeline(ETLPipeline[RunDateIgnoredParams]):
     processes = [OverwriteProcess]
-
-
-def _plan(pipeline_type: type[ETLPipeline[RunDateIgnoredParams]]) -> PipelinePlan:
-    return ETLCompiler().compile(pipeline_type)
 
 
 @pytest.fixture
@@ -98,15 +98,22 @@ def custom_target_plan() -> Callable[[SchemaMode], PipelinePlan]:
 class TestValidatePlanCatalogValid:
     def test_valid_catalog_passes(self) -> None:
         catalog = InMemoryCatalog({"raw.orders": (), "staging.out": (), "mart.summary": ()})
-        validate_plan_catalog(_plan(ReplacePipeline), catalog)
+        validate_plan_catalog(ETLCompiler().compile(ReplacePipeline), catalog)
 
     def test_overwrite_target_creates_for_next_step(self) -> None:
         catalog = InMemoryCatalog({"raw.orders": (), "mart.summary": ()})
-        validate_plan_catalog(_plan(OverwritePipeline), catalog)
+        validate_plan_catalog(ETLCompiler().compile(OverwritePipeline), catalog)
+
+    def test_a_process_reads_what_an_earlier_parallel_group_created(self) -> None:
+        plan = ETLCompiler().compile(ParallelCreateThenConsumePipeline)
+
+        validate_plan_catalog(plan, InMemoryCatalog({"raw.orders": (), "mart.summary": ()}))
 
     def test_a_target_without_a_table_is_not_checked(self) -> None:
         target = cast(Any, SimpleNamespace(table_ref=None, schema_mode=SchemaMode.OVERWRITE))
-        step = replace(_plan(ReplacePipeline).steps[0], target_binding=TargetBinding(target))
+        step = replace(
+            ETLCompiler().compile(ReplacePipeline).steps[0], target_binding=TargetBinding(target)
+        )
 
         validate_step_catalog(step, InMemoryCatalog({"raw.orders": ()}))
 
@@ -130,7 +137,7 @@ class TestValidatePlanCatalogErrors:
 
     def test_missing_source_raises(self) -> None:
         catalog = InMemoryCatalog({"staging.out": (), "mart.summary": ()})
-        plan = _plan(ReplacePipeline)
+        plan = ETLCompiler().compile(ReplacePipeline)
         with pytest.raises(ETLCompilationError, match="raw.orders") as exc_info:
             validate_plan_catalog(plan, catalog)
 
@@ -138,7 +145,7 @@ class TestValidatePlanCatalogErrors:
 
     def test_missing_non_overwrite_target_raises(self) -> None:
         catalog = InMemoryCatalog({"raw.orders": (), "mart.summary": ()})
-        plan = _plan(ReplacePipeline)
+        plan = ETLCompiler().compile(ReplacePipeline)
         with pytest.raises(ETLCompilationError, match="staging.out") as exc_info:
             validate_plan_catalog(plan, catalog)
 
@@ -146,7 +153,7 @@ class TestValidatePlanCatalogErrors:
 
     def test_a_process_cannot_read_what_a_parallel_sibling_creates(self) -> None:
         catalog = InMemoryCatalog({"raw.orders": (), "mart.summary": ()})
-        plan = _plan(ParallelCreateConsumePipeline)
+        plan = ETLCompiler().compile(ParallelCreateConsumePipeline)
         with pytest.raises(ETLCompilationError, match="staging.out") as exc_info:
             validate_plan_catalog(plan, catalog)
 
@@ -154,7 +161,7 @@ class TestValidatePlanCatalogErrors:
 
     def test_error_message_includes_table_name(self) -> None:
         catalog = InMemoryCatalog({"staging.out": (), "mart.summary": ()})
-        plan = _plan(ReplacePipeline)
+        plan = ETLCompiler().compile(ReplacePipeline)
         with pytest.raises(ETLCompilationError) as exc_info:
             validate_plan_catalog(plan, catalog)
         message = str(exc_info.value)
