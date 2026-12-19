@@ -4,6 +4,17 @@
 
 ## 💥 Breaking
 
+- **Prefect:** the `retry` block of a deployment counts attempts, the first one
+  included. Replace `flow_retries: 2` with `max_attempts: 3`, and
+  `flow_retry_delay_seconds` with `delay_seconds`. The defaults keep their meaning:
+  three attempts, 60 seconds apart. An unknown key in the block is now a
+  `ConfigError`; it used to be ignored. A list of delays or a fractional delay is
+  also a `ConfigError`: `delay_seconds` is one whole number.
+
+- **Prefect:** `etl_flow` no longer takes `flow_config_path`, and `FlowConfig` and
+  `load_flow_config` are removed. Declare the policy in the `retry` block of the
+  file passed as `config_path`.
+
 - **ETL:** the package `loom.etl.io` is removed. Import `FromMongo`, `FromDynamoDB`,
   `FromClickHouse` and `IntoClickHouse` from `loom.etl`. The document readers and the
   ClickHouse writer are now part of the Polars engine and are not public.
@@ -1832,6 +1843,9 @@
 - **core (model):** the repr of every Loom struct masks secret-named entries of mapping fields as `***`. `LoomStruct`, `LoomFrozenStruct` and `StrictStruct` share one display, used by `repr` and by rich's `__rich_repr__`: each field goes through `mask_structure`, so a plain `dict` field such as a job payload no longer prints a password, token or API key, at any depth of mappings, lists, tuples and nested Loom structs; a struct outside the Loom family shows its own repr. A container that holds itself shows the cycle as builtins do (`{...}`, `[...]`, `(...)`), and a struct met again inside its own fields as `...`, as msgspec does. A struct with nothing to mask shows exactly as msgspec shows it, and a `Secret`, `Dsn` or `RedactedMap` field as before. What changes for a test that pins a repr: a `Secret` or `Dsn` inside a mapping, list or tuple field shows as the quoted string `'***'` or the quoted masked address. `mask_structure` keeps keys as written and returns a value with nothing to mask as it is, so `repr`, `str` and `format` of a `RedactedMap` and `dump_config` keep a non-string key such as `{1: 'http'}`, where they showed `{'1': 'http'}`.
 
 ## ✨ Features
+
+- **core:** `loom.core.uuid7.uuid7()` returns a UUIDv7, whose values sort by the
+  millisecond they were created. Python has its own only from 3.14.
 
 - **ETL maintenance:** `MaintainTable` and `MaintainSchema` declare
   `checkpoint()`, which writes a checkpoint of the table's log at its current

@@ -22,7 +22,7 @@ import prefect
 
 from loom.core.environment import Environment
 from loom.core.errors import InvalidValue, UnknownKey
-from loom.prefect._config import FlowConfig, flow_config_from_mapping
+from loom.prefect._config import RetryPolicy
 from loom.prefect._flow_yaml import (
     extract_pool_config,
     extract_trigger,
@@ -49,7 +49,7 @@ class FlowSettings:
     pool_config: dict[Environment, dict[str, Any]]
     tags: tuple[str, ...]
     notifiers: tuple[Notifier, ...]
-    retry_policy: FlowConfig
+    retry_policy: RetryPolicy
     trigger: FlowTrigger | None = None
 
     def assemble(
@@ -169,7 +169,7 @@ def flow_settings_from_mapping(raw_cfg: Mapping[str, Any]) -> FlowSettings:
         pool_config=extract_pool_config(raw_cfg),
         tags=coerce_tags(raw_cfg.get("tags")),
         notifiers=build_notifiers(raw_cfg.get("notifications"), aws=raw_cfg.get("aws")),
-        retry_policy=flow_config_from_mapping(raw_cfg.get("retry")),
+        retry_policy=RetryPolicy.from_mapping(raw_cfg.get("retry")),
         trigger=extract_trigger(raw_cfg),
     )
 
