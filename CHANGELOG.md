@@ -15,11 +15,16 @@
   `correlation_id`, and a new `attempt_id`. A table that exists takes both columns on
   the next append and keeps `correlation_id` for its old rows; read history with
   `coalesce(run_key, correlation_id)`. `process_runs` and `step_runs` now store the
-  real attempt number instead of always 1. ETL lifecycle records carry `run_key` and
-  `attempt_id` instead of `correlation_id`.
+  attempt number passed to `run` instead of always 1; under Prefect it is still 1.
+
+- **ETL:** lifecycle log records carry `loom.lifecycle.meta.run_key` and
+  `loom.lifecycle.meta.attempt_id`, and their `loom.correlation_id` is now empty. The
+  `loom.lifecycle.event_id` of a pipeline is its `attempt_id`; it was the `run_id`.
+  `RecordingRunObserver` events have `run_key` in place of `correlation_id`.
 
 - **ETL:** `run_id`, `process_run_id` and `step_run_id` are UUIDv7. Under Prefect,
-  `run_id` was `<deployment>-<8 hex>`; filter by `run_key` to find a deployment.
+  `run_id` was `<deployment>-<8 hex>`; filter by `run_key` to find a deployment. The
+  audit column `_loom_run_id` takes the new format too.
 
 - **Prefect:** the `retry` block of a deployment counts attempts, the first one
   included. Replace `flow_retries: 2` with `max_attempts: 3`, and

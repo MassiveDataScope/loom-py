@@ -195,7 +195,7 @@ class RecordingRunObserver(LifecycleObserver):
         event_key = (event.scope, event.id)
         if event.kind is EventKind.END and event_key in self._synthesized_terminal_events:
             return
-        name = _event_name(event)
+        name = self._event_name(event)
         data: dict[str, Any] = {
             "scope": event.scope,
             "kind": event.kind,
@@ -203,7 +203,7 @@ class RecordingRunObserver(LifecycleObserver):
             "trace_id": event.trace_id,
             "run_key": event.meta.get("run_key"),
             "id": event.id,
-            "status": _run_status(event),
+            "status": self._run_status(event),
             "duration_ms": event.duration_ms,
             "error": event.failure.describe() if event.failure else None,
             "meta": event.meta,
@@ -272,26 +272,26 @@ class RecordingRunObserver(LifecycleObserver):
                 deduped.append(status)
         return deduped
 
+    @staticmethod
+    def _event_name(event: LifecycleEvent) -> EventName:
+        if event.scope is Scope.PIPELINE and event.kind is EventKind.START:
+            return EventName.PIPELINE_START
+        if event.scope is Scope.PIPELINE and event.kind is not EventKind.START:
+            return EventName.PIPELINE_END
+        if event.scope is Scope.PROCESS and event.kind is EventKind.START:
+            return EventName.PROCESS_START
+        if event.scope is Scope.PROCESS and event.kind is not EventKind.START:
+            return EventName.PROCESS_END
+        if event.scope is Scope.STEP and event.kind is EventKind.START:
+            return EventName.STEP_START
+        if event.scope is Scope.STEP and event.kind is EventKind.ERROR:
+            return EventName.STEP_ERROR
+        return EventName.STEP_END
 
-def _event_name(event: LifecycleEvent) -> EventName:
-    if event.scope is Scope.PIPELINE and event.kind is EventKind.START:
-        return EventName.PIPELINE_START
-    if event.scope is Scope.PIPELINE and event.kind is not EventKind.START:
-        return EventName.PIPELINE_END
-    if event.scope is Scope.PROCESS and event.kind is EventKind.START:
-        return EventName.PROCESS_START
-    if event.scope is Scope.PROCESS and event.kind is not EventKind.START:
-        return EventName.PROCESS_END
-    if event.scope is Scope.STEP and event.kind is EventKind.START:
-        return EventName.STEP_START
-    if event.scope is Scope.STEP and event.kind is EventKind.ERROR:
-        return EventName.STEP_ERROR
-    return EventName.STEP_END
-
-
-def _run_status(event: LifecycleEvent) -> RunStatus | None:
-    if event.status is LifecycleStatus.SUCCESS:
-        return RunStatus.SUCCESS
-    if event.status is LifecycleStatus.FAILURE:
-        return RunStatus.FAILED
-    return None
+    @staticmethod
+    def _run_status(event: LifecycleEvent) -> RunStatus | None:
+        if event.status is LifecycleStatus.SUCCESS:
+            return RunStatus.SUCCESS
+        if event.status is LifecycleStatus.FAILURE:
+            return RunStatus.FAILED
+        return None

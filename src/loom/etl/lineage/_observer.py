@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import threading
-from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -53,13 +52,13 @@ class _OpenSpan:
 
     def closed_by(self, end: LifecycleEvent) -> LineageRecord:
         """The record of the run that *end* completes."""
-        meta: Mapping[str, Any] = self.start.meta
+        attempt = self.start.meta.get("attempt")
         entity_id = self.start.id or self.start.name
         common: dict[str, Any] = {
-            "run_id": meta.get("run_id") or entity_id,
-            "attempt_id": meta.get("attempt_id") or entity_id,
-            "attempt": meta.get("attempt") or 1,
-            "run_key": meta.get("run_key"),
+            "run_id": self._text("run_id") or entity_id,
+            "attempt_id": self._text("attempt_id") or entity_id,
+            "attempt": attempt if isinstance(attempt, int) else 1,
+            "run_key": self._text("run_key"),
             "started_at": self.started_at,
             "status": RunStatus.FAILED if end.kind is EventKind.ERROR else RunStatus.SUCCESS,
             "duration_ms": int(end.duration_ms or 0),
@@ -81,9 +80,14 @@ class _OpenSpan:
             event=EventName.STEP_END,
             step_run_id=entity_id,
             step=self.start.name,
-            process_run_id=meta.get("process_run_id"),
+            process_run_id=self._text("process_run_id"),
             **common,
         )
+
+    def _text(self, key: str) -> str | None:
+        """The text that the span carries under *key*, or ``None`` when it is not text."""
+        value = self.start.meta.get(key)
+        return value if isinstance(value, str) else None
 
 
 __all__ = ["LineageObserver"]

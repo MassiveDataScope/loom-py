@@ -411,6 +411,18 @@ class TestRunPipeline:
         assert any(attempt.attempt_id in path for path in cleaner.deleted)
         assert any("orders-2024-01-01" in path for path in cleaner.deleted) is deleted
 
+    def test_a_run_without_a_key_deletes_only_the_temps_of_its_attempt(
+        self, compiler: ETLCompiler, params: RunDateIgnoredParams, executor_factory: ExecutorFactory
+    ) -> None:
+        cleaner = RecordingCleaner()
+        store = CheckpointStore("memory://temps", backend=InMemoryCheckpointIO(), cleaner=cleaner)
+        executor, _, _ = executor_factory(checkpoint_store=store)
+
+        executor.run_pipeline(compiler.compile(PipelineSeq), params)
+
+        [deleted] = cleaner.deleted
+        assert "/runs/" in deleted
+
 
 class TestFlush:
     def test_flush_calls_observer_capability(self) -> None:
