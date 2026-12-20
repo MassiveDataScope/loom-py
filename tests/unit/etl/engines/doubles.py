@@ -20,7 +20,7 @@ from loom.etl.engines.polars._reader import PolarsSourceReader
 from loom.etl.engines.polars._writer import PolarsTargetWriter
 from loom.etl.engines.polars.dtype import frame_type_to_polars
 from loom.etl.pipeline import ETLParams
-from loom.etl.ports.contracts import SourceReader, TargetWriter
+from loom.etl.ports import SourceReader, TargetWriter
 from loom.etl.schema import FrameType, LoomDtype, StructType
 from loom.etl.storage._config import AuditConfig, MissingTablePolicy
 from tests.unit.etl.doubles import lake

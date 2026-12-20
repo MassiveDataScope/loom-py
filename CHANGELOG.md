@@ -20,6 +20,9 @@
   - `loom.etl.schema`: `JsonMismatch`, `ColumnSchema`, `LoomDtype`, `FrameType`, `SchemaNotFoundError`, `SchemaError`, `ListType`, `ArrayType`, `StructType`, `StructField`, `DecimalType`, `DatetimeType`, `DurationType`, `CategoricalType`, `EnumType`
   - `loom.etl.storage`: `TableLocation`, `StorageLocator`, `StorageEngine`, `StorageConfig`, `StorageDefaults`, `CatalogConnection`, `TablePathConfig`, `TableRoute`, `FilePathConfig`, `FileRoute`, `MaintenanceConfig`, `MaintenanceVacuumConfig`
   - `loom.etl.temp`: `FsspecTempCleaner`, `TempScope`, `TempStore`
+  The modules `loom.etl.ports.contracts` and `loom.etl.runner.core` are private: import from
+  `loom.etl.ports` (which also exports `ETLEngine`, `RunBackends`, `StreamingSourceReader` and
+  `JsonDecodeFailureRecognizer`) and from `loom.etl.runner`.
 
 - **ETL:** the acronym is spelled `ETL` in every class name (PEP 8). Rename: `EtlEngine` to
   `ETLEngine`, `EtlEngines` to `ETLEngines`, `PolarsEtlEngine` to `PolarsETLEngine`,
@@ -1099,8 +1102,8 @@
   `RunBackends` of one run: `io()`, `lineage_writer(lineage)`,
   `client_executor()` and `temp_io()`. `create_backends`,
   `create_lineage_writer` and `create_client_executor` are removed, and the
-  engine now builds the temp I/O the runner used to choose. `EtlEngine`
-  and `RunBackends` are imported from `loom.etl.ports.contracts`
+  engine now builds the temp I/O the runner used to choose. `ETLEngine`
+  and `RunBackends` are imported from `loom.etl.ports`
   (`EtlEngine` was in `loom.etl.runner._engines`).
   - The Spark engine requires the session once, in `for_run`; the separate
     refusal of `create_lineage_writer` without a session is gone with the method.

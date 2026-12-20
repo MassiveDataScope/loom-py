@@ -16,7 +16,7 @@ from loom.etl.engines.polars.targets._clickhouse import ClickHouseClientExecutor
 from loom.etl.executor import ETLExecutor
 from loom.etl.pipeline import ETLParams, ETLPipeline, ETLProcess
 from loom.etl.pipeline._step_client import ClientStep
-from loom.etl.ports.contracts import ClientCommandExecutor
+from loom.etl.ports import ClientCommandExecutor
 from loom.etl.testing import InMemorySourceReader, InMemoryTargetWriter
 
 # ---------------------------------------------------------------------------

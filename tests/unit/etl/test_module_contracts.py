@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import ast
 import tomllib
 from collections.abc import Callable
-from importlib import import_module
 from importlib.util import find_spec
 from pathlib import Path
 from types import ModuleType
@@ -83,7 +83,7 @@ class TestModuleReloadContracts:
             "loom.core.observability.protocol-LifecycleObserver",
             "loom.etl.lineage.sinks._protocol-LineageStore",
             "loom.etl.pipeline._params-ETLParams",
-            "loom.etl.ports.contracts-TableDiscovery",
+            "loom.etl.ports._contracts-TableDiscovery",
             "loom.etl.lineage._config-ETLObservabilityConfig",
         ],
         ids=str,
@@ -188,7 +188,7 @@ class TestModuleReloadContracts:
         "case",
         [
             "loom.etl.declarative.target._history-IntoHistory",
-            "loom.etl.runner.core-ETLRunner",
+            "loom.etl.runner._core-ETLRunner",
             "loom.etl.runner._engines-ETLEngines",
             "loom.etl.runner.config_loader-_load_yaml",
             "loom.etl.storage._locator-StorageLocator",
@@ -248,7 +248,7 @@ class TestStableRuntimeContracts:
 
     def test_storage_protocols_runtime_checkable_contracts(self) -> None:
         from loom.etl.declarative.expr._refs import TableRef
-        from loom.etl.ports.contracts import (
+        from loom.etl.ports import (
             SourceReader,
             SQLExecutor,
             TableDiscovery,
@@ -318,15 +318,11 @@ class TestStableRuntimeContracts:
 
         assert not hasattr(owner, name)
 
-    def test_the_root_exports_nothing(self) -> None:
-        etl = import_module("loom.etl")
+    def test_the_root_is_only_a_docstring(self) -> None:
+        tree = ast.parse(Path("src/loom/etl/__init__.py").read_text(encoding="utf-8"))
 
-        assert not hasattr(etl, "__all__")
-        assert not [
-            name
-            for name, value in vars(etl).items()
-            if not name.startswith("__") and not isinstance(value, ModuleType)
-        ]
+        assert len(tree.body) == 1
+        assert ast.get_docstring(tree)
 
 
 class TestTestingHelpersDeclareTheirPytestDependency:

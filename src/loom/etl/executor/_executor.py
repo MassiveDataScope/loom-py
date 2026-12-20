@@ -59,7 +59,7 @@ from loom.etl.executor._agents import AgentMapper
 from loom.etl.executor._dispatcher import ParallelDispatcher, ThreadDispatcher
 from loom.etl.lineage._records import WriteContext
 from loom.etl.pipeline._step_sql import StepSQL
-from loom.etl.ports.contracts import (
+from loom.etl.ports import (
     AgentBatchRunner,
     ClientCommandExecutor,
     JsonDecodeFailureRecognizer,

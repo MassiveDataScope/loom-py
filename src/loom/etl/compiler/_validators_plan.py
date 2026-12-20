@@ -19,7 +19,7 @@ from loom.etl.compiler._plan import (
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.source._specs import TableSourceSpec, TempSourceSpec
 from loom.etl.declarative.target._temp import TempFanInSpec, TempSpec
-from loom.etl.ports.contracts import TableDiscovery
+from loom.etl.ports import TableDiscovery
 
 
 @dataclass

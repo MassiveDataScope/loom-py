@@ -10,6 +10,7 @@ Entrypoints and Runtime Contracts
    loom.etl.runner
    loom.etl.deployment
    loom.etl.compiler
+   loom.etl.executor
    loom.etl.ports
 
 Declarative Authoring
@@ -42,7 +43,6 @@ Backends
 .. autosummary::
    :toctree: generated
 
-   loom.etl.engines._historify
    loom.etl.engines.polars.engine
    loom.etl.engines.polars.dtype
    loom.etl.engines.spark.engine

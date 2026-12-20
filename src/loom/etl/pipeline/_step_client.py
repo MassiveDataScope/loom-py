@@ -18,7 +18,7 @@ The concrete client type depends on the backend configured in the runner:
 
 To use ``ClientStep`` with the Polars engine, configure ``storage.clickhouse``:
 ``ETLRunner.from_config`` then builds the client.  Otherwise pass any
-:class:`~loom.etl.ports.contracts.ClientCommandExecutor` as ``client_executor``.
+:class:`~loom.etl.ports.ClientCommandExecutor` as ``client_executor``.
 
 Example step::
 

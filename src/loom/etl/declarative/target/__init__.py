@@ -102,9 +102,9 @@ on any target builder (:class:`IntoTable`, :class:`IntoFile`,
 .. note::
     :class:`ClientSpec` is included in this union because it is produced by
     :meth:`IntoClient._to_spec`, but it is **never** passed to
-    :meth:`~loom.etl.ports.contracts.TargetWriter.write`.  The executor
+    :meth:`~loom.etl.ports.TargetWriter.write`.  The executor
     intercepts it before the write path and routes it to
-    :class:`~loom.etl.ports.contracts.ClientCommandExecutor`.  Both
+    :class:`~loom.etl.ports.ClientCommandExecutor`.  Both
     :class:`~loom.etl.engines._write_policy.WritePolicy` and
     the ClickHouse writer reject it explicitly as a defensive guard.
 """

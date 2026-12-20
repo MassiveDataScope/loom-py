@@ -9,7 +9,7 @@ from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.lineage._config import LineageConfig
 from loom.etl.lineage._records import LineageRecord
 from loom.etl.lineage.sinks import LineageWriter
-from loom.etl.ports.contracts import (
+from loom.etl.ports import (
     ClientCommandExecutor,
     RunBackends,
     SourceReader,

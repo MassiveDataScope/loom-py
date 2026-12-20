@@ -20,7 +20,7 @@ from loom.etl.engines.polars.targets._clickhouse import (
 )
 from loom.etl.lineage._config import LineageConfig
 from loom.etl.lineage.sinks import RecordFrameTargetWriter, TargetLineageWriter
-from loom.etl.ports.contracts import (
+from loom.etl.ports import (
     ClientCommandExecutor,
     ETLEngine,
     RunBackends,

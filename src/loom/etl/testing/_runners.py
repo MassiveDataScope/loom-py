@@ -23,7 +23,7 @@ from loom.etl.engines.polars._frame_schema import PolarsFrameSchema
 from loom.etl.engines.polars._reader import execute_sql
 from loom.etl.engines.polars.dtype import frame_type_to_polars
 from loom.etl.executor import ETLExecutor
-from loom.etl.ports.contracts import SourceReader, TargetWriter
+from loom.etl.ports import SourceReader, TargetWriter
 from loom.etl.schema._schema import ColumnSchema, FrameType, SchemaError
 from loom.etl.temp import TempScope, TempStore
 from loom.etl.testing._delta import _DeltaRoot

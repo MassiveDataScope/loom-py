@@ -43,7 +43,7 @@ from loom.etl.engines._historify import HistorifyOps, scd2_transform
 from loom.etl.engines._merge import MergePlan
 from loom.etl.event import ETLEvent, ETLKey
 from loom.etl.lineage._records import LineageRecord
-from loom.etl.ports.contracts import TargetWriter
+from loom.etl.ports import TargetWriter
 from loom.etl.schema._schema import ColumnSchema, SchemaNotFoundError, StructType
 from loom.etl.storage._config import AuditConfig, MissingTablePolicy
 from loom.etl.storage._file_locator import FileLocator, FileRoutes

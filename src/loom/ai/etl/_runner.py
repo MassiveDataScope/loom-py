@@ -1,4 +1,4 @@
-"""The Polars implementation of :class:`~loom.etl.ports.contracts.AgentBatchRunner`."""
+"""The Polars implementation of :class:`~loom.etl.ports.AgentBatchRunner`."""
 
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ from loom.ai.etl._validation import validation_issues
 from loom.ai.execution import AgentHost
 from loom.core.errors import InvalidValue, UnknownKey
 from loom.core.model import loom_type
-from loom.etl.ports.contracts import AgentIssue
+from loom.etl.ports import AgentIssue
 
 ResultT = TypeVar("ResultT")
 

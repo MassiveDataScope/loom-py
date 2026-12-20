@@ -11,7 +11,7 @@ import pytest
 from loom.core.config import ConfigError
 from loom.core.config.loader import load_config
 from loom.core.model.redaction import RedactedMap
-from loom.etl.runner.core import ETLRunner
+from loom.etl.runner import ETLRunner
 from loom.etl.storage import (
     STORAGE_KEYED_COLLECTIONS,
     DeltaWriteOptions,

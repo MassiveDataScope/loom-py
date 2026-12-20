@@ -10,7 +10,7 @@ from decimal import Decimal
 from typing import Any, NoReturn, Self
 
 from loom.core.errors import InternalError
-from loom.etl.ports.contracts import AgentBatchRunner, AgentIssue, AgentIssueKind
+from loom.etl.ports import AgentBatchRunner, AgentIssue, AgentIssueKind
 from loom.etl.storage._config import StorageEngine
 
 
