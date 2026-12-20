@@ -44,6 +44,7 @@ from loom.core.model.introspection import ModelDeclaration
 from loom.etl.declarative._declared_table import DeclaredTable, TableDeclaration
 from loom.etl.declarative._format import Format
 from loom.etl.declarative._read_options import ReadOptions
+from loom.etl.declarative._temp_name import TempName
 from loom.etl.declarative._utils import _clone_slots
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.source._from_clickhouse import FromClickHouse
@@ -490,7 +491,8 @@ class FromTemp:
 
     Args:
         name: Logical name of the intermediate to consume — must match the
-              corresponding :class:`~loom.etl.IntoTemp`.
+              corresponding :class:`~loom.etl.IntoTemp`. Both ignore upper case
+              and the blanks around it.
 
     Example::
 
@@ -500,7 +502,7 @@ class FromTemp:
     __slots__ = ("_name",)
 
     def __init__(self, name: str) -> None:
-        self._name = name
+        self._name = TempName(name)
 
     @property
     def temp_name(self) -> str:

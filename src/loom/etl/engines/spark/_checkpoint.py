@@ -82,15 +82,21 @@ class SparkCheckpointIO:
         """
         schemas = [{field.name: field.dataType for field in part.schema} for part in parts]
         FanInColumns(name, schemas).require_agreement()
-        rows = functools.reduce(
-            lambda rows, part: rows.unionByName(part, allowMissingColumns=True), parts
-        )
         given = list(dict.fromkeys(column for schema in schemas for column in schema))
-        if len(rows.columns) < len(given):
-            raise InvalidType(
-                f"The writers of IntoTemp({name!r}) give the columns {given}, and Spark reads "
-                f"them as {rows.columns}. Give each column one spelling in every step."
+        joined = InvalidType(
+            f"The writers of IntoTemp({name!r}) give the columns {given}, and Spark reads two "
+            "of them as one. Give each column one spelling in every step."
+        )
+        try:
+            rows = functools.reduce(
+                lambda rows, part: rows.unionByName(part, allowMissingColumns=True), parts
             )
+        except Exception as exc:
+            if not self._is_analysis_error(exc):
+                raise
+            raise joined from exc
+        if len(rows.columns) < len(given):
+            raise joined
         return rows
 
     @staticmethod
@@ -121,7 +127,12 @@ class SparkCheckpointIO:
         try:
             return self._spark.read.parquet(path)
         except Exception as exc:
-            t = type(exc)
-            if t.__module__.startswith("pyspark") and t.__name__ == "AnalysisException":
+            if self._is_analysis_error(exc):
                 return None
             raise
+
+    @staticmethod
+    def _is_analysis_error(exc: Exception) -> bool:
+        """Whether Spark refused the plan; by name, as pyspark is an optional dependency."""
+        t = type(exc)
+        return t.__module__.startswith("pyspark") and t.__name__ == "AnalysisException"

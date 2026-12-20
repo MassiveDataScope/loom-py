@@ -33,6 +33,7 @@ from loom.core.schema import SchemaMode
 from loom.etl.declarative._checkpoint_scope import CheckpointScope
 from loom.etl.declarative._declared_table import DeclaredTable, TableDeclaration
 from loom.etl.declarative._format import Format
+from loom.etl.declarative._temp_name import TempName
 from loom.etl.declarative._utils import _clone_slots
 from loom.etl.declarative._write_options import WriteOptions
 from loom.etl.declarative.expr._params import ParamExpr
@@ -570,7 +571,8 @@ class IntoTemp:
     Args:
         name:   Logical name identifying this intermediate.  By default the
                 name must be unique across the pipeline — the compiler raises
-                if two steps write to the same name.
+                if two steps write to the same name.  Upper case and the blanks
+                around it are ignored: ``"Sales"`` and ``"sales"`` are one name.
         scope:  Lifetime scope.  Defaults to :attr:`~loom.etl.CheckpointScope.ATTEMPT`.
         is_fan_in: When ``True``, multiple steps may write to this name; their
                    outputs are concatenated and exposed as one logical
@@ -582,8 +584,8 @@ class IntoTemp:
                    again replaces its own rows.
 
     Raises:
-        InvalidValue: When *name* has a ``/``: it would be stored inside the folder
-            of another intermediate.
+        InvalidValue: When *name* is blank, ``.`` or ``..``, or has a ``/``: it would
+            be stored in the folder of another intermediate.
 
     Example::
 
@@ -603,11 +605,7 @@ class IntoTemp:
         scope: CheckpointScope = CheckpointScope.ATTEMPT,
         is_fan_in: bool = False,
     ) -> None:
-        if name in {"", ".", ".."} or "/" in name:
-            raise InvalidValue(
-                f"IntoTemp({name!r}): the name must name a folder, such as 'orders', without a '/'."
-            )
-        self._name = name
+        self._name = TempName(name)
         self._scope = scope
         self._is_fan_in = is_fan_in
 

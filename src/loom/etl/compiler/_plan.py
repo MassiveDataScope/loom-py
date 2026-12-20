@@ -348,10 +348,9 @@ class PipelinePlan:
     @property
     def repeated_stage_names(self) -> frozenset[str]:
         """Names that more than one process or step has, so ``include=`` runs all of them."""
-        stages = (*self.processes, *self.steps)
-        return frozenset(
-            name for name, count in Counter(stage.name for stage in stages).items() if count > 1
-        )
+        processes = Counter(process.name for process in self.processes)
+        names = processes + Counter(step.name for step in self.steps)
+        return frozenset(name for name, count in names.items() if count > 1)
 
     @property
     def temp_names(self) -> frozenset[str]:

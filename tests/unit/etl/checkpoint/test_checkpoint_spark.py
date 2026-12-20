@@ -90,11 +90,15 @@ class TestSparkCheckpointIO:
             backend.write("orders", "/var/lib/loom/tmp", object(), writer=None)
 
     @pytest.mark.spark
-    @pytest.mark.parametrize(("one", "other"), [("ID", "id"), ("I", "ı")])
+    @pytest.mark.parametrize(
+        ("one", "other", "value"),
+        [("ID", "id", 2), ("I", "ı", 2), ("ID", "id", [2])],
+        ids=["case", "letter", "case-and-type"],
+    )
     def test_union_refuses_two_columns_that_spark_reads_as_one(
-        self, spark_backend: StoreBackend, one: str, other: str
+        self, spark_backend: StoreBackend, one: str, other: str, value: Any
     ) -> None:
-        parts = [spark_backend.frame([{one: 1}]), spark_backend.frame([{other: 2}])]
+        parts = [spark_backend.frame([{one: 1}]), spark_backend.frame([{other: value}])]
 
         with pytest.raises(InvalidType, match=f"'sales'.*'{one}'.*'{other}'"):
             spark_backend.open_io().union("sales", parts)

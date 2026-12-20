@@ -143,10 +143,19 @@ class TestTempSpecConstruction:
         assert spec.temp_name == "orders"
         assert spec.temp_scope is scope
 
-    @pytest.mark.parametrize("name", ["sales/StoreStep", "", ".", ".."])
-    def test_into_temp_refuses_a_name_that_is_not_a_folder_of_its_own(self, name: str) -> None:
-        with pytest.raises(InvalidValue, match=re.escape(f"IntoTemp({name!r})")):
-            IntoTemp(name)
+    @pytest.mark.parametrize("declare", [IntoTemp, FromTemp])
+    @pytest.mark.parametrize("name", ["sales/StoreStep", "", " ", ".", ".."])
+    def test_a_name_that_is_not_a_folder_of_its_own_is_refused(
+        self, declare: Callable[[str], Any], name: str
+    ) -> None:
+        with pytest.raises(InvalidValue, match=re.escape(f"{name!r} cannot name a temp")):
+            declare(name)
+
+    @pytest.mark.parametrize("declare", [IntoTemp, FromTemp])
+    def test_a_name_ignores_upper_case_and_the_blanks_around_it(
+        self, declare: Callable[[str], Any]
+    ) -> None:
+        assert declare(" Sales ").temp_name == "sales"
 
     def test_from_temp_to_spec_kind_is_temp(self) -> None:
         spec = FromTemp("orders")._to_spec("data")
@@ -237,13 +246,14 @@ class TestCheckpointStore:
         with caplog.at_level(logging.INFO), pytest.raises(FileNotFoundError, match="WebStep"):
             store.get("sales", attempt=attempt, writers=("StoreStep", "WebStep"), scope=scope)
 
+        folder = tmp_path / "attempts" / attempt.attempt_id / "sales"
         assert [
-            (record.message, Path(vars(record)[EtlKey.URI]).name)
+            (record.message, vars(record)[EtlKey.URI])
             for record in caplog.records
             if record.message in (EtlEvent.CHECKPOINT_HIT, EtlEvent.CHECKPOINT_MISSED)
         ] == [
-            (EtlEvent.CHECKPOINT_HIT, "StoreStep.arrow"),
-            (EtlEvent.CHECKPOINT_MISSED, "WebStep.arrow"),
+            (EtlEvent.CHECKPOINT_HIT, f"{folder}/StoreStep.arrow"),
+            (EtlEvent.CHECKPOINT_MISSED, f"{folder}/WebStep.arrow"),
         ]
 
     def test_a_reader_bound_to_the_attempt_does_not_find_a_run_key_temp(

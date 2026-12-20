@@ -68,10 +68,12 @@
   The events `CHECKPOINT_HIT` and `CHECKPOINT_MISSED` are now logged once for each part,
   with its own URI.
 
-- **ETL:** `IntoTemp` refuses an empty name, `.`, `..` and a name with a `/`
-  (`InvalidValue`): it was stored in the folder of another temp, and one could replace the
-  rows of the other. Rename it, for example `sales/daily` to `sales_daily`, also in its
-  `FromTemp`.
+- **ETL:** the name of a temp ignores upper case and the blanks around it: `IntoTemp("Sales")`
+  and `FromTemp("sales")` are one temp, stored as `sales`. Two temps that differed only in
+  upper case are now one, and no longer compile unless both are `is_fan_in`. A blank name,
+  `.`, `..` and a name with a `/` are refused (`InvalidValue`): it was stored in the folder of
+  another temp, and one could replace the rows of the other. Rename it, for example
+  `sales/daily` to `sales_daily`.
 
 - **Prefect:** `etl_flow` with a `manifest_store` refuses a pipeline where two processes or
   steps have one name (`InvalidValue`), also one step listed twice. The manifest knows them
