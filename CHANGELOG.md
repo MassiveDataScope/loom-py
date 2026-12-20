@@ -53,12 +53,14 @@
   `correlation_field` is `run_key_field`; the old key is a `ConfigError`. The flow parameter
   `correlation_id` is `run_key`, and so is the field of `NotifyEvent`: notifications say
   `run key`, and their log records carry `loom.etl.run_key` in place of the correlation id.
-  Deploy the flows again after you rename them.
+  Deploy the flows again after you rename them. A params type with a field of its own named
+  `run_key` no longer builds a flow: rename the field.
 
-- **Prefect:** a deployment runs once at a time. Every deployment is registered with a
-  concurrency limit of 1, and the runs that arrive meanwhile queue; one that you start
-  several times at once, such as a backfill per month, now runs them one after another. It
-  needs `prefect>=3.8.5`, which keeps the place of a run while it waits for a retry.
+- **Prefect:** a deployment runs once at a time. Every deployment gets a
+  concurrency limit of 1 when you register it (an existing one, when you deploy it again),
+  and the runs that arrive meanwhile queue. One that you start several times at once, such
+  as a backfill per month, now runs them one after another. It needs `prefect>=3.8.5`,
+  which keeps the place of a run while it waits for a retry.
 
 - **Prefect:** `loom.prefect` exports less. `FlowCtx` is gone, because no flow read it: its
   `dry_run` and `force` did nothing. So are `PrefectTaskRunObserver`, which the flows add by

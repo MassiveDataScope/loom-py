@@ -15,7 +15,7 @@ _UNSAFE_CHARS = re.compile(r"[^a-zA-Z0-9_\-]")
 
 
 @dataclass(frozen=True, slots=True)
-class FlowRunName:
+class RunNamePolicy:
     """The callable Prefect takes as ``flow_run_name=`` to name each run.
 
     The first that applies names the run:
@@ -61,4 +61,4 @@ class FlowRunName:
             return {}
 
 
-__all__ = ["FlowRunName"]
+__all__ = ["RunNamePolicy"]

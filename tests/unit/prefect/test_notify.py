@@ -250,7 +250,7 @@ class TestSnsNotifierOnMoto:
 
 
 class TestFailureHookNotification:
-    def test_the_notification_names_the_state_and_never_the_failure_text(
+    def test_the_notification_names_the_state_and_run_key_but_never_the_failure_text(
         self, recording_notifier
     ) -> None:
         """Prefect's state message quotes the exception, so loom never forwards it."""
@@ -259,12 +259,12 @@ class TestFailureHookNotification:
             FlowIdentity.named("etl-x"), [recording_notifier]
         )
         state = SimpleNamespace(message=f"Flow run encountered an exception: ValueError: {canary}")
-        flow_run = SimpleNamespace(name="run-1", parameters={})
+        flow_run = SimpleNamespace(name="run-1", parameters={"run_key": "orders-again"})
 
         on_failure[0](None, flow_run, state)
 
         (event,) = recording_notifier.events
-        assert event.state == "Failed"
+        assert (event.state, event.run_key) == ("Failed", "orders-again")
         assert canary not in msgspec.json.encode(event).decode()
 
 

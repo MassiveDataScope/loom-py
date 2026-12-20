@@ -619,7 +619,7 @@ class TestDatetimeFieldNormalisation:
         assert out["updated_at_from"] is None
 
 
-class TestBuildEtlFlow:
+class TestEtlFlowDefinition:
     def test_rejects_a_non_struct_params_type(self, sample_config: Path) -> None:
         class NotAStruct:
             pass
@@ -629,6 +629,21 @@ class TestBuildEtlFlow:
                 name="bad-etl",
                 pipeline=AcmeSamplePipeline,
                 params_type=NotAStruct,  # type: ignore[arg-type]
+                config_path=str(sample_config),
+                source_file=__file__,
+            )
+
+    @pytest.mark.parametrize("reserved", ["env", "run_key", "processes"])
+    def test_a_parameter_named_like_one_of_the_flow_is_refused(
+        self, sample_config: Path, reserved: str
+    ) -> None:
+        params_type = msgspec.defstruct("AcmeReservedParams", ["updated_at_from", reserved])
+
+        with pytest.raises(ValueError, match=f"duplicate parameter name: '{reserved}'"):
+            etl_flow(
+                name="sample-etl",
+                pipeline=AcmeSamplePipeline,
+                params_type=params_type,
                 config_path=str(sample_config),
                 source_file=__file__,
             )

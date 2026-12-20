@@ -1344,12 +1344,27 @@ declares neither `etls:` nor `pipeline` is a `ConfigError` naming the file, so
 keep ETL declarations in their own directory (`config/etls/`) or in one `etls:`
 file rather than next to the storage YAML.
 
+### The run key of a Prefect run
+
+`run_key_field` names the parameter whose value identifies the unit of work: with
+`run_key_field: run_date`, the runs of one day share a run key. If the flow has a
+`progress_store`, the next run of the key resumes what a failed one left undone. To choose
+the key yourself, launch the run with the `run_key` parameter,
+which comes before the field and is used as given:
+
+```bash
+prefect deployment run 'daily-orders/daily-orders' -p run_key=daily-orders-again
+```
+
+Without either, the run key is that of the flow run. `env`, `run_key` and `processes` are
+parameters of every ETL flow, so your params type cannot have fields with those names.
+
 ### One run of a deployment at a time
 
 loom registers every Prefect deployment with a concurrency limit of 1. A run that
-arrives while another works, or waits for its retry, stays queued until that one ends.
-The limit is of the deployment, not of the flow: two deployments of one flow run at once.
-It needs Prefect 3.8.5, the first version that keeps the place of a run while it waits
+arrives while another works, or waits inside its process for a retry, stays queued until
+that one ends. The limit is of the deployment, not of the flow: two deployments of one flow
+run at once. It needs Prefect 3.8.5, the first version that keeps the place of a run while it waits
 for a retry.
 
 ### Several deployments of one flow
@@ -1575,9 +1590,9 @@ notifications:
 `slack` posts to an incoming webhook. `sns` publishes to the topic through
 boto3 (`prefect` extra) in the topic's region, with the default credential
 chain, so the run's role needs `sns:Publish` on the topic. The subject is
-`[<state>] <flow>`; the message carries the run details, the end of the error
-message and the Prefect link. A notifier that fails to deliver logs a warning
-and never fails the run.
+`[<state>] <flow>`; the message carries the run details, loom's summary of the
+run and the Prefect link, never the text of the error. A notifier that fails to
+deliver logs a warning and never fails the run.
 
 `${oc.env:...}` is resolved when the YAML is loaded, on the deploy host and
 again on the worker, so the variable must be set in both environments.

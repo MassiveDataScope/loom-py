@@ -33,7 +33,7 @@ from loom.prefect._flow_yaml import (
 from loom.prefect._meta import LOOM_ETL_META_ATTR, ETLFlowMeta, FlowIdentity, FlowTrigger
 from loom.prefect.flow._common import coerce_tags, prefect_flow_run_id
 from loom.prefect.flow._hooks import make_notification_hooks, pause_schedule_on_failure
-from loom.prefect.flow._run_name import FlowRunName
+from loom.prefect.flow._run_name import RunNamePolicy
 from loom.prefect.notify import Notifier, build_notifiers
 from loom.prefect.observer._logging_bridge import log_bridge
 
@@ -74,7 +74,9 @@ class FlowSettings:
 
         Raises:
             ConfigError: When it has ``correlation_field``, the former name of
-                ``run_key_field``, or a block that is not valid.
+                ``run_key_field``, or ``environments`` is not valid.
+            TypeError: When a value has the wrong type.
+            ValueError: When another block is not valid.
         """
         if "correlation_field" in raw_cfg:
             raise ConfigError("correlation_field is now run_key_field; rename the key")
@@ -147,8 +149,8 @@ class FlowSettings:
             run_key_field: Parameter whose value names the run, or ``None`` to
                 name it after its scheduled start.
             retries: Prefect flow retries; ``None`` disables retries.
-            retry_delay_seconds: Delay before the server reschedules the run. The
-                container exits while it waits, so an hour-scale delay is free.
+            retry_delay_seconds: Delay before a retry, which the flow process waits
+                for, so its container stays up meanwhile.
 
         A failed run pauses the deployment's schedules and notifies; a crashed
         run only notifies, through ``on_crashed``, since a crash is usually the
@@ -183,7 +185,7 @@ class FlowSettings:
         )
         decorated = prefect.flow(
             name=identity.flow,
-            flow_run_name=FlowRunName(run_key_field),
+            flow_run_name=RunNamePolicy(run_key_field),
             retries=retries,
             retry_delay_seconds=retry_delay_seconds,
             validate_parameters=False,

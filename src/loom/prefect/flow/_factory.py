@@ -71,8 +71,11 @@ class EtlFlowDefinition:
         Raises:
             InvalidValue: When there is a progress store and two processes or
                 steps of the pipeline have one name.
-            KeyError: When the ``run_key_field`` of the settings is not a field of
-                the params type.
+            KeyError: When the ``run_key_field`` of the settings, or a parameter
+                its trigger inherits, is not a field of the params type.
+            ValueError: When the params type has a field named like a parameter of
+                the flow (``env``, ``run_key``, ``processes``), or the trigger
+                inherits a field it cannot carry.
         """
         self._warn_of_retries_without_progress()
         settings = self.settings
@@ -155,11 +158,14 @@ def etl_flow(
 
     Raises:
         ValueError: When ``name`` and ``deployment`` break a rule of
-            :class:`~loom.prefect.FlowIdentity`.
+            :class:`~loom.prefect.FlowIdentity`, or as
+            :meth:`EtlFlowDefinition.build`.
         InvalidValue: When ``progress_store`` is given and two processes or
             steps of ``pipeline`` have one name.
-        KeyError: When the ``run_key_field`` of the settings is not a field of
-            ``params_type``.
+        ConfigError: When the YAML cannot be read, or has the former key
+            ``correlation_field``.
+        KeyError: When the ``run_key_field`` of the settings, or a parameter its
+            trigger inherits, is not a field of ``params_type``.
     """
     return EtlFlowDefinition(
         identity=FlowIdentity.named(name, deployment),

@@ -15,13 +15,14 @@ import pytest
 from prefect.runtime import flow_run as prefect_flow_run
 
 from loom.etl import ETLParams, ETLPipeline, ETLProcess, ETLRunner, ETLStep, FromTable, IntoTable
+from loom.etl.deployment._params import COMPACT_TIMESTAMP
 from loom.etl.maintenance._runner import MaintenanceReport
 from loom.etl.maintenance._step import MaintenanceStep
 from loom.prefect import backfill_flow, etl_flow
 from loom.prefect.event import PrefectEvent, PrefectKey
 from loom.prefect.flow import _backfill_body, _maintenance, _params
 from loom.prefect.flow._common import prefect_run_anchor
-from loom.prefect.flow._run_name import FlowRunName
+from loom.prefect.flow._run_name import RunNamePolicy
 from tests.helpers.loggers import logged_fields
 from tests.unit.prefect.doubles import (
     PREFECT_SLOT,
@@ -264,21 +265,35 @@ class TestEtlRunParams:
 @pytest.mark.usefixtures("in_run")
 class TestRunName:
     def test_resolves_against_the_slot(self) -> None:
-        run_name = FlowRunName("run_date")
+        run_name = RunNamePolicy("run_date")
         assert run_name(run_date="${yesterday}").startswith("20260921T000000-")
 
     def test_the_run_key_of_the_launch_comes_before_the_field(self) -> None:
-        run_name = FlowRunName("run_date")
+        run_name = RunNamePolicy("run_date")
         assert run_name(run_key="orders-again", run_date="${yesterday}").startswith("orders-again-")
 
     def test_a_run_name_shows_whole_seconds(self) -> None:
-        run_name = FlowRunName("at")
+        run_name = RunNamePolicy("at")
         at = datetime(2026, 9, 21, microsecond=100_000, tzinfo=UTC)
         assert run_name(at=at).startswith("20260921T000000-")
 
     def test_scheduled_run_without_a_run_key_is_named_by_its_slot(self) -> None:
-        run_name = FlowRunName(None)
+        run_name = RunNamePolicy(None)
         assert run_name(run_date="${yesterday}") == "2026-09-22T23:30"
+
+    def test_reads_the_parameters_of_the_run_when_prefect_passes_none(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setitem(
+            prefect_flow_run.FIELDS, "parameters", lambda: {"run_key": "orders-again"}
+        )
+        assert RunNamePolicy(None)().startswith("orders-again-")
+
+
+class TestRunNameOutsideAFlowRun:
+    def test_is_the_current_instant(self) -> None:
+        name = RunNamePolicy(None)(run_date="${yesterday}")
+        assert datetime.strptime(name, COMPACT_TIMESTAMP)
 
 
 class TestMaintenanceRunParams:

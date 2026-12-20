@@ -27,7 +27,7 @@ class PrefectTaskRunObserver:
 
     Example::
 
-        from loom.prefect import PrefectTaskRunObserver
+        from loom.prefect.observer import PrefectTaskRunObserver
         from prefect.runtime import flow_run
 
         observer = PrefectTaskRunObserver(flow_run_id=flow_run.id)

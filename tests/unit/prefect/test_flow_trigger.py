@@ -191,13 +191,6 @@ class TestFlowTriggerSettings:
         with pytest.raises(KeyError, match="'run_date', not a field of AcmeTriggerParams"):
             _flow(tmp_path, yaml)
 
-    @pytest.mark.parametrize("field", ["batch", "until"])
-    def test_only_text_date_and_datetime_fields_can_be_inherited(
-        self, tmp_path: Path, field: str
-    ) -> None:
-        with pytest.raises(ValueError, match=rf"'{field}'.*only str, date and datetime"):
-            _flow(tmp_path, _trigger_yaml(field))
-
     def test_the_trigger_reaches_the_flow_metadata(self, tmp_path: Path) -> None:
         meta = getattr(_flow(tmp_path, _TRIGGER_YAML), LOOM_ETL_META_ATTR)
         assert meta.trigger == FlowTrigger(
