@@ -93,7 +93,9 @@ class EtlFlowDefinition:
         return settings.assemble(
             identity=self.identity,
             body=flow_body.run,
-            signature=self.signature_of(self.params_type),
+            signature=synthesise_flow_signature(
+                self.params_type, extra_parameters=_EXTRA_PARAMETERS
+            ),
             params_type=self.params_type,
             config_path=self.config_path,
             source_file=self.source_file,
@@ -101,16 +103,6 @@ class EtlFlowDefinition:
             retries=settings.retry_policy.retries,
             retry_delay_seconds=settings.retry_policy.delay_seconds,
         )
-
-    @staticmethod
-    def signature_of(params_type: type[msgspec.Struct]) -> inspect.Signature:
-        """Return the parameters of an ETL flow over *params_type*.
-
-        Raises:
-            InvalidValue: When the params type has a field named ``env``,
-                ``run_key`` or ``processes``.
-        """
-        return synthesise_flow_signature(params_type, extra_parameters=_EXTRA_PARAMETERS)
 
     def _warn_of_retries_without_progress(self) -> None:
         if self.progress_store is not None or not self.settings.retry_policy.retries:

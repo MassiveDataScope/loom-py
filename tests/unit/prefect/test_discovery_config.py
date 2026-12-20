@@ -14,8 +14,10 @@ from prefect.flows import Flow
 
 from loom.core.config import ConfigError
 from loom.core.environment_variables import ENVIRONMENT_VARIABLE
+from loom.etl import ETLPipeline, ETLProcess, ETLStep
 from loom.prefect._meta import LOOM_ETL_META_ATTR, ETLFlowMeta
 from loom.prefect.deploy import discover_and_deploy_etls, entrypoint
+from tests.fixtures.prefect.pipelines import OrdersParams
 from tests.unit.prefect.doubles import AcmeFlowSourceRecorder
 
 
@@ -33,6 +35,19 @@ ENTRYPOINT_MODULE = "loom.prefect.deploy.entrypoint"
 
 class AcmeRunKeyParams(msgspec.Struct):
     run_key: str
+
+
+class AcmeUntargetedStep(ETLStep[OrdersParams]):
+    def execute(self, params: OrdersParams, **frames: Any) -> Any:
+        return None
+
+
+class AcmeBrokenProcess(ETLProcess[OrdersParams]):
+    steps = [AcmeUntargetedStep]
+
+
+class AcmeBrokenPipeline(ETLPipeline[OrdersParams]):
+    processes = [AcmeBrokenProcess]
 
 
 @pytest.fixture
@@ -277,9 +292,29 @@ class TestDiscoverAndDeployEtls:
         assert recorder.calls == []
         recorder.deploy.assert_not_called()
 
-    def test_a_params_type_with_a_reserved_field_after_a_valid_one_deploys_nothing(
-        self, write_yaml: Callable[[str, str], Path], recorder: AcmeFlowSourceRecorder
+    @pytest.mark.parametrize(
+        ("fault", "message"),
+        [
+            pytest.param(
+                f"params_type: {__name__}.AcmeRunKeyParams",
+                "AcmeRunKeyParams.*run_key",
+                id="reserved_field",
+            ),
+            pytest.param("run_key_field: typo", "run_key_field 'typo'", id="run_key_field"),
+            pytest.param('schedule: {cron: "x"}', "schedule.*Invalid cron", id="cron"),
+            pytest.param(
+                f"pipeline: {__name__}.AcmeBrokenPipeline", "AcmeUntargetedStep", id="pipeline"
+            ),
+        ],
+    )
+    def test_a_flow_that_cannot_be_built_after_a_valid_one_deploys_nothing(
+        self,
+        write_yaml: Callable[[str, str], Path],
+        recorder: AcmeFlowSourceRecorder,
+        fault: str,
+        message: str,
     ) -> None:
+        pipeline = "" if fault.startswith("pipeline:") else f"pipeline: {PIPELINES}.OrdersPipeline"
         path = write_yaml(
             "etls.yaml",
             f"""\
@@ -287,11 +322,11 @@ class TestDiscoverAndDeployEtls:
               good:
                 pipeline: {PIPELINES}.OrdersPipeline
               bad:
-                pipeline: {PIPELINES}.OrdersPipeline
-                params_type: {__name__}.AcmeRunKeyParams
+                {pipeline}
+                {fault}
             """,
         )
-        with pytest.raises(ConfigError, match="'bad'.*AcmeRunKeyParams.*run_key"):
+        with pytest.raises(ConfigError, match=f"(?s)'bad'.*{message}"):
             discover_and_deploy_etls(config=str(path))
         assert recorder.calls == []
         recorder.deploy.assert_not_called()

@@ -62,6 +62,12 @@
   as a backfill per month, now runs them one after another. It needs `prefect>=3.8.5`,
   which keeps the place of a run while its process waits for a retry.
 
+- **Prefect:** `discover_and_deploy_etls` builds every flow before it registers the first
+  deployment. A pipeline that does not compile, a `run_key_field` that is not a field of the
+  params type or an invalid cron used to leave the deployments before it registered. With
+  `config=`, each is now a `ConfigError` that names the ETL; an invalid cron is one for
+  `flows_package=` and `deploy_flow` too.
+
 - **Prefect:** `loom.prefect` exports less. `FlowCtx` is gone, because no flow read it: its
   `dry_run` and `force` did nothing. So are `PrefectTaskRunObserver`, which the flows add by
   themselves (it stays in `loom.prefect.observer`), and `resolve_placeholder`. In

@@ -5,8 +5,9 @@ A declaration file has one of two shapes: a per-ETL document (the YAML
 ``etl:`` or the file stem) or an ``etls:`` mapping of name to such a body.
 Either body may name its flow and deployment with ``flow:`` and
 ``deployment:`` instead, see the rules on :meth:`_DeclarationBody.identity`.
-Dotted paths are imported and type-checked here, so every error surfaces
-before any deployment is registered. This module never deploys.
+Dotted paths are imported and type-checked here; what only the flow can tell,
+such as a pipeline that does not compile, surfaces in
+:meth:`EtlDeclaration.build_flow`. This module never deploys.
 """
 
 from __future__ import annotations
@@ -25,8 +26,9 @@ import msgspec
 from loom.core.config import ConfigError
 from loom.core.config._includes import expand_config_glob
 from loom.core.environment_variables import ETL_CONFIG_VARIABLE
-from loom.core.errors import UnknownKey
+from loom.core.errors import LoomError, UnknownKey
 from loom.etl import ETLPipeline
+from loom.etl.compiler import ETLCompilationError
 from loom.prefect._flow_yaml import read_yaml, resolve_config_uri
 from loom.prefect._meta import DEFAULT_STORAGE_CONFIG_PATH, FlowIdentity
 from loom.prefect.flow import FlowSettings
@@ -75,8 +77,13 @@ class EtlDeclaration:
         Returns:
             A ``@prefect.flow``-decorated callable with ``__loom_etl_meta__``
             attached.
+
+        Raises:
+            ConfigError: When the pipeline does not compile, ``run_key_field`` is
+                not a field of the params type, or the params type has a field
+                named like a parameter of the flow.
         """
-        return EtlFlowDefinition(
+        definition = EtlFlowDefinition(
             identity=self.identity,
             pipeline=self.pipeline,
             params_type=self.params_type,
@@ -84,7 +91,11 @@ class EtlDeclaration:
             config_path=self.config_uri,
             source_file=source_file,
             storage_config_path=self.storage_config_path,
-        ).build()
+        )
+        try:
+            return definition.build()
+        except (ETLCompilationError, LoomError, TypeError, ValueError) as exc:
+            raise ConfigError(f"{self.config_uri}: ETL {self.identity.label!r}: {exc}") from exc
 
 
 def read_declarations(config: str) -> tuple[EtlDeclaration, ...]:
@@ -102,8 +113,7 @@ def read_declarations(config: str) -> tuple[EtlDeclaration, ...]:
             ``job_variables``
             or ``job_variables.env`` is not a mapping, a declaration sets
             ``LOOM_ETL_CONFIG`` under ``job_variables.env``, a trigger inherits
-            a parameter the params type does not declare, the params type has a
-            field named like a parameter of the flow, or two declarations
+            a parameter the params type does not declare, or two declarations
             share a flow and deployment or an attribute.
     """
     declarations: list[EtlDeclaration] = []
@@ -265,7 +275,6 @@ class _DeclarationBody:
         try:
             settings = FlowSettings.from_mapping(body)
             settings.check_trigger(params_type, name=name)
-            EtlFlowDefinition.signature_of(params_type)
         except (ConfigError, UnknownKey, TypeError, ValueError) as exc:
             raise ConfigError(f"{uri}: ETL {name!r}: {exc}") from exc
         self._reject_reserved_env(name, settings)

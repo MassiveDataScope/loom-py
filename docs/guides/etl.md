@@ -1611,8 +1611,8 @@ arrives; anything else is a `ValueError`.
 
 ### Validation before any deployment
 
-Every declaration is read and checked before the first deployment is
-registered, so a broken file fails the whole run instead of leaving a partial
+Every declaration is read and checked, and its flow built, before the first deployment
+is registered, so a broken file fails the whole run instead of leaving a partial
 set of deployments behind. Each error is a `ConfigError` naming the ETL and the
 offending value:
 
@@ -1620,6 +1620,8 @@ offending value:
   `ETLPipeline` subclass and a `msgspec.Struct` subclass respectively.
 - The params type must have no field named `env`, `run_key` or `processes`, the
   parameters of the flow itself.
+- The pipeline must compile, `run_key_field` must name a field of the params type, and
+  the `schedule` must hold a valid cron.
 - The same ETL name (or flow and deployment) declared in two files, or twice
   across `etls:` entries, is rejected; the message names both files.
 - Names stay free-form, but each must map to a Python identifier once hyphens
