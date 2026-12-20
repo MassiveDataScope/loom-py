@@ -9,7 +9,8 @@
   `temp_name`, `scope`, `is_fan_in`). Read those values from the compiled spec of the step
   (`StepPlan.source_bindings[...].spec`, `StepPlan.target_binding.spec`) instead. `Sources.aliases` stays.
 
-- **ETL:** optional arguments are keyword-only. `ETLRunner(reader, writer, *, observability=...,
+- **ETL:** optional arguments of the runner, executor, compiler, compilation error, maintenance
+  builders, `CheckpointStore` and `FromConfig` are keyword-only. `ETLRunner(reader, writer, *, observability=...,
   dispatcher=..., checkpoint_store=..., client_executor=..., config_context=..., agents=...)` and
   `ETLExecutor` take them by name; pass the observability as `observability=`. `ETLRunner.from_config`,
   `from_spark` and `from_dict` take it as `observability=` too (`from_config(config, obs)` becomes
