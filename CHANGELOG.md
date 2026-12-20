@@ -309,8 +309,9 @@
   Polars drops `PolarsSourceReader`, `PolarsTargetWriter`, `PolarsFileWriter`,
   `PolarsPhysicalSchema`, `frame_type_to_polars` and `polars_to_frame_type`. Each
   engine is loaded through its entry point; import a name from its own module if
-  you need it directly. `polars_to_frame_type` and `apply_schema_spark` are
-  removed and have no replacement.
+  you need it directly. `polars_to_frame_type` is removed and has no replacement.
+  `apply_schema_spark` is removed: call `SparkPhysicalSchema(schema).align(frame,
+  mode)` from `loom.etl.engines.spark._schema`.
 
 - **ETL:** `DatetimeType` and `DurationType` raise `InvalidType` for a `time_unit`
   other than `ns`, `us` or `ms`. The Polars engine read any other unit as `us`.
