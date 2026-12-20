@@ -2,12 +2,21 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 import polars as pl
 import pytest
 
 from loom.etl.declarative.target import SchemaMode
 from loom.etl.engines.polars._schema import PolarsPhysicalSchema
-from loom.etl.schema import SchemaError
+from loom.etl.schema import (
+    DatetimeType,
+    ListType,
+    LoomDtype,
+    SchemaError,
+    StructField,
+    StructType,
+)
 
 
 def _frame(**cols: object) -> pl.LazyFrame:
@@ -127,3 +136,27 @@ class TestApplySchemaStructuralCasts:
         schema = pl.Schema({"payload": pl.String})
 
         assert PolarsPhysicalSchema(schema).align(frame, SchemaMode.OVERWRITE) is frame
+
+
+class TestModelSchema:
+    def test_json_text_is_decoded_to_the_types_the_model_declares(self) -> None:
+        detail = StructType(
+            (
+                StructField("at", DatetimeType("ms", "UTC")),
+                StructField("codes", ListType(LoomDtype.INT32)),
+            )
+        )
+        schema = PolarsPhysicalSchema.of_model(
+            StructType((StructField("id", LoomDtype.INT64), StructField("detail", detail)))
+        )
+        frame = _frame(id=["7"], detail=['{"at": "2026-01-02T03:04:05Z", "codes": [1, 2]}'])
+
+        out = schema.align(frame, SchemaMode.STRICT).collect()
+
+        assert out.schema == schema.schema
+        assert out.to_dicts() == [
+            {
+                "id": 7,
+                "detail": {"at": datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC), "codes": [1, 2]},
+            }
+        ]
