@@ -77,13 +77,21 @@ class SparkCheckpointIO:
 
         Raises:
             InvalidType: When two parts give one column different types, also ``int``
-                and ``bigint``, or names that differ only in upper case.
+                and ``bigint``, or Spark reads two of their columns as one, such as
+                ``ID`` and ``id``.
         """
         schemas = [{field.name: field.dataType for field in part.schema} for part in parts]
-        FanInColumns(name, schemas, ignore_case=True).require_agreement()
-        return functools.reduce(
+        FanInColumns(name, schemas).require_agreement()
+        rows = functools.reduce(
             lambda rows, part: rows.unionByName(part, allowMissingColumns=True), parts
         )
+        given = list(dict.fromkeys(column for schema in schemas for column in schema))
+        if len(rows.columns) < len(given):
+            raise InvalidType(
+                f"The writers of IntoTemp({name!r}) give the columns {given}, and Spark reads "
+                f"them as {rows.columns}. Give each column one spelling in every step."
+            )
+        return rows
 
     @staticmethod
     def _path(name: str, base: str, writer: str | None) -> str:

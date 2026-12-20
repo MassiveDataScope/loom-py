@@ -603,8 +603,10 @@ class IntoTemp:
         scope: CheckpointScope = CheckpointScope.ATTEMPT,
         is_fan_in: bool = False,
     ) -> None:
-        if "/" in name:
-            raise InvalidValue(f"IntoTemp({name!r}): the name cannot have a '/'.")
+        if name in {"", ".", ".."} or "/" in name:
+            raise InvalidValue(
+                f"IntoTemp({name!r}): the name must name a folder, such as 'orders', without a '/'."
+            )
         self._name = name
         self._scope = scope
         self._is_fan_in = is_fan_in

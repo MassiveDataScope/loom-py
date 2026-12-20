@@ -40,8 +40,8 @@
 - **ETL:** trying a run again leaves its temps as if it had never failed. Each step that
   writes a fan-in temp keeps its own part, named after the step, and replaces it when it
   runs again; before, a retry added its rows to the ones already there. A first attempt
-  (`RunAttempt.first`) of a pipeline with `RUN_KEY` temps deletes what earlier runs of the
-  key left, whatever steps it selects, and fails if it cannot; pass `failed.next_attempt()`
+  (`RunAttempt.first`) with a run key deletes the temps earlier runs of the key left,
+  whatever steps it selects, and fails if it cannot; pass `failed.next_attempt()`
   to keep it. Do not run one key twice at once: the two runs delete each other's temps.
   A Prefect flow continues only when its manifest has a finished step, and then runs again
   the finished steps whose `ATTEMPT` temp a pending step reads. Without one it starts from
@@ -59,7 +59,7 @@
   Before, the first writer fixed the columns: the others lost their extra ones, and values
   that did not convert became null. A column with different types is now an error
   (`InvalidType`); cast it in one of the steps. On Spark this includes `int` and `bigint`,
-  and two names that differ only in upper case, which Spark reads as one column.
+  and two names that Spark reads as one column, such as `ID` and `id`.
   Two writers of one temp need step names that differ in more than upper case
   (`DUPLICATE_FAN_IN_WRITER`), so one step cannot be listed twice as a writer.
   `CheckpointIO.write` and `CheckpointStore.put` take `writer=` in place of `append=`.
@@ -68,9 +68,14 @@
   The events `CHECKPOINT_HIT` and `CHECKPOINT_MISSED` are now logged once for each part,
   with its own URI.
 
-- **ETL:** `IntoTemp` refuses a name with a `/` (`InvalidValue`): it was stored inside the
-  folder of another temp, and one could replace the rows of the other. Rename it, for
-  example `sales/daily` to `sales_daily`, also in its `FromTemp`.
+- **ETL:** `IntoTemp` refuses an empty name, `.`, `..` and a name with a `/`
+  (`InvalidValue`): it was stored in the folder of another temp, and one could replace the
+  rows of the other. Rename it, for example `sales/daily` to `sales_daily`, also in its
+  `FromTemp`.
+
+- **Prefect:** `etl_flow` with a `manifest_store` refuses a pipeline where two processes or
+  steps have one name (`InvalidValue`), also one step listed twice. The manifest knows them
+  only by name: when one finished, a retry skipped the other. Give each its own name.
 
 - **ETL:** `ETLRunner.run` takes the attempt as one object. Replace `run_id`,
   `correlation_id`, `attempt` and `last_attempt` with

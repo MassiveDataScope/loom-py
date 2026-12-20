@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import re
 from collections.abc import Callable
 from datetime import date
 from pathlib import Path
@@ -30,7 +31,7 @@ from loom.etl.checkpoint import CheckpointStore
 from loom.etl.compiler import ETLCompilationError, ETLCompiler, ETLErrorCode
 from loom.etl.declarative.source import SourceKind
 from loom.etl.engines.polars._checkpoint import PolarsCheckpointIO
-from loom.etl.event import EtlEvent
+from loom.etl.event import EtlEvent, EtlKey
 from loom.etl.testing import (
     InMemoryCatalog,
     InMemorySourceReader,
@@ -142,9 +143,10 @@ class TestTempSpecConstruction:
         assert spec.temp_name == "orders"
         assert spec.temp_scope is scope
 
-    def test_into_temp_refuses_a_name_inside_the_folder_of_another(self) -> None:
-        with pytest.raises(InvalidValue, match="'sales/StoreStep'"):
-            IntoTemp("sales/StoreStep")
+    @pytest.mark.parametrize("name", ["sales/StoreStep", "", ".", ".."])
+    def test_into_temp_refuses_a_name_that_is_not_a_folder_of_its_own(self, name: str) -> None:
+        with pytest.raises(InvalidValue, match=re.escape(f"IntoTemp({name!r})")):
+            IntoTemp(name)
 
     def test_from_temp_to_spec_kind_is_temp(self) -> None:
         spec = FromTemp("orders")._to_spec("data")
@@ -224,6 +226,26 @@ class TestCheckpointStore:
         with pytest.raises(FileNotFoundError):
             store.get("shared", attempt=retry)
 
+    def test_each_part_is_logged_as_found_or_missing_with_its_own_file(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        store = CheckpointStore(str(tmp_path), backend=PolarsCheckpointIO({}))
+        attempt, scope = RunAttempt.first(), CheckpointScope.ATTEMPT
+        data = pl.LazyFrame({"id": [1]})
+        store.put("sales", attempt=attempt, scope=scope, data=data, writer="StoreStep")
+
+        with caplog.at_level(logging.INFO), pytest.raises(FileNotFoundError, match="WebStep"):
+            store.get("sales", attempt=attempt, writers=("StoreStep", "WebStep"), scope=scope)
+
+        assert [
+            (record.message, Path(vars(record)[EtlKey.URI]).name)
+            for record in caplog.records
+            if record.message in (EtlEvent.CHECKPOINT_HIT, EtlEvent.CHECKPOINT_MISSED)
+        ] == [
+            (EtlEvent.CHECKPOINT_HIT, "StoreStep.arrow"),
+            (EtlEvent.CHECKPOINT_MISSED, "WebStep.arrow"),
+        ]
+
     def test_a_reader_bound_to_the_attempt_does_not_find_a_run_key_temp(
         self, tmp_path: Path
     ) -> None:
@@ -284,7 +306,7 @@ class TestRunnerTempCleanup:
                 {"raw": pl.LazyFrame({"id": [1]})},
                 "sales-2026",
                 contextlib.nullcontext(),
-                ["attempts/a-1", "run-keys/sales-2026"],
+                ["run-keys/sales-2026", "attempts/a-1", "run-keys/sales-2026"],
                 id="success",
             ),
             pytest.param(
@@ -295,11 +317,15 @@ class TestRunnerTempCleanup:
                 id="success-no-key",
             ),
             pytest.param(
-                {}, "sales-2026", pytest.raises(InvalidType), ["attempts/a-1"], id="failure"
+                {},
+                "sales-2026",
+                pytest.raises(InvalidType),
+                ["run-keys/sales-2026", "attempts/a-1"],
+                id="failure",
             ),
         ],
     )
-    def test_each_folder_is_deleted_once_when_the_attempt_ends(
+    def test_a_first_attempt_deletes_the_key_before_and_its_folders_after(
         self,
         frames: dict[str, Any],
         run_key: str | None,
@@ -334,7 +360,7 @@ class TestRunnerTempCleanup:
         runner.run(
             TempPipeline,
             RunDateIgnoredParams(run_date=date(2026, 1, 1)),
-            attempt=RunAttempt(run_id="r-1", attempt_id="a-1", run_key="sales-2026"),
+            attempt=RunAttempt(run_id="r-1", attempt_id="a-1", run_key="sales-2026", number=2),
         )
 
         assert cleaner.deleted == ["mem://t/attempts/a-1", "mem://t/run-keys/sales-2026"]

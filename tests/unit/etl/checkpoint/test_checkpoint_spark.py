@@ -90,10 +90,21 @@ class TestSparkCheckpointIO:
             backend.write("orders", "/var/lib/loom/tmp", object(), writer=None)
 
     @pytest.mark.spark
+    @pytest.mark.parametrize(("one", "other"), [("ID", "id"), ("I", "ı")])
     def test_union_refuses_two_columns_that_spark_reads_as_one(
+        self, spark_backend: StoreBackend, one: str, other: str
+    ) -> None:
+        parts = [spark_backend.frame([{one: 1}]), spark_backend.frame([{other: 2}])]
+
+        with pytest.raises(InvalidType, match=f"'sales'.*'{one}'.*'{other}'"):
+            spark_backend.open_io().union("sales", parts)
+
+    @pytest.mark.spark
+    def test_union_keeps_two_columns_that_spark_tells_apart(
         self, spark_backend: StoreBackend
     ) -> None:
-        parts = [spark_backend.frame([{"ID": 1}]), spark_backend.frame([{"id": 2}])]
+        parts = [spark_backend.frame([{"ß": 1}]), spark_backend.frame([{"ss": 2}])]
 
-        with pytest.raises(InvalidType, match="'sales'.*'ID'.*'id'"):
-            spark_backend.open_io().union("sales", parts)
+        rows = spark_backend.rows(spark_backend.open_io().union("sales", parts))
+
+        assert rows == [{"ß": 1, "ss": None}, {"ß": None, "ss": 2}]

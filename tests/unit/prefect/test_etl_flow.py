@@ -15,6 +15,7 @@ from unittest.mock import MagicMock
 import msgspec
 import pytest
 
+from loom.core.errors import InvalidValue
 from loom.etl import (
     CheckpointScope,
     ETLParams,
@@ -198,6 +199,25 @@ class TestProcessesOfOneRun:
         )
 
         assert recording_manifest.deleted == deleted
+
+    def test_a_flow_with_a_manifest_needs_a_name_for_each_step(
+        self, sample_config: Path, recording_manifest: Any
+    ) -> None:
+        class TwinProcess(ETLProcess[AcmeSampleParams]):
+            steps = [type("AcmeSampleStep", (AcmeSampleStep,), dict(vars(AcmeSampleStep)))]
+
+        class TwinPipeline(ETLPipeline[AcmeSampleParams]):
+            processes = [AcmeSampleProcess, TwinProcess]
+
+        with pytest.raises(InvalidValue, match="TwinPipeline.*'AcmeSampleStep'"):
+            etl_flow(
+                name="sample-etl",
+                pipeline=TwinPipeline,
+                params_type=AcmeSampleParams,
+                config_path=str(sample_config),
+                source_file=__file__,
+                manifest_store=recording_manifest,
+            )
 
 
 class TestEtlFlow:

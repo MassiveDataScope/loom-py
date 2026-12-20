@@ -6,6 +6,7 @@ zero reflection at execution time.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Collection
 from dataclasses import dataclass
 from decimal import Decimal
@@ -343,6 +344,14 @@ class PipelinePlan:
         """Names of every process and step, the ones ``include=`` takes."""
         processes = frozenset(process.name for process in self.processes)
         return processes.union(step.name for step in self.steps)
+
+    @property
+    def repeated_stage_names(self) -> frozenset[str]:
+        """Names that more than one process or step has, so ``include=`` runs all of them."""
+        stages = (*self.processes, *self.steps)
+        return frozenset(
+            name for name, count in Counter(stage.name for stage in stages).items() if count > 1
+        )
 
     @property
     def temp_names(self) -> frozenset[str]:

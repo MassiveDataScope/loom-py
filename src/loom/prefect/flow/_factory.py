@@ -7,6 +7,7 @@ from typing import Any
 
 import msgspec
 
+from loom.core.errors import InvalidValue
 from loom.etl.compiler import ETLCompiler
 from loom.etl.pipeline import ETLPipeline
 from loom.prefect._meta import DEFAULT_STORAGE_CONFIG_PATH, FlowIdentity
@@ -72,6 +73,8 @@ def etl_flow(
     Raises:
         ValueError: When ``name`` and ``deployment`` break a rule of
             :class:`~loom.prefect.FlowIdentity`.
+        InvalidValue: When ``manifest_store`` is given and two processes or
+            steps of ``pipeline`` have one name.
     """
     return build_etl_flow(
         name=name,
@@ -117,9 +120,17 @@ def build_etl_flow(
     Raises:
         ValueError: When ``name`` and ``deployment`` break a rule of
             :class:`~loom.prefect.FlowIdentity`.
+        InvalidValue: When ``manifest_store`` is given and two processes or
+            steps of ``pipeline`` have one name.
     """
     identity = FlowIdentity.named(name, deployment)
     plan = ETLCompiler().compile(pipeline)
+    if manifest_store is not None and plan.repeated_stage_names:
+        raise InvalidValue(
+            f"{pipeline.__name__} has more than one process or step named "
+            f"{sorted(plan.repeated_stage_names)}. A manifest tells them apart only by name: "
+            "give each its own name, or leave manifest_store out."
+        )
     flow_body = EtlFlowBody(
         identity=identity,
         pipeline=pipeline,
