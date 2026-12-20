@@ -294,6 +294,31 @@ class TestStableRuntimeContracts:
         assert scope.ATTEMPT.value == "attempt"
         assert scope.RUN_KEY.value == "run_key"
 
+    @pytest.mark.parametrize(
+        "builder,name",
+        [
+            ("FromTable", "table_ref"),
+            ("FromTable", "predicates"),
+            ("FromTable", "json_columns"),
+            ("FromFile", "path"),
+            ("FromFile", "format"),
+            ("FromFile", "json_columns"),
+            ("FromTemp", "temp_name"),
+            ("FromClickHouse", "table_ref"),
+            ("FromClickHouse", "predicates"),
+            ("IntoTemp", "temp_name"),
+            ("IntoTemp", "scope"),
+            ("IntoTemp", "is_fan_in"),
+        ],
+    )
+    def test_builders_do_not_expose_what_they_declare(self, builder: str, name: str) -> None:
+        import loom.etl.declarative.source as source
+        import loom.etl.declarative.target as target
+
+        owner = getattr(source, builder, None) or getattr(target, builder)
+
+        assert not hasattr(owner, name)
+
     def test_public_root_exports_are_importable(self) -> None:
         import loom.etl as etl
 

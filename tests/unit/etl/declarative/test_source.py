@@ -121,12 +121,19 @@ class TestFromTable:
 
 
 class TestFromFile:
-    def test_to_spec_file_kind(self) -> None:
-        spec = FromFile("s3://raw/data.csv", format=Format.CSV)._to_spec("data")
+    @pytest.mark.parametrize(
+        "path,format",
+        [
+            ("s3://raw/report_{run_date}.xlsx", Format.XLSX),
+            ("s3://raw/data.csv", Format.CSV),
+        ],
+    )
+    def test_to_spec_file_kind(self, path: str, format: Format) -> None:
+        spec = FromFile(path, format=format)._to_spec("data")
         assert spec.alias == "data"
         assert spec.kind is SourceKind.FILE
-        assert spec.format is Format.CSV
-        assert spec.path == "s3://raw/data.csv"
+        assert spec.format is format
+        assert spec.path == path
 
     @pytest.mark.parametrize(
         "builder,expected_columns",
@@ -192,8 +199,8 @@ class TestFromFileAlias:
 
 class TestFromTemp:
     def test_to_spec_temp_kind(self) -> None:
-        spec = FromTemp("normalized")._to_spec("normalized")
-        assert spec.alias == "normalized"
+        spec = FromTemp("normalized")._to_spec("orders")
+        assert spec.alias == "orders"
         assert spec.kind is SourceKind.TEMP
         assert spec.temp_name == "normalized"
 
