@@ -24,8 +24,9 @@ from loom.etl.declarative.source._specs import ClickHouseSourceSpec
 from loom.etl.declarative.target import IntoTable, SchemaMode
 from loom.etl.declarative.target._file import FileSpec
 from loom.etl.declarative.target._table import AppendSpec, ReplaceSpec
-from loom.etl.engines.polars import PolarsSourceReader, PolarsTargetWriter
 from loom.etl.engines.polars import _schema as polars_schema_module
+from loom.etl.engines.polars._reader import PolarsSourceReader
+from loom.etl.engines.polars._writer import PolarsTargetWriter
 from loom.etl.event import EtlEvent
 from loom.etl.lineage._records import WriteContext
 from loom.etl.schema import SchemaNotFoundError

@@ -15,8 +15,9 @@ from loom.etl import ETLParams, FromTable, TableRef
 from loom.etl.declarative.target import MergeSpec, SchemaMode
 from loom.etl.declarative.target._history import HistorifySpec
 from loom.etl.engines._write_policy import _PreparedWrite, _WritePolicy
-from loom.etl.engines.polars import PolarsSourceReader, PolarsTargetWriter, polars_to_frame_type
-from loom.etl.engines.polars._dtype import loom_to_polars
+from loom.etl.engines.polars._dtype import loom_to_polars, polars_to_frame_type
+from loom.etl.engines.polars._reader import PolarsSourceReader
+from loom.etl.engines.polars._writer import PolarsTargetWriter
 from loom.etl.ports.contracts import SourceReader, TargetWriter
 from loom.etl.schema import FrameType, LoomDtype, StructType
 from loom.etl.storage._config import AuditConfig, MissingTablePolicy

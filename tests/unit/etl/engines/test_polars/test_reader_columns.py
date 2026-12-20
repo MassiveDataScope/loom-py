@@ -14,7 +14,7 @@ from deltalake import write_deltalake
 from loom.etl.declarative._format import Format
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.source import FileSourceSpec, FromFile, FromTable, TableSourceSpec
-from loom.etl.engines.polars import PolarsSourceReader
+from loom.etl.engines.polars._reader import PolarsSourceReader
 from tests.unit.etl.doubles import lake
 from tests.unit.etl.engines.doubles import table_path
 

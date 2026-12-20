@@ -56,7 +56,8 @@ class TestEtlEngineBackends:
     def test_engine_creates_backends_polars_path_defaults_returns_polars_types(
         self, tmp_path: Path, etl_engines: EtlEngines
     ) -> None:
-        from loom.etl.engines.polars import PolarsSourceReader, PolarsTargetWriter
+        from loom.etl.engines.polars._reader import PolarsSourceReader
+        from loom.etl.engines.polars._writer import PolarsTargetWriter
 
         config = StorageConfig(defaults=_path_defaults(str(tmp_path / "test-lake")))
         reader, writer = etl_engines.load("polars").for_run(config).io()
@@ -100,7 +101,8 @@ class TestEtlEngineBackends:
     def test_engine_creates_backends_polars_catalog_route_builds_backends(
         self, etl_engines: EtlEngines
     ) -> None:
-        from loom.etl.engines.polars import PolarsSourceReader, PolarsTargetWriter
+        from loom.etl.engines.polars._reader import PolarsSourceReader
+        from loom.etl.engines.polars._writer import PolarsTargetWriter
 
         config = StorageConfig(
             catalogs={
@@ -118,7 +120,8 @@ class TestEtlEngineBackends:
     def test_engine_creates_backends_polars_mixed_routes_builds_backends(
         self, tmp_path: Path, etl_engines: EtlEngines
     ) -> None:
-        from loom.etl.engines.polars import PolarsSourceReader, PolarsTargetWriter
+        from loom.etl.engines.polars._reader import PolarsSourceReader
+        from loom.etl.engines.polars._writer import PolarsTargetWriter
 
         config = StorageConfig(
             defaults=_path_defaults(str(tmp_path / "lake")),

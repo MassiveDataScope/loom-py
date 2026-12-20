@@ -304,9 +304,12 @@
   Only rows matching `where()` reach the step. ClickHouse and Mongo seeds bypass
   these transformations.
 
-- **ETL:** `loom.etl.engines.spark` no longer re-exports `SparkSourceReader`,
-  `SparkTargetWriter` or `apply_schema_spark`. The Spark engine is loaded through
-  its entry point; import a class from its own module if you need it directly.
+- **ETL:** `loom.etl.engines.spark` and `loom.etl.engines.polars` export nothing.
+  Spark drops `SparkSourceReader`, `SparkTargetWriter` and `apply_schema_spark`;
+  Polars drops `PolarsSourceReader`, `PolarsTargetWriter`, `PolarsFileWriter`,
+  `PolarsPhysicalSchema`, `frame_type_to_polars` and `polars_to_frame_type`. Each
+  engine is loaded through its entry point; import a name from its own module if
+  you need it directly.
 
 - **ETL:** MongoDB and DynamoDB sources with `.columns()` now deliver exactly
   the named columns in selection order. A declared schema supplies their types.

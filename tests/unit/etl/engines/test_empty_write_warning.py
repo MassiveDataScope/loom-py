@@ -102,7 +102,7 @@ class TestConcreteWriterHooks:
     @pytest.mark.parametrize(
         ("module", "writer"),
         [
-            ("loom.etl.engines.polars", "PolarsTargetWriter"),
+            ("loom.etl.engines.polars._writer", "PolarsTargetWriter"),
             ("loom.etl.engines.spark._writer", "SparkTargetWriter"),
         ],
     )
