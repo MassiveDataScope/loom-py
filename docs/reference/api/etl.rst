@@ -19,6 +19,9 @@ Declarative Authoring
    :toctree: generated
 
    loom.etl.declarative
+   loom.etl.declarative.source
+   loom.etl.declarative.target
+   loom.etl.declarative.expr
    loom.etl.pipeline
    loom.etl.schema
 
@@ -40,8 +43,10 @@ Backends
    :toctree: generated
 
    loom.etl.engines._historify
-   loom.etl.engines.polars
-   loom.etl.engines.spark
+   loom.etl.engines.polars.engine
+   loom.etl.engines.polars.dtype
+   loom.etl.engines.spark.engine
+   loom.etl.engines.spark.dtype
 
 Testing
 -------

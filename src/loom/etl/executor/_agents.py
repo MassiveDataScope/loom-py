@@ -1,4 +1,4 @@
-"""The object a step receives for each of its :class:`~loom.etl.WithAgent` declarations."""
+"""The object a step receives for each of its :class:`~loom.etl.declarative.WithAgent`."""
 
 from __future__ import annotations
 

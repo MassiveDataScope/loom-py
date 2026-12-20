@@ -9,8 +9,8 @@ import polars as pl
 import pytest
 
 from loom.core.errors import InvalidType
-from loom.etl import col, params
 from loom.etl.compiler import ETLCompiler
+from loom.etl.declarative.expr import col, params
 from loom.etl.declarative.expr._sql_dialect import SqlPredicateDialect
 from loom.etl.declarative.source import FromTable, Sources
 from loom.etl.declarative.target import IntoTable

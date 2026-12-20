@@ -16,7 +16,8 @@ from deltalake import DeltaTable, write_deltalake
 from deltalake.exceptions import DeltaError
 from polars.io.plugins import register_io_source
 
-from loom.etl import Format, col
+from loom.etl.declarative import Format
+from loom.etl.declarative.expr import col
 from loom.etl.declarative.expr._params import params as p
 from loom.etl.declarative.source import TableSourceSpec
 from loom.etl.declarative.target import (

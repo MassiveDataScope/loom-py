@@ -52,7 +52,7 @@ class ReplaceSpec(ModelBoundSpec):
         streaming:   Set by ``replace(streaming=...)``; a full replace does
                      not read it.
         allow_empty: When ``False`` the writer raises
-                     :class:`~loom.etl.EmptyReplaceError` instead of
+                     :class:`~loom.etl.declarative.target.EmptyReplaceError` instead of
                      writing a frame with no rows.
 
     Attributes:

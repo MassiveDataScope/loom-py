@@ -26,9 +26,10 @@ class FileSpec(LocatedSpec):
         format:        Output format.
         is_alias:      When ``True``, *path* is a logical alias resolved via
                        :class:`~loom.etl.storage.FileLocator` at runtime.
-                       Set automatically by :meth:`~loom.etl.IntoFile.from_alias`.
+                       Set automatically by
+                       :meth:`~loom.etl.declarative.target.IntoFile.from_alias`.
         write_options: Format-specific options (e.g.
-                       :class:`~loom.etl.CsvWriteOptions`).
+                       :class:`~loom.etl.declarative.CsvWriteOptions`).
     """
 
     ALIAS_CONSTRUCTOR: ClassVar[str] = "IntoFile.from_alias"

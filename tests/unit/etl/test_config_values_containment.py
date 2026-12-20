@@ -12,9 +12,11 @@ import pytest
 
 from loom.core.config import ConfigContext
 from loom.core.observability.observability import Observability
-from loom.etl import ConfigValueError, ETLPipeline, ETLProcess, ETLStep, FromConfig, IntoTable
-from loom.etl.compiler import ETLCompilationError, ETLCompiler
+from loom.etl.compiler import ConfigValueError, ETLCompilationError, ETLCompiler
+from loom.etl.declarative.source import FromConfig
+from loom.etl.declarative.target import IntoTable
 from loom.etl.executor import ETLExecutor
+from loom.etl.pipeline import ETLPipeline, ETLProcess, ETLStep
 from loom.etl.runner import ETLRunner
 from loom.etl.testing import InMemorySourceReader, InMemoryTargetWriter, RecordingRunObserver
 from tests.unit.etl.doubles import RunDateIgnoredParams

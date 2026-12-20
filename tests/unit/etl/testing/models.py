@@ -12,7 +12,10 @@ import polars as pl
 
 from loom.core.model import BaseModel, Field
 from loom.core.model.types import Numeric
-from loom.etl import ETLParams, ETLStep, FromTable, IntoTable, col, params
+from loom.etl.declarative.expr import col, params
+from loom.etl.declarative.source import FromTable
+from loom.etl.declarative.target import IntoTable
+from loom.etl.pipeline import ETLParams, ETLStep
 from tests.unit.etl.models import CamelEntity, Order
 
 

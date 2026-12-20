@@ -148,7 +148,7 @@ class SeedTypes:
 
 
 class PolarsStepRunner:
-    """Test harness for Polars :class:`~loom.etl.ETLStep` subclasses.
+    """Test harness for Polars :class:`~loom.etl.pipeline.ETLStep` subclasses.
 
     Seeds are plain Python tuples — no Polars dependency at definition time.
     Internally, each seed is converted to a ``polars.LazyFrame`` so
@@ -336,7 +336,7 @@ class PolarsStepRunner:
         """Compile and execute *step_cls* against the seeded tables and temps.
 
         Args:
-            step_cls: :class:`~loom.etl.ETLStep` subclass to execute.
+            step_cls: :class:`~loom.etl.pipeline.ETLStep` subclass to execute.
             params:   Concrete params instance for this run.
 
         Returns:

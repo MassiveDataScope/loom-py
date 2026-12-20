@@ -7,20 +7,17 @@ from typing import Any
 
 import pytest
 
-from loom.etl import (
+from loom.etl.declarative import (
     CsvReadOptions,
     CsvWriteOptions,
     ExcelReadOptions,
     Format,
-    FromClickHouse,
-    FromFile,
-    FromTable,
-    IntoFile,
     JsonReadOptions,
     ParquetReadOptions,
     ParquetWriteOptions,
 )
-from loom.etl.declarative.source import SourceKind, SourceSpec
+from loom.etl.declarative.source import FromClickHouse, FromFile, FromTable, SourceKind, SourceSpec
+from loom.etl.declarative.target import IntoFile
 from loom.etl.schema._schema import ColumnSchema, LoomDtype
 
 SCHEMA = (

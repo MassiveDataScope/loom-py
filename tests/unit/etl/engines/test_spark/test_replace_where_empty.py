@@ -8,9 +8,10 @@ from pathlib import Path
 
 from pyspark.sql import DataFrame, SparkSession
 
-from loom.etl import IntoTable, col
+from loom.etl.declarative.expr import col
 from loom.etl.declarative.expr._params import params as p
 from loom.etl.declarative.expr._refs import TableRef
+from loom.etl.declarative.target import IntoTable
 from loom.etl.engines.spark._writer import SparkTargetWriter
 from tests.unit.etl.doubles import RunDateETLParams
 

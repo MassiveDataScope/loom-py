@@ -52,7 +52,7 @@ class IntoHistory:
       ``allow_temporal_rerun=True`` and is **destructive**: history from the
       effective date onward is discarded (within ``partition_scope`` when set)
       and rebuilt from the incoming snapshot. The write returns a
-      :class:`~loom.etl.HistorifyRepairReport` listing the dates that must be
+      :class:`~loom.etl.declarative.target.HistorifyRepairReport` listing the dates that must be
       re-processed — re-running the later days is the caller's responsibility.
     * A snapshot covering only part of the entity universe applies
       ``delete_policy`` to every absent entity. For partial backfills use
@@ -68,7 +68,7 @@ class IntoHistory:
       entity without an open vector is a no-op. A null marker is a regular
       event, and ``track`` values on tombstone rows are ignored. A tombstone
       and an event for the same ``(keys, effective_date)`` raise
-      :class:`~loom.etl.HistorifyKeyConflictError`; a tombstone at a stored
+      :class:`~loom.etl.declarative.target.HistorifyKeyConflictError`; a tombstone at a stored
       vector's ``valid_from`` replaces that vector (incoming wins), closing
       the previous one at ``T`` minus one period. With ``partition_scope``,
       tombstone rows must carry the entity's partition values.
@@ -87,7 +87,8 @@ class IntoHistory:
       state matters.
 
     Args:
-        ref: Logical table reference — ``str`` or :class:`~loom.etl.TableRef` — or a
+        ref: Logical table reference — ``str`` or
+            :class:`~loom.etl.declarative.expr.TableRef` — or a
             model, which names its table with ``__tablename__`` and must declare the
             ``valid_from`` and ``valid_to`` columns (and ``deleted_at`` under
             ``delete_policy="soft_delete"``).
@@ -95,7 +96,7 @@ class IntoHistory:
             Must be non-empty and must not overlap with ``track``.
         effective_date: In ``\"log\"`` mode: name of the frame column carrying
             the event date/timestamp. In ``\"snapshot\"`` mode: a
-            :class:`~loom.etl.ParamExpr` or column name resolved from run params.
+            :class:`~loom.etl.declarative.expr.ParamExpr` or column name resolved from run params.
         mode: ``\"snapshot\"`` (default) or ``\"log\"``.
         track: Columns whose changes trigger a new history row.
             ``None`` means all non-key columns are tracked.
@@ -108,7 +109,7 @@ class IntoHistory:
         delete_marker: LOG mode only. Name of a boolean frame column marking
             tombstone events (``True``); ``False`` or null rows are regular
             events. Every incoming frame must carry it with a boolean dtype
-            (otherwise :class:`~loom.etl.HistorifyDeleteMarkerError`); it is
+            (otherwise :class:`~loom.etl.declarative.target.HistorifyDeleteMarkerError`); it is
             never written to the table. A tombstone at a stored vector's
             ``valid_from`` removes that row, so downstream copies must be synced
             by full or partition replace, not by a keyed upsert on
@@ -132,7 +133,7 @@ class IntoHistory:
             strictly-future rows were discarded, the write reports the dates
             requiring a downstream rerun. With ``False`` (default) a past
             effective date raises
-            :class:`~loom.etl.HistorifyTemporalConflictError`.
+            :class:`~loom.etl.declarative.target.HistorifyTemporalConflictError`.
 
     Raises:
         InvalidValue: If ``keys`` is empty.

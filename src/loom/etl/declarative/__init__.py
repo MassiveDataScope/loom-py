@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from ._errors import UnsupportedFormatError
 from ._format import Format
 from ._read_options import (
     CsvReadOptions,
@@ -12,42 +13,6 @@ from ._read_options import (
 )
 from ._with_agent import WithAgent
 from ._write_options import CsvWriteOptions, JsonWriteOptions, ParquetWriteOptions, WriteOptions
-from .source import (
-    ClickHouseSourceSpec,
-    FileSourceSpec,
-    FromClickHouse,
-    FromConfig,
-    FromFile,
-    FromMongo,
-    FromTable,
-    FromTemp,
-    MongoSourceSpec,
-    SourceKind,
-    Sources,
-    SourceSet,
-    SourceSpec,
-    TableSourceSpec,
-    TempSourceSpec,
-)
-from .target import (
-    DeletePolicy,
-    EmptyReplaceError,
-    HistorifyDateCollisionError,
-    HistorifyDeleteMarkerError,
-    HistorifyInputMode,
-    HistorifyKeyConflictError,
-    HistorifyRepairReport,
-    HistorifySpec,
-    HistorifyTemporalConflictError,
-    HistoryDateType,
-    IntoFile,
-    IntoHistory,
-    IntoTable,
-    IntoTemp,
-    SchemaMode,
-    UnsupportedUpsertDeleteFlagError,
-    UpsertDeleteFlagError,
-)
 
 __all__ = [
     "Format",
@@ -60,37 +25,6 @@ __all__ = [
     "CsvWriteOptions",
     "JsonWriteOptions",
     "ParquetWriteOptions",
-    "SourceSpec",
-    "SourceKind",
-    "TableSourceSpec",
-    "FileSourceSpec",
-    "TempSourceSpec",
-    "MongoSourceSpec",
-    "ClickHouseSourceSpec",
-    "FromTable",
-    "FromFile",
-    "FromTemp",
-    "FromConfig",
     "WithAgent",
-    "FromMongo",
-    "FromClickHouse",
-    "Sources",
-    "SourceSet",
-    "IntoTable",
-    "IntoFile",
-    "IntoTemp",
-    "IntoHistory",
-    "SchemaMode",
-    "HistorifyInputMode",
-    "DeletePolicy",
-    "HistoryDateType",
-    "HistorifySpec",
-    "HistorifyRepairReport",
-    "HistorifyKeyConflictError",
-    "HistorifyDateCollisionError",
-    "HistorifyDeleteMarkerError",
-    "HistorifyTemporalConflictError",
-    "EmptyReplaceError",
-    "UpsertDeleteFlagError",
-    "UnsupportedUpsertDeleteFlagError",
+    "UnsupportedFormatError",
 ]

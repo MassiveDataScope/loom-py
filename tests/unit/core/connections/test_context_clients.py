@@ -86,7 +86,7 @@ class TestETLContextClients:
         ["ClickHouseSourceReader", "ClickHouseTargetWriter", "ClickHouseClientExecutor"],
     )
     def test_a_component_without_a_connection_says_how_to_give_one(self, component: str) -> None:
-        from loom.etl import FromClickHouse
+        from loom.etl.declarative.source import FromClickHouse
         from loom.etl.engines.polars.sources._clickhouse import ClickHouseSourceReader
         from loom.etl.engines.polars.targets._clickhouse import (
             ClickHouseClientExecutor,

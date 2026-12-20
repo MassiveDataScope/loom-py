@@ -10,7 +10,6 @@ import pytest
 from deltalake import write_deltalake
 
 from loom.core.connections.aws import AwsClientConfig
-from loom.etl import ETLPipeline
 from loom.etl.deployment import (
     DeploymentIdentity,
     DeploymentRunCoordinator,
@@ -18,6 +17,7 @@ from loom.etl.deployment import (
     RunProgressStore,
     S3RunProgressStore,
 )
+from loom.etl.pipeline import ETLPipeline
 from tests.helpers.aws import REGION, moto_client
 from tests.helpers.lifecycle import EventCollector
 from tests.helpers.run_progress import InMemoryProgressStore

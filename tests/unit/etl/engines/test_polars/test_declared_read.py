@@ -6,7 +6,7 @@ import polars as pl
 import pytest
 from polars.testing import assert_frame_equal
 
-from loom.etl import Format
+from loom.etl.declarative import Format
 from loom.etl.declarative.source import FileSourceSpec, JsonColumnSpec
 from loom.etl.engines.polars._declared_read import PolarsDeclaredRead
 from loom.etl.engines.polars._reader import PolarsSourceReader

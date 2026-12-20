@@ -1,7 +1,7 @@
 """Agent declaration for ETL steps.
 
 :class:`WithAgent` names an agent of the runner's ``ai:`` section. The
-executor injects an :class:`~loom.etl.AgentMapper` bound to it into
+executor injects an :class:`~loom.etl.executor.AgentMapper` bound to it into
 ``execute()``, as a keyword argument named like the class attribute. It is
 not a frame source: no reader is involved and it never becomes a
 :class:`~loom.etl.declarative.source.SourceSpec`.

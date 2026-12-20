@@ -8,8 +8,8 @@ from enum import StrEnum
 class TempScope(StrEnum):
     """Lifetime scope of a temp (intermediate) result.
 
-    Declared on :class:`~loom.etl.IntoTemp`. Each scope is named after the
-    identifier of :class:`~loom.etl.RunAttempt` its results live with.
+    Declared on :class:`~loom.etl.declarative.target.IntoTemp`. Each scope is named after the
+    identifier of :class:`~loom.etl.runner.RunAttempt` its results live with.
 
     Values:
 
@@ -19,7 +19,7 @@ class TempScope(StrEnum):
     * ``RUN_KEY`` — Survives a failed attempt, so that the next attempt with
                     the same ``run_key`` reuses it.  Deleted when an attempt
                     with that key succeeds.  For a run abandoned after a
-                    failure, call :meth:`~loom.etl.ETLRunner.cleanup_run_key`.
+                    failure, call :meth:`~loom.etl.runner.ETLRunner.cleanup_run_key`.
 
     Example::
 

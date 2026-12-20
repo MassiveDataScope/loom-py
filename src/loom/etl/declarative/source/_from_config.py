@@ -16,7 +16,7 @@ class FromConfig:
     """Declare a config value injected into ``execute()``.
 
     The key is a dot-separated path into the runner's config (the YAML given
-    to :meth:`~loom.etl.ETLRunner.from_yaml`), so ``${oc.env:...}``
+    to :meth:`~loom.etl.runner.ETLRunner.from_yaml`), so ``${oc.env:...}``
     interpolations and resolvers such as ``${secrets:...}`` apply.  The value
     is resolved when the step runs, never at import or declaration:
     ``${oc.env:...}`` is read on every resolution, while a resolver's result

@@ -6,8 +6,11 @@ from typing import Any
 
 import pytest
 
-from loom.etl import ETLStep, Format, FromFile, FromTable, IntoFile, IntoTable
 from loom.etl.compiler import ETLCompilationError, ETLCompiler
+from loom.etl.declarative import Format
+from loom.etl.declarative.source import FromFile, FromTable
+from loom.etl.declarative.target import IntoFile, IntoTable
+from loom.etl.pipeline import ETLStep
 from loom.etl.testing import InMemoryCatalog
 from tests.unit.etl.doubles import RunDateETLParams
 

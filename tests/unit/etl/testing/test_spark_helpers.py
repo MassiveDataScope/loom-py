@@ -9,9 +9,11 @@ from typing import Any, cast
 import pytest
 
 from loom.core.errors.base import InternalError, InvalidUse
-from loom.etl import ETLParams, ETLStep, FromConfig, IntoTable
 from loom.etl.declarative.expr._refs import TableRef
+from loom.etl.declarative.source import FromConfig
+from loom.etl.declarative.target import IntoTable
 from loom.etl.declarative.target._table import ReplaceSpec
+from loom.etl.pipeline import ETLParams, ETLStep
 from loom.etl.schema._schema import LoomDtype
 from loom.etl.testing import spark as spark_testing
 from loom.testing import make

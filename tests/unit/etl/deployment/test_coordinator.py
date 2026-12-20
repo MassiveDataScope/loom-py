@@ -12,7 +12,6 @@ import pytest
 from loom.core.config import ConfigError
 from loom.core.errors import InvalidValue, UnknownKey
 from loom.core.observability.event import EventKind, Scope
-from loom.etl import ETLPipeline
 from loom.etl.deployment import (
     DeploymentIdentity,
     DeploymentRunCoordinator,
@@ -23,6 +22,7 @@ from loom.etl.deployment import (
 )
 from loom.etl.deployment._claim import RunClaim
 from loom.etl.lineage._records import RunStatus
+from loom.etl.pipeline import ETLPipeline
 from loom.testing import make
 from tests.helpers.lifecycle import EventCollector
 from tests.helpers.run_progress import InMemoryProgressStore

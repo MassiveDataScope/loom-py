@@ -8,7 +8,7 @@ import pytest
 
 from loom.core.errors import InvalidValue
 from loom.core.expr.nodes import ExprNode
-from loom.etl import col
+from loom.etl.declarative.expr import col
 from loom.etl.declarative.expr._sql_dialect import SqlPredicateDialect
 
 

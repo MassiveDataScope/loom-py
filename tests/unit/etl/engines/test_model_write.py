@@ -13,12 +13,14 @@ import pytest
 
 from loom.core.errors import InvalidValue
 from loom.core.model import BaseModel, Field
-from loom.etl import ETLStep, FromTable, IntoHistory, IntoTable
 from loom.etl.compiler import ETLCompiler
 from loom.etl.declarative.expr import params as p
+from loom.etl.declarative.source import FromTable
+from loom.etl.declarative.target import IntoHistory, IntoTable
 from loom.etl.event import ETLEvent, ETLKey
 from loom.etl.executor import ETLExecutor
 from loom.etl.lineage._records import WriteContext
+from loom.etl.pipeline import ETLStep
 from loom.etl.schema import JsonRefusal, LoomDtype, ModelTable
 from loom.etl.storage._config import AuditConfig, CustomColumnDef
 from tests.helpers.loggers import CapturedLog

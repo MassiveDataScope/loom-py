@@ -27,8 +27,8 @@ from loom.core.config import ConfigError
 from loom.core.config._includes import expand_config_glob
 from loom.core.environment_variables import ETL_CONFIG_VARIABLE
 from loom.core.errors import LoomError, UnknownKey
-from loom.etl import ETLPipeline
 from loom.etl.compiler import ETLCompilationError
+from loom.etl.pipeline import ETLPipeline
 from loom.prefect._flow_yaml import read_yaml, resolve_config_uri
 from loom.prefect._meta import DEFAULT_STORAGE_CONFIG_PATH, FlowIdentity
 from loom.prefect.flow import FlowSettings

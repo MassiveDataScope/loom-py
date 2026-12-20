@@ -5,11 +5,11 @@ from __future__ import annotations
 from typing import Any
 
 from loom.core.observability.event import LifecycleEvent, LifecycleStatus, Scope
-from loom.etl import RunAttempt
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.source import TableSourceSpec
 from loom.etl.declarative.target._table import ReplaceSpec
 from loom.etl.lineage._records import EventName, RunStatus
+from loom.etl.runner import RunAttempt
 from loom.etl.schema._schema import ColumnSchema, LoomDtype
 from loom.etl.testing._scenario import ETLScenario, StepRunnerProto
 from loom.etl.testing._stubs import (

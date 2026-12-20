@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import tomllib
 from collections.abc import Callable
+from importlib import import_module
 from importlib.util import find_spec
 from pathlib import Path
 from types import ModuleType
@@ -51,10 +52,10 @@ class TestModuleReloadContracts:
     @pytest.mark.parametrize(
         "case",
         [
-            "loom.etl-FromTable",
+            "loom.etl.declarative.source-FromTable",
             "loom.etl.compiler-ETLCompiler",
             "loom.etl.executor-ETLExecutor",
-            "loom.etl.declarative-IntoTable",
+            "loom.etl.declarative.target-IntoTable",
             "loom.etl.pipeline-ETLStep",
             "loom.etl.runner-ETLRunner",
             "loom.etl.schema-ColumnSchema",
@@ -127,14 +128,12 @@ class TestModuleReloadContracts:
         assert rendered == "col:a=lit:1"
         assert callable(predicate_utils.SqlPredicateDialect.render)
 
-    def test_invalid_stage_error_is_exported_only_by_loom_etl_and_the_compiler(self) -> None:
-        import loom.etl
+    def test_invalid_stage_error_is_exported_only_by_the_compiler(self) -> None:
         import loom.etl.compiler
         import loom.etl.runner
 
-        assert loom.etl.runner.__all__ == ["ETLRunner"]
+        assert loom.etl.runner.__all__ == ["ETLRunner", "RunAttempt"]
         assert find_spec("loom.etl.runner.errors") is None
-        assert loom.etl.InvalidStageError is loom.etl.compiler.InvalidStageError
         assert not hasattr(loom.etl.compiler, "filter_plan")
 
     def test_reload_source_and_target_modules_with_real_builder_calls(
@@ -319,11 +318,15 @@ class TestStableRuntimeContracts:
 
         assert not hasattr(owner, name)
 
-    def test_public_root_exports_are_importable(self) -> None:
-        import loom.etl as etl
+    def test_the_root_exports_nothing(self) -> None:
+        etl = import_module("loom.etl")
 
-        for name in ("FromTable", "IntoTable", "ETLRunner", "TableRef", "StepSQL"):
-            assert hasattr(etl, name)
+        assert not hasattr(etl, "__all__")
+        assert not [
+            name
+            for name, value in vars(etl).items()
+            if not name.startswith("__") and not isinstance(value, ModuleType)
+        ]
 
 
 class TestTestingHelpersDeclareTheirPytestDependency:

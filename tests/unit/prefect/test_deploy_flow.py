@@ -14,7 +14,9 @@ import msgspec
 import prefect
 import pytest
 
-from loom.etl import ETLPipeline, ETLProcess, ETLStep, FromTable, IntoTable
+from loom.etl.declarative.source import FromTable
+from loom.etl.declarative.target import IntoTable
+from loom.etl.pipeline import ETLPipeline, ETLProcess, ETLStep
 from loom.prefect import backfill_flow, deploy_flow, etl_flow, maintenance_flow
 from loom.prefect._meta import LOOM_ETL_META_ATTR
 from loom.prefect.deploy import deploy_flow as deploy_flow_from_deploy
@@ -114,7 +116,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from loom.etl import ETLParams, ETLPipeline, ETLProcess, ETLStep, FromTable, IntoTable
+from loom.etl.declarative.source import FromTable
+from loom.etl.declarative.target import IntoTable
+from loom.etl.pipeline import ETLParams, ETLPipeline, ETLProcess, ETLStep
 from loom.prefect import etl_flow
 
 

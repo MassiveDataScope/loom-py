@@ -6,8 +6,9 @@ from typing import Any
 
 import pytest
 
-from loom.etl import ETLParams, ETLStep, IntoTable
 from loom.etl.compiler import ETLCompilationError, ETLCompiler, ETLErrorCode
+from loom.etl.declarative.target import IntoTable
+from loom.etl.pipeline import ETLParams, ETLStep
 
 
 class EmptyIgnoredParams(ETLParams):  # type: ignore[misc]

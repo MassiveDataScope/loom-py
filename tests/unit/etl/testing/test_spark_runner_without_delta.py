@@ -15,7 +15,9 @@ _RUN_WITHOUT_DELTA = """
     import pytest
     from pyspark.sql import SparkSession
     from loom.core.errors import InvalidValue
-    from loom.etl import ETLParams, ETLStep, FromTable, IntoTable, StepSQL
+    from loom.etl.declarative.source import FromTable
+    from loom.etl.declarative.target import IntoTable
+    from loom.etl.pipeline import ETLParams, ETLStep, StepSQL
     from loom.etl.testing.spark import SparkStepRunner
     from loom.testing import make
 

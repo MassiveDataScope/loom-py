@@ -21,8 +21,8 @@ import pytest
 
 from loom.core.errors import InternalError
 from loom.core.schema import SchemaMode
-from loom.etl import col
 from loom.etl.declarative._declared_table import ModelBoundSpec
+from loom.etl.declarative.expr import col
 from loom.etl.declarative.expr._params import params
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.target._history import (

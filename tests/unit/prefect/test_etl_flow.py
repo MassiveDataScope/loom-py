@@ -19,15 +19,8 @@ import pytest
 from loom.core.config.errors import ConfigError
 from loom.core.errors import InvalidValue
 from loom.core.log_names import LogField
-from loom.etl import (
-    ETLParams,
-    ETLPipeline,
-    ETLProcess,
-    ETLStep,
-    FromTable,
-    IntoTable,
-    TempScope,
-)
+from loom.etl.declarative.source import FromTable
+from loom.etl.declarative.target import IntoTable
 from loom.etl.deployment import RunKeyTakenOver, RunProgress, StepProgress
 from loom.etl.deployment._params import (
     normalize_datetime_fields as _normalize_datetime_fields,
@@ -35,6 +28,8 @@ from loom.etl.deployment._params import (
 from loom.etl.deployment._params import unit_of_work
 from loom.etl.deployment._placeholders import resolve_placeholder
 from loom.etl.lineage._records import RunStatus
+from loom.etl.pipeline import ETLParams, ETLPipeline, ETLProcess, ETLStep
+from loom.etl.temp import TempScope
 from loom.etl.testing import InMemoryTargetWriter
 from loom.prefect import etl_flow
 from loom.prefect._flow_yaml import read_yaml

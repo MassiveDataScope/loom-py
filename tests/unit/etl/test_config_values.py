@@ -12,20 +12,11 @@ import polars as pl
 import pytest
 
 from loom.core.config import ConfigContext
-from loom.etl import (
-    ClientStep,
-    ConfigValueError,
-    ETLPipeline,
-    ETLProcess,
-    ETLStep,
-    FromConfig,
-    FromTable,
-    IntoTable,
-    Sources,
-    StepSQL,
-)
-from loom.etl.compiler import ETLCompilationError, ETLCompiler, ETLErrorCode
+from loom.etl.compiler import ConfigValueError, ETLCompilationError, ETLCompiler, ETLErrorCode
+from loom.etl.declarative.source import FromConfig, FromTable, Sources
+from loom.etl.declarative.target import IntoTable
 from loom.etl.executor import ETLExecutor
+from loom.etl.pipeline import ClientStep, ETLPipeline, ETLProcess, ETLStep, StepSQL
 from loom.etl.runner import ETLRunner
 from loom.etl.testing import InMemorySourceReader, InMemoryTargetWriter, PolarsStepRunner
 from tests.unit._resolver_stubs import MappingResolver

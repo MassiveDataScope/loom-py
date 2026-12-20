@@ -13,24 +13,14 @@ import polars as pl
 import pytest
 
 from loom.core.errors import InvalidType, InvalidUse, InvalidValue
-from loom.etl import (
-    ETLPipeline,
-    ETLProcess,
-    ETLRunner,
-    ETLStep,
-    FromTable,
-    FromTemp,
-    IntoTable,
-    IntoTemp,
-    RunAttempt,
-    Sources,
-    TempScope,
-)
 from loom.etl.compiler import ETLCompilationError, ETLCompiler, ETLErrorCode
-from loom.etl.declarative.source import SourceKind
+from loom.etl.declarative.source import FromTable, FromTemp, SourceKind, Sources
+from loom.etl.declarative.target import IntoTable, IntoTemp
 from loom.etl.engines.polars._temp import PolarsTempIO
 from loom.etl.event import ETLEvent, ETLKey
-from loom.etl.temp import TempStore
+from loom.etl.pipeline import ETLPipeline, ETLProcess, ETLStep
+from loom.etl.runner import ETLRunner, RunAttempt
+from loom.etl.temp import TempScope, TempStore
 from loom.etl.testing import (
     InMemoryCatalog,
     InMemorySourceReader,

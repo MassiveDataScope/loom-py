@@ -1,16 +1,16 @@
-"""ETL executor — internal engine; use :class:`~loom.etl.ETLRunner` instead.
+"""ETL executor — internal engine; use :class:`~loom.etl.runner.ETLRunner` instead.
 
 Walks a compiled :class:`~loom.etl.compiler._plan.PipelinePlan` and drives
 read → execute → write for each step, emitting lifecycle events through the
 shared :class:`~loom.core.observability.observability.Observability`.
 
 This class is **not** part of the public API.  It is instantiated exclusively
-by :class:`~loom.etl.ETLRunner`, which wires reader, writer, catalog, and the
-shared observability from a :data:`~loom.etl.StorageConfig`.
+by :class:`~loom.etl.runner.ETLRunner`, which wires reader, writer, catalog, and the
+shared observability from a :data:`~loom.etl.storage.StorageConfig`.
 
 For normal usage::
 
-    from loom.etl import ETLRunner
+    from loom.etl.runner import ETLRunner
     from loom.core.observability import Observability
 
     runner = ETLRunner.from_yaml(
@@ -89,7 +89,7 @@ class ETLExecutor:
     All collaborators are injected — the executor has no dependency on any
     specific backend, broker, or observability system.
 
-    Internal class — use :class:`~loom.etl.ETLRunner` for production code.
+    Internal class — use :class:`~loom.etl.runner.ETLRunner` for production code.
     This class is useful for unit tests with stub readers/writers and for
     custom orchestration adapters (Celery, Prefect, Airflow) that need to
     run individual steps outside a full pipeline.
@@ -149,7 +149,7 @@ class ETLExecutor:
 
         Processes run sequentially unless wrapped in a
         :class:`~loom.etl.compiler.ParallelProcessGroup`.  The temporaries stay:
-        :meth:`~loom.etl.ETLRunner.run` deletes them when the attempt ends.
+        :meth:`~loom.etl.runner.ETLRunner.run` deletes them when the attempt ends.
 
         Args:
             plan:   Compiled :class:`~loom.etl.compiler.PipelinePlan`.

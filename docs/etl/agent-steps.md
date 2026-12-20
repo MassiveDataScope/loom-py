@@ -110,7 +110,12 @@ from decimal import Decimal
 
 import polars as pl
 
-from loom.etl import AgentMapper, ETLStep, FromTable, IntoTable, WithAgent, col, params
+from loom.etl.declarative import WithAgent
+from loom.etl.declarative.expr import col, params
+from loom.etl.declarative.source import FromTable
+from loom.etl.declarative.target import IntoTable
+from loom.etl.executor import AgentMapper
+from loom.etl.pipeline import ETLStep
 from pipelines.respondio.agents.seller_reply import SellerReply
 
 KEYS = ("workspace", "message_id")

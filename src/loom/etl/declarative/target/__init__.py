@@ -47,6 +47,7 @@ Write errors:
 """
 
 from loom.core.schema import SchemaMode
+from loom.etl.declarative.target._clickhouse import IntoClickHouse
 from loom.etl.declarative.target._client import ClientSpec, IntoClient
 from loom.etl.declarative.target._errors import (
     EmptyReplaceError,
@@ -115,6 +116,7 @@ __all__ = [
     "IntoTemp",
     "IntoHistory",
     "IntoClient",
+    "IntoClickHouse",
     "SchemaMode",
     "TargetSpec",
     "ClientSpec",

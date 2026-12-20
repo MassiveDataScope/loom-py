@@ -1,8 +1,8 @@
 """Temp store for ETL pipeline intermediates.
 
 :class:`TempStore` handles the physical read/write of intermediate
-results materialised by :class:`~loom.etl.IntoTemp` targets and consumed by
-:class:`~loom.etl.FromTemp` sources.
+results materialised by :class:`~loom.etl.declarative.target.IntoTemp` targets and consumed by
+:class:`~loom.etl.declarative.source.FromTemp` sources.
 
 Physical formats
 ----------------
@@ -20,7 +20,7 @@ parameter:
 
 Lifetime
 --------
-:class:`~loom.etl.TempScope` names how long a result lives, and
+:class:`~loom.etl.temp.TempScope` names how long a result lives, and
 ``TempRoot`` maps each scope to its folder::
 
     {root}/attempts/{attempt_id}/   <- ATTEMPT
@@ -134,7 +134,7 @@ class TempStore:
         """Materialise *data* as a named intermediate.
 
         Args:
-            name: Logical name matching :class:`~loom.etl.IntoTemp`.
+            name: Logical name matching :class:`~loom.etl.declarative.target.IntoTemp`.
             attempt: The attempt that writes it.
             scope: How long the result lives.
             data: ``polars.LazyFrame`` or ``pyspark.sql.DataFrame``.
@@ -159,7 +159,7 @@ class TempStore:
         """Load a previously materialised intermediate.
 
         Args:
-            name: Logical name matching :class:`~loom.etl.IntoTemp`.
+            name: Logical name matching :class:`~loom.etl.declarative.target.IntoTemp`.
             attempt: The attempt that reads it.
             writers: The fan-in steps whose parts make the intermediate. Empty when
                 one step writes it whole.

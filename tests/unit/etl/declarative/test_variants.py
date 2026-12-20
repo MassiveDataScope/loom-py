@@ -6,8 +6,8 @@ from dataclasses import replace
 
 import pytest
 
-from loom.etl import col
 from loom.etl.declarative._format import Format
+from loom.etl.declarative.expr import col
 from loom.etl.declarative.expr._params import params
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.target import SchemaMode, TargetSpec

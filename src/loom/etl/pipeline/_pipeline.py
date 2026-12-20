@@ -1,6 +1,6 @@
 """ETL process and pipeline base types.
 
-An :class:`ETLProcess` is an ordered set of :class:`~loom.etl.ETLStep`
+An :class:`ETLProcess` is an ordered set of :class:`~loom.etl.pipeline.ETLStep`
 types; a nested list marks a parallel group whose steps run concurrently.
 An :class:`ETLPipeline` is the top-level entry point for compilation and
 execution.  It declares an ordered set of :class:`ETLProcess` types with the
@@ -70,7 +70,7 @@ class ETLProcess(Generic[ParamsT]):
 class ETLPipeline(Generic[ParamsT]):
     """Top-level ETL orchestration unit.
 
-    Declares an ordered list of :class:`~loom.etl.ETLProcess` types.
+    Declares an ordered list of :class:`~loom.etl.pipeline.ETLProcess` types.
     A nested list within :attr:`processes` declares a parallel group.
 
     The pipeline is the entry point for :class:`~loom.etl.compiler.ETLCompiler`

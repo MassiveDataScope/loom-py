@@ -51,7 +51,7 @@ class ClickHouseSourceReader(SourceReader, ClientCommandExecutor):
     Implements both :class:`~loom.etl.ports.contracts.SourceReader` (DataFrame
     reads) and :class:`~loom.etl.ports.contracts.ClientCommandExecutor`
     (side-effect commands), so one instance can serve as both ``reader`` and
-    ``client_executor`` in :class:`~loom.etl.ETLRunner` — reusing a single
+    ``client_executor`` in :class:`~loom.etl.runner.ETLRunner` — reusing a single
     connection for both roles.
 
     Args:

@@ -8,15 +8,9 @@ from typing import Any, ClassVar, get_args, get_origin, get_type_hints
 import pytest
 
 from loom.core.errors import InvalidValue
-from loom.etl import (
-    ETLParams,
-    ETLStep,
-    FromTable,
-    IntoTable,
-    Sources,
-    SourceSet,
-)
-from loom.etl.declarative.target import IntoHistory
+from loom.etl.declarative.source import FromTable, Sources, SourceSet
+from loom.etl.declarative.target import IntoHistory, IntoTable
+from loom.etl.pipeline import ETLParams, ETLStep
 from loom.etl.pipeline._step import _SourceForm
 
 

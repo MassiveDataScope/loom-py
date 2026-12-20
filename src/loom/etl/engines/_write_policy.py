@@ -606,7 +606,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
                              ``effective_date`` resolution.
 
         Returns:
-            A :class:`~loom.etl.HistorifyRepairReport` when a re-weave was
+            A :class:`~loom.etl.declarative.target.HistorifyRepairReport` when a re-weave was
             performed, or ``None`` for a normal forward-only run.
 
         Raises:

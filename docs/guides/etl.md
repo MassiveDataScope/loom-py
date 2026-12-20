@@ -27,15 +27,10 @@ the Python version; on Python 3.13 or later these extras resolve without Spark.
 from datetime import date
 
 import polars as pl
-from loom.etl import (
-    ETLParams,
-    ETLStep,
-    ETLProcess,
-    ETLPipeline,
-    ETLRunner,
-    FromTable,
-    IntoTable,
-)
+from loom.etl.declarative.source import FromTable
+from loom.etl.declarative.target import IntoTable
+from loom.etl.pipeline import ETLParams, ETLStep, ETLProcess, ETLPipeline
+from loom.etl.runner import ETLRunner
 
 
 class DailyParams(ETLParams):
@@ -71,16 +66,10 @@ runner.run(DailyPipeline, DailyParams(run_date=date(2026, 3, 30)))
 
 ```python
 import polars as pl
-from loom.etl import (
-    ETLStep,
-    ETLProcess,
-    ETLPipeline,
-    FromFile,
-    FromTable,
-    IntoFile,
-    IntoTable,
-    Format,
-)
+from loom.etl.declarative import Format
+from loom.etl.declarative.source import FromFile, FromTable
+from loom.etl.declarative.target import IntoFile, IntoTable
+from loom.etl.pipeline import ETLStep, ETLProcess, ETLPipeline
 
 
 class Payload:
@@ -177,7 +166,10 @@ storage:
 Reference them in pipelines using the alias API:
 
 ```python
-from loom.etl import ETLStep, FromFile, IntoFile, Format
+from loom.etl.declarative import Format
+from loom.etl.declarative.source import FromFile
+from loom.etl.declarative.target import IntoFile
+from loom.etl.pipeline import ETLStep
 
 
 class LoadEvents(ETLStep[DailyParams]):
@@ -247,7 +239,7 @@ Hadoop's S3A, which takes it from `fs.s3a.server-side-encryption-*` on the
 session instead.
 
 ```python
-from loom.etl import ETLRunner
+from loom.etl.runner import ETLRunner
 
 runner = ETLRunner.from_yaml("config/etl.yaml")
 ```
@@ -293,7 +285,7 @@ values come from run params. The equality predicate is resolved at runtime witho
 collecting from the frame.
 
 ```python
-from loom.etl import params
+from loom.etl.declarative.expr import params
 
 target = IntoTable("staging.orders").replace_partitions(
     values={"year": params.run_date.year, "month": params.run_date.month},
@@ -418,7 +410,8 @@ SCD Type 2 historification tracks how entity states change over time by creating
 a new row for every meaningful change and closing the previous open row.
 
 ```python
-from loom.etl import IntoHistory, params
+from loom.etl.declarative.expr import params
+from loom.etl.declarative.target import IntoHistory
 
 target = IntoHistory(
     "wh.dim_players",
@@ -605,7 +598,7 @@ If no name matches, `InvalidStageError` is raised.
 For Databricks/Unity Catalog runtime:
 
 ```python
-from loom.etl import ETLRunner
+from loom.etl.runner import ETLRunner
 
 runner = ETLRunner.from_spark(spark)
 ```
@@ -801,7 +794,10 @@ storage:
 Reference them in pipelines:
 
 ```python
-from loom.etl import ETLStep, FromFile, IntoFile, Format
+from loom.etl.declarative import Format
+from loom.etl.declarative.source import FromFile
+from loom.etl.declarative.target import IntoFile
+from loom.etl.pipeline import ETLStep
 
 
 class LoadEvents(ETLStep[DailyParams]):
@@ -1059,7 +1055,7 @@ storage:
 ```
 
 ```python
-from loom.etl import ETLRunner
+from loom.etl.runner import ETLRunner
 
 runner = ETLRunner.from_yaml("config/storage.yaml")
 # or, once uploaded: ETLRunner.from_yaml("s3://my-bucket/config/storage.yaml")
@@ -1109,7 +1105,7 @@ storage:
 ```
 
 ```python
-from loom.etl import ETLRunner
+from loom.etl.runner import ETLRunner
 
 runner = ETLRunner.from_yaml("config/etl.yaml")
 ```
@@ -1132,7 +1128,7 @@ Pass `resolvers=` to add custom prefixes (Azure Key Vault, HashiCorp Vault, …)
 A resolver is any object with a `name` and a `resolve(key) -> object`:
 
 ```python
-from loom.etl import ETLRunner
+from loom.etl.runner import ETLRunner
 
 
 class VaultResolver:

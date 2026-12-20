@@ -21,9 +21,10 @@ from prefect.runtime import flow_run as prefect_flow_run
 from prefect.settings import PREFECT_LOGGING_TO_API_ENABLED, temporary_settings
 
 from loom.core.plugins import entrypoints as entrypoints_module
-from loom.etl import ETLRunner, TempStore
 from loom.etl.deployment import RunProgress
 from loom.etl.engines.polars._temp import PolarsTempIO
+from loom.etl.runner import ETLRunner
+from loom.etl.temp import TempStore
 from loom.etl.testing import InMemorySourceReader, InMemoryTargetWriter
 from loom.prefect import backfill_flow, deploy_flow, etl_flow
 from loom.prefect.flow import _backfill_body, _body, _maintenance, _params

@@ -65,14 +65,14 @@ class ETLStep(Generic[ParamsT]):
 
     Config values
     -------------
-    A :class:`~loom.etl.FromConfig` class attribute is resolved from the
+    A :class:`~loom.etl.declarative.source.FromConfig` class attribute is resolved from the
     runner's config when the step runs and passed to ``execute()`` as a
     keyword argument of the same name.  It combines with any source form.
 
     Agents
     ------
-    A :class:`~loom.etl.WithAgent` class attribute is passed to ``execute()``
-    as an :class:`~loom.etl.AgentMapper` keyword argument of the same name.
+    A :class:`~loom.etl.declarative.WithAgent` class attribute is passed to ``execute()``
+    as an :class:`~loom.etl.executor.AgentMapper` keyword argument of the same name.
 
     Source forms
     ------------
@@ -133,8 +133,8 @@ class ETLStep(Generic[ParamsT]):
             params: Typed params instance for this run.
             **frames: Source DataFrames injected by the executor, keyed by
                 the source alias declared in :attr:`sources`, the values
-                of the step's :class:`~loom.etl.FromConfig` attributes and the
-                mappers of its :class:`~loom.etl.WithAgent` attributes.
+                of the step's :class:`~loom.etl.declarative.source.FromConfig` attributes and the
+                mappers of its :class:`~loom.etl.declarative.WithAgent` attributes.
 
         Returns:
             Transformed DataFrame (type must match the active backend).

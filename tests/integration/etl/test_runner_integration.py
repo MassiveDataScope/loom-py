@@ -12,19 +12,11 @@ pytest.importorskip("deltalake")
 import polars as pl
 from deltalake import write_deltalake
 
-from loom.etl import (
-    ETLParams,
-    ETLPipeline,
-    ETLProcess,
-    ETLRunner,
-    ETLStep,
-    Format,
-    FromFile,
-    FromTable,
-    IntoFile,
-    IntoTable,
-    SchemaMode,
-)
+from loom.etl.declarative import Format
+from loom.etl.declarative.source import FromFile, FromTable
+from loom.etl.declarative.target import IntoFile, IntoTable, SchemaMode
+from loom.etl.pipeline import ETLParams, ETLPipeline, ETLProcess, ETLStep
+from loom.etl.runner import ETLRunner
 
 
 def _table_path(root: Path, ref: str) -> Path:

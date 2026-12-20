@@ -6,7 +6,6 @@ from typing import Any
 
 import pytest
 
-from loom.etl import ETLParams, ETLStep, FromTable, IntoTable
 from loom.etl.compiler import ETLCompilationError
 from loom.etl.compiler._errors import ETLErrorCode
 from loom.etl.compiler._plan import SourceBinding
@@ -14,6 +13,9 @@ from loom.etl.compiler._validators import (
     validate_execute_signature,
     validate_params_compat,
 )
+from loom.etl.declarative.source import FromTable
+from loom.etl.declarative.target import IntoTable
+from loom.etl.pipeline import ETLParams, ETLStep
 from tests.unit.etl.compiler.doubles import RunDateCountryETLParams
 from tests.unit.etl.doubles import RunDateETLParams
 

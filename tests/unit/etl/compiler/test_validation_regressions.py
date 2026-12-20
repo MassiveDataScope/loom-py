@@ -9,21 +9,12 @@ import pytest
 
 from loom.core.errors import InvalidType
 from loom.core.expr.nodes import BetweenExpr
-from loom.etl import (
-    ETLParams,
-    ETLPipeline,
-    ETLProcess,
-    ETLStep,
-    Format,
-    FromDynamoDB,
-    FromMongo,
-    FromTable,
-    IntoFile,
-    IntoTemp,
-    col,
-    params,
-)
 from loom.etl.compiler import ETLCompilationError, ETLCompiler, ETLErrorCode
+from loom.etl.declarative import Format
+from loom.etl.declarative.expr import col, params
+from loom.etl.declarative.source import FromDynamoDB, FromMongo, FromTable
+from loom.etl.declarative.target import IntoFile, IntoTemp
+from loom.etl.pipeline import ETLParams, ETLPipeline, ETLProcess, ETLStep
 from loom.testing import make
 
 _UNKNOWN_PREDICATE_PARAM = r"params expression references unknown field 'typo'"

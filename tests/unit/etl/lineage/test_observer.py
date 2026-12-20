@@ -7,7 +7,6 @@ from typing import Any
 from loom.core.errors import NotFound
 from loom.core.observability.event import EventKind, LifecycleEvent, LifecycleStatus, Scope
 from loom.core.observability.observability import Observability
-from loom.etl import ETLPipeline, ETLProcess, ETLRunner, RunAttempt
 from loom.etl.compiler import ETLCompiler
 from loom.etl.executor import ETLExecutor
 from loom.etl.lineage._observer import LineageObserver
@@ -19,6 +18,8 @@ from loom.etl.lineage._records import (
     RunStatus,
     StepRunRecord,
 )
+from loom.etl.pipeline import ETLPipeline, ETLProcess
+from loom.etl.runner import ETLRunner, RunAttempt
 from loom.etl.testing import InMemorySourceReader, InMemoryTargetWriter
 from loom.testing import make
 from tests.unit.etl.doubles import (

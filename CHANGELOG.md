@@ -4,6 +4,23 @@
 
 ## 💥 Breaking
 
+- **ETL:** `loom.etl` exports nothing; import each name from its sub-package. `loom.etl.declarative` and `loom.etl.pipeline` no longer re-export what `loom.etl.declarative.source`, `loom.etl.declarative.target` and `loom.etl.declarative.expr` export. Names that left the root:
+  - `loom.etl.pipeline`: `ETLParams`, `ETLStep`, `StepSQL`, `ClientStep`, `ETLProcess`, `ETLPipeline`
+  - `loom.core.config`: `OtelConfig`
+  - `loom.etl.compiler`: `InvalidStageError`, `ConfigValueError`
+  - `loom.etl.declarative`: `WithAgent`, `Format`, `ReadOptions`, `CsvReadOptions`, `JsonReadOptions`, `ExcelReadOptions`, `ParquetReadOptions`, `WriteOptions`, `CsvWriteOptions`, `JsonWriteOptions`, `ParquetWriteOptions`, `UnsupportedFormatError`
+  - `loom.etl.declarative.expr`: `TableRef`, `col`, `params`, `ParamExpr`
+  - `loom.etl.declarative.source`: `Sources`, `SourceSet`, `FromTable`, `FromFile`, `FromTemp`, `FromConfig`, `FromClickHouse`, `FromMongo`, `FromDynamoDB`
+  - `loom.etl.declarative.target`: `IntoTable`, `IntoFile`, `IntoTemp`, `IntoClient`, `IntoHistory`, `HistorifyInputMode`, `DeletePolicy`, `HistoryDateType`, `HistorifySpec`, `HistorifyRepairReport`, `HistorifyKeyConflictError`, `HistorifyDateCollisionError`, `HistorifyDeleteMarkerError`, `HistorifyTemporalConflictError`, `EmptyReplaceError`, `UpsertDeleteFlagError`, `UnsupportedUpsertDeleteFlagError`, `SchemaMode`, `IntoClickHouse`
+  - `loom.etl.executor`: `AgentMapper`
+  - `loom.etl.lineage`: `ETLObservabilityConfig`, `LineageConfig`
+  - `loom.etl.maintenance`: `MaintenanceStep`, `MaintainTable`, `MaintainSchema`, `MaintenanceRunner`, `MaintenanceReport`, `MaintenanceError`, `VacuumResult`, `OptimizeResult`, `LogResult`, `TableMaintenanceResult`, `DeltaTableMaintainer`
+  - `loom.etl.ports`: `TableDiscovery`, `SourceReader`, `TargetWriter`, `AgentBatchRunner`, `ClientCommandExecutor`
+  - `loom.etl.runner`: `ETLRunner`, `RunAttempt`
+  - `loom.etl.schema`: `JsonMismatch`, `ColumnSchema`, `LoomDtype`, `FrameType`, `SchemaNotFoundError`, `SchemaError`, `ListType`, `ArrayType`, `StructType`, `StructField`, `DecimalType`, `DatetimeType`, `DurationType`, `CategoricalType`, `EnumType`
+  - `loom.etl.storage`: `TableLocation`, `StorageLocator`, `StorageEngine`, `StorageConfig`, `StorageDefaults`, `CatalogConnection`, `TablePathConfig`, `TableRoute`, `FilePathConfig`, `FileRoute`, `MaintenanceConfig`, `MaintenanceVacuumConfig`
+  - `loom.etl.temp`: `FsspecTempCleaner`, `TempScope`, `TempStore`
+
 - **ETL:** the acronym is spelled `ETL` in every class name (PEP 8). Rename: `EtlEngine` to
   `ETLEngine`, `EtlEngines` to `ETLEngines`, `PolarsEtlEngine` to `PolarsETLEngine`,
   `SparkEtlEngine` to `SparkETLEngine`, `EtlEvent` to `ETLEvent`, `EtlKey` to `ETLKey`,

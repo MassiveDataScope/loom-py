@@ -5,8 +5,10 @@ from __future__ import annotations
 import types
 from typing import Any
 
-from loom.etl import ETLStep, IntoTemp, Sources
 from loom.etl.compiler import ETLCompiler, StepPlan
+from loom.etl.declarative.source import Sources
+from loom.etl.declarative.target import IntoTemp
+from loom.etl.pipeline import ETLStep
 from tests.unit.etl.engines.doubles import NoParams
 
 

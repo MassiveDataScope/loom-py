@@ -11,13 +11,15 @@ from typing import Any, Protocol
 import polars as pl
 from deltalake import DeltaTable, write_deltalake
 
-from loom.etl import ETLParams, FromTable, TableRef
+from loom.etl.declarative.expr import TableRef
+from loom.etl.declarative.source import FromTable
 from loom.etl.declarative.target import MergeSpec, SchemaMode
 from loom.etl.declarative.target._history import HistorifySpec
 from loom.etl.engines._write_policy import _PreparedWrite, _WritePolicy
 from loom.etl.engines.polars._reader import PolarsSourceReader
 from loom.etl.engines.polars._writer import PolarsTargetWriter
 from loom.etl.engines.polars.dtype import frame_type_to_polars
+from loom.etl.pipeline import ETLParams
 from loom.etl.ports.contracts import SourceReader, TargetWriter
 from loom.etl.schema import FrameType, LoomDtype, StructType
 from loom.etl.storage._config import AuditConfig, MissingTablePolicy

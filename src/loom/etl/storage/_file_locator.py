@@ -8,7 +8,7 @@ specs are resolved through it at runtime.
 Built-in implementation
 -----------------------
 * :class:`MappingFileLocator` — explicit ``alias → FileLocation`` mapping
-  built from :attr:`~loom.etl.StorageConfig.files`.
+  built from :attr:`~loom.etl.storage.StorageConfig.files`.
 
 Usage
 -----
@@ -25,8 +25,8 @@ File aliases are declared in the storage config::
           path:
             uri: s3://exports-bucket/daily/
 
-And consumed in pipelines via :meth:`~loom.etl.FromFile.from_alias` and
-:meth:`~loom.etl.IntoFile.from_alias`::
+And consumed in pipelines via :meth:`~loom.etl.declarative.source.FromFile.from_alias` and
+:meth:`~loom.etl.declarative.target.IntoFile.from_alias`::
 
     events = FromFile.from_alias("events_raw", format=Format.CSV)
     target = IntoFile.from_alias("exports_daily", format=Format.PARQUET)
@@ -55,7 +55,7 @@ class FileLocation:
 
     Args:
         uri_template: Full URI or URI template.  Supports ``{field_name}``
-            placeholders consistent with :class:`~loom.etl.FromFile` path
+            placeholders consistent with :class:`~loom.etl.declarative.source.FromFile` path
             templates.
         storage_options: Cloud credentials / connection settings passed
             verbatim to the underlying I/O layer.
@@ -84,8 +84,8 @@ class FileLocator(Protocol):
 
         Args:
             name: Logical file alias declared via
-                :meth:`~loom.etl.FromFile.from_alias` or
-                :meth:`~loom.etl.IntoFile.from_alias`.
+                :meth:`~loom.etl.declarative.source.FromFile.from_alias` or
+                :meth:`~loom.etl.declarative.target.IntoFile.from_alias`.
 
         Returns:
             :class:`FileLocation` with full URI template and credentials.
@@ -100,7 +100,7 @@ class MappingFileLocator:
     """Resolve file aliases via an explicit ``alias → FileLocation`` mapping.
 
     Built automatically by
-    :meth:`~loom.etl.StorageConfig.to_file_locator` from the
+    :meth:`~loom.etl.storage.StorageConfig.to_file_locator` from the
     ``storage.files`` configuration block.
 
     Args:

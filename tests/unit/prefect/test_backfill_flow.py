@@ -10,9 +10,12 @@ from unittest.mock import MagicMock
 import pytest
 from prefect import Flow
 
-from loom.etl import ETLPipeline, ETLProcess, ETLRunner, ETLStep, FromTable, IntoTable
+from loom.etl.declarative.source import FromTable
+from loom.etl.declarative.target import IntoTable
 from loom.etl.deployment import RunProgress, RunProgressStore, StepProgress
 from loom.etl.lineage._records import RunStatus
+from loom.etl.pipeline import ETLPipeline, ETLProcess, ETLStep
+from loom.etl.runner import ETLRunner
 from loom.prefect import BackfillChunk, backfill_flow
 from loom.prefect.flow import _backfill_body
 from loom.testing import make

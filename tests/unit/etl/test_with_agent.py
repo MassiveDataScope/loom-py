@@ -19,19 +19,12 @@ import pytest
 
 from loom.core.config import ConfigContext
 from loom.core.plugins.entrypoints import InstalledEntryPoints
-from loom.etl import (
-    AgentMapper,
-    ETLPipeline,
-    ETLProcess,
-    ETLStep,
-    FromTable,
-    IntoTable,
-    Sources,
-    StepSQL,
-    WithAgent,
-)
 from loom.etl.compiler import ETLCompilationError, ETLCompiler, ETLErrorCode
-from loom.etl.executor import ETLExecutor
+from loom.etl.declarative import WithAgent
+from loom.etl.declarative.source import FromTable, Sources
+from loom.etl.declarative.target import IntoTable
+from loom.etl.executor import AgentMapper, ETLExecutor
+from loom.etl.pipeline import ETLPipeline, ETLProcess, ETLStep, StepSQL
 from loom.etl.ports import AgentIssue, AgentIssueKind
 from loom.etl.runner import ETLRunner
 from loom.etl.runner._agents import UnservedAgents

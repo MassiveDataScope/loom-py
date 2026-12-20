@@ -6,7 +6,6 @@ from datetime import date
 
 import pytest
 
-from loom.etl import ETLParams
 from loom.etl.compiler import ETLCompilationError
 from loom.etl.compiler._errors import ETLErrorCode
 from loom.etl.compiler._plan import SourceBinding, TargetBinding
@@ -16,6 +15,7 @@ from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.source import FileSourceSpec
 from loom.etl.declarative.target._file import FileSpec
 from loom.etl.declarative.target._table import AppendSpec
+from loom.etl.pipeline import ETLParams
 from tests.unit.etl.compiler.doubles import AppendOutStep
 from tests.unit.etl.doubles import RunDateETLParams
 

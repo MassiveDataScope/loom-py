@@ -31,7 +31,7 @@ from loom.core.errors.codes import ErrorCode
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.sql import SqlExecutionError
 from loom.core.stores.uow.coordinator import Committed, InvocationOutcome
-from loom.etl import Format, UnsupportedFormatError
+from loom.etl.declarative import Format, UnsupportedFormatError
 from loom.http.asgi import ErrorField, HttpErrorResponse
 from loom.http.auth.errors import AuthenticationUnavailable
 from loom.http.errors import HttpErrorMapper

@@ -209,7 +209,7 @@ class _SparkStubReader:
 
 
 class SparkStepRunner:
-    """In-memory test harness for Spark :class:`~loom.etl.ETLStep` subclasses.
+    """In-memory test harness for Spark :class:`~loom.etl.pipeline.ETLStep` subclasses.
 
     Seeds are plain Python tuples — no Spark dependency at definition time.
     Internally, each seed is converted to a ``pyspark.sql.DataFrame`` so
@@ -329,7 +329,7 @@ class SparkStepRunner:
         """Compile and execute *step_cls* against the seeded tables.
 
         Args:
-            step_cls: :class:`~loom.etl.ETLStep` subclass to execute.
+            step_cls: :class:`~loom.etl.pipeline.ETLStep` subclass to execute.
             params:   Concrete params instance for this run.
 
         Returns:

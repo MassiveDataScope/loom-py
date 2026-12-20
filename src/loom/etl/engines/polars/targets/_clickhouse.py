@@ -112,7 +112,7 @@ class ClickHouseTargetWriter:
 
 
 class ClickHouseClientExecutor:
-    """Provides a ClickHouse client to :class:`~loom.etl.ClientStep` instances.
+    """Provides a ClickHouse client to :class:`~loom.etl.pipeline.ClientStep` instances.
 
     Implements :class:`~loom.etl.ports.contracts.ClientCommandExecutor`.
     The Polars engine builds it when ``storage.clickhouse`` is configured.

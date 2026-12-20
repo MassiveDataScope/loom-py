@@ -145,7 +145,7 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalTable]):
 
         A failure to free them is logged as a warning and never raised, so it
         cannot replace the outcome of the write: the written table, the write
-        error or :class:`~loom.etl.EmptyReplaceError`.
+        error or :class:`~loom.etl.declarative.target.EmptyReplaceError`.
         """
         try:
             if isinstance(frame, DataFrame):

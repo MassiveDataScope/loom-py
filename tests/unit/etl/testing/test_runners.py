@@ -10,9 +10,9 @@ from typing import Any
 import polars as pl
 import pytest
 
-from loom.etl import col
 from loom.etl.compiler import ETLCompiler
 from loom.etl.declarative._format import Format
+from loom.etl.declarative.expr import col
 from loom.etl.declarative.expr._params import params
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.source import FileSourceSpec, TableSourceSpec

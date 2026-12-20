@@ -13,16 +13,10 @@ pytest.importorskip("deltalake")
 from deltalake import DeltaTable  # noqa: E402 — import after importorskip guard
 
 from loom.core.model import BaseModel, Field  # noqa: E402
-from loom.etl import (  # noqa: E402
-    ETLParams,
-    ETLStep,
-    FromTable,
-    IntoHistory,
-    IntoTable,
-    Sources,
-    col,
-    params,
-)
+from loom.etl.declarative.expr import col, params
+from loom.etl.declarative.source import FromTable, Sources
+from loom.etl.declarative.target import IntoHistory, IntoTable
+from loom.etl.pipeline import ETLParams, ETLStep
 from loom.etl.schema._schema import LoomDtype, SchemaError  # noqa: E402
 from loom.etl.testing import ETLScenario, MergeMetrics, PolarsStepRunner  # noqa: E402
 from loom.testing import make  # noqa: E402
