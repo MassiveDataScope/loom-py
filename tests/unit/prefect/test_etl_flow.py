@@ -292,6 +292,25 @@ class TestProcessesOfOneRun:
 
         assert len({run_key for _, run_key in invoked}) == 1
 
+    def test_the_run_key_parameter_is_the_run_key_of_the_run(
+        self, sample_config: Path, invoked: list[tuple[Any, Any]]
+    ) -> None:
+        flow_obj = etl_flow(
+            name="sample-etl",
+            pipeline=AcmeSamplePipeline,
+            params_type=AcmeSampleParams,
+            config_path=str(sample_config),
+            source_file=__file__,
+        )
+
+        flow_obj.fn(
+            updated_at_from=datetime(2024, 1, 1, tzinfo=UTC),
+            updated_at_to=datetime(2024, 1, 2, tzinfo=UTC),
+            run_key="orders-again",
+        )
+
+        assert [run_key for _, run_key in invoked] == ["orders-again"]
+
     def test_a_flow_with_a_progress_store_needs_a_name_for_each_step(
         self, sample_config: Path, recording_progress: InMemoryProgressStore
     ) -> None:
