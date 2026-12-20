@@ -41,18 +41,21 @@ class TestFanInOfARunKey:
         assert rows == [{"id": 1, "loom_writer": None}, {"id": 2, "loom_writer": "ana"}]
 
     def test_a_column_with_two_types_is_refused(self, runs: SalesRuns) -> None:
+        attempt = runs.first()
+
         with pytest.raises(InvalidType, match="'sales'.*'amount'"):
             runs.run(
-                runs.first(),
+                attempt,
                 store=[{"id": 1, "amount": 5}],
                 web=[{"id": 2, "amount": "5 EUR"}],
             )
 
     def test_a_new_run_without_every_writer_is_refused(self, runs: SalesRuns) -> None:
         runs.fail(runs.first(), **_SALES)
+        attempt = runs.first()
 
         with pytest.raises(FileNotFoundError, match="'sales'.*StoreSalesStep"):
-            runs.run(runs.first(), **_SALES, include=("WebSalesStep", "AllSalesStep"))
+            runs.run(attempt, **_SALES, include=("WebSalesStep", "AllSalesStep"))
 
     def test_a_new_run_forgets_the_key_even_when_its_first_steps_do_not_use_the_temp(
         self, runs: SalesRuns
@@ -60,6 +63,7 @@ class TestFanInOfARunKey:
         runs.fail(runs.first(), **_SALES)
         fresh = runs.first()
         runs.fail(fresh, **_SALES, include=("OrdersStagingAStep",))
+        retry = fresh.next_attempt()
 
         with pytest.raises(FileNotFoundError, match="'sales'.*StoreSalesStep"):
-            runs.run(fresh.next_attempt(), **_SALES, include=("WebSalesStep", "AllSalesStep"))
+            runs.run(retry, **_SALES, include=("WebSalesStep", "AllSalesStep"))

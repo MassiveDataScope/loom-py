@@ -99,9 +99,10 @@ class TestSparkTempIO:
         self, spark_backend: StoreBackend, one: str, other: str, value: Any
     ) -> None:
         parts = [spark_backend.frame([{one: 1}]), spark_backend.frame([{other: value}])]
+        temp_io = spark_backend.open_io()
 
         with pytest.raises(InvalidType, match=f"'sales'.*'{one}'.*'{other}'"):
-            spark_backend.open_io().union("sales", parts)
+            temp_io.union("sales", parts)
 
     @pytest.mark.spark
     def test_union_keeps_two_columns_that_spark_tells_apart(

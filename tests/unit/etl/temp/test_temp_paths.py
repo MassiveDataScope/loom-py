@@ -47,5 +47,7 @@ class TestTempRoot:
         ],
     )
     def test_a_run_key_that_could_reach_other_runs_is_refused(self, run_key: str) -> None:
+        root = TempRoot("s3://bucket/tmp")
+
         with pytest.raises(InvalidValue, match="temp folder"):
-            TempRoot("s3://bucket/tmp").run_key(run_key)
+            root.run_key(run_key)
