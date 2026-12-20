@@ -14,7 +14,7 @@ import pytest
 from deltalake import DeltaTable
 
 from loom.etl.declarative.expr._refs import TableRef
-from loom.etl.engines.polars import PolarsTargetWriter
+from loom.etl.engines.polars._writer import PolarsTargetWriter
 from loom.etl.schema._schema import SchemaNotFoundError
 from loom.etl.storage._config import MissingTablePolicy
 from tests.unit.etl.doubles import UPDATE, lake

@@ -8,8 +8,8 @@ from polars.testing import assert_frame_equal
 
 from loom.etl import Format
 from loom.etl.declarative.source import FileSourceSpec, JsonColumnSpec
-from loom.etl.engines.polars import PolarsSourceReader
 from loom.etl.engines.polars._declared_read import PolarsDeclaredRead
+from loom.etl.engines.polars._reader import PolarsSourceReader
 from loom.etl.schema import ColumnSchema, LoomDtype
 from loom.testing import make
 from tests.unit.etl.doubles import lake

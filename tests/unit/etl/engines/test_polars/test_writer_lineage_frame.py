@@ -8,7 +8,7 @@ from pathlib import Path
 import polars as pl
 import pytest
 
-from loom.etl.engines.polars import PolarsTargetWriter
+from loom.etl.engines.polars._writer import PolarsTargetWriter
 from loom.etl.lineage._records import (
     EventName,
     PipelineRunRecord,

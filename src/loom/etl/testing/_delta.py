@@ -10,8 +10,9 @@ import polars as pl
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.source import TableSourceSpec
 from loom.etl.declarative.target import MergeSpec, ReplaceSpec, SchemaMode, TargetSpec
-from loom.etl.engines.polars import PolarsSourceReader, PolarsTargetWriter
+from loom.etl.engines.polars._reader import PolarsSourceReader
 from loom.etl.engines.polars._schema import DeltaCommit, PolarsPhysicalTable
+from loom.etl.engines.polars._writer import PolarsTargetWriter
 from loom.etl.storage import MissingTablePolicy, PathLocation, StorageLocator
 from loom.etl.testing._result import MergeMetrics
 

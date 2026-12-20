@@ -139,7 +139,7 @@ class DeltaTableMaintainer(Protocol):
 
     Implementations receive the table's :class:`~loom.etl.storage.PathLocation`,
     so every delta-rs call carries its ``storage_options`` and write options,
-    as :class:`~loom.etl.engines.polars.PolarsTargetWriter` does.
+    as :class:`~loom.etl.engines.polars._writer.PolarsTargetWriter` does.
     """
 
     def vacuum(self, location: PathLocation, spec: VacuumSpec) -> VacuumResult:

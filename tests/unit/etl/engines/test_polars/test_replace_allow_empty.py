@@ -11,7 +11,7 @@ from deltalake import DeltaTable, write_deltalake
 
 from loom.etl import EmptyReplaceError, IntoTable, SchemaMode
 from loom.etl.declarative.expr._refs import TableRef
-from loom.etl.engines.polars import PolarsTargetWriter
+from loom.etl.engines.polars._writer import PolarsTargetWriter
 from loom.etl.schema import SchemaError
 from loom.etl.storage._config import MissingTablePolicy
 from tests.unit.etl.doubles import lake

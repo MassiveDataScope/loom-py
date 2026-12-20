@@ -15,7 +15,7 @@ from deltalake import DeltaTable, write_deltalake
 
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.target._table import UpdateSpec, UpsertSpec
-from loom.etl.engines.polars import PolarsTargetWriter
+from loom.etl.engines.polars._writer import PolarsTargetWriter
 from loom.etl.storage import DeltaWriteOptions, PathLocation, StorageLocator
 from tests.unit.etl.engines.doubles import table_path
 

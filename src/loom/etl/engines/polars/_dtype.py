@@ -1,8 +1,5 @@
 """FrameType ↔ Polars DataType conversion utilities.
 
-Internal module — import ``frame_type_to_polars`` and ``polars_to_frame_type``
-from :mod:`loom.etl.engines.polars`.
-
 Two conversion layers
 ---------------------
 

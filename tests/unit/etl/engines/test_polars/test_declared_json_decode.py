@@ -11,8 +11,8 @@ from deltalake import write_deltalake
 from polars.testing import assert_frame_equal
 
 from loom.etl import Format, FromFile, FromTable
-from loom.etl.engines.polars import PolarsSourceReader
 from loom.etl.engines.polars._declared_read import PolarsDeclaredRead
+from loom.etl.engines.polars._reader import PolarsSourceReader
 from loom.testing import make
 from tests.unit.etl.doubles import lake
 from tests.unit.etl.engines.doubles import table_path
