@@ -113,7 +113,7 @@ def backfill_flow(
         window_start_field=window_start_field,
         window_end_field=window_end_field,
         storage_config_path=storage_config_path,
-        progress_store=progress_store or NoRunProgressStore(),
+        progress_store=NoRunProgressStore() if progress_store is None else progress_store,
     )
     signature = synthesise_flow_signature(
         params_type,

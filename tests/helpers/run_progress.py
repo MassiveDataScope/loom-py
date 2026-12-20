@@ -8,7 +8,10 @@ from loom.etl.deployment import RunProgress
 
 
 class RecordingProgressStore:
-    """Records the run key of the progress a run loads or deletes, and every one saved."""
+    """Records the run key of the progress a run loads or deletes, and every one saved.
+
+    Its length is what it has saved, so it is false until the first save.
+    """
 
     def __init__(self) -> None:
         self.loaded: list[str] = []
@@ -16,6 +19,9 @@ class RecordingProgressStore:
         self.saved: list[RunProgress] = []
         self.stored: RunProgress | None = None
         self.before_save: Callable[[], None] = lambda: None
+
+    def __len__(self) -> int:
+        return len(self.saved)
 
     def load(self, run_key: str) -> RunProgress | None:
         self.loaded.append(run_key)

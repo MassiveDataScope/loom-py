@@ -39,6 +39,8 @@ from loom.prefect.flow._run_name import correlation_value
 from loom.prefect.flow._signature import (
     normalize_datetime_fields as _normalize_datetime_fields,
 )
+from loom.testing import make
+from tests.helpers.run_progress import RecordingProgressStore
 from tests.unit.prefect.doubles import AcmeSampleParams, AcmeSharedTempPipeline
 
 _BOTH = ["AcmeCollectStep", "AcmePublishStep"]
@@ -135,7 +137,7 @@ class TestProcessesOfOneRun:
         self,
         sample_config: Path,
         from_yaml: MagicMock,
-        recording_progress: Any,
+        recording_progress: RecordingProgressStore,
         empty_progress: RunProgress,
         scope: str,
         done: list[str],
@@ -145,7 +147,7 @@ class TestProcessesOfOneRun:
     ) -> None:
         recording_progress.stored = msgspec.structs.replace(
             empty_progress,
-            steps=tuple(StepProgress(step=name, status=RunStatus.SUCCESS) for name in done),
+            steps=tuple(make(StepProgress, step=name, status=RunStatus.SUCCESS) for name in done),
         )
         flow_obj = etl_flow(
             name="sample-etl",
@@ -174,14 +176,14 @@ class TestProcessesOfOneRun:
         self,
         sample_config: Path,
         from_yaml: MagicMock,
-        recording_progress: Any,
+        recording_progress: RecordingProgressStore,
         empty_progress: RunProgress,
         done: list[str],
         deleted: list[str],
     ) -> None:
         recording_progress.stored = msgspec.structs.replace(
             empty_progress,
-            steps=tuple(StepProgress(step=name, status=RunStatus.SUCCESS) for name in done),
+            steps=tuple(make(StepProgress, step=name, status=RunStatus.SUCCESS) for name in done),
         )
         flow_obj = etl_flow(
             name="sample-etl",
@@ -201,7 +203,7 @@ class TestProcessesOfOneRun:
         assert recording_progress.deleted == deleted
 
     def test_a_flow_with_a_progress_store_needs_a_name_for_each_step(
-        self, sample_config: Path, recording_progress: Any
+        self, sample_config: Path, recording_progress: RecordingProgressStore
     ) -> None:
         class TwinProcess(ETLProcess[AcmeSampleParams]):
             steps = [type("AcmeSampleStep", (AcmeSampleStep,), dict(vars(AcmeSampleStep)))]
@@ -344,7 +346,7 @@ class TestEtlFlow:
     def test_prometheus_adapter_is_wired_when_env_is_set(
         self,
         monkeypatch: pytest.MonkeyPatch,
-        recording_progress: Any,
+        recording_progress: RecordingProgressStore,
         empty_progress: RunProgress,
     ) -> None:
         from loom.prefect.flow._runtime import build_observers
@@ -356,7 +358,7 @@ class TestEtlFlow:
     def test_prometheus_adapter_is_absent_when_env_is_missing(
         self,
         monkeypatch: pytest.MonkeyPatch,
-        recording_progress: Any,
+        recording_progress: RecordingProgressStore,
         empty_progress: RunProgress,
     ) -> None:
         from loom.prefect.flow._runtime import build_observers

@@ -1,7 +1,7 @@
 """Several Prefect deployments may group under one flow.
 
 A deployment not named after its flow gets its own entrypoint attribute,
-correlation ids and run progress, so a daily run and a replay of the same flow
+run keys and run progress, so a daily run and a replay of the same flow
 and day never resume each other's steps. A deployment named after its flow,
 or left unnamed, keeps every name it had before deployments could differ.
 """
@@ -160,7 +160,7 @@ class TestEtlFlow:
             "orders-ledger", "daily"
         )
 
-    def test_a_flow_without_deployment_keeps_its_correlation_id(
+    def test_a_flow_without_deployment_keeps_its_run_key(
         self, tmp_path: Path, deployment_flows, recording_progress
     ) -> None:
         deployment_flows(progress_store=recording_progress).fn(**_WINDOW)

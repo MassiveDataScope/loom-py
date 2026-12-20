@@ -112,7 +112,7 @@ def environment_reads(monkeypatch: pytest.MonkeyPatch) -> list[EntryPoints]:
 
 
 @pytest.fixture
-def recording_progress():
+def recording_progress() -> RecordingProgressStore:
     """Record the keys passed through the progress-store port."""
     return RecordingProgressStore()
 

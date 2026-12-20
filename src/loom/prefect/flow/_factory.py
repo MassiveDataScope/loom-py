@@ -138,7 +138,7 @@ def build_etl_flow(
         plan=plan,
         correlation_field=settings.correlation_field,
         storage_config_path=storage_config_path,
-        progress_store=progress_store or NoRunProgressStore(),
+        progress_store=NoRunProgressStore() if progress_store is None else progress_store,
     )
     return settings.assemble(
         identity=identity,

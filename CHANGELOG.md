@@ -11,7 +11,8 @@
   in them, and the `manifest_store=` of `etl_flow`, `build_etl_flow` and `backfill_flow` to
   `progress_store=`. `completed_steps(manifest)` is now the property
   `progress.completed_steps`, and `mark_step(manifest, ...)` is `progress.with_step(...)`.
-  A run key that ends in a line break is now refused. The objects are now
+  A run key that ends in a line break is now refused, and the error of a refused key says
+  `cannot name an S3 object`. The objects are now
   `<prefix>/<run_key>.json`, by default under `loom/run-progress`. Finish unfinished retries
   before upgrading: one that is left starts from the first step, and its old object stays in
   the bucket. The events `loom.prefect.manifest_*_failed` are `loom.etl.run_progress_*_failed`;
