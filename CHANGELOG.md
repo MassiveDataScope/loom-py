@@ -42,7 +42,8 @@
   runs again; before, a retry added its rows to the ones already there. A first attempt
   (`RunAttempt.first`) with a run key deletes the temps earlier runs of the key left,
   whatever steps it selects, and fails if it cannot; pass `failed.next_attempt()`
-  to keep it. Do not run one key twice at once: the two runs delete each other's temps.
+  to keep it. Do not run one key twice at once, nor use it
+  for two pipelines: the runs delete each other's temps.
   A Prefect flow continues only when its manifest has a finished step, and then runs again
   the finished steps whose `ATTEMPT` temp a pending step reads. Without one it starts from
   scratch, so selecting with `processes` only the steps that read a `RUN_KEY` temp no longer
@@ -70,10 +71,10 @@
 
 - **ETL:** the name of a temp ignores upper case and the blanks around it: `IntoTemp("Sales")`
   and `FromTemp("sales")` are one temp, stored as `sales`. Two temps that differed only in
-  upper case are now one, and no longer compile unless both are `is_fan_in`. A blank name,
-  `.`, `..` and a name with a `/` are refused (`InvalidValue`): it was stored in the folder of
-  another temp, and one could replace the rows of the other. Rename it, for example
-  `sales/daily` to `sales_daily`.
+  upper case are now one, and no longer compile unless both are `is_fan_in`. Any other
+  character than ASCII letters, digits, `-`, `_` and `.` is refused, as in a run key
+  (`InvalidValue`): `sales/daily` was stored in the folder of `sales`, and `a*` also read the
+  rows of `ab`. Rename it, for example `sales/daily` to `sales_daily`.
 
 - **Prefect:** `etl_flow` with a `manifest_store` refuses a pipeline where two processes or
   steps have one name (`InvalidValue`), also one step listed twice. The manifest knows them

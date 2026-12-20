@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import contextlib
 import logging
-import re
 from collections.abc import Callable
 from datetime import date
 from pathlib import Path
@@ -144,11 +143,11 @@ class TestTempSpecConstruction:
         assert spec.temp_scope is scope
 
     @pytest.mark.parametrize("declare", [IntoTemp, FromTemp])
-    @pytest.mark.parametrize("name", ["sales/StoreStep", "", " ", ".", ".."])
+    @pytest.mark.parametrize("name", ["sales/StoreStep", "", " ", "..", "a*", "[ab]", "año"])
     def test_a_name_that_is_not_a_folder_of_its_own_is_refused(
         self, declare: Callable[[str], Any], name: str
     ) -> None:
-        with pytest.raises(InvalidValue, match=re.escape(f"{name!r} cannot name a temp")):
+        with pytest.raises(InvalidValue, match="cannot name a checkpoint folder"):
             declare(name)
 
     @pytest.mark.parametrize("declare", [IntoTemp, FromTemp])

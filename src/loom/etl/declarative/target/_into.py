@@ -30,10 +30,10 @@ from loom.core.expr.nodes import (
     ExprNode,
 )
 from loom.core.schema import SchemaMode
+from loom.etl._folder_name import TempName
 from loom.etl.declarative._checkpoint_scope import CheckpointScope
 from loom.etl.declarative._declared_table import DeclaredTable, TableDeclaration
 from loom.etl.declarative._format import Format
-from loom.etl.declarative._temp_name import TempName
 from loom.etl.declarative._utils import _clone_slots
 from loom.etl.declarative._write_options import WriteOptions
 from loom.etl.declarative.expr._params import ParamExpr
@@ -584,8 +584,8 @@ class IntoTemp:
                    again replaces its own rows.
 
     Raises:
-        InvalidValue: When *name* is blank, ``.`` or ``..``, or has a ``/``: it would
-            be stored in the folder of another intermediate.
+        InvalidValue: When *name* has anything but ASCII letters, digits, ``-``, ``_``
+            and ``.``, or starts with ``.``: it could open another intermediate.
 
     Example::
 

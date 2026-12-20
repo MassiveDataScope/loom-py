@@ -41,10 +41,10 @@ from loom.core.expr.nodes import (
 )
 from loom.core.model import BaseModel
 from loom.core.model.introspection import ModelDeclaration
+from loom.etl._folder_name import TempName
 from loom.etl.declarative._declared_table import DeclaredTable, TableDeclaration
 from loom.etl.declarative._format import Format
 from loom.etl.declarative._read_options import ReadOptions
-from loom.etl.declarative._temp_name import TempName
 from loom.etl.declarative._utils import _clone_slots
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.source._from_clickhouse import FromClickHouse
