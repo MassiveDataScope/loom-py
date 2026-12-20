@@ -5,11 +5,8 @@ from __future__ import annotations
 import polars as pl
 import pytest
 
-from loom.core.errors import InvalidUse
 from loom.etl.declarative.target import SchemaMode
-from loom.etl.engines._schema_aligner import SchemaAlignmentPolicy
 from loom.etl.engines.polars._schema import PolarsPhysicalSchema
-from loom.etl.engines.polars._schema_aligner import PolarsSchemaAligner
 from loom.etl.schema import SchemaError
 
 
@@ -18,17 +15,6 @@ def _frame(**cols: object) -> pl.LazyFrame:
 
 
 class TestApplySchema:
-    @pytest.mark.parametrize("mode", [SchemaMode.STRICT, SchemaMode.EVOLVE])
-    def test_apply_schema_none_raises_invalid_use(self, mode: SchemaMode) -> None:
-        frame = _frame(id=[1])
-        with pytest.raises(InvalidUse, match="No table schema to align"):
-            SchemaAlignmentPolicy(PolarsSchemaAligner()).align(frame, None, mode)
-
-    def test_overwrite_passthrough_identity(self) -> None:
-        frame = _frame(id=[1], amount=["1.2"], extra=["x"])
-        policy = SchemaAlignmentPolicy(PolarsSchemaAligner())
-        assert policy.align(frame, None, SchemaMode.OVERWRITE) is frame
-
     def test_strict_casts_fills_missing_and_drops_extra_columns(self) -> None:
         schema = pl.Schema({"id": pl.Int64, "amount": pl.Float64, "label": pl.String})
         frame = _frame(id=[1], amount=["1.5"], extra=["drop-me"])

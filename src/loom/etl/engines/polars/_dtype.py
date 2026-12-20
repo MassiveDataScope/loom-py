@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from typing import Literal, cast
-
 import polars as pl
 
 from loom.core.errors import InvalidType
@@ -72,8 +70,10 @@ def frame_type_to_polars(lt: FrameType) -> pl.DataType:
     """
     if isinstance(lt, LoomDtype):
         return _loom_primitive_to_polars(lt)
-    if isinstance(lt, (DatetimeType, DurationType)):
-        return _loom_temporal_to_polars(lt)
+    if isinstance(lt, DatetimeType):
+        return pl.Datetime(lt.time_unit, lt.time_zone)
+    if isinstance(lt, DurationType):
+        return pl.Duration(lt.time_unit)
     if isinstance(lt, ListType):
         return pl.List(frame_type_to_polars(lt.inner))
     if isinstance(lt, ArrayType):
@@ -97,13 +97,3 @@ def _loom_primitive_to_polars(lt: LoomDtype) -> pl.DataType:
             "to define complex column types."
         )
     return _LOOM_TO_POLARS[lt]()
-
-
-def _loom_temporal_to_polars(lt: DatetimeType | DurationType) -> pl.DataType:
-    time_unit = cast(
-        Literal["ns", "us", "ms"],
-        lt.time_unit if lt.time_unit in ("ns", "us", "ms") else "us",
-    )
-    if isinstance(lt, DurationType):
-        return pl.Duration(time_unit)
-    return pl.Datetime(time_unit, lt.time_zone)

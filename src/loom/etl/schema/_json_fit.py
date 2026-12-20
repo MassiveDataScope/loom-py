@@ -348,11 +348,11 @@ class _Node(ABC):
                 rule: Rule = Member(frozenset(categories))
             case DecimalType(precision=precision, scale=scale):
                 rule = Decimal.of(precision, scale)
-            case DatetimeType(time_unit=unit) if unit in _MICROSECOND_REACH:
+            case DatetimeType():
                 rule = IsoInstant.of(frame_type)
             case LoomDtype() if frame_type in _LEAF_RULES:
                 rule = _LEAF_RULES[frame_type]
-            case LoomDtype() | DatetimeType() | DurationType() | CategoricalType():
+            case LoomDtype() | DurationType() | CategoricalType():
                 raise JsonLeafUnsupported(path, frame_type)
             case _:
                 assert_never(frame_type)

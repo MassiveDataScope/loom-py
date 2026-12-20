@@ -15,7 +15,13 @@ from loom.etl.declarative.target._table import (
     ReplaceSpec,
     UpsertSpec,
 )
-from loom.etl.schema._schema import ArrayType, ColumnSchema, LoomDtype
+from loom.etl.schema._schema import (
+    ArrayType,
+    ColumnSchema,
+    DatetimeType,
+    DurationType,
+    LoomDtype,
+)
 from loom.etl.testing import InMemoryCatalog
 
 ORDERS_SCHEMA = (
@@ -66,6 +72,15 @@ class TestArrayType:
     def test_a_width_below_one_is_refused(self, width: int) -> None:
         with pytest.raises(InvalidType, match="width must be at least 1"):
             ArrayType(LoomDtype.INT64, width)
+
+
+class TestTimeUnit:
+    @pytest.mark.parametrize("time_type", [DatetimeType, DurationType])
+    def test_an_unknown_time_unit_is_refused(
+        self, time_type: type[DatetimeType] | type[DurationType]
+    ) -> None:
+        with pytest.raises(InvalidType, match=f"{time_type.__name__} time_unit .* got 's'"):
+            time_type("s")  # type: ignore[arg-type]
 
 
 class TestColumnSchema:

@@ -55,6 +55,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import StrEnum
+from typing import Final, Literal, TypeAlias, get_args
 
 from loom.core.errors import InvalidType, InvalidUse, InvalidValue
 
@@ -201,13 +202,36 @@ class DecimalType:
     scale: int = 0
 
 
+TimeUnit: TypeAlias = Literal["ns", "us", "ms"]
+"""The precision a datetime or a duration is counted in."""
+
+_TIME_UNITS: Final[tuple[str, ...]] = get_args(TimeUnit)
+
+
 @dataclass(frozen=True)
-class DatetimeType:
+class _TimeCount:
+    """A column that counts time units."""
+
+    time_unit: TimeUnit = "us"
+
+    def __post_init__(self) -> None:
+        if self.time_unit not in _TIME_UNITS:
+            raise InvalidType(
+                f"{type(self).__name__} time_unit must be one of {', '.join(_TIME_UNITS)}, "
+                f"got {self.time_unit!r}"
+            )
+
+
+@dataclass(frozen=True)
+class DatetimeType(_TimeCount):
     """Datetime column with explicit time unit and optional timezone.
 
     Args:
         time_unit: ``"us"`` (microseconds, default), ``"ns"``, or ``"ms"``.
         time_zone: IANA timezone string (e.g. ``"UTC"``) or ``None`` for naive.
+
+    Raises:
+        InvalidType: *time_unit* is none of those.
 
     Example::
 
@@ -215,23 +239,23 @@ class DatetimeType:
         DatetimeType("ns")          # naive, nanosecond precision
     """
 
-    time_unit: str = "us"
     time_zone: str | None = None
 
 
 @dataclass(frozen=True)
-class DurationType:
+class DurationType(_TimeCount):
     """Duration (timedelta) column with explicit time unit.
 
     Args:
         time_unit: ``"us"`` (microseconds, default), ``"ns"``, or ``"ms"``.
 
+    Raises:
+        InvalidType: *time_unit* is none of those.
+
     Example::
 
         DurationType("ms")
     """
-
-    time_unit: str = "us"
 
 
 @dataclass(frozen=True)
