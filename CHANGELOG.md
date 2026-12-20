@@ -6,8 +6,10 @@
 
 - **ETL:** the acronym is spelled `ETL` in every class name (PEP 8). Rename: `EtlEngine` to
   `ETLEngine`, `EtlEngines` to `ETLEngines`, `PolarsEtlEngine` to `PolarsETLEngine`,
-  `SparkEtlEngine` to `SparkETLEngine`, `EtlEvent` to `ETLEvent` and `EtlKey` to `ETLKey`. The
-  entry points of the `loom.etl.engines` group now target `PolarsETLEngine` and `SparkETLEngine`.
+  `SparkEtlEngine` to `SparkETLEngine`, `EtlEvent` to `ETLEvent`, `EtlKey` to `ETLKey`,
+  `EtlDeclaration` to `ETLDeclaration`, `EtlFlowDefinition` to `ETLFlowDefinition` and
+  `EtlFlowBody` to `ETLFlowBody`. The entry points of the `loom.etl.engines` group now target
+  `PolarsETLEngine` and `SparkETLEngine`.
   The log event values (`loom.etl.pipeline_compiled`, ...) and the key values do not change.
 
 - **ETL:** `FromTable`, `FromFile`, `FromTemp`, `FromClickHouse` and `IntoTemp` no longer expose
