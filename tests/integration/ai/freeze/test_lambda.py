@@ -67,6 +67,7 @@ from loom.core.job.job import Job  # noqa: E402
 from loom.serverless.aws.lambda_ import LambdaHandler, LambdaRuntime  # noqa: E402
 from loom.testing import LambdaEvent, LambdaTestClient, make  # noqa: E402
 from tests.helpers.lambda_jobs import jobs_queue, jobs_trigger
+from tests.helpers.lambda_services import lambda_service
 from tests.helpers.package_writer import EntryPointInstaller  # noqa: E402
 from tests.integration.ai.freeze.server import Era, LiveMcpServer, serving  # noqa: E402
 from tests.integration.ai.freeze.t06_app.clerk_jobs import AskClerkJob  # noqa: E402
@@ -392,7 +393,7 @@ def _write_project(tmp_path: Path, url: str, trigger: Trigger, *, agents: bool) 
         config["app"]["rest"] = {"auth": {"jwt": jwt_auth}}
     else:
         config.update(jobs_queue())
-        config["lambda"] = {"functions": {"worker": {"trigger": jobs_trigger()}}}
+        config["services"] = {"worker": lambda_service(jobs_trigger())}
     path = tmp_path / "app.yaml"
     path.write_text(yaml.safe_dump(config), encoding="utf-8")
     return str(path)
@@ -476,7 +477,7 @@ def world(
             builds, drops = _counted(monkeypatch)
             config = _write_project(tmp_path, server.url, trigger, agents=agents)
             function = "worker" if trigger == "jobs" else None
-            adapter = LambdaRuntime(function=function)
+            adapter = LambdaRuntime(service=function)
             handler = create_app(
                 config,
                 runtime=adapter,

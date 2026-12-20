@@ -1,4 +1,4 @@
-"""The configuration a Lambda ``jobs`` function needs: the queue it consumes."""
+"""The configuration a Lambda ``jobs`` service needs: the queue it consumes."""
 
 from __future__ import annotations
 

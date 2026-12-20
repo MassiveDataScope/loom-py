@@ -10,7 +10,7 @@ import pytest
 
 from loom.core.config import ConfigError
 from loom.core.identity import ON_BEHALF_OF_ATTRIBUTE
-from loom.serverless.aws.lambda_.functions import (
+from loom.serverless.aws.lambda_.services import (
     EventBridgeTrigger,
     EventTrigger,
     S3Trigger,
@@ -94,4 +94,4 @@ class TestDelegatedIdentity:
         trigger = msgspec.convert({"job": "Import", "identity": identity}, S3Trigger)
 
         with pytest.raises(ConfigError, match="loom:"):
-            trigger.served("lambda.functions.importer.trigger")
+            trigger.served("services.importer.trigger")

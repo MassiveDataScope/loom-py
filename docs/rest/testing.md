@@ -328,22 +328,22 @@ The Lambda helpers in `loom.testing` call the real handler in process, the way
 AWS would, without AWS. `LambdaTestClient` needs the `lambda` and `testing`
 extras.
 
-### HTTP functions
+### HTTP services
 
 `LambdaTestClient` is an `httpx.Client`, like FastAPI's `TestClient`: every
 call, argument and response attribute of httpx works. Each request becomes an
 API Gateway HTTP API event (payload 2.0), or a REST API one with
 `event_format="v1"`, so Mangum, the middleware and the authentication run as
-deployed. Give it a configuration path and the function of `lambda.functions`
+deployed. Give it a configuration path and the name of the service
 to serve, plus any `create_app` option:
 
 ```yaml
-lambda:
-  functions:
-    orders:
-      trigger:
-        source: http
-        interfaces: [OrderInterface]
+services:
+  orders:
+    runtime: {kind: lambda}
+    trigger:
+      source: http
+      interfaces: [OrderInterface]
 ```
 
 ```python
@@ -351,7 +351,7 @@ from loom.testing import LambdaTestClient
 
 
 def test_get_order(token: str) -> None:
-    with LambdaTestClient("config.yaml", function="orders", environment="test") as client:
+    with LambdaTestClient("config.yaml", service="orders", environment="test") as client:
         response = client.get("/orders/7", headers={"authorization": f"Bearer {token}"})
 
     assert response.status_code == 200
@@ -422,9 +422,10 @@ app: {name: acme-mail, job_service: sqs, packages: [acme_mail]}
 sqs:
   queues:
     jobs: {url: "https://sqs.eu-west-1.amazonaws.com/111122223333/jobs", abandoned: discard}
-lambda:
-  functions:
-    worker: {trigger: {source: jobs, queue: {name: jobs}}}
+services:
+  worker:
+    runtime: {kind: lambda}
+    trigger: {source: jobs, queue: {name: jobs}}
 ```
 
 `conftest.py`:
@@ -447,7 +448,7 @@ def aws(monkeypatch):
 
 @pytest.fixture
 def worker(aws):
-    with LambdaWorker("config.yaml", function="worker", environment="test") as w:
+    with LambdaWorker("config.yaml", service="worker", environment="test") as w:
         yield w
 
 
@@ -537,7 +538,7 @@ from loom.testing import LambdaTestClient, RecordingJobTransport
 
 
 def test_placing_an_order_ships_it(token: str) -> None:
-    with LambdaTestClient("config.yaml", function="orders", environment="test") as client:
+    with LambdaTestClient("config.yaml", service="orders", environment="test") as client:
         client.post("/orders/", json={"sku": "lamp"}, headers={"authorization": f"Bearer {token}"})
         assert client.application is not None
         jobs = client.application.kernel.container.resolve(JobService)

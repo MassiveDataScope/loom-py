@@ -54,8 +54,8 @@ def create_app(
     Args:
         *config_paths: YAML files merged left to right; exclusive with *config_dir*.
         runtime: The transport, and how it wants the application composed;
-            ``app.entry`` picks it when omitted: ``fastapi``, ``lambda`` or a
-            function of ``lambda.functions``.
+            ``app.entry`` picks it when omitted: ``fastapi``, ``lambda`` or the
+            name of a service under ``services``.
         config_dir: Directory with ``base.yaml`` and the per-environment overlays;
             with no *config_paths* and no *config_dir*, ``LOOM_CONFIG_DIR`` or ``./config``.
         environment: Environment of the application; overrides ``LOOM_ENV``.

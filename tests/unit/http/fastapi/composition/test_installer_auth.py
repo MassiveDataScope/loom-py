@@ -24,7 +24,7 @@ from loom.http.fastapi.runtime import FastAPIRuntime, RestDeclaration
 from loom.serverless.aws.lambda_ import LambdaRuntime
 from loom.serverless.aws.lambda_.triggers.http import LambdaHTTPHandler
 from loom.testing import make
-from tests.helpers.auth_installer import CUSTOM_AUTH, CUSTOM_LAMBDA, AuthInstaller
+from tests.helpers.auth_installer import CUSTOM_AUTH, CUSTOM_SERVICES, AuthInstaller
 from tests.helpers.authenticators import HeaderAuthenticator, LegacyAuthenticator
 from tests.helpers.composition import NO_DOCS, ProjectFactory
 from tests.unit.http.fastapi.composition.conftest import AUTH_SENTINEL, AuthSettings
@@ -50,10 +50,10 @@ class TestInstallerAuthentication:
     def test_named_custom_lambda_requires_a_binding_at_compose(
         self, fixture_project: ProjectFactory
     ) -> None:
-        project = Project.load(fixture_project(sections={"lambda": CUSTOM_LAMBDA}))
+        project = Project.load(fixture_project(sections={"services": CUSTOM_SERVICES}))
 
         with pytest.raises(ConfigError, match=r"no installer binds Authenticator.*app\.packages"):
-            project.compose(LambdaRuntime(function="api"))
+            project.compose(LambdaRuntime(service="api"))
 
     def test_two_prepared_projects_keep_their_own_binding(
         self, fixture_project: ProjectFactory, auth_installer: AuthInstaller
@@ -207,7 +207,7 @@ class TestInstallerAuthDeployment:
         caplog: pytest.LogCaptureFixture,
     ) -> None:
         project = Project.load(deployable_auth)
-        application = project.compose(LambdaRuntime(function="api"))
+        application = project.compose(LambdaRuntime(service="api"))
         settings = project.config.section("acme.api_key", AuthSettings)
         verify = CliRunner().invoke(app, ["deploy", "verify", deployable_auth])
 
@@ -234,7 +234,7 @@ class TestInstallerAuthDeployment:
         assert manifest.exit_code == 0, manifest.stderr
         document = json.loads(manifest.stdout)
 
-        assert (document["manifest_version"], document["functions"]["api"]["event"]["auth"]) == (
-            3,
+        assert (document["manifest_version"], document["services"]["api"]["event"]["auth"]) == (
+            4,
             CUSTOM_AUTH,
         )

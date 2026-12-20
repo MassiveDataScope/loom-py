@@ -16,8 +16,8 @@ from loom.core.job.job import Job
 from loom.core.stores.repository import RepositoryCatalog
 from loom.http.fastapi.runtime import FastAPIRuntime
 from loom.serverless.aws.lambda_ import LambdaRuntime
-from loom.serverless.aws.lambda_.functions import LambdaConfig
-from loom.serverless.aws.lambda_.trigger_jobs import FunctionJobs
+from loom.serverless.aws.lambda_.services import ServicesConfig
+from loom.serverless.aws.lambda_.trigger_jobs import ServiceJobs
 from tests.helpers.package_writer import PackageWriter, ScanPackage
 
 _MODEL = (
@@ -44,26 +44,26 @@ _USE_CASE = (
 _STORES = "stores:\n  default:\n    backend: sqlalchemy\n    url: sqlite+aiosqlite:///\n"
 _CELERY = "celery:\n  broker_url: memory://\n  result_backend: cache+memory://\n"
 _LAMBDA = (
-    "lambda:\n"
-    "  handler: acme.handler\n"
-    "  functions:\n"
-    "    worker:\n"
-    "      trigger:\n"
-    "        source: jobs\n"
-    "        queue:\n"
-    "          name: jobs\n"
-    "    notify:\n"
-    "      trigger:\n"
-    "        source: eventbridge\n"
-    "        job: AcmeJob\n"
-    "        identity:\n"
-    "          subject: acme-system\n"
+    "services:\n"
+    "  worker:\n"
+    "    runtime: {kind: lambda}\n"
+    "    trigger:\n"
+    "      source: jobs\n"
+    "      queue:\n"
+    "        name: jobs\n"
+    "  notify:\n"
+    "    runtime: {kind: lambda}\n"
+    "    trigger:\n"
+    "      source: eventbridge\n"
+    "      job: AcmeJob\n"
+    "      identity:\n"
+    "        subject: acme-system\n"
 )
 
 _JOBS_LAMBDA = (
     "sqs:\n  queues:\n    jobs:\n      url: https://sqs.eu-west-1.amazonaws.com/1/jobs\n"
-    "lambda:\n  handler: acme.handler\n  functions:\n    worker:\n      trigger:\n"
-    "        source: jobs\n        queue:\n          name: jobs\n"
+    "services:\n  worker:\n    runtime: {kind: lambda}\n    trigger:\n"
+    "      source: jobs\n      queue:\n        name: jobs\n"
 )
 
 
@@ -103,7 +103,7 @@ class TestWorkerDiscoveryErrors:
         [
             pytest.param(lambda: FastAPIRuntime(), id="rest"),
             pytest.param(lambda: CeleryRuntime(), id="celery"),
-            pytest.param(lambda: LambdaRuntime(function="worker"), id="lambda-jobs"),
+            pytest.param(lambda: LambdaRuntime(service="worker"), id="lambda-jobs"),
         ],
     )
     @pytest.mark.parametrize(
@@ -145,7 +145,7 @@ class TestWorkerDiscoveryErrors:
         [
             pytest.param(lambda: CeleryRuntime(jobs=[_AcmeExplicitJob]), _CELERY, id="celery"),
             pytest.param(
-                lambda: LambdaRuntime(function="worker", jobs=[_AcmeExplicitJob]),
+                lambda: LambdaRuntime(service="worker", jobs=[_AcmeExplicitJob]),
                 _JOBS_LAMBDA,
                 id="lambda-jobs",
             ),
@@ -196,14 +196,14 @@ class TestOneScanAcrossEntryPoints:
         adapters: dict[str, Callable[[], Any]] = {
             "rest": lambda: FastAPIRuntime(),
             "celery": lambda: CeleryRuntime(),
-            "lambda": lambda: LambdaRuntime(function="worker"),
+            "lambda": lambda: LambdaRuntime(service="worker"),
         }
 
         applications: dict[str, Application] = {
             name: project.compose(adapter()) for name, adapter in adapters.items()
         }
-        FunctionJobs.resolve(
-            project.config, LambdaConfig.declared_in(project.config), project.discovered.jobs, ()
+        ServiceJobs.resolve(
+            project.config, ServicesConfig.declared_in(project.config), project.discovered.jobs, ()
         )
 
         (expected,) = {app.discovered.models for app in applications.values()}
@@ -224,9 +224,9 @@ class TestOneScanAcrossEntryPoints:
         written = Project.as_written(config, environment="test")
         written.check(excluded=("app.rest",))
 
-        declared = LambdaConfig.declared_in(written.config)
-        FunctionJobs.resolve(written.config, declared, written.discovered.jobs, ())
-        FunctionJobs.resolve(written.config, declared, written.discovered.jobs, ())
+        declared = ServicesConfig.declared_in(written.config)
+        ServiceJobs.resolve(written.config, declared, written.discovered.jobs, ())
+        ServiceJobs.resolve(written.config, declared, written.discovered.jobs, ())
 
         assert [job.__name__ for job in written.discovered.jobs] == ["AcmeJob"]
         assert len(scans) == 1
@@ -253,9 +253,9 @@ class TestOneScanAcrossEntryPoints:
         written.check(excluded=("app.rest",))
 
         with pytest.raises(ConfigError, match="AcmeJob"):
-            FunctionJobs.resolve(
+            ServiceJobs.resolve(
                 written.config,
-                LambdaConfig.declared_in(written.config),
+                ServicesConfig.declared_in(written.config),
                 written.discovered.jobs,
                 (),
             )

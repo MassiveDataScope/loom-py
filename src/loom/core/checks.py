@@ -212,15 +212,15 @@ class CheckScope:
         """Return the scope of the process *config* declares, for ``loom check``.
 
         The process serves HTTP, so it requires ``app.rest``, when ``app.entry``
-        is ``fastapi`` or a function of ``lambda.functions`` has an ``http``
-        trigger; start-up requires it for the same configurations.
+        is ``fastapi`` or a service has an ``http`` trigger; start-up requires it
+        for the same configurations.
 
         Args:
             config: The configuration, read as written.
             excluded: Paths the caller leaves out.
         """
-        http_function = bool(cls.http_triggers(config))
-        serves = config.raw(f"{ConfigSection.APP}.entry") == FASTAPI_ENTRY or http_function
+        http_service = bool(cls.http_triggers(config))
+        serves = config.raw(f"{ConfigSection.APP}.entry") == FASTAPI_ENTRY or http_service
         return cls(
             required=frozenset({ConfigSection.APP_REST}) if serves else frozenset(),
             excluded=frozenset(excluded),
@@ -228,15 +228,22 @@ class CheckScope:
 
     @staticmethod
     def http_triggers(config: ConfigContext) -> dict[str, Mapping[str, Any]]:
-        """The trigger of each http function ``lambda.functions`` writes, by function name."""
-        functions = config.raw(f"{ConfigSection.LAMBDA}.functions", {})
-        declared = functions.items() if isinstance(functions, dict) else ()
+        """The trigger of each http service ``services`` writes, by service name."""
         return {
-            name: function["trigger"]
-            for name, function in declared
-            if isinstance(function, dict)
-            and isinstance(function.get("trigger"), dict)
-            and function["trigger"].get("source") == _HTTP_SOURCE
+            name: trigger
+            for name, trigger in CheckScope.written_triggers(config).items()
+            if trigger.get("source") == _HTTP_SOURCE
+        }
+
+    @staticmethod
+    def written_triggers(config: ConfigContext) -> dict[str, Mapping[str, Any]]:
+        """The trigger of each service ``services`` writes, by service name."""
+        services = config.raw(ConfigSection.SERVICES, {})
+        declared = services.items() if isinstance(services, dict) else ()
+        return {
+            name: service["trigger"]
+            for name, service in declared
+            if isinstance(service, dict) and isinstance(service.get("trigger"), dict)
         }
 
     def skip_reason(self, path: str, config: ConfigContext) -> SkipReason | None:

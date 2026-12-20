@@ -23,8 +23,8 @@ from loom.core.environment import Environment
 from loom.core.identity import Identity
 from loom.core.identity.wire import Delegation
 from loom.core.job.envelope import JobEnvelope
-from loom.serverless.aws.lambda_.functions import S3Trigger, TriggerIdentity
 from loom.serverless.aws.lambda_.handler import _EventReader
+from loom.serverless.aws.lambda_.services import S3Trigger, TriggerIdentity
 from tests.helpers.celery import WorkerDouble, isolated_signals
 from tests.integration.agnosticism import bookkeeping
 from tests.integration.rls.apps.audit_jobs import AddMemoJob

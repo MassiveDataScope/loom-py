@@ -18,59 +18,73 @@ app = create_app("config/api.yaml", runtime=FastAPIRuntime())
 
 When `app.entry` is set, `create_app("config/api.yaml")` selects the runtime
 from the loaded configuration. The built-in entries are `fastapi` and
-`lambda`; any other entry names a function of `lambda.functions`, served by
+`lambda`; any other entry names a service under `services`, served by
 `LambdaRuntime`. An explicit `runtime=` takes precedence. Without either
 `app.entry` or `runtime=`, startup raises `ConfigError`.
 
-`entry: lambda`, or `LambdaRuntime()` without a declared function, serves
-every interface over HTTP. Several Lambda functions can share one YAML file:
-name each one under `lambda.functions`, declare what invokes it under its
-`trigger`, then set `app.entry` to the function to serve:
+`entry: lambda`, or `LambdaRuntime()` without a declared service, serves
+every interface over HTTP. Several services can share one YAML file: name each
+one under `services`, declare where it runs under its `runtime` and what
+invokes it under its `trigger`, then set `app.entry` to the service to serve:
 
 ```yaml
 app:
   name: catalog
   entry: public_api
-lambda:
-  functions:
-    public_api:
-      trigger:
-        source: http
-        interfaces: [CatalogInterface, SearchInterface]
-    admin_api:
-      trigger:
-        source: http
-        interfaces: [AdminInterface]
-        auth:
-          jwt:
-            secret_path: /secrets/admin.key
-            algorithms: [HS256]
-            audience: admin
-            issuer: https://idp.example.com
-    worker:
-      trigger:
-        source: jobs
-        queue: {name: jobs, batch_size: 10}
+services:
+  defaults:
+    lambda: {memory_mb: 512, timeout_s: 30}
+  public_api:
+    runtime: {kind: lambda}
+    trigger:
+      source: http
+      interfaces: [CatalogInterface, SearchInterface]
+      exposure: internet
+    stores: [default]
+  admin_api:
+    runtime: {kind: lambda}
+    trigger:
+      source: http
+      interfaces: [AdminInterface]
+      auth:
+        jwt:
+          secret_path: /secrets/admin.key
+          algorithms: [HS256]
+          audience: admin
+          issuer: https://idp.example.com
+  worker:
+    runtime: {kind: lambda, timeout_s: 120}
+    trigger:
+      source: jobs
+      queue: {name: jobs, batch_size: 10}
 ```
+
+`lambda` is the only `kind` of `runtime`. `services.defaults` is a reserved
+name, never a service: by kind of runtime, it completes what each service
+leaves out. [Deploy manifest](deploy-manifest.md) lists the settings of a
+runtime and explains `stores`.
 
 A `trigger` takes the keys of its `source` only:
 
 | `source` | Invoked by | Keys |
 |---|---|---|
-| `http` | API Gateway | `interfaces`, `auth` |
+| `http` | API Gateway | `interfaces`, `auth`, `exposure` (`private` by default, or `internet`) |
 | `jobs` | An SQS queue of loom `JobEnvelope` messages | `queue` (required): a block of `name`, `batch_size`, `batching_window_s`, `max_concurrency` |
-| `eventbridge`, `s3`, `sns`, `schedule` | The service, directly or through a queue | `job`, `identity`; directly `maximum_retry_attempts` (2) and `maximum_event_age_s` (21600); through a queue the `queue` block of `jobs` |
+| `eventbridge`, `s3`, `sns`, `schedule` | The AWS service, directly or through a queue | `job`, `identity`; directly `maximum_retry_attempts` (2) and `maximum_event_age_s` (21600); through a queue the `queue` block of `jobs` |
 
-An HTTP function serves only the interfaces it lists, a Python `RestInterface`
+An HTTP service serves only the interfaces it lists, a Python `RestInterface`
 by its class name and a YAML one by its `app.rest.interfaces` key; other routes
 return 404. Its `auth` uses the `app.rest.auth` schema and replaces that
-section for the function. In either section, `custom: true` selects the
+section for the service. In either section, `custom: true` selects the
 `Authenticator` an installer binds. In a deployed environment,
-`LOOM__APP__ENTRY=admin_api` can select a function without changing the YAML.
-An interface can belong to only one function. Startup refuses unknown or
+`LOOM__APP__ENTRY=admin_api` can select a service without changing the YAML.
+`exposure` only tells the deployment whether the service is meant to be reached
+from the internet: it changes no route and no authentication. It is not the
+`public` of a route, which means served without credentials.
+An interface can belong to only one service. Startup refuses unknown or
 ambiguous names. Deploy check `loom.rest.W004` reports declared interfaces
 that no deployed API serves. A configured FastAPI entry, or a configuration
-with no declared HTTP function, counts as serving every interface.
+with no declared HTTP service, counts as serving every interface.
 
 ## Finding the application's components
 
@@ -116,23 +130,24 @@ installer it does not find has its section unchecked.
 
 ## Event triggers
 
-An `eventbridge`, `s3`, `sns` or `schedule` function runs the job it declares
+An `eventbridge`, `s3`, `sns` or `schedule` service runs the job it declares
 for each event:
 
 ```yaml
-lambda:
-  functions:
-    invoices_in:
-      trigger:
-        source: eventbridge
-        job: ImportInvoice
-        identity: {subject: svc:invoices, roles: [invoice_importer], attributes: {tenant: acme}}
-    invoices_buffered:
-      trigger:
-        source: eventbridge
-        queue: {name: invoice_events}
-        job: ImportInvoice
-        identity: {subject: svc:invoices, roles: [invoice_importer]}
+services:
+  invoices_in:
+    runtime: {kind: lambda}
+    trigger:
+      source: eventbridge
+      job: ImportInvoice
+      identity: {subject: svc:invoices, roles: [invoice_importer], attributes: {tenant: acme}}
+  invoices_buffered:
+    runtime: {kind: lambda}
+    trigger:
+      source: eventbridge
+      queue: {name: invoice_events}
+      job: ImportInvoice
+      identity: {subject: svc:invoices, roles: [invoice_importer]}
 ```
 
 | `source` | The job's `Input()` | Span id |
@@ -145,20 +160,21 @@ lambda:
 The declared `source` picks how the event is read; loom never guesses it from
 the event. Startup and `loom check --deploy` refuse a job that is not
 discovered, that declares no `Input()` command or that requires another
-parameter, a `job` or `identity` given by a placeholder, two functions
+parameter, a `job` or `identity` given by a placeholder, two services
 consuming the same queue, and a `config.overridable` entry reaching
-`lambda.functions.*.trigger`, `lambda.handler` or `app.packages`.
+`services.*.trigger`, `services.*.stores`, `services.defaults.lambda.handler` or
+`app.packages`.
 
 The job runs as the declared `identity`, with
-`mechanism: lambda:<function>:<source>`, and never as anything the event
+`mechanism: lambda:<service>:<source>`, and never as anything the event
 says. `identity` is required on `eventbridge`, `s3`, `sns` and `schedule`
 triggers: a trigger without one fails to load, so no automatic change runs
 without an actor, and the audit log records this identity as the actor of
 every change the job makes. The identity grants roles only: it implies no elevation
 and no `BYPASSRLS`. Whoever may invoke the function, or write to its queue,
 runs the declared job as the declared identity: restrict
-`lambda:InvokeFunction` and the queue policy, and pin such a function in code
-with `LambdaRuntime(function=...)`.
+`lambda:InvokeFunction` and the queue policy, and pin such a service in code
+with `LambdaRuntime(service=...)`.
 
 When AWS itself records who caused the event, the identity acts on their
 behalf: the audit log's `on_behalf_of` holds the `userIdentity.principalId` of

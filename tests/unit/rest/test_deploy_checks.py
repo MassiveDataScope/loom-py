@@ -30,6 +30,7 @@ from tests.helpers.auth_installer import CUSTOM_AUTH, AuthInstaller
 from tests.helpers.authenticators import HeaderAuthenticator
 from tests.helpers.composition import NO_DOCS, write_project
 from tests.helpers.deploy_checks import DeployReportFactory, write_failing_check_module
+from tests.helpers.lambda_services import lambda_service
 from tests.helpers.loggers import CapturedLog
 from tests.unit.rest.doubles import GET_USER, RestCheckIds, RestInterfaceFactory
 
@@ -40,7 +41,7 @@ _CHECKS_LOGGER = "loom.core.checks"
 _SILENCED_AUTHENTICATION = {"checks": {"silenced": [AUTHENTICATION_CHECK]}}
 _SILENCED_CURSOR_SIGNING = {"checks": {"silenced": [CURSOR_SIGNING_CHECK]}}
 _METRICS_FINDINGS = ["loom.rest.W003"]
-_HTTP_FUNCTION = {"lambda": {"functions": {"api": {"trigger": {"source": "http"}}}}}
+_HTTP_SERVICE = {"services": {"api": lambda_service({"source": "http"})}}
 
 
 class TestRestChecks:
@@ -95,17 +96,17 @@ class TestRestChecks:
     @pytest.mark.parametrize(
         "auth", [{}, {"jwt": None}, {"custom": False}], ids=["empty", "null-jwt", "custom-false"]
     )
-    def test_a_function_auth_replacing_the_api_one_with_none_fails_e001(
+    def test_a_service_auth_replacing_the_api_one_with_none_fails_e001(
         self,
         deploy_report: DeployReportFactory,
         rest_interface: RestInterfaceFactory,
         auth: dict[str, Any],
     ) -> None:
-        functions = {
-            "public": {"trigger": {"source": "http", "interfaces": ["Orders"]}},
-            "admin": {"trigger": {"source": "http", "interfaces": ["Admin"], "auth": auth}},
+        services = {
+            "public": lambda_service({"source": "http", "interfaces": ["Orders"]}),
+            "admin": lambda_service({"source": "http", "interfaces": ["Admin"], "auth": auth}),
         }
-        document = {"app": {"rest": _CUSTOM_AUTH}, "lambda": {"functions": functions}}
+        document = {"app": {"rest": _CUSTOM_AUTH}, "services": services}
         served = (
             rest_interface(GET_USER, prefix="/orders", name="Orders"),
             rest_interface(GET_USER, prefix="/admin", name="Admin"),
@@ -116,9 +117,9 @@ class TestRestChecks:
         )
 
         (result,) = [r for r in report.results if r.id == AUTHENTICATION_CHECK]
-        assert result.message.endswith("is set in lambda.functions.admin.trigger.auth.")
+        assert result.message.endswith("is set in services.admin.trigger.auth.")
 
-    def test_the_authentication_hint_addresses_only_the_failing_function(
+    def test_the_authentication_hint_addresses_only_the_failing_service(
         self, deploy_report: DeployReportFactory, rest_interface: RestInterfaceFactory
     ) -> None:
         admin = rest_interface(GET_USER, prefix="/admin", name="Admin")
@@ -126,7 +127,7 @@ class TestRestChecks:
         trigger = {"source": "http", "interfaces": ["Admin"], "auth": {}}
         document = {
             "app": {"rest": {**NO_DOCS, "auth": {"jwt": jwt}}},
-            "lambda": {"functions": {"admin": {"trigger": trigger}}},
+            "services": {"admin": lambda_service(trigger)},
         }
 
         report = deploy_report(
@@ -135,12 +136,12 @@ class TestRestChecks:
 
         (finding,) = [r for r in report.results if r.id == AUTHENTICATION_CHECK]
         assert (
-            finding.message.endswith("is set in lambda.functions.admin.trigger.auth."),
+            finding.message.endswith("is set in services.admin.trigger.auth."),
             "app.rest.auth" in finding.message,
             "app.rest.auth" in finding.hint,
         ) == (True, False, False)
 
-    def test_a_function_auth_naming_a_mechanism_passes_e001(
+    def test_a_service_auth_naming_a_mechanism_passes_e001(
         self, deploy_report: DeployReportFactory, rest_interface: RestInterfaceFactory
     ) -> None:
         trigger = {
@@ -148,8 +149,8 @@ class TestRestChecks:
             "interfaces": ["Admin"],
             "auth": {"jwt": {"secret_path": "/k"}},
         }
-        functions = {"admin": {"trigger": trigger}}
-        document = {"app": {"rest": _CUSTOM_AUTH}, "lambda": {"functions": functions}}
+        services = {"admin": lambda_service(trigger)}
+        document = {"app": {"rest": _CUSTOM_AUTH}, "services": services}
         admin = rest_interface(GET_USER, prefix="/admin", name="Admin")
 
         report = deploy_report(
@@ -212,7 +213,7 @@ class TestMetricsExposureCheck:
         findings = rest_check_ids(
             {"name": "demo", "rest": _CUSTOM_AUTH, **app_entry},
             observability={"prometheus": {"enabled": True}},
-            **_HTTP_FUNCTION,
+            **_HTTP_SERVICE,
         )
 
         assert findings == expected
@@ -234,7 +235,7 @@ class TestWritableSqlEndpointCheck:
             pytest.param(
                 {"readonly": False},
                 True,
-                _HTTP_FUNCTION,
+                _HTTP_SERVICE,
                 [],
                 id="lambda-only",
             ),
@@ -579,21 +580,21 @@ class TestAudienceAndIssuerChecks:
     def test_a_custom_authenticator_is_not_judged(self, rest_check_ids: RestCheckIds) -> None:
         assert rest_check_ids({"name": "d", "rest": {**NO_DOCS, "auth": {"custom": True}}}) == []
 
-    def test_a_lambda_function_jwt_is_judged_too(
+    def test_a_lambda_service_jwt_is_judged_too(
         self, rest_check_ids: RestCheckIds, rest_interface: RestInterfaceFactory
     ) -> None:
         jwt = {"secret_path": "/k", "audience": "api", "issuer": "gw"}
-        function = {
-            "trigger": {
+        service = lambda_service(
+            {
                 "source": "http",
                 "interfaces": ["a"],
                 "auth": {"jwt": {"secret_path": "/k"}},
             }
-        }
+        )
         served = rest_interface(GET_USER, name="a")
 
         assert rest_check_ids(
             {"name": "d", "rest": {**NO_DOCS, "auth": {"jwt": jwt}}},
             scan=partial(AppComponents.from_classes, (served,)),
-            **{"lambda": {"functions": {"f": function}}},
+            **{"services": {"f": service}},
         ) == [AUDIENCE_CHECK, ISSUER_CHECK]

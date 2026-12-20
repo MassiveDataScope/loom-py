@@ -1,4 +1,4 @@
-"""Event triggers: the job a function declares runs for each event, as the identity it declares."""
+"""Event triggers: the job a service declares runs for each event, as the identity it declares."""
 
 from __future__ import annotations
 
@@ -21,9 +21,10 @@ from loom.serverless.aws.lambda_.triggers import eventbridge, s3, schedule, sns
 from loom.serverless.event import ServerlessEvent
 from loom.testing import LambdaEvent, make
 from loom.testing.serverless import QueueableEvent
+from tests.helpers.lambda_services import lambda_service
 from tests.helpers.sqs import FakeSqs, queue_url
 from tests.unit.serverless.aws.lambda_._trigger_doubles import (
-    EVENT_FUNCTION,
+    EVENT_SERVICE,
     EVENTS_ARN,
     EventObserver,
     FinalJobError,
@@ -137,13 +138,13 @@ class TestDirectTrigger:
             ("invoice_importer",),
             {"t": "acme"},
         )
-        assert caller.mechanism == f"lambda:{EVENT_FUNCTION}:eventbridge"
+        assert caller.mechanism == f"lambda:{EVENT_SERVICE}:eventbridge"
 
     def test_without_an_identity_the_trigger_is_refused(self, serve: Serve) -> None:
         trigger = _events()
 
         with pytest.raises(ConfigError, match="missing required field `identity`"):
-            serve(trigger, written={"trigger": trigger})
+            serve(trigger, written=lambda_service(trigger))
 
     def test_the_job_runs_as_the_declared_system_identity(
         self, serve: Serve, ran: list[tuple[Any, Identity]]
@@ -153,7 +154,7 @@ class TestDirectTrigger:
         ((_, caller),) = ran
         assert (caller.subject, caller.mechanism) == (
             "svc:importer",
-            f"lambda:{EVENT_FUNCTION}:eventbridge",
+            f"lambda:{EVENT_SERVICE}:eventbridge",
         )
 
     def test_the_span_id_is_the_event_id(self, serve: Serve) -> None:
@@ -326,7 +327,7 @@ class TestQueued:
 
         assert result == {"batchItemFailures": [{"itemIdentifier": "m2"}]}
         assert [invoice.number for invoice, _ in ran] == ["1", "fail"]
-        assert {caller.mechanism for _, caller in ran} == {f"lambda:{EVENT_FUNCTION}:eventbridge"}
+        assert {caller.mechanism for _, caller in ran} == {f"lambda:{EVENT_SERVICE}:eventbridge"}
 
     def test_a_final_failure_is_abandoned_to_the_dead_letter_queue_not_reported(
         self,

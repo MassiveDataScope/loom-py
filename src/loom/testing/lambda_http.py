@@ -1,4 +1,4 @@
-"""Call a Lambda HTTP function in process, as API Gateway would, with an ``httpx`` client.
+"""Call a Lambda HTTP service in process, as API Gateway would, with an ``httpx`` client.
 
 :class:`LambdaTestClient` is an ``httpx.Client`` whose transport turns each
 request into an API Gateway event, HTTP API payload 2.0 by default or REST API
@@ -8,7 +8,7 @@ and ``testing`` extras.
 
 Usage::
 
-    with LambdaTestClient("config.yaml", function="orders", environment="test") as client:
+    with LambdaTestClient("config.yaml", service="orders", environment="test") as client:
         response = client.get("/orders/7", headers={"authorization": "Bearer ..."})
         assert response.status_code == 200
 """
@@ -33,14 +33,14 @@ HttpHandler = Callable[[dict[str, Any], Any], dict[str, Any]]
 
 
 class LambdaTestClient(httpx.Client):
-    """An ``httpx.Client`` served by a Lambda HTTP function, like Starlette's ``TestClient``.
+    """An ``httpx.Client`` served by a Lambda HTTP service, like Starlette's ``TestClient``.
 
     Args:
         app: The handler ``create_app`` returned, which the caller closes; or a
             configuration path, or none for the default config directory, composed
-            here as ``create_app`` would with ``LambdaRuntime(function=function)``
+            here as ``create_app`` would with ``LambdaRuntime(service=service)``
             and closed with the client.
-        function: The function of ``lambda.functions`` to serve; with a
+        service: The service to serve, by its name under ``services``; with a
             configuration path only.
         event_format: ``"v2"`` for HTTP API events, ``"v1"`` for REST API ones.
         aws: Recording or fake AWS clients that the composition shares between its
@@ -53,14 +53,14 @@ class LambdaTestClient(httpx.Client):
             reach its container; ``None`` for a handler built elsewhere.
 
     Raises:
-        ValueError: When *function*, *aws* or *options* come with a handler.
+        ValueError: When *service*, *aws* or *options* come with a handler.
     """
 
     def __init__(
         self,
         app: HttpHandler | str | None = None,
         *,
-        function: str | None = None,
+        service: str | None = None,
         event_format: EventFormat = "v2",
         overrides: Sequence[Override] = (),
         aws: AwsClients | None = None,
@@ -70,14 +70,14 @@ class LambdaTestClient(httpx.Client):
         owned: LambdaHandler | None = None
         if app is None or isinstance(app, str):
             paths = () if app is None else (app,)
-            runtime = LambdaRuntime(function=function)
+            runtime = LambdaRuntime(service=service)
             self.application = Project.load(*paths, **options).compose(
                 OverrideRuntime(runtime, tuple(overrides), aws=aws)
             )
             owned = runtime.mount(self.application)
             app = cast(HttpHandler, owned)
-        elif function is not None or options or aws is not None:
-            raise InvalidValue("function, aws and create_app options need a configuration path")
+        elif service is not None or options or aws is not None:
+            raise InvalidValue("service, aws and create_app options need a configuration path")
         transport = _LambdaTransport(app, event_format, owned)
         super().__init__(transport=transport, base_url="http://testserver")
 

@@ -24,6 +24,7 @@ from loom.testing import make
 from tests.helpers.composition import WriteConfig, composition_project
 from tests.helpers.deploy_checks import EMPTY_SCAN, DeployReportFactory
 from tests.helpers.lambda_jobs import jobs_trigger
+from tests.helpers.lambda_services import lambda_service
 from tests.helpers.package_writer import PackageWriter
 from tests.unit.rest import served_apis
 
@@ -98,15 +99,15 @@ Timestamp = datetime
 
 
 class TestLambdaHttpParity(_ReportParity):
-    def test_check_requires_app_rest_for_a_lambda_http_function_as_start_up_does(
+    def test_check_requires_app_rest_for_a_lambda_http_service_as_start_up_does(
         self,
         deploy_report: DeployReportFactory,
         write_config: WriteConfig,
         lambda_with: Callable[[dict[str, object]], dict[str, dict[str, object]]],
     ) -> None:
         packages = [served_apis.__name__]
-        function = {"trigger": {"source": "http", "interfaces": [served_apis.OrdersApi.__name__]}}
-        document = lambda_with(function)
+        service = lambda_service({"source": "http", "interfaces": [served_apis.OrdersApi.__name__]})
+        document = lambda_with(service)
         document["app"]["packages"] = packages
         written = Project.as_written(write_config(document), environment="test")
 
@@ -120,12 +121,12 @@ class TestLambdaHttpParity(_ReportParity):
         assert self._ids(report) == self._ids(started)
         assert {"loom.rest.E001", "loom.rest.W004"} <= set(self._ids(started))
 
-    def test_a_lambda_without_an_http_function_does_not_require_app_rest(
+    def test_a_lambda_without_an_http_service_does_not_require_app_rest(
         self,
         write_config: WriteConfig,
         lambda_with: Callable[[dict[str, object]], dict[str, dict[str, object]]],
     ) -> None:
-        path = write_config(lambda_with({"trigger": jobs_trigger()}))
+        path = write_config(lambda_with(lambda_service(jobs_trigger())))
 
         report = Project.as_written(path, environment="test").check()
 

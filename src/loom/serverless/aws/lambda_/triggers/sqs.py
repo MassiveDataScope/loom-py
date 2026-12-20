@@ -1,6 +1,6 @@
 """SQS partial-batch handler: loom job envelopes, or an event source's messages via a queue.
 
-A ``jobs`` function reads each message body as the ``JobEnvelope``
+A ``jobs`` service reads each message body as the ``JobEnvelope``
 ``SQSJobTransport`` sent; a queued event trigger reads it into the jobs
 it declares, through its :class:`QueueSource`. Either way each record runs as a
 delivery whose attempt and postponements the record carries, and an
@@ -56,7 +56,7 @@ class QueueSource:
         read: Turns a body into its jobs; a ``JobEnvelope`` by default.
         label: Names their job in a failure's span and log; the envelope's
             by default.
-        job: The one job every body runs, when the function declares it;
+        job: The one job every body runs, when the service declares it;
             otherwise each envelope names its own.
     """
 

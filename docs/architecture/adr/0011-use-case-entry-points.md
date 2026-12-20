@@ -33,7 +33,7 @@ could not survive a frozen process.
 2. **No transport inheritance.** No use case is subclassed per transport, and
    no transport setting is a class variable of a use case. Queue, timeout,
    identity, key, result and failure handling are fields of the entry point's
-   configuration (`lambda.functions.<f>.trigger`). The planned `sqs` trigger,
+   configuration (`services.<name>.trigger`). The planned `sqs` trigger,
    which runs a use case, is a struct of its own, not a subclass of
    `EventTrigger`, whose `job` is required.
 3. **Ports and adapters for entry points.** The planned

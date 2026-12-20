@@ -17,7 +17,7 @@ from loom.core.stores.catalog import PLUGIN_ENTRY_POINT_GROUP
 from loom.http.auth.abc import Authenticator
 from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin
 from loom.testing.jwt_auth import jwt_test_auth
-from tests.helpers.auth_installer import CUSTOM_LAMBDA
+from tests.helpers.auth_installer import CUSTOM_SERVICES
 from tests.helpers.authenticators import HeaderAuthenticator
 from tests.helpers.composition import NO_DOCS, ProjectFactory, write_project
 from tests.helpers.installed import LoadedEntryPoint, environment_entry_points
@@ -123,7 +123,7 @@ def deployable_auth(
         rest={**NO_DOCS, "auth": {"jwt": selector}},
         sections={
             "acme": {"api_key": {"api_key": AUTH_SENTINEL}},
-            "lambda": CUSTOM_LAMBDA,
+            "services": CUSTOM_SERVICES,
             "checks": {"silenced": ["loom.cursors.E001"]},
         },
         packages=(package,),

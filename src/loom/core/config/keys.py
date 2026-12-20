@@ -41,4 +41,4 @@ class ConfigSection(StrEnum):
     STREAMING_SINKS = "streaming.sinks"
     OBSERVABILITY = "observability"
     JOBS = "jobs"
-    LAMBDA = "lambda"
+    SERVICES = "services"

@@ -38,4 +38,4 @@ HTTP_AI: dict[str, Any] = {
 }
 
 JobsProject = Callable[[str, dict[str, Any]], Project]
-"""Builds a jobs function's project from its manifest package and ``ai`` section."""
+"""Builds a jobs service's project from its manifest package and ``ai`` section."""

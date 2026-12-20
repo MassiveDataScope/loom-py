@@ -285,9 +285,9 @@ LOOM__CELERY__WORKER_CONCURRENCY=8                # celery.worker_concurrency
   paths and the per-query time limit (`max_execution_time`). `config` itself
   can never be overridden. An entry cannot start with `*`, and an entry
   that can match a key inside `checks`, `config`, `stores.settings.cursors`,
-  `aws`, `sqs.queues`, `app.packages`, `lambda.handler` or a Lambda
-  function's `trigger`
-  (`stores.settings.*.signing` and `lambda.functions.*.trigger.job` included)
+  `aws`, `sqs.queues`, `app.packages`, `services.defaults.lambda.handler` or a
+  service's `trigger` or `stores`
+  (`stores.settings.*.signing` and `services.*.trigger.job` included)
   stops startup naming the entry; the entries
   are checked at every load, in every environment. Any other key you list
   is a reviewed choice, much like setting it from `${oc.env:...}` in the
@@ -449,7 +449,7 @@ check fails startup, a `W` check logs a warning.
 
 | Id | What it finds |
 |---|---|
-| `loom.rest.E001` | The API authenticates no caller: neither a literal `app.rest.auth.jwt` mapping nor the literal `app.rest.auth.custom: true` is set, or the trigger `auth` of an http function of `lambda.functions`, which replaces it for that function, sets neither. A `jwt` given by a placeholder fails, since it may resolve to null. |
+| `loom.rest.E001` | The API authenticates no caller: neither a literal `app.rest.auth.jwt` mapping nor the literal `app.rest.auth.custom: true` is set, or the trigger `auth` of an http service, which replaces it for that service, sets neither. A `jwt` given by a placeholder fails, since it may resolve to null. |
 | `loom.rest.W001` | The API publishes its documentation or schema: one of `app.rest.docs_url`, `redoc_url`, `openapi_url` is not `null`. |
 | `loom.rest.W002` | A served route is `public` and changes state (`POST`, `PUT`, `PATCH`, `DELETE`): every served API's at `loom check`, the starting process's at startup. |
 | `loom.rest.W003` | A FastAPI API serves Prometheus metrics without credentials. As written, `observability.prometheus.enabled` is set and is not the boolean `false`, and `observability.prometheus.public` is omitted or is not the boolean `false`. |
@@ -574,7 +574,7 @@ extra, or pass `--skip <path>` for a process that does not use it.
 When `app.rest` is used, every command that loads the checked project
 (`loom check`, `loom deploy manifest`, `loom deploy verify`) also reads the REST
 declarations as startup reads them, once for `app.rest` and once per http
-function of `lambda.functions`. A declaration startup would refuse fails the
+service. A declaration startup would refuse fails the
 command, silenced or not, as `<where> cannot be composed: <startup text>`. The
 REST declarations and the scan are read before any check is called, so a
 refused declaration or a package of `app.packages` that cannot be scanned is

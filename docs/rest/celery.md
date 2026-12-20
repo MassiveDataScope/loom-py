@@ -634,25 +634,25 @@ sqs:
 
 #### Lambda consumers
 
-A `lambda.functions` entry whose trigger is `source: jobs`, or an event
+A `services` entry whose trigger is `source: jobs`, or an event
 trigger with a `queue:` block, declares its event source mapping in that
 block, under the queue's `name`:
 
 ```yaml
-lambda:
-  functions:
-    worker:
-      trigger:
-        source: jobs
-        queue:
-          name: jobs
-          batch_size: 100
-          batching_window_s: 5
-          max_concurrency: 50
+services:
+  worker:
+    runtime: {kind: lambda}
+    trigger:
+      source: jobs
+      queue:
+        name: jobs
+        batch_size: 100
+        batching_window_s: 5
+        max_concurrency: 50
 ```
 
 - `name` is a key of `sqs.queues`.
-- At Init the function checks the queue it consumes, and only that one: an
+- At Init the service checks the queue it consumes, and only that one: an
   application that only dispatches calls neither `GetQueueAttributes` nor
   `GetQueueUrl`.
 - `batch_size` (1–10000; 10 at most on a FIFO queue; over 10 needs
@@ -665,7 +665,7 @@ lambda:
 - The event source mapping must enable `ReportBatchItemFailures`: the deploy
   manifest always says so, and there is no setting to turn it off. The handler
   returns the messages the queue must deliver again in `batchItemFailures`.
-- An http function, and a direct event trigger, refuse the `queue:` block.
+- An http service, and a direct event trigger, refuse the `queue:` block.
 
 #### Dead letters and attempts
 
@@ -677,7 +677,7 @@ limit:
 | `dead_letter` (default) | the one in the queue's `RedrivePolicy` | the `maxReceiveCount` of that policy; a job consumed from the queue may not declare `max_attempts` in its own `jobs.<Job>.retry` |
 | `discard` | none | `max_attempts` of the job (loom default 3) |
 
-- A function consuming a `dead_letter` queue reads the queue's `RedrivePolicy`
+- A service consuming a `dead_letter` queue reads the queue's `RedrivePolicy`
   once, at Init. Without one, startup fails naming the queue and both options:
   attach a dead-letter queue, or set `abandoned: discard`.
 - `jobs.defaults.retry.max_attempts` does not apply to jobs consumed from a

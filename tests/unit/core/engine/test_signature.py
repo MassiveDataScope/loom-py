@@ -17,7 +17,7 @@ from loom.core.use_case.markers import Input
 from loom.core.use_case.use_case import UseCase
 from loom.rest.model import RestInterface, RestRoute
 from loom.rest.selection import RouteSources
-from loom.serverless.aws.lambda_.functions import EventTrigger, TriggerIdentity
+from loom.serverless.aws.lambda_.services import EventTrigger, TriggerIdentity
 from loom.serverless.aws.lambda_.trigger_jobs import TriggerJobs
 from loom.testing import make
 

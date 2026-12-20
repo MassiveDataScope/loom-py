@@ -1,4 +1,4 @@
-"""A jobs function settles each SQS message by what its job came to, and calls SQS no more."""
+"""A jobs service settles each SQS message by what its job came to, and calls SQS no more."""
 
 from __future__ import annotations
 

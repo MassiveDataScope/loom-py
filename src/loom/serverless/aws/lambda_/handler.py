@@ -1,4 +1,4 @@
-"""The Lambda entry point: serve the trigger the deployed function declares.
+"""The Lambda entry point: serve the trigger the deployed service declares.
 
 An event trigger's job and identity come from the configuration only. A
 direct trigger fails the invocation at the first job that fails, so Lambda
@@ -35,11 +35,11 @@ from loom.serverless.aws.lambda_._refusals import (
     LambdaUnservedConfigError,
     McpTransports,
 )
-from loom.serverless.aws.lambda_.functions import (
+from loom.serverless.aws.lambda_.services import (
     EventTrigger,
     HttpTrigger,
     JobsTrigger,
-    LambdaConfig,
+    ServicesConfig,
     source_of,
 )
 from loom.serverless.aws.lambda_.trigger_jobs import TriggerJobs
@@ -86,11 +86,11 @@ _Bind = Callable[["Application"], LambdaHandler]
 
 
 class LambdaRuntime:
-    """Serve a composed application from AWS Lambda, as the deployed function's trigger asks.
+    """Serve a composed application from AWS Lambda, as the deployed service's trigger asks.
 
     Swapping ``FastAPIRuntime()`` for ``LambdaRuntime()`` in ``create_app``
     serves the same routes, authentication and error bodies to API Gateway
-    HTTP API (payload 2.0); without a declared function, every interface.
+    HTTP API (payload 2.0); without a declared service, every interface.
 
     Unlike other adapters, :meth:`mount` opens the application: Lambda calls
     ``create_app`` at Init, and the handler returned keeps it open across warm
@@ -99,36 +99,36 @@ class LambdaRuntime:
     One instance composes one application.
 
     Args:
-        function: The function of ``lambda.functions`` to serve; the one
-            ``app.entry`` names when omitted. Pin it in code for a function
+        service: The service to serve, by its name under ``services``; the one
+            ``app.entry`` names when omitted. Pin it in code for a service
             whose trigger declares an identity.
-        jobs: The discovered jobs a function running jobs consumes; every
+        jobs: The discovered jobs a service running jobs consumes; every
             discovered job when empty.
-        execution_observer: Receives the executor events of a function running jobs.
+        execution_observer: Receives the executor events of a service running jobs.
     """
 
     def __init__(
         self,
         *,
-        function: str | None = None,
+        service: str | None = None,
         jobs: Sequence[type[Job[Any]]] = (),
         execution_observer: ExecutionObserver | None = None,
     ) -> None:
-        self._function = function
+        self._service = service
         self._jobs = tuple(jobs)
         self._execution_observer = execution_observer
         self._bind: _Bind | None = None
         self._handler: LambdaHandler | None = None
 
     def recipe(self, project: Project) -> Recipe:
-        """Compose what the function's trigger serves, with the Lambda pool profile.
+        """Compose what the service's trigger serves, with the Lambda pool profile.
 
         Raises:
             LambdaUnservedConfigError: When the configuration or the manifest
                 declares what a Lambda function does not serve.
             CompositionStateError: When this instance already composed an
                 application.
-            ConfigError: When ``lambda.functions`` is misdeclared, an argument
+            ConfigError: When ``services`` is misdeclared, an argument
                 does not apply to the trigger, or its job or REST composition
                 is refused.
         """
@@ -142,8 +142,8 @@ class LambdaRuntime:
                 "a Lambda function serves no metrics scrape. Disable it for this entry point.",
             )
         McpTransports.written_in(project.config).refuse_stdio()
-        name, trigger = LambdaConfig.declared_in(project.config).served_trigger(
-            self._function, project.app.entry
+        name, trigger = ServicesConfig.declared_in(project.config).served_trigger(
+            self._service, project.app.entry
         )
         if trigger is None or isinstance(trigger, HttpTrigger):
             recipe, self._bind = self._compose_http(project, name)
@@ -223,7 +223,7 @@ class LambdaRuntime:
         queue_name: str,
         application: Application,
     ) -> LambdaHandler:
-        """The SQS batch handler of a ``jobs`` function: a final failure is abandoned."""
+        """The SQS batch handler of a ``jobs`` service: a final failure is abandoned."""
         served = [
             job
             for job in declared.values()
@@ -267,7 +267,7 @@ class LambdaRuntime:
 
 
 class _EventReader:
-    """Decode a function's events into job envelopes using its declared identity."""
+    """Decode a service's events into job envelopes using its declared identity."""
 
     def __init__(self, name: str, trigger: EventTrigger) -> None:
         self._name = name
@@ -331,14 +331,14 @@ class _DirectEvents:
         job_type: type[Job[Any]],
         read: Read,
         label: str,
-        function: str,
+        service: str,
     ) -> None:
         self._consumer = consumer
         self._host = host
         self._job_type = job_type
         self._read = read
         self._label = label
-        self._function = function
+        self._service = service
 
     def __call__(self, event: dict[str, Any], context: Any) -> None:
         """Run the jobs of *event* in order; any failure fails the invocation.
