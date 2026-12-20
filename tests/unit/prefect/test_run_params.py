@@ -15,7 +15,6 @@ import pytest
 from prefect.runtime import flow_run as prefect_flow_run
 
 from loom.etl import ETLParams, ETLPipeline, ETLProcess, ETLRunner, ETLStep, FromTable, IntoTable
-from loom.etl.deployment._params import COMPACT_TIMESTAMP
 from loom.etl.maintenance._runner import MaintenanceReport
 from loom.etl.maintenance._step import MaintenanceStep
 from loom.prefect import backfill_flow, etl_flow
@@ -292,8 +291,12 @@ class TestRunName:
 
 class TestRunNameOutsideAFlowRun:
     def test_is_the_current_instant(self) -> None:
+        before = datetime.now(tz=UTC).replace(microsecond=0)
         name = RunNamePolicy(None)(run_date="${yesterday}")
-        assert datetime.strptime(name, COMPACT_TIMESTAMP)
+        after = datetime.now(tz=UTC)
+
+        named = datetime.strptime(name, "%Y%m%dT%H%M%S").replace(tzinfo=UTC)
+        assert before <= named <= after
 
 
 class TestMaintenanceRunParams:

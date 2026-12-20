@@ -14,8 +14,8 @@ from loom.core.model import StrictStruct
 class RetryPolicy(StrictStruct, frozen=True):
     """The ``retry`` block of a deployment: how often a run is attempted, and how far apart.
 
-    The launcher schedules the next attempt, so the container exits while it
-    waits and an hour-scale delay costs nothing.
+    The process of the run waits for the next attempt, so its container stays up,
+    and is paid for, during the whole delay.
 
     Attributes:
         max_attempts: Attempts before the run is final, the first one included.

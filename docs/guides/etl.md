@@ -1357,7 +1357,8 @@ prefect deployment run 'daily-orders/daily-orders' -p run_key=daily-orders-again
 ```
 
 Without either, the run key is that of the flow run. `env`, `run_key` and `processes` are
-parameters of every ETL flow, so your params type cannot have fields with those names.
+parameters of every ETL flow, so your params type cannot have fields with those names. Nor
+can it have `env` in a maintenance flow, or `env` and `start_from` in a backfill.
 
 ### One run of a deployment at a time
 
@@ -1617,6 +1618,8 @@ offending value:
 
 - `pipeline` and `params_type` must import and have the right kind: an
   `ETLPipeline` subclass and a `msgspec.Struct` subclass respectively.
+- The params type must have no field named `env`, `run_key` or `processes`, the
+  parameters of the flow itself.
 - The same ETL name (or flow and deployment) declared in two files, or twice
   across `etls:` entries, is rejected; the message names both files.
 - Names stay free-form, but each must map to a Python identifier once hyphens

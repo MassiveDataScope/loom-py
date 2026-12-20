@@ -8,6 +8,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
+import msgspec
 import pytest
 from prefect.flows import Flow
 
@@ -28,6 +29,10 @@ FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "prefect" / "etls"
 PIPELINES = "tests.fixtures.prefect.pipelines"
 ENV_VAR = "LOOM_ETL_CONFIG"
 ENTRYPOINT_MODULE = "loom.prefect.deploy.entrypoint"
+
+
+class AcmeRunKeyParams(msgspec.Struct):
+    run_key: str
 
 
 @pytest.fixture
@@ -268,6 +273,25 @@ class TestDiscoverAndDeployEtls:
             """,
         )
         with pytest.raises(ConfigError, match=f"'bad'.*staging.*{ENV_VAR}"):
+            discover_and_deploy_etls(config=str(path))
+        assert recorder.calls == []
+        recorder.deploy.assert_not_called()
+
+    def test_a_params_type_with_a_reserved_field_after_a_valid_one_deploys_nothing(
+        self, write_yaml: Callable[[str, str], Path], recorder: AcmeFlowSourceRecorder
+    ) -> None:
+        path = write_yaml(
+            "etls.yaml",
+            f"""\
+            etls:
+              good:
+                pipeline: {PIPELINES}.OrdersPipeline
+              bad:
+                pipeline: {PIPELINES}.OrdersPipeline
+                params_type: {__name__}.AcmeRunKeyParams
+            """,
+        )
+        with pytest.raises(ConfigError, match="'bad'.*AcmeRunKeyParams.*run_key"):
             discover_and_deploy_etls(config=str(path))
         assert recorder.calls == []
         recorder.deploy.assert_not_called()

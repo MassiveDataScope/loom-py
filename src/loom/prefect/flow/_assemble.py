@@ -74,7 +74,7 @@ class FlowSettings:
 
         Raises:
             ConfigError: When it has ``correlation_field``, the former name of
-                ``run_key_field``, or ``environments`` is not valid.
+                ``run_key_field``, or ``environments`` or ``retry`` is not valid.
             TypeError: When a value has the wrong type.
             ValueError: When another block is not valid.
         """

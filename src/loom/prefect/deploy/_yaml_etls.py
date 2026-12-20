@@ -102,7 +102,8 @@ def read_declarations(config: str) -> tuple[EtlDeclaration, ...]:
             ``job_variables``
             or ``job_variables.env`` is not a mapping, a declaration sets
             ``LOOM_ETL_CONFIG`` under ``job_variables.env``, a trigger inherits
-            a parameter the params type does not declare, or two declarations
+            a parameter the params type does not declare, the params type has a
+            field named like a parameter of the flow, or two declarations
             share a flow and deployment or an attribute.
     """
     declarations: list[EtlDeclaration] = []
@@ -264,6 +265,7 @@ class _DeclarationBody:
         try:
             settings = FlowSettings.from_mapping(body)
             settings.check_trigger(params_type, name=name)
+            EtlFlowDefinition.signature_of(params_type)
         except (ConfigError, UnknownKey, TypeError, ValueError) as exc:
             raise ConfigError(f"{uri}: ETL {name!r}: {exc}") from exc
         self._reject_reserved_env(name, settings)

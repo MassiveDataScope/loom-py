@@ -639,7 +639,7 @@ class TestEtlFlowDefinition:
     ) -> None:
         params_type = msgspec.defstruct("AcmeReservedParams", ["updated_at_from", reserved])
 
-        with pytest.raises(ValueError, match=f"duplicate parameter name: '{reserved}'"):
+        with pytest.raises(ValueError, match=f"AcmeReservedParams.*: {reserved};"):
             etl_flow(
                 name="sample-etl",
                 pipeline=AcmeSamplePipeline,

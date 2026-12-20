@@ -60,7 +60,7 @@
   concurrency limit of 1 when you register it (an existing one, when you deploy it again),
   and the runs that arrive meanwhile queue. One that you start several times at once, such
   as a backfill per month, now runs them one after another. It needs `prefect>=3.8.5`,
-  which keeps the place of a run while it waits for a retry.
+  which keeps the place of a run while its process waits for a retry.
 
 - **Prefect:** `loom.prefect` exports less. `FlowCtx` is gone, because no flow read it: its
   `dry_run` and `force` did nothing. So are `PrefectTaskRunObserver`, which the flows add by
