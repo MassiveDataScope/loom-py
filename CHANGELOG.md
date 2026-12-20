@@ -826,8 +826,8 @@
 - **composition:** `Project.checks` is `Project.check_run`.
 - **serverless:** `TriggerJobs` replaces `trigger_job` and `check_triggers` in
   `loom.serverless.aws.lambda_.trigger_jobs`. Use `TriggerJobs(by_name=jobs).job_of(name, trigger)`
-  for a job mapping, or `TriggerJobs.from_jobs(project.discovered.jobs).check(declared)`
-  with a decoded `LambdaConfig` to validate a declaration.
+  for a job mapping, or `TriggerJobs.from_jobs(project.discovered.jobs).check(project.config, declared, queues)`
+  with a decoded `LambdaConfig` and the keys of `sqs.queues` to validate a declaration.
 - **cli (Python API):** `check_config(config, env, skip)` returns `(project, report)`;
   `print_report` is gone: `DeployReport.lines(environment)` gives the printed lines.
 - **rest:** `RestRoutes(source)` names its argument `source` (a `Project` or a `CheckRun`)

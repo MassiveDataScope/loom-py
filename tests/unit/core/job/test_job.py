@@ -76,6 +76,11 @@ class TestJob:
     def test_a_job_declares_no_output_queue_by_default(self) -> None:
         assert AsyncJob.__output_queues__ == ()
 
+    @pytest.mark.parametrize("queue", [123, ""])
+    def test_an_output_queue_that_is_no_name_is_refused(self, queue: object) -> None:
+        with pytest.raises(TypeError, match=r"BadJob\.__output_queues__ holds"):
+            type("BadJob", (Job,), {"__output_queues__": (queue,)})
+
     def test_the_retired_queue_declaration_is_refused(self) -> None:
         with pytest.raises(TypeError, match=r"OldJob\.__queue__ is now __input_queue__"):
             type("OldJob", (Job,), {"__queue__": "heavy"})

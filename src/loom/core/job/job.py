@@ -85,7 +85,7 @@ class Job(ABC, Generic[ResultT]):
         Raises:
             TypeError: When the class declares the retired ``__queue__``, which
                 would leave the job on the default queue, or an
-                ``__output_queues__`` that is not a tuple.
+                ``__output_queues__`` that is not a tuple of queue names.
         """
         super().__init_subclass__(**kwargs)
         if "__queue__" in cls.__dict__:
@@ -95,6 +95,11 @@ class Job(ABC, Generic[ResultT]):
                 f"{cls.__qualname__}.__output_queues__ must be a tuple of queue names, "
                 f"not {type(cls.__output_queues__).__name__}"
             )
+        for queue in cls.__output_queues__:
+            if not isinstance(queue, str) or not queue:
+                raise TypeError(
+                    f"{cls.__qualname__}.__output_queues__ holds {queue!r}, which is no queue name"
+                )
 
     @abstractmethod
     def execute(self, *args: Any, **kwargs: Any) -> Any:

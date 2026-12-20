@@ -79,7 +79,8 @@ sqs:
   advises; a function without a `timeout_s` derives nothing.
 
 The manifest refuses a configuration that does not declare these keys, a
-handler or queue URL given by a placeholder, a function whose key is not a
+handler or queue URL given by a placeholder, a job whose
+`jobs.<Job>.input_queue` is a placeholder, a function whose key is not a
 Python identifier, and an event trigger whose job startup would refuse. It
 also refuses a dead-letter attribute on a `discard` queue. For standard
 queues, `dead_letter_retention_s` must be at least `message_retention_s`. A
@@ -224,7 +225,7 @@ be delivered again while it still runs.
 | `event.auth` (http) | The trigger's `auth`, or else `app.rest.auth`. Only non-null values under secret-named keys such as `secret` and `secret_path` are masked as `***`. All other entries are published as written. An explicit `{}` stays empty. |
 | `event` (jobs, queued) | `queue` (the block's `name`) and the event source mapping settings of the trigger's `queue:` block. `report_batch_item_failures` is always `true`: the mapping must enable `ReportBatchItemFailures`. `dead_letter_required` is `true` for a `dead_letter` queue and `false` for a `discard` queue. `app.packages` must list the package that holds the job. An event trigger adds its `job` and `identity`; an sns one `raw_message_delivery: false`, which its subscription must keep. |
 | `event` (direct) | The `job`, the system `identity` it runs as (required) and `on_failure`: the asynchronous invocation's `maximum_retry_attempts` and `maximum_event_age_s`, defaults applied. Its presence means the deployment must configure an on-failure destination, where a failed event goes. |
-| `jobs` | The jobs the function runs: for a `jobs` function, every discovered job whose input queue is the one it consumes; for an event trigger, its `job`; none for an HTTP function. A job moved to another queue only at dispatch, with `queue=`, is not listed under the function that reads that queue, nor are its output queues. `loom check --deploy` warns of a discovered job that no function runs. |
+| `jobs` | The jobs the function runs: for a `jobs` function, every discovered job whose input queue is the one it consumes; for an event trigger, its `job`; none for an HTTP function. A job moved to another queue only at dispatch, with `queue=`, is not listed under the function that reads that queue, nor are its output queues. The manifest does not see the entry point either: a function whose code passes `LambdaRuntime(jobs=[...])` may run fewer jobs than listed, so its grants may be wider than it needs. `loom check --deploy` warns of a discovered job that no function runs. |
 | `output_queues` | The `__output_queues__` of those `jobs`, joined. Each must be a key of `sqs.queues`. The function's own queue is left out unless a job names it: consuming it already needs permission to send to it. An HTTP function lists none, because a use case has nowhere to declare them: grant what its use cases send to by hand. loom does not compare the declaration with what the code sends. |
 | `secrets`, `ssm_parameters` | The secret and parameter names the function resolves: those of every `${secrets:...}` and `${ssm:...}` placeholder of the configuration, except the other functions' sections. A dotted JSON tail is dropped, so `/shop/jwt.path` lists the secret `/shop/jwt`. `%VAR%` tokens stay as written. A function running jobs lists those of `app.rest.auth` too: it resolves the whole `app` section. |
 
