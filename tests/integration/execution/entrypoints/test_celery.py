@@ -112,7 +112,7 @@ class TestCeleryJobTask:
     async def test_a_dispatch_and_its_success_link_carry_the_caller_and_its_deadline(
         self, factory: UseCaseFactory, executor: UseCaseExecutor, window: float
     ) -> None:
-        broker = CeleryBroker([AcmeProbeJob.__queue__])
+        broker = CeleryBroker([AcmeProbeJob.__input_queue__])
         service = CeleryServiceFixture(
             broker.app,
             factory=factory,

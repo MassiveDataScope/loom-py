@@ -38,7 +38,7 @@ _NO_WAIT = Backoff(first_s=0, factor=1, max_s=0, jitter=False)
 
 
 class SendEmailJob(Job[None]):
-    __queue__ = "jobs"
+    __input_queue__ = "jobs"
     __retry__ = Backoff(first_s=30, factor=2, max_s=300, jitter=False)
 
     def execute(self, marker: str) -> None:
@@ -47,7 +47,7 @@ class SendEmailJob(Job[None]):
 
 
 class FlakyEmailJob(Job[None]):
-    __queue__ = "jobs"
+    __input_queue__ = "jobs"
     __retry__ = _NO_WAIT
 
     def execute(self) -> None:
@@ -55,7 +55,7 @@ class FlakyEmailJob(Job[None]):
 
 
 class FlakyOrderJob(Job[None]):
-    __queue__ = "jobs"
+    __input_queue__ = "jobs"
     __group_by__ = "customer"
     __retry__ = _NO_WAIT
 

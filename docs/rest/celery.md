@@ -33,7 +33,7 @@ pip install "loom-kernel[celery]"
 
 ## Define a job
 
-A `Job` declares its queue via `__queue__` and implements `execute()`.
+A `Job` declares its queue via `__input_queue__` and implements `execute()`.
 `LoadById` loads an entity from the repository before `execute()` runs — same
 pattern as use cases:
 
@@ -54,7 +54,7 @@ class SendRestockEmailJobCommand(Command, frozen=True):
 class SendRestockEmailJob(Job[bool]):
     """Send a restock notification email. Returns True when email was sent."""
 
-    __queue__ = "notifications"
+    __input_queue__ = "notifications"
     __retry__ = Backoff(first_s=10, factor=3, max_s=600)
     __timeout__ = 30  # soft time limit in seconds
 
@@ -74,13 +74,14 @@ class SendRestockEmailJob(Job[bool]):
 
 | ClassVar | Type | Default | Description |
 |----------|------|---------|-------------|
-| `__queue__` | `str` | `"default"` | Target Celery queue |
+| `__input_queue__` | `str` | `"default"` | The queue the job is read from |
+| `__output_queues__` | `tuple[str, ...]` | `()` | The queues the job sends other jobs to. It sends nothing by itself: the deploy manifest publishes it |
 | `__retry__` | `Backoff \| None` | `None` | Delay between attempts; `None` takes the loom default `Backoff(5, 2, 300)` |
 | `__countdown__` | `int` | `0` | Delay in seconds before first execution |
 | `__timeout__` | `int \| None` | `None` | Soft time limit in seconds |
 | `__priority__` | `int` | `0` | Task priority (broker-dependent) |
 
-All ClassVars can be overridden per-environment from YAML without touching code —
+Every ClassVar but `__output_queues__` can be overridden per-environment from YAML without touching code —
 see {ref}`rest-per-job-overrides-from-yaml`.
 
 ---
@@ -143,7 +144,7 @@ caller does next, a raise or a rollback included.
 | `payload` | `dict \| None` | JSON body passed as `Input()` command |
 | `on_success` | `type[Callback] \| None` | Callback invoked by the broker on success |
 | `on_failure` | `type[Callback] \| None` | Callback invoked by the worker on every terminal failure of the job task |
-| `queue` | `str \| None` | Override the job's `__queue__` for this dispatch only |
+| `queue` | `str \| None` | Override the job's `__input_queue__` for this dispatch only |
 | `countdown` | `int \| None` | Delay in seconds before execution, 0 through 900 inclusive |
 | `priority` | `int \| None` | Override the job's `__priority__` |
 
@@ -503,7 +504,7 @@ broker, is deferred.
 A use case injects `JobService` and never names a transport. `app.job_service`
 names the transport for every queue `celery.queues` does not list: `inline`,
 `celery`, `sqs` or a `module:Class` reference. The effective queue of a job is the
-`queue=` of the call, otherwise its `__queue__` after the `jobs.<Job>.queue`
+`queue=` of the call, otherwise its `__input_queue__` after the `jobs.<Job>.input_queue`
 override.
 
 ```yaml
@@ -518,12 +519,12 @@ celery:
 
 jobs:
   SyncProductToErpJob:
-    queue: erp
+    input_queue: erp
 ```
 
 Here `notifications` and `erp` go to Celery and any other queue runs inline.
 `task_default_queue` (`default` unless set) must be listed in `queues`, but it
-stays with `app.job_service`: a job left on `__queue__ = "default"` runs inline.
+stays with `app.job_service`: a job left on `__input_queue__ = "default"` runs inline.
 
 - Only the transports in use are built: with no `celery.queues` and an inline
   default, Celery is not even imported.
@@ -569,7 +570,7 @@ sqs:
 
 ```python
 class ShipOrderJob(Job[None]):
-    __queue__ = "orders"
+    __input_queue__ = "orders"
     __group_by__ = "customer_id"  # payload field -> MessageGroupId
 ```
 
@@ -831,16 +832,16 @@ In `config/worker.yaml`:
 ```yaml
 jobs:
   SendRestockEmailJob:
-    queue: notifications
+    input_queue: notifications
     retry: {max_attempts: 4}
     timeout: 30
 
   BuildProductSummaryJob:
-    queue: analytics
+    input_queue: analytics
     retry: {first_s: 1, max_attempts: 2}
 
   SyncProductToErpJob:
-    queue: erp
+    input_queue: erp
     retry: {factor: 1.5, jitter: false}
     countdown: 5
     priority: 5
@@ -848,7 +849,7 @@ jobs:
 
 | Field | Job ClassVar | Description |
 |-------|-------------|-------------|
-| `queue` | `__queue__` | Target Celery queue |
+| `input_queue` | `__input_queue__` | The queue the job is read from |
 | `retry` | `__retry__` | Retry policy, see below |
 | `countdown` | `__countdown__` | Delay in seconds before execution |
 | `timeout` | `__timeout__` | Soft time limit in seconds |

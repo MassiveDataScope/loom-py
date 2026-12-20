@@ -23,7 +23,7 @@ from tests.unit.core.engine._lifecycle_doubles import Log, StubUnitOfWorkFactory
 
 
 class _ReportJob(Job[str]):
-    __queue__ = "reports"
+    __input_queue__ = "reports"
 
     def execute(self) -> str:
         return "report"
@@ -77,7 +77,7 @@ class TestJobService:
             "emails": [record.job_type for record in emails.dispatched],
         }
         assert sent == expected
-        assert handle.queue == (queue or job_type.__queue__)
+        assert handle.queue == (queue or job_type.__input_queue__)
 
     async def test_run_executes_in_process_whatever_the_queue(
         self, default: RecordingJobTransport, emails: RecordingJobTransport

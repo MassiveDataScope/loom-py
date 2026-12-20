@@ -17,7 +17,7 @@ from loom.core.stores.repository import RepositoryCatalog
 from loom.http.fastapi.runtime import FastAPIRuntime
 from loom.serverless.aws.lambda_ import LambdaRuntime
 from loom.serverless.aws.lambda_.functions import LambdaConfig
-from loom.serverless.aws.lambda_.trigger_jobs import TriggerJobs
+from loom.serverless.aws.lambda_.trigger_jobs import FunctionJobs
 from tests.helpers.package_writer import PackageWriter, ScanPackage
 
 _MODEL = (
@@ -202,8 +202,8 @@ class TestOneScanAcrossEntryPoints:
         applications: dict[str, Application] = {
             name: project.compose(adapter()) for name, adapter in adapters.items()
         }
-        TriggerJobs.from_jobs(project.discovered.jobs).check(
-            LambdaConfig.declared_in(project.config)
+        FunctionJobs.resolve(
+            project.config, LambdaConfig.declared_in(project.config), project.discovered.jobs, ()
         )
 
         (expected,) = {app.discovered.models for app in applications.values()}
@@ -225,8 +225,8 @@ class TestOneScanAcrossEntryPoints:
         written.check(excluded=("app.rest",))
 
         declared = LambdaConfig.declared_in(written.config)
-        TriggerJobs.from_jobs(written.discovered.jobs).check(declared)
-        TriggerJobs.from_jobs(written.discovered.jobs).check(declared)
+        FunctionJobs.resolve(written.config, declared, written.discovered.jobs, ())
+        FunctionJobs.resolve(written.config, declared, written.discovered.jobs, ())
 
         assert [job.__name__ for job in written.discovered.jobs] == ["AcmeJob"]
         assert len(scans) == 1
@@ -253,6 +253,9 @@ class TestOneScanAcrossEntryPoints:
         written.check(excluded=("app.rest",))
 
         with pytest.raises(ConfigError, match="AcmeJob"):
-            TriggerJobs.from_jobs(written.discovered.jobs).check(
-                LambdaConfig.declared_in(written.config)
+            FunctionJobs.resolve(
+                written.config,
+                LambdaConfig.declared_in(written.config),
+                written.discovered.jobs,
+                (),
             )

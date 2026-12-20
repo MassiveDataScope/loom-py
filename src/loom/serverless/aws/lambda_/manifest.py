@@ -35,7 +35,7 @@ from loom.serverless.aws.lambda_.functions import (
     source_of,
 )
 from loom.serverless.aws.lambda_.interfaces import HttpFunction
-from loom.serverless.aws.lambda_.trigger_jobs import TriggerJobs
+from loom.serverless.aws.lambda_.trigger_jobs import FunctionJobs
 
 _HANDLER: Final = re.compile(r"[A-Za-z_][\w.]*\.\w+", re.ASCII)
 _FUNCTION: Final = re.compile(r"[A-Za-z_]\w*", re.ASCII)
@@ -54,6 +54,8 @@ class FunctionManifest(LoomFrozenStruct, frozen=True, kw_only=True):
     ephemeral_storage_mb: int | None
     log_retention_days: int | None
     event: dict[str, Any]
+    jobs: tuple[str, ...]
+    output_queues: tuple[str, ...]
     secrets: tuple[str, ...]
     ssm_parameters: tuple[str, ...]
 
@@ -86,8 +88,9 @@ class DeployManifest(LoomFrozenStruct, frozen=True, kw_only=True):
             ConfigError: When ``lambda.handler`` is missing or malformed, no
                 function is declared, a function or a placeholder cannot be
                 named, a section the functions read is misdeclared, an event
-                trigger names a job startup would refuse, a REST declaration
-                is invalid (reported against ``app.rest``), or an HTTP route
+                trigger names a job startup would refuse, a job's input queue is
+                a placeholder or an output queue is undeclared, a REST
+                declaration is invalid (reported against ``app.rest``), or an HTTP route
                 selection is invalid (reported against its function).
         """
         ctx = project.config
@@ -99,9 +102,9 @@ class DeployManifest(LoomFrozenStruct, frozen=True, kw_only=True):
         queues = declared.consumed_queues(QueueConfig.declared_in(ctx))
         for queue, config in queues.items():
             _literal(f"sqs.queues.{queue}.url", config.url)
-        if declared.has_job_triggers:
-            TriggerJobs.from_jobs(project.discovered.jobs).check(declared)
-        builder = _ManifestBuilder(project, declared, queues)
+        discovered = project.discovered.jobs if declared.has_job_triggers else ()
+        jobs = FunctionJobs.resolve(ctx, declared, discovered, queues)
+        builder = _ManifestBuilder(project, declared, queues, jobs)
         return cls(
             manifest_version=3,
             environment=str(project.environment),
@@ -128,6 +131,7 @@ class _ManifestBuilder:
         project: Project,
         declared: LambdaConfig,
         queues: Mapping[str, QueueConfig],
+        jobs: FunctionJobs,
     ) -> None:
         from loom.rest.discovery import RestRoutes
 
@@ -135,6 +139,7 @@ class _ManifestBuilder:
         self._declared = declared
         self._document = project.config.document()
         self._queues = queues
+        self._jobs = jobs
         with UncomposableDeclaration.at("app.rest declarations"):
             self._routes = RestRoutes(project)
 
@@ -151,6 +156,7 @@ class _ManifestBuilder:
             event = self._direct_event(trigger)
         else:
             event = self._queue_event(trigger)
+        jobs = self._jobs.by_function[name]
         secrets, parameters = self._references(name)
         return FunctionManifest(
             source=source_of(trigger),
@@ -161,6 +167,8 @@ class _ManifestBuilder:
             ephemeral_storage_mb=function.ephemeral_storage_mb,
             log_retention_days=function.log_retention_days,
             event=event,
+            jobs=jobs.names,
+            output_queues=jobs.output_queues,
             secrets=secrets,
             ssm_parameters=parameters,
         )

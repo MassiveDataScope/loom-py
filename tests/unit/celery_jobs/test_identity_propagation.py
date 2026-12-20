@@ -63,7 +63,7 @@ def dispatched_identity() -> Callable[[Identity | None], Awaitable[dict[str, Any
     """Dispatch a job as an identity; return the identity its envelope carries."""
 
     async def dispatch(identity: Identity | None) -> dict[str, Any] | None:
-        broker = CeleryBroker([ReportJob.__queue__])
+        broker = CeleryBroker([ReportJob.__input_queue__])
         with (
             IdentityContext.as_transport_caller(identity) if identity is not None else nullcontext()
         ):

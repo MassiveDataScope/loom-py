@@ -27,7 +27,7 @@ _ALICE = make(Identity, subject="alice", mechanism="jwt")
 
 
 class ShipJob(Job[str]):
-    __queue__ = "shipping"
+    __input_queue__ = "shipping"
 
     def execute(self, order: int) -> str:
         return f"shipped {order}"
@@ -116,7 +116,9 @@ class TestRecordingJobTransport:
             def execute(self) -> str:
                 return "ran"
 
-        service = _composed_service(tmp_path, {"jobs": {"MovedJob": {"queue": "bulk"}}}, MovedJob)
+        service = _composed_service(
+            tmp_path, {"jobs": {"MovedJob": {"input_queue": "bulk"}}}, MovedJob
+        )
 
         service.dispatch_after_commit(MovedJob, queue=queue)
         await pending_dispatches.flush()

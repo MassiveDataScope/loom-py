@@ -33,7 +33,7 @@ pip install "loom-kernel[celery]"
 
 ## Define a job
 
-A `Job` declares its queue via `__queue__` and implements `execute()`.
+A `Job` declares its queue via `__input_queue__` and implements `execute()`.
 `LoadById` loads an entity from the repository before `execute()` runs — same
 pattern as use cases:
 
@@ -54,7 +54,7 @@ class SendRestockEmailJobCommand(Command, frozen=True):
 class SendRestockEmailJob(Job[bool]):
     """Send a restock notification email. Returns True when email was sent."""
 
-    __queue__ = "notifications"
+    __input_queue__ = "notifications"
     __retry__ = Backoff(first_s=10, factor=3, max_s=600)
     __timeout__ = 30  # soft time limit in seconds
 
@@ -78,13 +78,14 @@ an annotation that cannot be resolved refuses start-up with `CompilationError`
 
 | ClassVar | Type | Default | Description |
 |----------|------|---------|-------------|
-| `__queue__` | `str` | `"default"` | Target Celery queue |
+| `__input_queue__` | `str` | `"default"` | The queue the job is read from |
+| `__output_queues__` | `tuple[str, ...]` | `()` | The queues the job sends other jobs to. It sends nothing by itself: the deploy manifest publishes it |
 | `__retry__` | `Backoff \| None` | `None` | Delay between attempts; `None` takes the loom default `Backoff(5, 2, 300)` |
 | `__countdown__` | `int` | `0` | Delay in seconds before first execution |
 | `__timeout__` | `int \| None` | `None` | Soft time limit in seconds |
 | `__priority__` | `int` | `0` | Task priority (broker-dependent) |
 
-All ClassVars can be overridden per-environment from YAML without touching code —
+Every ClassVar but `__output_queues__` can be overridden per-environment from YAML without touching code —
 see {ref}`per-job-overrides-from-yaml`.
 
 ---
@@ -142,7 +143,7 @@ UoW commits. The HTTP response does not wait for the job to complete.
 | `payload` | `dict \| None` | JSON body passed as `Input()` command |
 | `on_success` | `type[Callback] \| None` | Callback invoked by the broker on success |
 | `on_failure` | `type[Callback] \| None` | Callback invoked by the worker on every terminal failure of the job task |
-| `queue` | `str \| None` | Override the job's `__queue__` for this dispatch only |
+| `queue` | `str \| None` | Override the job's `__input_queue__` for this dispatch only |
 | `countdown` | `int \| None` | Delay in seconds before execution, 0 through 900 inclusive |
 | `priority` | `int \| None` | Override the job's `__priority__` |
 
@@ -355,16 +356,16 @@ In `config/worker.yaml`:
 ```yaml
 jobs:
   SendRestockEmailJob:
-    queue: notifications
+    input_queue: notifications
     retry: {max_attempts: 4}
     timeout: 30
 
   BuildProductSummaryJob:
-    queue: analytics
+    input_queue: analytics
     retry: {first_s: 1, max_attempts: 2}
 
   SyncProductToErpJob:
-    queue: erp
+    input_queue: erp
     retry: {factor: 1.5, jitter: false}
     countdown: 5
     priority: 5
@@ -372,7 +373,7 @@ jobs:
 
 | Field | Job ClassVar | Description |
 |-------|-------------|-------------|
-| `queue` | `__queue__` | Target Celery queue |
+| `input_queue` | `__input_queue__` | The queue the job is read from |
 | `retry` | `__retry__` | Retry policy, see below |
 | `countdown` | `__countdown__` | Delay in seconds before execution |
 | `timeout` | `__timeout__` | Soft time limit in seconds |

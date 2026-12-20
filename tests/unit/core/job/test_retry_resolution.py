@@ -76,7 +76,7 @@ class TestRetryResolution:
         assert _policy(settings, ClassBackoffJob) == RetryPolicy(CLASS_BACKOFF, max_attempts=5)
 
     def test_a_section_without_a_retry_changes_no_source(self) -> None:
-        settings = _settings({"PlainJob": {"queue": "slow"}}, PlainJob)
+        settings = _settings({"PlainJob": {"input_queue": "slow"}}, PlainJob)
         assert set(_sources(settings, PlainJob).values()) == {RetrySource.LOOM}
 
     def test_a_yaml_section_can_turn_jitter_off(self) -> None:

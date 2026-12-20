@@ -29,7 +29,7 @@ class Job(ABC, Generic[ResultT]):
 
     Class attributes ``computes`` and ``rules`` declare the pre-execution
     pipeline, identical in semantics to ``UseCase``.  Routing ClassVars
-    (``__queue__``, ``__retry__``, etc.) control how Celery dispatches
+    (``__input_queue__``, ``__retry__``, etc.) control how Celery dispatches
     and executes the task.  They can be overridden per subclass or at
     runtime via ``JobConfig`` without affecting sibling ``Job`` classes.
 
@@ -37,7 +37,11 @@ class Job(ABC, Generic[ResultT]):
         __execution_plan__: Compiled plan, populated once by the compiler.
         computes: Compute transformations applied before rule checks.
         rules: Rule validations applied after computes.
-        __queue__: Celery queue name for this job. Defaults to ``"default"``.
+        __input_queue__: The queue this job is read from. Defaults to ``"default"``.
+        __output_queues__: The queues this job sends other jobs to. It sends
+            nothing by itself: the deploy manifest publishes it, so a
+            deployment grants each function only those. Leave out the job's
+            own queue.
         __retry__: The job's backoff between attempts; ``None`` takes the loom
             default. The attempt limit is never declared here: it comes from
             ``jobs.<Job>.retry.max_attempts`` or ``jobs.defaults.retry.max_attempts``.
@@ -53,7 +57,7 @@ class Job(ABC, Generic[ResultT]):
     Example::
 
         class SendWelcomeEmailJob(Job[None]):
-            __queue__ = "email"
+            __input_queue__ = "email"
             __retry__ = Backoff(first_s=10, factor=3, max_s=600)
 
             def __init__(self, mailer: MailerPort) -> None:
@@ -67,12 +71,35 @@ class Job(ABC, Generic[ResultT]):
     computes: ClassVar[Sequence[ComputeFn[Any]]] = ()
     rules: ClassVar[Sequence[RuleFn]] = ()
 
-    __queue__: ClassVar[str] = "default"
+    __input_queue__: ClassVar[str] = "default"
+    __output_queues__: ClassVar[tuple[str, ...]] = ()
     __retry__: ClassVar[Backoff | None] = None
     __countdown__: ClassVar[int] = 0
     __timeout__: ClassVar[int | None] = None
     __priority__: ClassVar[int] = 0
     __group_by__: ClassVar[str | None] = None
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        """Refuse a queue declaration that loom would misread.
+
+        Raises:
+            TypeError: When the class declares the retired ``__queue__``, which
+                would leave the job on the default queue, or an
+                ``__output_queues__`` that is not a tuple of queue names.
+        """
+        super().__init_subclass__(**kwargs)
+        if "__queue__" in cls.__dict__:
+            raise TypeError(f"{cls.__qualname__}.__queue__ is now __input_queue__: rename it")
+        if not isinstance(cls.__output_queues__, tuple):
+            raise TypeError(
+                f"{cls.__qualname__}.__output_queues__ must be a tuple of queue names, "
+                f"not {type(cls.__output_queues__).__name__}"
+            )
+        for queue in cls.__output_queues__:
+            if not isinstance(queue, str) or not queue:
+                raise TypeError(
+                    f"{cls.__qualname__}.__output_queues__ holds {queue!r}, which is no queue name"
+                )
 
     @abstractmethod
     def execute(self, *args: Any, **kwargs: Any) -> Any:

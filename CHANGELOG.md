@@ -4,6 +4,13 @@
 
 ## 💥 Breaking
 
+- **Jobs:** a job declares the queue it is read from as `__input_queue__` and the queues it
+  sends other jobs to as `__output_queues__`, a tuple. Rename `__queue__`, which now raises
+  `TypeError` when the class is defined, and `jobs.<Job>.queue`, which is now
+  `jobs.<Job>.input_queue`. `queue=` of a dispatch keeps its name. The deploy manifest lists
+  the `jobs` and `output_queues` of each function. `loom check --deploy` refuses an output
+  queue that is not a key of `sqs.queues`, and warns of a job that no function runs.
+
 - **ETL:** what a retry resumes from is now the run progress, in `loom.etl.deployment`, and
   `loom.prefect` no longer exports it. Rename `S3JsonManifestStore` to `S3RunProgressStore`,
   `ManifestStore` to `RunProgressStore`, `RunManifest` to `RunProgress`, `StepEntry` to
@@ -819,8 +826,8 @@
 - **composition:** `Project.checks` is `Project.check_run`.
 - **serverless:** `TriggerJobs` replaces `trigger_job` and `check_triggers` in
   `loom.serverless.aws.lambda_.trigger_jobs`. Use `TriggerJobs(by_name=jobs).job_of(name, trigger)`
-  for a job mapping, or `TriggerJobs.from_jobs(project.discovered.jobs).check(declared)`
-  with a decoded `LambdaConfig` to validate a declaration.
+  for a job mapping, or `FunctionJobs.resolve(project.config, declared, project.discovered.jobs, queues)`
+  with a decoded `LambdaConfig` and the keys of `sqs.queues` to validate a declaration.
 - **cli (Python API):** `check_config(config, env, skip)` returns `(project, report)`;
   `print_report` is gone: `DeployReport.lines(environment)` gives the printed lines.
 - **rest:** `RestRoutes(source)` names its argument `source` (a `Project` or a `CheckRun`)

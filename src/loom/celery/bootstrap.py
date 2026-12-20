@@ -30,7 +30,7 @@ Typical YAML layout (stores optional for pure in-memory jobs)::
 
     jobs:
       RecalcPricesJob:
-        queue: "prices.heavy"
+        input_queue: "prices.heavy"
         retries: 5
 """
 

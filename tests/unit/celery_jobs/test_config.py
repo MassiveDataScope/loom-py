@@ -126,19 +126,19 @@ class TestCeleryRuntimeConfig:
 class TestJobConfig:
     def test_all_fields_default_to_unset(self) -> None:
         cfg = JobConfig()
-        assert cfg.queue is None
+        assert cfg.input_queue is None
         assert cfg.retry == RetryConfig()
         assert cfg.countdown is None
         assert cfg.timeout is None
         assert cfg.priority is None
 
     def test_partial_config(self) -> None:
-        cfg = JobConfig(queue="heavy", retry=RetryConfig(max_attempts=5))
-        assert cfg.queue == "heavy"
+        cfg = JobConfig(input_queue="heavy", retry=RetryConfig(max_attempts=5))
+        assert cfg.input_queue == "heavy"
         assert cfg.retry.max_attempts == 5
         assert cfg.timeout is None
 
     def test_msgspec_convert_partial(self) -> None:
-        cfg = msgspec.convert({"queue": "prices"}, JobConfig, strict=False)
-        assert cfg.queue == "prices"
+        cfg = msgspec.convert({"input_queue": "prices"}, JobConfig, strict=False)
+        assert cfg.input_queue == "prices"
         assert cfg.retry == RetryConfig()

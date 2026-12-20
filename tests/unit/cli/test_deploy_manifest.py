@@ -92,6 +92,50 @@ class SettleInvoice(Job[None]):
 _SENTINEL = "resolved-secret-value"
 _JOB_SECRETS = {"secrets": ["/shop/jwt"], "ssm_parameters": ["/shop/db-url"]}
 
+_SENDING_JOBS_SOURCE = """\
+from loom.core.job.job import Job
+
+
+class ChargeOrder(Job[None]):
+    __input_queue__ = "jobs"
+    __output_queues__ = ("receipts", "alerts")
+
+    async def execute(self) -> None:
+        return None
+
+
+class RefundOrder(Job[None]):
+    __input_queue__ = "jobs"
+    __output_queues__ = ("alerts",)
+
+    async def execute(self) -> None:
+        return None
+
+
+class AuditOrder(Job[None]):
+    __input_queue__ = "audit"
+    __output_queues__ = ("archive",)
+
+    async def execute(self) -> None:
+        return None
+"""
+_API_JOB_SENDING_SOURCE = """\
+from loom.core.job.job import Job
+from loom.core.use_case import Input
+from PACKAGE.api import InvoiceArrived
+
+
+class FileInvoice(Job[None]):
+    __output_queues__ = ("jobs",)
+
+    async def execute(self, invoice: InvoiceArrived = Input()) -> None:
+        return None
+"""
+_RECEIPTS_QUEUE = SetKey(
+    "sqs.queues.receipts",
+    {"url": "https://sqs.eu-west-1.amazonaws.com/123456789012/shop-receipts"},
+)
+
 
 _JWT_SECRET = "app.rest.auth.jwt.secret_path"
 _APP_AUTH = "app.rest.auth"
@@ -150,6 +194,8 @@ class TestDeployManifest:
                     "source": "http",
                     "via": None,
                     **_UNDECLARED_FUNCTION,
+                    "jobs": [],
+                    "output_queues": [],
                     "event": {
                         "routes": [{"method": "POST", "path": "/admin/purge", "public": False}],
                         "auth": admin_auth,
@@ -161,6 +207,8 @@ class TestDeployManifest:
                     "source": "sns",
                     "via": "sqs",
                     **_UNDECLARED_FUNCTION,
+                    "jobs": ["ImportInvoice"],
+                    "output_queues": [],
                     "event": {
                         "queue": "alerts",
                         "batch_size": None,
@@ -178,6 +226,8 @@ class TestDeployManifest:
                     "source": "eventbridge",
                     "via": None,
                     **_UNDECLARED_FUNCTION,
+                    "jobs": ["ImportInvoice"],
+                    "output_queues": [],
                     "event": {
                         "job": "ImportInvoice",
                         "identity": {
@@ -193,6 +243,8 @@ class TestDeployManifest:
                     "source": "http",
                     "via": None,
                     **_UNDECLARED_FUNCTION,
+                    "jobs": [],
+                    "output_queues": [],
                     "event": {
                         "routes": [
                             {"method": "GET", "path": "/orders", "public": False},
@@ -209,6 +261,8 @@ class TestDeployManifest:
                     "source": "jobs",
                     "via": None,
                     **_UNDECLARED_FUNCTION,
+                    "jobs": [],
+                    "output_queues": [],
                     "event": {
                         "queue": "jobs",
                         "batch_size": 5,
@@ -375,6 +429,81 @@ class TestDeployManifest:
         assert result.exit_code == 0, result.stderr
         queues = json.loads(result.stdout)["queues"]
         assert [queues[name]["visibility_timeout_s"] for name in ("jobs", "alerts")] == [180, 720]
+
+    def test_a_function_lists_the_jobs_of_its_queue_and_where_they_send(
+        self, project: Project, declare: Declare
+    ) -> None:
+        root = project(declare(None, None, _SENDING_JOBS_SOURCE), _RECEIPTS_QUEUE)
+
+        result = self._manifest(root)
+
+        assert result.exit_code == 0, result.stderr
+        functions = json.loads(result.stdout)["functions"]
+        assert {name: function["output_queues"] for name, function in functions.items()} == {
+            "admin": [],
+            "alerts": [],
+            "invoices_in": [],
+            "public": [],
+            "worker": ["alerts", "receipts"],
+        }
+        assert functions["worker"]["jobs"] == ["ChargeOrder", "RefundOrder"]
+
+    def test_the_check_warns_of_a_job_no_function_runs(
+        self, project: Project, declare: Declare
+    ) -> None:
+        root = project(declare(None, None, _SENDING_JOBS_SOURCE), _RECEIPTS_QUEUE)
+
+        result = runner.invoke(app, ["check", "--deploy", "--env", "production", str(root)])
+
+        warned = [line for line in result.stdout.splitlines() if "runs the job" in line]
+        assert warned == ["WARNING no function of lambda.functions runs the job AuditOrder"]
+
+    def test_an_event_function_lists_the_queues_its_job_sends_to(
+        self, project: Project, declare: Declare
+    ) -> None:
+        source = _API_JOB_SENDING_SOURCE
+        root = project(declare("lambda.functions.invoices_in.trigger.job", "FileInvoice", source))
+
+        result = self._manifest(root)
+
+        assert result.exit_code == 0, result.stderr
+        assert json.loads(result.stdout)["functions"]["invoices_in"]["output_queues"] == ["jobs"]
+
+    def test_the_input_queue_of_the_configuration_decides_which_function_runs_a_job(
+        self, project: Project, declare: Declare
+    ) -> None:
+        moved = SetKey("jobs.ChargeOrder.input_queue", "elsewhere")
+        root = project(declare(None, None, _SENDING_JOBS_SOURCE), _RECEIPTS_QUEUE, moved)
+
+        result = self._manifest(root)
+
+        assert result.exit_code == 0, result.stderr
+        assert json.loads(result.stdout)["functions"]["worker"]["output_queues"] == ["alerts"]
+
+    @pytest.mark.parametrize("command", [["deploy", "manifest"], ["check", "--deploy"]])
+    def test_an_output_queue_without_a_declaration_is_refused(
+        self, project: Project, declare: Declare, command: list[str]
+    ) -> None:
+        root = project(declare(None, None, _SENDING_JOBS_SOURCE))
+
+        result = runner.invoke(app, [*command, "--env", "production", str(root)])
+
+        assert result.exit_code == 1
+        assert (
+            "lambda.functions.worker runs ChargeOrder, whose __output_queues__ names receipts: "
+            "each must be a key of sqs.queues (declared: alerts, jobs)"
+        ) in result.stderr
+
+    def test_an_input_queue_given_by_a_placeholder_is_refused(
+        self, project: Project, declare: Declare
+    ) -> None:
+        placeholder = SetKey("jobs.ChargeOrder.input_queue", "${oc.env:QUEUE}")
+        root = project(declare(None, None, _SENDING_JOBS_SOURCE), _RECEIPTS_QUEUE, placeholder)
+
+        result = self._manifest(root)
+
+        assert (result.exit_code, result.stdout) == (1, "")
+        assert "jobs.ChargeOrder.input_queue must be written as a queue name" in result.stderr
 
     def test_one_function_is_described_alone(self, project: Project) -> None:
         result = self._manifest(project(), "--function", "worker")
