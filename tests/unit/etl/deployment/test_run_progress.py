@@ -10,8 +10,8 @@ from loom.etl.deployment import RunProgress, StepProgress
 from loom.etl.lineage._records import RunStatus
 from loom.testing import make
 
-_EXTRACTED = make(StepProgress, step="Extract", status=RunStatus.SUCCESS, error=None)
-_UNPUBLISHED = make(StepProgress, step="Publish", status=RunStatus.FAILED, error="timeout")
+_EXTRACTED = make(StepProgress, step="Extract", status=RunStatus.SUCCESS)
+_UNPUBLISHED = make(StepProgress, step="Publish", status=RunStatus.FAILED)
 
 
 class TestRunProgress:
@@ -25,12 +25,22 @@ class TestRunProgress:
 
         assert (progress.run_key, progress.steps) == ("orders-2024-01-01", ())
 
+    def test_the_next_attempt_keeps_the_run_and_its_steps(self) -> None:
+        failed = make(
+            RunProgress, run_id="run-1", attempt_id="attempt-2", number=2, steps=(_EXTRACTED,)
+        )
+
+        following = failed.with_next_attempt()
+
+        assert (following.run_id, following.number, following.steps) == ("run-1", 3, (_EXTRACTED,))
+        assert following.attempt_id != "attempt-2"
+
     def test_a_step_that_ends_is_added_and_the_others_stay(self) -> None:
         before = make(
             RunProgress, steps=(_EXTRACTED,), updated_at=datetime(2024, 1, 1, 12, tzinfo=UTC)
         )
 
-        after = before.with_step("Publish", RunStatus.FAILED, error="timeout")
+        after = before.with_step("Publish", RunStatus.FAILED)
 
         assert after.steps == (_EXTRACTED, _UNPUBLISHED)
         assert after.run_key == before.run_key
@@ -41,7 +51,7 @@ class TestRunProgress:
         failed = make(RunProgress, steps=(_UNPUBLISHED,))
 
         assert failed.with_step("Publish", RunStatus.SUCCESS).steps == (
-            make(StepProgress, step="Publish", status=RunStatus.SUCCESS, error=None),
+            make(StepProgress, step="Publish", status=RunStatus.SUCCESS),
         )
 
     @pytest.mark.parametrize(

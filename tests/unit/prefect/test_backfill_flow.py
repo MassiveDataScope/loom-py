@@ -10,9 +10,12 @@ from unittest.mock import MagicMock
 import pytest
 from prefect import Flow
 
-from loom.etl import ETLPipeline, ETLProcess, ETLStep, FromTable, IntoTable
+from loom.etl import ETLPipeline, ETLProcess, ETLRunner, ETLStep, FromTable, IntoTable
+from loom.etl.deployment import RunProgress, RunProgressStore
+from loom.etl.lineage._records import RunStatus
 from loom.prefect import BackfillChunk, backfill_flow
 from loom.prefect.flow import _backfill_body
+from tests.helpers.run_progress import RecordingProgressStore
 from tests.unit.prefect.doubles import AcmeSampleParams, AcmeWindowStagingProcess
 
 _CHUNK_PROCESS = "AcmeWindowStagingProcess"
@@ -46,6 +49,7 @@ def _build_flow(
     chunk: BackfillChunk = "day",
     per_chunk_processes: list[str] | None = None,
     finalize_processes: list[str] | None = None,
+    progress_store: RunProgressStore | None = None,
 ) -> Flow[..., None]:
     flow: Flow[..., None] = backfill_flow(
         name="backfill",
@@ -53,11 +57,16 @@ def _build_flow(
         params_type=AcmeSampleParams,
         config_path=str(_write_config(tmp_path)),
         source_file=__file__,
-        per_chunk_processes=per_chunk_processes or [_CHUNK_PROCESS],
-        finalize_processes=finalize_processes or [_FINALIZE_PROCESS],
+        per_chunk_processes=[_CHUNK_PROCESS]
+        if per_chunk_processes is None
+        else per_chunk_processes,
+        finalize_processes=[_FINALIZE_PROCESS]
+        if finalize_processes is None
+        else finalize_processes,
         window_start_field="updated_at_from",
         window_end_field="updated_at_to",
         chunk=chunk,
+        progress_store=progress_store,
     )
     return flow
 
@@ -65,7 +74,7 @@ def _build_flow(
 @pytest.fixture
 def runner(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     runner = MagicMock()
-    monkeypatch.setattr(_backfill_body.ETLRunner, "from_yaml", lambda *a, **k: runner)
+    monkeypatch.setattr(ETLRunner, "from_yaml", lambda *a, **k: runner)
     monkeypatch.setattr(_backfill_body, "prefect_flow_run_id", lambda: None)
     return runner
 
@@ -74,7 +83,7 @@ def _windows(runner: MagicMock) -> list[tuple[datetime, datetime]]:
     """Per-chunk windows from every runner.run call that ran per_chunk_processes."""
     out = []
     for call in runner.run.call_args_list:
-        if call.kwargs["include"] == [_CHUNK_PROCESS]:
+        if call.kwargs["include"] == (_CHUNK_PROCESS,):
             params = call.args[1]
             out.append((params.updated_at_from, params.updated_at_to))
     return out
@@ -137,7 +146,7 @@ class TestBackfillFlow:
             updated_at_to=datetime(2024, 1, 3, tzinfo=UTC),
         )
         finalize_calls = [
-            c for c in runner.run.call_args_list if c.kwargs["include"] == [_FINALIZE_PROCESS]
+            c for c in runner.run.call_args_list if c.kwargs["include"] == (_FINALIZE_PROCESS,)
         ]
         assert len(finalize_calls) == 1
         finalize_params = finalize_calls[0].args[1]
@@ -146,6 +155,35 @@ class TestBackfillFlow:
             now.replace(hour=0, minute=0, second=0, microsecond=0)
             for now in (started, datetime.now(tz=UTC))
         }
+
+    def test_an_empty_process_list_selects_nothing(self, tmp_path: Path, runner: MagicMock) -> None:
+        flow = _build_flow(tmp_path, per_chunk_processes=[], finalize_processes=[])
+
+        flow.fn(
+            updated_at_from=datetime(2024, 1, 1, tzinfo=UTC),
+            updated_at_to=datetime(2024, 1, 2, tzinfo=UTC),
+        )
+
+        assert runner.run.call_args_list == []
+
+    def test_a_slice_that_failed_before_starts_from_its_first_step(
+        self, tmp_path: Path, runner: MagicMock, recording_progress: RecordingProgressStore
+    ) -> None:
+        recording_progress.stored = RunProgress.not_started("backfill-finalize").with_step(
+            "AcmeRefreshStep", RunStatus.SUCCESS
+        )
+        flow = _build_flow(tmp_path, progress_store=recording_progress)
+
+        flow.fn(
+            updated_at_from=datetime(2024, 1, 1, tzinfo=UTC),
+            updated_at_to=datetime(2024, 1, 1, tzinfo=UTC),
+        )
+
+        (finalize,) = runner.run.call_args_list
+        assert (finalize.kwargs["include"], finalize.kwargs["attempt"].number) == (
+            (_FINALIZE_PROCESS,),
+            1,
+        )
 
     def test_start_from_skips_earlier_days(self, tmp_path: Path, runner: MagicMock) -> None:
         flow = _build_flow(tmp_path)
@@ -183,10 +221,10 @@ class TestBackfillFlow:
             updated_at_to=datetime(2024, 1, 3, tzinfo=UTC),
         )
         day_calls = [
-            c for c in runner.run.call_args_list if c.kwargs["include"] == [_CHUNK_PROCESS]
+            c for c in runner.run.call_args_list if c.kwargs["include"] == (_CHUNK_PROCESS,)
         ]
         assert len(day_calls) == 2
-        assert all(c.kwargs["include"] == [_CHUNK_PROCESS] for c in day_calls)
+        assert all(c.kwargs["include"] == (_CHUNK_PROCESS,) for c in day_calls)
 
     def test_daily_runs_use_day_scoped_run_keys(self, tmp_path: Path, runner: MagicMock) -> None:
         flow = _build_flow(tmp_path)
@@ -197,7 +235,7 @@ class TestBackfillFlow:
         corr_ids = [
             c.kwargs["attempt"].run_key
             for c in runner.run.call_args_list
-            if c.kwargs["include"] == [_CHUNK_PROCESS]
+            if c.kwargs["include"] == (_CHUNK_PROCESS,)
         ]
         assert corr_ids == ["backfill-20240101", "backfill-20240102"]
         assert len(set(corr_ids)) == len(corr_ids)
@@ -210,7 +248,7 @@ class TestBackfillFlow:
         )
         assert _windows(runner) == []
         finalize_calls = [
-            c for c in runner.run.call_args_list if c.kwargs["include"] == [_FINALIZE_PROCESS]
+            c for c in runner.run.call_args_list if c.kwargs["include"] == (_FINALIZE_PROCESS,)
         ]
         assert len(finalize_calls) == 1
 
@@ -277,7 +315,7 @@ class TestBackfillFlow:
         corr_ids = [
             c.kwargs["attempt"].run_key
             for c in runner.run.call_args_list
-            if c.kwargs["include"] == [_CHUNK_PROCESS]
+            if c.kwargs["include"] == (_CHUNK_PROCESS,)
         ]
         assert corr_ids == ["backfill-2023", "backfill-2024"]
         assert len(set(corr_ids)) == len(corr_ids)

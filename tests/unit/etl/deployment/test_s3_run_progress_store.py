@@ -18,7 +18,10 @@ _OBJECT = "/acme-state/loom/run-progress/orders-2024-01-01.json"
 _PROGRESS = make(
     RunProgress,
     run_key="orders-2024-01-01",
-    steps=(make(StepProgress, step="Publish", status=RunStatus.FAILED, error="timeout"),),
+    run_id="run-1",
+    attempt_id="attempt-2",
+    number=2,
+    steps=(make(StepProgress, step="Publish", status=RunStatus.FAILED),),
     updated_at=datetime(2024, 1, 1, tzinfo=UTC),
 )
 
@@ -42,7 +45,10 @@ class TestS3RunProgressStore:
 
         assert json.loads(s3.cat_file(_OBJECT)) == {
             "run_key": "orders-2024-01-01",
-            "steps": [{"step": "Publish", "status": "failed", "error": "timeout"}],
+            "run_id": "run-1",
+            "attempt_id": "attempt-2",
+            "number": 2,
+            "steps": [{"step": "Publish", "status": "failed"}],
             "updated_at": "2024-01-01T00:00:00Z",
         }
 
@@ -52,7 +58,7 @@ class TestS3RunProgressStore:
         progress_store.save(_PROGRESS)
 
         with pytest.raises(UnicodeEncodeError):
-            progress_store.save(_PROGRESS.with_step("Load", RunStatus.FAILED, error="\ud800"))
+            progress_store.save(_PROGRESS.with_step("\ud800", RunStatus.FAILED))
 
         assert progress_store.load(_PROGRESS.run_key) == _PROGRESS
 

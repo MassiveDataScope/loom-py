@@ -6,6 +6,7 @@ from collections.abc import Callable
 
 import pytest
 
+from loom.core.log_names import LogField
 from loom.core.observability.event import LifecycleEvent, LifecycleStatus, Scope
 from loom.etl.deployment import RunProgress, RunProgressObserver
 from loom.etl.event import EtlEvent
@@ -47,7 +48,9 @@ class TestRunProgressObserver:
 
         RunProgressObserver(recording_progress, empty_progress).on_event(_FAILED)
 
-        assert caplog.messages == [EtlEvent.RUN_PROGRESS_SAVE_FAILED]
+        assert [(record.msg, getattr(record, LogField.STATUS)) for record in caplog.records] == [
+            (EtlEvent.RUN_PROGRESS_SAVE_FAILED, "failed")
+        ]
 
     def test_a_step_that_fails_is_saved_as_failed(
         self, recording_progress: RecordingProgressStore, empty_progress: RunProgress
@@ -56,6 +59,16 @@ class TestRunProgressObserver:
 
         (saved,) = recording_progress.saved
         assert [(step.step, step.status) for step in saved.steps] == [("Orders", RunStatus.FAILED)]
+
+    def test_the_start_of_the_run_is_saved_before_any_step_ends(
+        self, recording_progress: RecordingProgressStore, empty_progress: RunProgress
+    ) -> None:
+        """A run killed in its first step counts as an attempt."""
+        RunProgressObserver(recording_progress, empty_progress).on_event(
+            LifecycleEvent.start(scope=Scope.PIPELINE, name="OrdersPipeline")
+        )
+
+        assert recording_progress.saved == [empty_progress]
 
     @pytest.mark.parametrize(
         "event",
@@ -72,7 +85,7 @@ class TestRunProgressObserver:
             ),
         ],
     )
-    def test_only_the_end_of_a_step_is_saved(
+    def test_other_events_are_not_saved(
         self,
         recording_progress: RecordingProgressStore,
         empty_progress: RunProgress,

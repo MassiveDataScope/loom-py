@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Any, cast
 
 from loom.core.errors import InvalidType
-from loom.prefect._placeholders import utc_datetime
+from loom.etl.deployment._placeholders import utc_datetime
 
 
 def coerce_tags(raw: Any) -> tuple[str, ...]:

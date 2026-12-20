@@ -1,4 +1,4 @@
-"""Process/step name validation shared by the flow factories and bodies."""
+"""Validation of the process and step names a run selects."""
 
 from __future__ import annotations
 
@@ -16,12 +16,12 @@ def validate_stage_names(
     """Validate a user-supplied list of process/step names against *known*.
 
     Args:
-        raw: The untrusted value (flow kwarg or factory argument).
+        raw: The untrusted value (a run parameter or a factory argument).
         known: Accepted names, taken from the compiled plan.
         field: Parameter name used in error messages.
 
     Returns:
-        The names as a tuple, or ``None`` when *raw* is ``None`` or empty.
+        The names as a tuple, empty when *raw* is; ``None`` when *raw* is ``None``.
 
     Raises:
         TypeError: When *raw* is not ``list[str] | None``.
@@ -32,8 +32,6 @@ def validate_stage_names(
     if not isinstance(raw, (list, tuple)) or not all(isinstance(v, str) for v in raw):
         raise InvalidType(f"{field}: expected list[str] | None")
     requested = tuple(raw)
-    if not requested:
-        return None
     unknown = [name for name in requested if name not in known]
     if unknown:
         raise InvalidValue(f"{field}: unknown names; known names are {sorted(known)}")

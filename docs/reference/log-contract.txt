@@ -189,6 +189,7 @@ event loom.prefect.backfill_chunk_started
 event loom.prefect.backfill_finalize_started
 event loom.prefect.notification_failed
 event loom.prefect.parameters_record_failed
+event loom.prefect.retries_without_progress
 event loom.prefect.schedules_pause_failed
 event loom.prefect.schedules_paused
 event loom.prefect.step_event_failed

@@ -11,6 +11,7 @@ from loom.core.environment import Environment, process_variables
 from loom.core.environment_variables import STORAGE_CONFIG_VARIABLE
 from loom.core.observability import Observability, Scope
 from loom.core.plugins.entrypoints import InstalledEntryPoints
+from loom.etl.deployment._params import resolve_run_params
 from loom.etl.maintenance._runner import MaintenanceRunner
 from loom.etl.maintenance._step import MaintenanceStep
 from loom.etl.runner.config_loader import ETLConfig
@@ -18,7 +19,7 @@ from loom.prefect._meta import FlowIdentity
 from loom.prefect._summary import set_run_summary
 from loom.prefect.flow._assemble import load_flow_settings
 from loom.prefect.flow._common import prefect_run_anchor
-from loom.prefect.flow._params import record_run_params, resolve_run_params
+from loom.prefect.flow._params import record_run_params
 from loom.prefect.flow._signature import ENV_SOURCE, synthesise_flow_signature
 
 

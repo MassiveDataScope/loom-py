@@ -7,114 +7,46 @@ from typing import Any
 
 import msgspec
 
-from loom.core.environment import Environment, process_variables
-from loom.core.environment_variables import STORAGE_CONFIG_VARIABLE
-from loom.core.plugins.entrypoints import InstalledEntryPoints
-from loom.etl._run_attempt import RunAttempt
-from loom.etl.compiler import PipelinePlan
-from loom.etl.deployment import RunProgress, RunProgressObserver, RunProgressStore
-from loom.etl.pipeline import ETLPipeline
-from loom.etl.runner import ETLRunner
-from loom.prefect._meta import FlowIdentity
+from loom.core.environment import Environment
+from loom.etl.deployment import DeploymentRunCoordinator, DeploymentRunRequest
+from loom.etl.deployment._params import resolve_run_params
+from loom.etl.deployment._stages import validate_stage_names
 from loom.prefect._summary import set_run_summary
 from loom.prefect.flow._common import prefect_flow_run_id, prefect_run_anchor
-from loom.prefect.flow._params import record_run_params, resolve_run_params
-from loom.prefect.flow._run_name import correlation_value
+from loom.prefect.flow._params import record_run_params
 from loom.prefect.flow._runtime import build_observers
 from loom.prefect.flow._signature import ENV_SOURCE
-from loom.prefect.flow._stages import validate_stage_names
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class EtlFlowBody:
-    """Runtime inputs and execution of one deployment's ETL flow."""
+    """Turns one Prefect flow run into a run of its deployment."""
 
-    identity: FlowIdentity
-    pipeline: type[ETLPipeline[Any]]
+    coordinator: DeploymentRunCoordinator
     params_type: type[msgspec.Struct]
-    plan: PipelinePlan
-    correlation_field: str | None
-    storage_config_path: str
-    progress_store: RunProgressStore
 
     def run(self, **kwargs: Any) -> None:
-        """Resume and execute the pending steps of one deployment run."""
+        """Run the deployment with the parameters of the flow run."""
         flow_run_id = prefect_flow_run_id()
         environment = Environment.confirm(kwargs.pop("env", None), source=ENV_SOURCE)
-        explicit_correlation = kwargs.pop("correlation_id", None)
+        run_key = kwargs.pop("correlation_id", None)
         processes = validate_stage_names(
             kwargs.pop("processes", None),
-            frozenset(process.name for process in self.plan.processes),
+            frozenset(process.name for process in self.coordinator.plan.processes),
         )
-        params_obj = resolve_run_params(kwargs, self.params_type, anchor=prefect_run_anchor())
-        decoded = msgspec.structs.asdict(params_obj)
-        record_run_params(decoded)
-        run_key = explicit_correlation or self.identity.run_key(
-            correlation_value(self.correlation_field, decoded)
+        params = resolve_run_params(kwargs, self.params_type, anchor=prefect_run_anchor())
+        record_run_params(msgspec.structs.asdict(params))
+        result = self.coordinator.run(
+            DeploymentRunRequest(
+                run_key=run_key,
+                launch=None if flow_run_id is None else str(flow_run_id),
+                include=processes or None,
+                environment=environment,
+            ),
+            params=params,
+            observers=build_observers(flow_run_id),
         )
-
-        actual_config_path = (
-            process_variables.loom_variable(STORAGE_CONFIG_VARIABLE) or self.storage_config_path
-        )
-
-        progress = self.progress_store.load(run_key) or RunProgress.not_started(run_key)
-        done = progress.completed_steps
-        pending = list(self.plan.steps_left(done, processes))
-
-        if not pending:
-            if not self.plan.steps_left(done):
-                self.progress_store.delete(run_key)
-            return
-
-        observers = build_observers(flow_run_id, RunProgressObserver(self.progress_store, progress))
-        first = RunAttempt.first(run_key=run_key)
-        self._invoke_runner(
-            actual_config_path,
-            params_obj,
-            pending,
-            first.next_attempt() if done else first,
-            observers,
-            environment,
-        )
-        set_run_summary(self._etl_summary(pending))
-        self.progress_store.delete(run_key)
-
-    def _invoke_runner(
-        self,
-        config_path: str,
-        params_obj: Any,
-        pending: list[str],
-        attempt: RunAttempt,
-        observers: list[Any],
-        environment: Environment,
-    ) -> None:
-        runner = ETLRunner.from_yaml(
-            config_path,
-            extra_observers=observers,
-            environment=environment,
-            installed=InstalledEntryPoints.read(),
-        )
-        runner.run(
-            self.pipeline,
-            params_obj,
-            include=pending,
-            attempt=attempt,
-        )
-
-    def _etl_summary(self, pending: list[str]) -> str:
-        """Build a one-line completion summary from the pipeline plan.
-
-        Example: ``StagingProcess → 3 steps ✓   PreparedProcess → 3 steps ✓``
-        """
-        pending_set = set(pending)
-        parts = []
-        for process in self.plan.processes:
-            step_names = [step.name for step in process.steps]
-            total = len(step_names)
-            ran = sum(1 for s in step_names if s not in pending_set)
-            mark = "✓" if ran == total else f"{ran}/{total}"
-            parts.append(f"{process.name} → {total} steps {mark}")
-        return "   ".join(parts)
+        set_run_summary(result.summary)
 
 
 __all__ = ["EtlFlowBody"]

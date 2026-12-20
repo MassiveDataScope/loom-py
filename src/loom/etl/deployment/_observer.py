@@ -1,4 +1,4 @@
-"""Saves the progress of a run as its steps end."""
+"""Saves the progress of a run as it starts and as its steps end."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ _log = logging.getLogger(__name__)
 
 
 class RunProgressObserver:
-    """``LifecycleObserver`` that saves the progress of a run after each step ends.
+    """``LifecycleObserver`` that saves the progress when the run starts and after each step ends.
 
     A run that fails leaves its progress behind, and the next attempt skips the
     steps that succeeded. Steps of parallel processes report from several
@@ -42,26 +42,25 @@ class RunProgressObserver:
         self._lock = lock or threading.Lock()
 
     def on_event(self, event: LifecycleEvent) -> None:
-        """Record a step that ended, well or not. Any other event is ignored."""
-        if event.scope is not Scope.STEP:
-            return
-        if event.kind is EventKind.END:
-            status = RunStatus.SUCCESS
-        elif event.kind is EventKind.ERROR:
-            status = RunStatus.FAILED
-        else:
-            return
+        """Record that the attempt started, or that a step ended. Any other event is ignored."""
+        if event.scope is Scope.PIPELINE and event.kind is EventKind.START:
+            with self._lock:
+                self._save(event, event.kind)
+        elif event.scope is Scope.STEP and event.kind is not EventKind.START:
+            ended = RunStatus.SUCCESS if event.kind is EventKind.END else RunStatus.FAILED
+            with self._lock:
+                self._progress = self._progress.with_step(event.name, ended)
+                self._save(event, ended)
 
-        with self._lock:
-            self._progress = self._progress.with_step(event.name, status)
-            try:
-                self._store.save(self._progress)
-            except Exception:  # noqa: BLE001
-                _log.warning(
-                    EtlEvent.RUN_PROGRESS_SAVE_FAILED,
-                    extra={LogField.NAME: event.name, LogField.STATUS: status},
-                    exc_info=True,
-                )
+    def _save(self, event: LifecycleEvent, status: str) -> None:
+        try:
+            self._store.save(self._progress)
+        except Exception:  # noqa: BLE001
+            _log.warning(
+                EtlEvent.RUN_PROGRESS_SAVE_FAILED,
+                extra={LogField.NAME: event.name, LogField.STATUS: status},
+                exc_info=True,
+            )
 
 
 __all__ = ["RunProgressObserver"]

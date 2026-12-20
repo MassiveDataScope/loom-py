@@ -18,6 +18,22 @@
   the bucket. The events `loom.prefect.manifest_*_failed` are `loom.etl.run_progress_*_failed`;
   the load and delete ones carry `loom.etl.run_key` in place of `loom.correlation_id`.
 
+- **ETL:** the attempts of a run are now counted and share its `run_id`. With a progress
+  store, each retry used to open a new `run_id` and always said it was attempt 2; now the
+  progress keeps the run and its last attempt, so the lineage rows of one run join by
+  `run_id`. `RunProgress` has the new fields `run_id`, `attempt_id` and `number`, and
+  `StepProgress.error`, which nothing filled, is gone: read the error of a step in the
+  lineage tables. Progress saved without those fields cannot be read and counts as none:
+  finish unfinished retries before upgrading. `plan.steps_left(done, processes)` is `plan.steps_left(done, include)`, and
+  takes names of steps too.
+
+- **Prefect:** an `etl_flow` without `correlation_field` uses the flow run id in its run key, not
+  a random value, so with a progress store its retries skip the steps that succeeded.
+  The summary of a run marks a process with `✓` when all its steps are done; it said `0/3`.
+  A flow with retries and no `progress_store` logs `loom.prefect.retries_without_progress`
+  when it is built: its retries start from the first step. A `correlation_field` that the
+  params type does not have is refused when the flow is built, not when it runs.
+
 - **Config:** `development` is a deployed environment: it runs the deploy checks, refuses
   unsigned cursors, limits the `LOOM__*` overrides and logs JSON. A developer's machine
   uses the new environment `local`: set `LOOM_ENV=local`, rename `development.yaml` to
@@ -1993,6 +2009,11 @@
 - **core (model):** the repr of every Loom struct masks secret-named entries of mapping fields as `***`. `LoomStruct`, `LoomFrozenStruct` and `StrictStruct` share one display, used by `repr` and by rich's `__rich_repr__`: each field goes through `mask_structure`, so a plain `dict` field such as a job payload no longer prints a password, token or API key, at any depth of mappings, lists, tuples and nested Loom structs; a struct outside the Loom family shows its own repr. A container that holds itself shows the cycle as builtins do (`{...}`, `[...]`, `(...)`), and a struct met again inside its own fields as `...`, as msgspec does. A struct with nothing to mask shows exactly as msgspec shows it, and a `Secret`, `Dsn` or `RedactedMap` field as before. What changes for a test that pins a repr: a `Secret` or `Dsn` inside a mapping, list or tuple field shows as the quoted string `'***'` or the quoted masked address. `mask_structure` keeps keys as written and returns a value with nothing to mask as it is, so `repr`, `str` and `format` of a `RedactedMap` and `dump_config` keep a non-string key such as `{1: 'http'}`, where they showed `{'1': 'http'}`.
 
 ## ✨ Features
+
+- **ETL:** `DeploymentRunCoordinator` (`loom.etl.deployment`) runs a deployment from any
+  launcher, such as a Lambda or an ECS task. It takes a `DeploymentRunRequest`, resolves its
+  placeholders, continues a run that failed and returns a `DeploymentRunResult`. The Prefect
+  flows run through it.
 
 - **core:** `loom.core.uuid7.uuid7()` returns a UUIDv7, whose values sort by the
   millisecond they were created. Python has its own only from 3.14.

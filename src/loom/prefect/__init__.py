@@ -36,9 +36,9 @@ Architecture contract
 to loom.
 """
 
+from loom.etl.deployment._placeholders import resolve_placeholder
 from loom.prefect._ctx import FlowCtx
 from loom.prefect._meta import FlowIdentity, FlowTrigger
-from loom.prefect._placeholders import resolve_placeholder
 from loom.prefect.deploy import deploy_flow, discover_and_deploy_etls
 from loom.prefect.flow import BackfillChunk, backfill_flow, etl_flow, maintenance_flow
 from loom.prefect.observer import PrefectObserver, PrefectTaskRunObserver

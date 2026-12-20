@@ -4,22 +4,15 @@ Prefect 3 displays a typed parameter form in the UI for each flow run.
 For loom ETLs the parameter set is described by the pipeline's
 ``ParamsT`` ``msgspec.Struct``, so the factory synthesises an
 ``inspect.Signature`` that mirrors its fields.
-
-This module also handles the datetime coercion needed when Prefect (or a
-CLI/UI user) submits a parameter as an ISO string that has to be compared
-against UTC-aware Polars columns inside the runner.
 """
 
 from __future__ import annotations
 
 import inspect
 from collections.abc import Sequence
-from datetime import UTC, date, datetime, time
 from typing import Any, Final, get_type_hints
 
 import msgspec
-
-from loom.core.model.inference import Annotation
 
 ENV_SOURCE: Final = "the run's env parameter"
 """How a run's ``env`` parameter is named when it disagrees with the process."""
@@ -83,59 +76,7 @@ def synthesise_flow_signature(
     )
 
 
-def coerce_to_utc(value: Any) -> Any:
-    """Promote a ``datetime``, a ``date`` or an ISO string to a tz-aware ``datetime``.
-
-    A naive value is read as UTC and a ``date`` as its midnight there; an
-    offset-bearing value keeps its offset, and therefore its instant.
-    Returns *value* unchanged when it is already a tz-aware ``datetime``,
-    when it is a string that does not parse as an ISO datetime, and when it
-    is any other value.
-    """
-    if isinstance(value, datetime):
-        return value.replace(tzinfo=UTC) if value.tzinfo is None else value
-    if isinstance(value, date):
-        return datetime.combine(value, time.min, tzinfo=UTC)
-    if isinstance(value, str):
-        try:
-            parsed = datetime.fromisoformat(value)
-        except ValueError:
-            return value
-        return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed
-    return value
-
-
-def normalize_datetime_fields(
-    resolved: dict[str, Any],
-    params_type: type[msgspec.Struct],
-) -> dict[str, Any]:
-    """Coerce the fields *params_type* declares as ``datetime`` into tz-aware values.
-
-    Args:
-        resolved: Parameter mapping with placeholders already resolved.
-        params_type: ``msgspec.Struct`` describing the expected field types.
-
-    Returns:
-        A new dict whose datetime-typed entries went through
-        :func:`coerce_to_utc`; every other value passes through unchanged.
-    """
-    hints = get_type_hints(params_type)
-    datetime_fields = {
-        field.name
-        for field in msgspec.structs.fields(params_type)
-        if Annotation(hints.get(field.name)).admits(datetime)
-    }
-    if not datetime_fields:
-        return resolved
-    return {
-        key: coerce_to_utc(value) if key in datetime_fields else value
-        for key, value in resolved.items()
-    }
-
-
 __all__ = [
-    "coerce_to_utc",
-    "normalize_datetime_fields",
     "signature_from_params_type",
     "synthesise_flow_signature",
 ]

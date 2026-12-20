@@ -317,23 +317,24 @@ class PipelinePlan:
         return tuple(step for process in self.processes for step in process.steps)
 
     def steps_left(
-        self, done: Collection[str], processes: Collection[str] | None = None
+        self, done: Collection[str], include: Collection[str] | None = None
     ) -> tuple[str, ...]:
         """Names of the steps a later attempt has to run, in declaration order.
 
-        They are the steps of *processes* not in *done*, and each finished step, of any
+        They are the steps *include* selects that are not in *done*, and each finished step, of any
         process, that wrote an ``ATTEMPT`` temporary one of them reads: it was deleted
         with the attempt that wrote it.
 
         Args:
             done: Names of the steps that finished in earlier attempts.
-            processes: Names of the processes to run; ``None`` for all.
+            include: Names of the processes and steps to run; ``None`` for all.
         """
         left: list[str] = []
         lost: set[tuple[str, str | None]] = set()
         for process in reversed(self.processes):
-            selected = processes is None or process.name in processes
+            whole = include is None or process.name in include
             for step in reversed(process.steps):
+                selected = whole or step.name in (include or ())
                 if step.temp_part in lost if step.name in done else selected:
                     left.append(step.name)
                     lost |= step.attempt_inputs
