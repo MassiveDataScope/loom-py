@@ -35,8 +35,9 @@ class TestTakingTheKey:
     def test_a_key_that_is_held_is_refused(self, progress_store: InMemoryProgressStore) -> None:
         holder = RunClaim.take(progress_store, _KEY, progress_store.load(_KEY), lease=_LEASE)
 
+        stored = progress_store.load(_KEY)
         with pytest.raises(RunKeyBusy) as refused:
-            RunClaim.take(progress_store, _KEY, progress_store.load(_KEY), lease=_LEASE)
+            RunClaim.take(progress_store, _KEY, stored, lease=_LEASE)
 
         assert refused.value.attempt == holder.attempt
         assert refused.value.deadline == progress_store.stored[_KEY].deadline
@@ -54,8 +55,9 @@ class TestTakingTheKey:
 
         progress_store.before_save = overtake
 
+        stored = progress_store.load(_KEY)
         with pytest.raises(RunKeyBusy) as refused:
-            RunClaim.take(progress_store, _KEY, progress_store.load(_KEY), lease=_LEASE)
+            RunClaim.take(progress_store, _KEY, stored, lease=_LEASE)
 
         assert refused.value.attempt == winners[0].attempt
 
@@ -82,8 +84,9 @@ class TestTakingTheKey:
 
         progress_store.before_save = overtake
 
+        stored = progress_store.load(_KEY)
         with pytest.raises(RunKeyBusy, match="another launch was taking it") as refused:
-            RunClaim.take(progress_store, _KEY, progress_store.load(_KEY), lease=_LEASE)
+            RunClaim.take(progress_store, _KEY, stored, lease=_LEASE)
 
         assert refused.value.attempt is None
         assert progress_store.saved == []

@@ -171,21 +171,34 @@ class DeploymentRunCoordinator:
         )
         with claim:
             done = claim.completed_steps
-            pending = self._plan.steps_left(done, include)
             runner = self._runner([*observers, claim], environment, installed)
-            if pending:
-                runner.run(
-                    self._pipeline,
-                    params,
-                    include=pending if done else include,
-                    attempt=claim.attempt,
-                    finishes_run=False,
-                )
-            if not self._resumes or not self._plan.steps_left(done.union(pending)):
-                claim.complete()
-                if self._plan.run_key_temp_names:
-                    runner.cleanup_run_key(run_key)
+            self._run_steps_left(runner, claim, run_key, params, include)
         return DeploymentRunResult(attempt=claim.attempt, summary=self._summary(done, include))
+
+    def _run_steps_left(
+        self,
+        runner: ETLRunner,
+        claim: RunClaim,
+        run_key: str,
+        params: msgspec.Struct,
+        include: Sequence[str] | None,
+    ) -> None:
+        """Run the selected steps that are pending, and end the run when none is left."""
+        done = claim.completed_steps
+        pending = self._plan.steps_left(done, include)
+        if pending:
+            runner.run(
+                self._pipeline,
+                params,
+                include=pending if done else include,
+                attempt=claim.attempt,
+                finishes_run=False,
+            )
+        if self._resumes and self._plan.steps_left(done.union(pending)):
+            return
+        claim.complete()
+        if self._plan.run_key_temp_names:
+            runner.cleanup_run_key(run_key)
 
     def _runner(
         self,
