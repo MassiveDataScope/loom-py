@@ -8,6 +8,7 @@ message is settled by what its job came to: a final failure is dead-lettered.
 
 from __future__ import annotations
 
+import dataclasses
 import functools
 import logging
 from collections.abc import Callable, Mapping, Sequence
@@ -123,6 +124,9 @@ class LambdaRuntime:
     def recipe(self, project: Project) -> Recipe:
         """Compose what the service's trigger serves, with the Lambda pool profile.
 
+        Only the ``stores`` the service declares are opened; without a declared
+        service, every store.
+
         Raises:
             LambdaUnservedConfigError: When the configuration or the manifest
                 declares what a Lambda function does not serve.
@@ -142,15 +146,17 @@ class LambdaRuntime:
                 "a Lambda function serves no metrics scrape. Disable it for this entry point.",
             )
         McpTransports.written_in(project.config).refuse_stdio()
-        name, trigger = ServicesConfig.declared_in(project.config).served_trigger(
-            self._service, project.app.entry
-        )
+        declared = ServicesConfig.declared_in(project.config)
+        name, trigger = declared.served_trigger(self._service, project.app.entry)
         if trigger is None or isinstance(trigger, HttpTrigger):
             recipe, self._bind = self._compose_http(project, name)
         else:
             assert name is not None
             recipe, self._bind = self._compose_jobs(project, name, trigger)
-        return recipe
+        if name is None:
+            return recipe
+        stores = frozenset(declared.named_service(name).stores)
+        return dataclasses.replace(recipe, opened_stores=stores)
 
     def mount(self, application: Application) -> LambdaHandler:
         """Open *application* once, at Init, and return the warm invocation handler.

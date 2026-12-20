@@ -3,10 +3,11 @@
 Each ``stores.<name>`` section declares one store: its ``backend``, one of the
 names registered in the ``loom.stores.plugins`` entry-point group, and
 the connection that the plugin reads. A connection-only store
-(:data:`CONNECTION_ONLY_BACKENDS`, ``clickhouse``) is no store plugin:
-it serves no model and no repository, never joins a unit of work, and only
-hands its connection to the streaming and ETL sinks that name it. A model
-declares ``__store__``; without it, it belongs to :data:`DEFAULT_STORE`.
+(:data:`CONNECTION_ONLY_BACKENDS`, ``clickhouse`` and ``s3``) is no store plugin:
+it serves no model and no repository and never joins a unit of work. A
+``clickhouse`` one hands its connection to the streaming and ETL sinks that
+name it; an ``s3`` one names the bucket a service uses. A model declares
+``__store__``; without it, it belongs to :data:`DEFAULT_STORE`.
 
 ``stores.settings`` is no store: it holds the settings every store shares, one
 member of :class:`StoreSetting` per key. A store takes no ``settings`` of its own.
@@ -60,10 +61,19 @@ SQLALCHEMY_BACKEND: Final = "sqlalchemy"
 CLICKHOUSE_BACKEND: Final = "clickhouse"
 """The connection-only kind of a ClickHouse store."""
 
+DYNAMODB_BACKEND: Final = "dynamodb"
+"""The plugin whose stores hold one DynamoDB table."""
+
+S3_BACKEND: Final = "s3"
+"""The connection-only kind of an S3 bucket."""
+
+BUCKET_KEY: Final = "bucket"
+"""The one key of an ``s3`` store besides its backend."""
+
 NONE_BACKEND: Final = "none"
 """The plugin that persists nothing."""
 
-CONNECTION_ONLY_BACKENDS: Final = frozenset({CLICKHOUSE_BACKEND})
+CONNECTION_ONLY_BACKENDS: Final = frozenset({CLICKHOUSE_BACKEND, S3_BACKEND})
 """Store kinds that only hold a connection: no model, no repository, no unit of work."""
 
 
@@ -153,8 +163,9 @@ class StoreSpec:
         """Build the spec of store *key*, whose plugin is in *installed* or connection-only.
 
         Raises:
-            ConfigError: When the plugin is missing or not registered, or the
-                default store is connection-only.
+            ConfigError: When the plugin is missing or not registered, the
+                default store is connection-only, or an ``s3`` store declares
+                no bucket or another key.
         """
         path = _path(key)
         if ctx.has(f"{path}.{SETTINGS_KEY}"):
@@ -177,6 +188,10 @@ class StoreSpec:
             raise ConfigError(
                 f"{path}.{BACKEND_KEY} is {backend!r}, a connection-only store that "
                 "serves no model; declare the application's store plugin there"
+            )
+        if backend == S3_BACKEND and set(ctx.raw(path)) != {BACKEND_KEY, BUCKET_KEY}:
+            raise ConfigError(
+                f"{path} is an {S3_BACKEND} store, which takes {BUCKET_KEY!r} and nothing else"
             )
         return cls(key=key, backend=backend, config=ctx, installed=installed)
 
@@ -444,8 +459,7 @@ class StoreCatalog:
                 if not spec.capabilities.can_serve_models:
                     raise ConfigError(
                         f"{model.__name__} belongs to store {key!r}, a connection-only "
-                        f"{spec.backend} store that serves no model; {spec.path} only hands "
-                        "its connection to the sinks that name it"
+                        f"{spec.backend} store that serves no model"
                     )
             groups.setdefault(key, []).append(model)
         for key, grouped in groups.items():
@@ -511,14 +525,17 @@ def _path(key: str) -> str:
 
 __all__ = [
     "BACKEND_KEY",
+    "BUCKET_KEY",
     "CLICKHOUSE_BACKEND",
     "CONNECTION_ONLY_BACKENDS",
     "DEFAULT_STORE",
     "DEFAULT_STORE_PATH",
+    "DYNAMODB_BACKEND",
     "MODELS_ONLY",
     "NO_CAPABILITIES",
     "NONE_BACKEND",
     "PLUGIN_ENTRY_POINT_GROUP",
+    "S3_BACKEND",
     "SETTINGS_KEY",
     "SQLALCHEMY_BACKEND",
     "StoreCatalog",

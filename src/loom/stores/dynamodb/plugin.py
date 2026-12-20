@@ -76,6 +76,7 @@ class DynamoDBStorePlugin:
 
     name: ClassVar[str] = "dynamodb"
     repository_type: ClassVar[type[Any]] = DynamoDBRepository
+    session_type: ClassVar[type[Any] | None] = None
 
     def capabilities(self, spec: StoreSpec) -> StoreCapabilities:
         """Describe DynamoDB: models, without rollback or cursor paging, whatever *spec* says."""

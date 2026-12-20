@@ -14,12 +14,13 @@ from typing import Any, Final, Literal
 import msgspec
 
 from loom.composition.project import Project
-from loom.core.config import ConfigError, ConfigSection
+from loom.core.config import ConfigContext, ConfigError, ConfigSection
 from loom.core.config.convert import dump_config
 from loom.core.config.keys import INTERPOLATION
 from loom.core.config.loader import config_strings
 from loom.core.config.resolver import fetched_name, referenced
 from loom.core.model import LoomFrozenStruct
+from loom.core.stores.catalog import BUCKET_KEY, DYNAMODB_BACKEND, S3_BACKEND, StoreSpec
 from loom.jobs.aws.queue import QueueConfig
 from loom.rest.selection import UncomposableDeclaration
 from loom.serverless.aws.lambda_.interfaces import HttpService
@@ -40,6 +41,7 @@ from loom.serverless.aws.lambda_.trigger_jobs import ServiceJobs
 
 _HANDLER: Final = re.compile(r"[A-Za-z_][\w.]*\.\w+", re.ASCII)
 _RESOLVERS: Final = ("secrets", "ssm")
+_CONFIG_REFERENCE: Final = re.compile(r"\$\{\s*([A-Za-z_][\w-]*(?:\.[\w-]+)*)\s*\}", re.ASCII)
 _MAPPING_KEYS: Final = ("batch_size", "batching_window_s", "max_concurrency")
 
 
@@ -69,6 +71,29 @@ class ServiceManifest(LoomFrozenStruct, frozen=True, kw_only=True):
     ssm_parameters: tuple[str, ...]
 
 
+class StoreManifest(LoomFrozenStruct, frozen=True, kw_only=True):
+    """What one store is, so a deployment can give a service access to it."""
+
+    backend: str
+    table: str | None = None
+    bucket: str | None = None
+
+    @classmethod
+    def from_spec(cls, spec: StoreSpec) -> StoreManifest:
+        """Describe *spec*: its backend, and its DynamoDB table or S3 bucket.
+
+        Raises:
+            ConfigError: When the table or the bucket is missing, or is not a
+                value or a reference to one.
+        """
+        if spec.backend == DYNAMODB_BACKEND:
+            return cls(backend=spec.backend, table=_written(spec.config, f"{spec.path}.table"))
+        if spec.backend == S3_BACKEND:
+            bucket = _written(spec.config, f"{spec.path}.{BUCKET_KEY}")
+            return cls(backend=spec.backend, bucket=bucket)
+        return cls(backend=spec.backend)
+
+
 class DeployManifest(LoomFrozenStruct, frozen=True, kw_only=True):
     """Every service a configuration deploys, for one environment."""
 
@@ -76,6 +101,7 @@ class DeployManifest(LoomFrozenStruct, frozen=True, kw_only=True):
     environment: str
     code_path: str
     queues: dict[str, QueueConfig]
+    stores: dict[str, StoreManifest]
     services: dict[str, ServiceManifest]
 
     @classmethod
@@ -97,7 +123,8 @@ class DeployManifest(LoomFrozenStruct, frozen=True, kw_only=True):
                 service is declared, a service or a placeholder cannot be
                 named, a section the services read is misdeclared, an event
                 trigger names a job startup would refuse, a job's input queue is
-                a placeholder or an output queue is undeclared, a REST
+                a placeholder or an output queue is undeclared, the table or
+                bucket of a store cannot be named, a REST
                 declaration is invalid (reported against ``app.rest``), or an HTTP route
                 selection is invalid (reported against its service).
         """
@@ -120,6 +147,10 @@ class DeployManifest(LoomFrozenStruct, frozen=True, kw_only=True):
             environment=str(project.environment),
             code_path=project.app.code_path,
             queues=queues,
+            stores={
+                key: StoreManifest.from_spec(spec)
+                for key, spec in sorted(project.catalog.specs.items())
+            },
             services={name: builder.service(name, found) for name, found in deployed.items()},
         )
 
@@ -164,7 +195,7 @@ class _ManifestBuilder:
         else:
             event = self._queue_event(trigger)
         jobs = self._jobs.by_service[name]
-        secrets, parameters = self._references(name)
+        secrets, parameters = self._references(name, service)
         return ServiceManifest(
             runtime=RuntimeManifest(
                 kind=service.runtime.kind,
@@ -244,14 +275,16 @@ class _ManifestBuilder:
             "auth": dump_config(served.written_auth(self._project.config)),
         }
 
-    def _references(self, name: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
-        """The secret and parameter names service *name* resolves, the other services' left out.
+    def _references(self, name: str, service: Service) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        """The secret and parameter names service *name* resolves.
+
+        The other services' are left out, and those of the stores it does not open.
 
         Raises:
             ConfigError: When a placeholder nests another, or names a wildcard.
         """
         found: dict[str, set[str]] = {resolver: set() for resolver in _RESOLVERS}
-        for path, text in self._service_strings(name):
+        for path, text in self._service_strings(name, service):
             try:
                 references = referenced(text, _RESOLVERS)
             except ConfigError as exc:
@@ -265,12 +298,37 @@ class _ManifestBuilder:
                 )
         return tuple(sorted(found["secrets"])), tuple(sorted(found["ssm"]))
 
-    def _service_strings(self, name: str) -> Iterator[tuple[tuple[str, ...], str]]:
-        """Yield project strings and paths visible to the named service."""
+    def _service_strings(
+        self, name: str, service: Service
+    ) -> Iterator[tuple[tuple[str, ...], str]]:
+        """Yield the project strings the service *name* reads, each with its path."""
+        unopened = self._project.catalog.specs.keys() - set(service.stores)
         for path, text in config_strings(self._document):
             if path[:1] == (ConfigSection.SERVICES,) and path[1:2] != (name,):
                 continue
+            if path[:1] == (ConfigSection.STORES,) and path[1] in unopened:
+                continue
             yield path, text
+
+
+def _written(ctx: ConfigContext, key: str) -> str:
+    """The value of *key*, following references to other keys and calling no resolver.
+
+    Raises:
+        ConfigError: When the value is missing, no string, circular or a placeholder.
+    """
+    path, followed = key, {key}
+    while True:
+        value = ctx.raw(path)
+        if not isinstance(value, str) or not value:
+            raise ConfigError(f"{key} must name the resource, and {path} holds no name")
+        reference = _CONFIG_REFERENCE.fullmatch(value)
+        if reference is None:
+            return _literal(key, value)
+        path = reference[1]
+        if path in followed:
+            raise ConfigError(f"{key} refers to itself through {path}")
+        followed.add(path)
 
 
 def _literal(key: str, value: str) -> str:
@@ -279,4 +337,4 @@ def _literal(key: str, value: str) -> str:
     return value
 
 
-__all__ = ["DeployManifest", "RuntimeManifest", "ServiceManifest"]
+__all__ = ["DeployManifest", "RuntimeManifest", "ServiceManifest", "StoreManifest"]

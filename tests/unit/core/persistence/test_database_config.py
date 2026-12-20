@@ -183,7 +183,7 @@ class TestDatabaseConfig:
 
         assert str(error.value) == (
             "stores.default.backend: Unknown store plugin 'sqlalchemy'. "
-            "No store plugins are registered. Connection-only stores: clickhouse."
+            "No store plugins are registered. Connection-only stores: clickhouse, s3."
         )
 
     def test_load_reports_retired_keys_from_the_context_too(self) -> None:

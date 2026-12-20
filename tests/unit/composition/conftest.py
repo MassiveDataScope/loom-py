@@ -393,14 +393,17 @@ def catalogue_config(tmp_path: Path, write_package: PackageWriter) -> str:
         },
         "celery": {"broker_url": "memory://", "result_backend": "cache+memory://"},
         "services": {
-            "orders": lambda_service({"source": "http", "interfaces": ["Orders"]}),
+            "orders": lambda_service(
+                {"source": "http", "interfaces": ["Orders"]}, stores=["default"]
+            ),
             "catalogue": lambda_service(
                 {
                     "source": "http",
                     "interfaces": ["Customers", "Products", "ping", "suppliers"],
-                }
+                },
+                stores=["default"],
             ),
-            "worker": lambda_service(jobs_trigger()),
+            "worker": lambda_service(jobs_trigger(), stores=["default"]),
             "notify": lambda_service(
                 {
                     "source": "eventbridge",

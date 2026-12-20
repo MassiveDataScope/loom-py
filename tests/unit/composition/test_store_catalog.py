@@ -92,11 +92,15 @@ class TestStoreCatalog:
             (
                 {"backend": "clickhouse", "url": "clickhouse://ch"},
                 "ArchivedRecord belongs to store 'archive', a connection-only clickhouse "
-                r"store that serves no model; stores\.archive only hands its connection to "
-                "the sinks that name it",
+                "store that serves no model",
+            ),
+            (
+                {"backend": "s3", "bucket": "archive"},
+                "ArchivedRecord belongs to store 'archive', a connection-only s3 "
+                "store that serves no model",
             ),
         ],
-        ids=("undeclared", "connection-only"),
+        ids=("undeclared", "clickhouse", "s3"),
     )
     def test_catalog_refuses_generated_crud_before_graph_analysis(
         self,

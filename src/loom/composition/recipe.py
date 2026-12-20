@@ -27,6 +27,7 @@ if TYPE_CHECKING:
     from loom.core.di.container import LoomContainer
     from loom.core.discovery.base import AppComponents
     from loom.core.engine.execution_observer import ExecutionObserver
+    from loom.core.store_key import StoreKey
     from loom.core.stores.profile import PoolMetricsSink, RuntimeProfile
 
 T_co = TypeVar("T_co", covariant=True)
@@ -59,6 +60,10 @@ class Recipe:
         connection_only: Ask the backend for its connection only, no
             repository; for an entry point with no model (see
             :class:`~loom.core.stores.StorePluginContext`).
+        opened_stores: The declared stores this entry point opens, or ``None`` for
+            every one. The repositories and sessions of the others stay bound, but
+            their sections are never resolved and using one raises
+            :class:`~loom.core.errors.StoreNotOpened`.
         aws: The application's AWS clients: the one object the stores, the job
             transports and the container's ``AwsClients`` binding share. The
             key is reserved, so no installer or override can replace it; a
@@ -88,10 +93,15 @@ class Recipe:
     execution_observer: ExecutionObserver | None = None
     pool_metrics: PoolMetricsSink | None = None
     connection_only: bool = False
+    opened_stores: frozenset[str] | None = None
     aws: AwsClients = field(default_factory=AwsClients)
     overrides: tuple[Callable[[LoomContainer], None], ...] = ()
     lenient: bool = False
     after_seal: Callable[[LoomContainer], None] | None = None
+
+    def opens(self, store: StoreKey) -> bool:
+        """Whether this entry point opens *store*."""
+        return self.opened_stores is None or store in self.opened_stores
 
     def analysed(self, graph: DependencyGraph) -> GraphAnalysis:
         """*graph* analysed from the classes loom builds: use cases, jobs, then callbacks.

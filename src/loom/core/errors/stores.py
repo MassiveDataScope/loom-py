@@ -230,6 +230,28 @@ class UncomposedStore(SystemError):
         )
 
 
+class StoreNotOpened(SystemError):
+    """A use case or job used a store that the service running it does not declare.
+
+    Args:
+        key: The store used.
+    """
+
+    is_retryable = False
+    """A configuration error: a retry meets it again."""
+
+    def __init__(self, key: StoreKey) -> None:
+        super().__init__(
+            f"store {key!r} is not open in this service: "
+            f"add {key!r} to the stores of the service under services",
+            code=ErrorCode.STORE_NOT_OPENED,
+        )
+        self.key = key
+
+    def __reduce__(self) -> tuple[type[StoreNotOpened], tuple[StoreKey]]:
+        return type(self), (self.key,)
+
+
 class PostCommitError(SystemError):
     """Raised when one or more post-commit actions failed after a commit.
 

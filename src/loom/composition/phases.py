@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, TypeVar
 
 from loom.composition._ai import AiWiring
+from loom.composition._closed_store import ClosedStore
 from loom.composition._jobs import configure_job_service
 from loom.composition._reserved import reserved_keys
 from loom.composition._sql import SqlWiring
@@ -108,7 +109,8 @@ class Stores:
         """Read each job's settings, then build and prepare every store the discovered models use.
 
         The stores share one cursor codec, built only when
-        ``stores.settings.cursors`` is configured.
+        ``stores.settings.cursors`` is configured. A declared store the recipe
+        does not open is wired closed: its section is not read.
 
         Args:
             project: What the application composes from.
@@ -137,6 +139,9 @@ class Stores:
         cursor_codec = recipe.build_cursor_codec(ctx)
         wirings: dict[StoreKey, StoreWiring] = {}
         for key, models in stores.items():
+            if key in catalog.specs and not recipe.opens(key):
+                wirings[key] = ClosedStore(key, backends[key]).wiring(models)
+                continue
             context = StorePluginContext(
                 recipe.profile,
                 pool_metrics=recipe.pool_metrics,

@@ -30,7 +30,11 @@ A streaming sink
 names any store with `store: <name>`. A `clickhouse` store is
 connection-only: it is no store backend, serves no model, never joins a
 unit of work, and only hands its connection to the sinks that name it (a
-model whose `__store__` points at it fails at startup). Without a
+model whose `__store__` points at it fails at startup). An `s3` store,
+`{backend: s3, bucket: <name>}`, is connection-only too: it names a bucket a
+service uses, and the application reads and writes it with its own S3 client.
+A service of `services` opens only the stores it lists; using another raises
+`StoreNotOpened`. Without a
 `stores.default` section the API fails at startup, as it did without `database`, and the Celery worker runs
 without persistence (`none`).
 

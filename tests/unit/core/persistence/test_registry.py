@@ -63,7 +63,7 @@ class TestResolvePlugin:
 
         assert str(excinfo.value) == (
             "stores.audit.backend: Unknown store plugin 'audit'. "
-            "No store plugins are registered. Connection-only stores: clickhouse."
+            "No store plugins are registered. Connection-only stores: clickhouse, s3."
         )
 
     def test_a_catalog_refuses_a_spec_resolving_from_other_entry_points(self) -> None:
