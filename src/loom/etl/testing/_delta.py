@@ -64,10 +64,25 @@ class _DeltaRoot:
         table = self._merged_table(spec)
         before = table.load_last_commit() if table is not None else None
         self.writer.write(frame, spec, params_instance, streaming=streaming, write_ctx=write_ctx)
-        if table is None or before is None:
-            return
+        if table is not None and before is not None:
+            self._record_merge(table, before)
+
+    def _record_merge(self, table: PolarsPhysicalTable, before: DeltaCommit) -> None:
+        """Keep in :attr:`last_merge` what the MERGE applied to *table* since commit *before*.
+
+        A MERGE that changes nothing commits nothing, so an unchanged commit
+        reads as zeros; a commit that is not a MERGE records nothing.
+        """
         table.refresh()
-        self.last_merge = _merge_metrics(before, table.load_last_commit())
+        after = table.load_last_commit()
+        if after.version == before.version:
+            self.last_merge = MergeMetrics(inserted=0, updated=0, deleted=0)
+        elif after.operation == "MERGE":
+            self.last_merge = MergeMetrics(
+                inserted=int(after.metrics.get("num_target_rows_inserted", 0)),
+                updated=int(after.metrics.get("num_target_rows_updated", 0)),
+                deleted=int(after.metrics.get("num_target_rows_deleted", 0)),
+            )
 
     def _merged_table(self, spec: TargetSpec) -> PolarsPhysicalTable | None:
         """The existing table an upsert or update *spec* merges into, at its current commit.
@@ -80,23 +95,3 @@ class _DeltaRoot:
         ref = spec.table_ref
         table = PolarsPhysicalTable(ref, self._locator.locate_path(ref))
         return table if table.exists() else None
-
-
-def _merge_metrics(before: DeltaCommit, after: DeltaCommit) -> MergeMetrics | None:
-    """What a MERGE applied between two commits of one table, from delta-rs metrics.
-
-    A MERGE that changes nothing commits nothing, so the same commit before
-    and after reads as zeros.
-
-    Returns:
-        The rows the MERGE applied, or ``None`` when *after* is not a MERGE.
-    """
-    if after.version == before.version:
-        return MergeMetrics(inserted=0, updated=0, deleted=0)
-    if after.operation != "MERGE":
-        return None
-    return MergeMetrics(
-        inserted=int(after.metrics.get("num_target_rows_inserted", 0)),
-        updated=int(after.metrics.get("num_target_rows_updated", 0)),
-        deleted=int(after.metrics.get("num_target_rows_deleted", 0)),
-    )

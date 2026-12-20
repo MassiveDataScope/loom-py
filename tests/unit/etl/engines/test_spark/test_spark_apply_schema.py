@@ -1,4 +1,4 @@
-"""Unit tests for apply_schema_spark — native PySpark StructType contract."""
+"""Unit tests for aligning a DataFrame to a Spark physical schema."""
 
 from __future__ import annotations
 
@@ -8,10 +8,9 @@ from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 from pyspark.sql import types as T
 
-from loom.core.errors import InvalidUse
 from loom.etl import ETLParams, ETLStep, FromTable, IntoTable
 from loom.etl.declarative.target import SchemaMode
-from loom.etl.engines.spark._schema import apply_schema_spark
+from loom.etl.engines.spark._schema import SparkPhysicalSchema
 from loom.etl.testing import ETLScenario
 
 _ID_AMOUNT_SCHEMA = T.StructType(
@@ -27,17 +26,9 @@ def _snapshot(df: DataFrame) -> tuple[T.StructType, list[dict[str, object]]]:
 
 
 class TestApplySchema:
-    @pytest.mark.parametrize("mode", [SchemaMode.STRICT, SchemaMode.EVOLVE])
-    def test_raises_invalid_use_when_schema_is_none(
-        self, mode: SchemaMode, spark: SparkSession
-    ) -> None:
-        frame = spark.createDataFrame([(1, 1.0)], ["id", "amount"])
-        with pytest.raises(InvalidUse, match="No table schema to align"):
-            apply_schema_spark(frame, None, mode)
-
     def test_overwrite_passthrough_identity(self, spark: SparkSession) -> None:
         frame = spark.createDataFrame([(1, 1.0)], ["id", "amount"])
-        assert apply_schema_spark(frame, None, SchemaMode.OVERWRITE) is frame
+        assert SparkPhysicalSchema(_ID_AMOUNT_SCHEMA).align(frame, SchemaMode.OVERWRITE) is frame
 
     def test_strict_casts_fills_missing_and_drops_extra_columns(self, spark: SparkSession) -> None:
         schema = T.StructType(
@@ -49,7 +40,7 @@ class TestApplySchema:
         )
         frame = spark.createDataFrame([(1, "1.5", "drop-me")], ["id", "amount", "extra"])
 
-        out = apply_schema_spark(frame, schema, SchemaMode.STRICT)
+        out = SparkPhysicalSchema(schema).align(frame, SchemaMode.STRICT)
         out_schema, rows = _snapshot(out)
         row = rows[0]
 
@@ -71,7 +62,7 @@ class TestApplySchema:
         )
         frame = spark.createDataFrame([(1, "2.5", "keep-me")], ["id", "amount", "extra"])
 
-        out = apply_schema_spark(frame, schema, SchemaMode.EVOLVE)
+        out = SparkPhysicalSchema(schema).align(frame, SchemaMode.EVOLVE)
         out_schema, _ = _snapshot(out)
 
         assert "extra" in out_schema.fieldNames()
@@ -116,7 +107,7 @@ class TestApplySchema:
         )
         frame = spark.createDataFrame([((1, ("2",)),)], schema=input_schema)
 
-        out = apply_schema_spark(frame, schema, SchemaMode.STRICT)
+        out = SparkPhysicalSchema(schema).align(frame, SchemaMode.STRICT)
         out = out.select(
             F.col("point.x").alias("x"),
             F.col("point.meta.z").alias("z"),
@@ -146,7 +137,7 @@ class TestApplySchema:
         )
         frame = spark.createDataFrame([(1,)], ["id"])
 
-        out = apply_schema_spark(frame, schema, SchemaMode.STRICT)
+        out = SparkPhysicalSchema(schema).align(frame, SchemaMode.STRICT)
         out_schema, rows = _snapshot(out)
         row = rows[0]
 
@@ -162,7 +153,7 @@ class TestApplySchema:
         )
         frame = spark.createDataFrame([(1,)], ["id"])
 
-        out = apply_schema_spark(frame, schema, SchemaMode.STRICT)
+        out = SparkPhysicalSchema(schema).align(frame, SchemaMode.STRICT)
         out_schema, rows = _snapshot(out)
         row = rows[0]
 
@@ -201,15 +192,16 @@ class TestApplySchemaMatchingFrame:
     def test_apply_schema_passes_with_matching_frame(self, spark: SparkSession) -> None:
         base_rows = [(1, 1.0)]
         columns = ["id", "amount"]
+        table = SparkPhysicalSchema(_ID_AMOUNT_SCHEMA)
 
         frame_overwrite = spark.createDataFrame(base_rows, columns)
-        result_overwrite = apply_schema_spark(frame_overwrite, None, SchemaMode.OVERWRITE)
+        result_overwrite = table.align(frame_overwrite, SchemaMode.OVERWRITE)
         assert_df_equality(result_overwrite, frame_overwrite)
 
         frame_strict = spark.createDataFrame(base_rows, columns)
-        result_strict = apply_schema_spark(frame_strict, _ID_AMOUNT_SCHEMA, SchemaMode.STRICT)
+        result_strict = table.align(frame_strict, SchemaMode.STRICT)
         assert_df_equality(result_strict, frame_strict, ignore_nullable=True)
 
         frame_evolve = spark.createDataFrame(base_rows, columns)
-        result_evolve = apply_schema_spark(frame_evolve, _ID_AMOUNT_SCHEMA, SchemaMode.EVOLVE)
+        result_evolve = table.align(frame_evolve, SchemaMode.EVOLVE)
         assert_df_equality(result_evolve, frame_evolve, ignore_nullable=True)

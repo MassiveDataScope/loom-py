@@ -28,7 +28,6 @@ __all__ = [
     "DeltaCommit",
     "PolarsPhysicalSchema",
     "PolarsPhysicalTable",
-    "apply_schema_polars",
 ]
 
 
@@ -48,7 +47,9 @@ class PolarsPhysicalSchema:
     def of_model(cls, struct: StructType) -> PolarsPhysicalSchema:
         """The physical schema of a model's *struct*: its fields in order, JSON text decoded."""
         polars_struct = cast(pl.Struct, frame_type_to_polars(struct))
-        return cls(schema=pl.Schema(polars_struct.to_schema()), aligner=PolarsModelSchemaAligner())
+        return cls(
+            schema=pl.Schema(polars_struct.to_schema()), aligner=PolarsModelSchemaAligner(struct)
+        )
 
     def has_column(self, name: str) -> bool:
         """Whether this schema has a column named *name*."""
@@ -90,15 +91,6 @@ class PolarsPhysicalSchema:
                     "table; casting one to the other loses its values. Rewrite the table with "
                     "SchemaMode.OVERWRITE to change the column's type."
                 )
-
-
-def apply_schema_polars(
-    frame: PolarsFrameT, schema: pl.Schema | None, mode: SchemaMode
-) -> PolarsFrameT:
-    """Align *frame* with a plain *schema*; ``None`` is a table with no schema."""
-    if schema is not None:
-        return PolarsPhysicalSchema(schema).align(frame, mode)
-    return SchemaAlignmentPolicy(PolarsSchemaAligner[PolarsFrameT]()).align(frame, None, mode)
 
 
 def _is_lossy(source: pl.DataType | DataTypeClass, target: pl.DataType | DataTypeClass) -> bool:

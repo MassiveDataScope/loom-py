@@ -8,8 +8,8 @@ import polars as pl
 from polars.datatypes import DataTypeClass as _DataTypeClass
 
 from loom.etl.schema._json_fit import JsonMismatch
+from loom.etl.schema._schema import StructType
 
-from ._dtype import polars_to_frame_type
 from ._json_decoder import JsonDecoder
 
 PolarsFrameT = TypeVar("PolarsFrameT", pl.LazyFrame, pl.DataFrame)
@@ -27,18 +27,8 @@ class PolarsSchemaAligner(Generic[PolarsFrameT]):
     def cast_column(
         self, name: str, dtype: pl.DataType | _DataTypeClass, source: pl.DataType | _DataTypeClass
     ) -> tuple[str, pl.Expr]:
-        """Cast a column; JSON text becomes the struct or list the schema declares for it.
-
-        Raises:
-            JsonRefusal: When the frame is consumed, a value in JSON text does not fit the
-                type the schema declares for it.
-        """
-        column = pl.col(name)
-        if self.is_json_text_target(source, dtype):
-            return name, JsonDecoder.of(polars_to_frame_type(dtype), JsonMismatch.FAIL).decode(
-                column
-            )
-        return name, self._cast_expr(column, dtype)
+        """Cast a column of type *source* to *dtype*."""
+        return name, self._cast_expr(pl.col(name), dtype)
 
     def is_json_text_target(
         self, source: pl.DataType | _DataTypeClass, dtype: pl.DataType | _DataTypeClass
@@ -66,7 +56,28 @@ class PolarsSchemaAligner(Generic[PolarsFrameT]):
 
 
 class PolarsModelSchemaAligner(PolarsSchemaAligner[PolarsFrameT]):
-    """Aligns to a model's schema, where a text column is JSON for a struct or list field."""
+    """Aligns to a model's schema, where a text column is JSON for a struct or list field.
+
+    Args:
+        model: The fields of the model, whose types JSON text is decoded to.
+    """
+
+    def __init__(self, model: StructType) -> None:
+        self._field_types = {field.name: field.dtype for field in model.fields}
+
+    def cast_column(
+        self, name: str, dtype: pl.DataType | _DataTypeClass, source: pl.DataType | _DataTypeClass
+    ) -> tuple[str, pl.Expr]:
+        """Cast a column; JSON text becomes the struct or list the model declares for it.
+
+        Raises:
+            JsonRefusal: When the frame is consumed, a value in JSON text does not fit the
+                type the model declares for it.
+        """
+        if self.is_json_text_target(source, dtype):
+            decoder = JsonDecoder.of(self._field_types[name], JsonMismatch.FAIL)
+            return name, decoder.decode(pl.col(name))
+        return super().cast_column(name, dtype, source)
 
     def is_json_text_target(
         self, source: pl.DataType | _DataTypeClass, dtype: pl.DataType | _DataTypeClass

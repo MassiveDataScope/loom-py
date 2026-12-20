@@ -1,14 +1,22 @@
-"""Unit tests for apply_schema — native pl.Schema contract."""
+"""Unit tests for aligning a frame to a Polars physical schema."""
 
 from __future__ import annotations
+
+from datetime import UTC, datetime
 
 import polars as pl
 import pytest
 
-from loom.core.errors import InvalidUse
 from loom.etl.declarative.target import SchemaMode
-from loom.etl.engines.polars._schema import apply_schema_polars
-from loom.etl.schema import SchemaError
+from loom.etl.engines.polars._schema import PolarsPhysicalSchema
+from loom.etl.schema import (
+    DatetimeType,
+    ListType,
+    LoomDtype,
+    SchemaError,
+    StructField,
+    StructType,
+)
 
 
 def _frame(**cols: object) -> pl.LazyFrame:
@@ -16,21 +24,11 @@ def _frame(**cols: object) -> pl.LazyFrame:
 
 
 class TestApplySchema:
-    @pytest.mark.parametrize("mode", [SchemaMode.STRICT, SchemaMode.EVOLVE])
-    def test_apply_schema_none_raises_invalid_use(self, mode: SchemaMode) -> None:
-        frame = _frame(id=[1])
-        with pytest.raises(InvalidUse, match="No table schema to align"):
-            apply_schema_polars(frame, None, mode)
-
-    def test_overwrite_passthrough_identity(self) -> None:
-        frame = _frame(id=[1], amount=["1.2"], extra=["x"])
-        assert apply_schema_polars(frame, None, SchemaMode.OVERWRITE) is frame
-
     def test_strict_casts_fills_missing_and_drops_extra_columns(self) -> None:
         schema = pl.Schema({"id": pl.Int64, "amount": pl.Float64, "label": pl.String})
         frame = _frame(id=[1], amount=["1.5"], extra=["drop-me"])
 
-        out = apply_schema_polars(frame, schema, SchemaMode.STRICT).collect()
+        out = PolarsPhysicalSchema(schema).align(frame, SchemaMode.STRICT).collect()
 
         assert out.columns == ["id", "amount", "label"]
         assert out["id"].dtype == pl.Int64
@@ -42,7 +40,7 @@ class TestApplySchema:
         schema = pl.Schema({"id": pl.Int64, "amount": pl.Float64, "label": pl.String})
         frame = _frame(id=[1], amount=["2.5"], extra=["keep-me"])
 
-        out = apply_schema_polars(frame, schema, SchemaMode.EVOLVE).collect()
+        out = PolarsPhysicalSchema(schema).align(frame, SchemaMode.EVOLVE).collect()
 
         assert "extra" in out.columns
         assert out["id"].dtype == pl.Int64
@@ -57,7 +55,7 @@ class TestApplySchema:
             .lazy()
         )
 
-        out = apply_schema_polars(frame, schema, SchemaMode.STRICT).collect()
+        out = PolarsPhysicalSchema(schema).align(frame, SchemaMode.STRICT).collect()
         assert out["ts"].dtype == pl.Datetime("ns", "UTC")
 
     def test_struct_cast_is_recursive(self) -> None:
@@ -66,7 +64,7 @@ class TestApplySchema:
         )
         frame = pl.DataFrame({"point": [{"x": 1, "meta": {"z": "2"}}]}).lazy()
 
-        out = apply_schema_polars(frame, schema, SchemaMode.STRICT)
+        out = PolarsPhysicalSchema(schema).align(frame, SchemaMode.STRICT)
         flat = out.select(
             pl.col("point").struct.field("x").alias("x"),
             pl.col("point").struct.field("meta").struct.field("z").alias("z"),
@@ -78,14 +76,14 @@ class TestApplySchema:
 
     def test_missing_struct_column_is_null_filled_recursively(self) -> None:
         schema = pl.Schema({"id": pl.Int64, "point": pl.Struct({"x": pl.Float64, "y": pl.Float64})})
-        out = apply_schema_polars(_frame(id=[1]), schema, SchemaMode.STRICT).collect()
+        out = PolarsPhysicalSchema(schema).align(_frame(id=[1]), SchemaMode.STRICT).collect()
 
         assert out["point"][0] is None
         assert out["point"].dtype == pl.Struct({"x": pl.Float64, "y": pl.Float64})
 
     def test_missing_list_column_is_null_filled_with_exact_type(self) -> None:
         schema = pl.Schema({"id": pl.Int64, "tags": pl.List(pl.String)})
-        out = apply_schema_polars(_frame(id=[1]), schema, SchemaMode.STRICT).collect()
+        out = PolarsPhysicalSchema(schema).align(_frame(id=[1]), SchemaMode.STRICT).collect()
 
         assert out["tags"][0] is None
         assert out["tags"].dtype == pl.List(pl.String)
@@ -127,14 +125,38 @@ class TestApplySchemaStructuralCasts:
         frame = pl.DataFrame(
             {"id": [1], "payload": values}, schema={"id": pl.Int64, "payload": frame_dtype}
         )
-        schema = pl.Schema({"id": pl.Int64, "payload": table_dtype})
+        schema = PolarsPhysicalSchema(pl.Schema({"id": pl.Int64, "payload": table_dtype}))
         lazy_frame = frame.lazy()
 
         with pytest.raises(SchemaError, match=r"'payload'.*SchemaMode\.OVERWRITE"):
-            apply_schema_polars(lazy_frame, schema, mode)
+            schema.align(lazy_frame, mode)
 
     def test_overwrite_writes_a_struct_over_a_string_column(self) -> None:
         frame = pl.DataFrame({"payload": [{"x": 1.0}]}).lazy()
         schema = pl.Schema({"payload": pl.String})
 
-        assert apply_schema_polars(frame, schema, SchemaMode.OVERWRITE) is frame
+        assert PolarsPhysicalSchema(schema).align(frame, SchemaMode.OVERWRITE) is frame
+
+
+class TestModelSchema:
+    def test_json_text_is_decoded_to_the_types_the_model_declares(self) -> None:
+        detail = StructType(
+            (
+                StructField("at", DatetimeType("ms", "UTC")),
+                StructField("codes", ListType(LoomDtype.INT32)),
+            )
+        )
+        schema = PolarsPhysicalSchema.of_model(
+            StructType((StructField("id", LoomDtype.INT64), StructField("detail", detail)))
+        )
+        frame = _frame(id=["7"], detail=['{"at": "2026-01-02T03:04:05Z", "codes": [1, 2]}'])
+
+        out = schema.align(frame, SchemaMode.STRICT).collect()
+
+        assert out.schema == schema.schema
+        assert out.to_dicts() == [
+            {
+                "id": 7,
+                "detail": {"at": datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC), "codes": [1, 2]},
+            }
+        ]

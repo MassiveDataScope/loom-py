@@ -25,31 +25,11 @@ from loom.etl.declarative.target import TargetSpec  # noqa: E402
 from loom.etl.declarative.target._table import ReplaceSpec  # noqa: E402
 from loom.etl.engines.polars._declared_read import PolarsDeclaredRead  # noqa: E402
 from loom.etl.schema import FrameType, JsonMismatch  # noqa: E402
-from loom.etl.schema._schema import ColumnSchema, LoomDtype  # noqa: E402
+from loom.etl.schema._schema import ColumnSchema  # noqa: E402
 from loom.etl.testing import InMemoryCatalog  # noqa: E402
 from loom.testing import make  # noqa: E402
 from tests.unit.etl.engines.doubles import table_path  # noqa: E402
-
-_POLARS_TO_LOOM: dict[type, LoomDtype] = {
-    pl.Int8: LoomDtype.INT8,
-    pl.Int16: LoomDtype.INT16,
-    pl.Int32: LoomDtype.INT32,
-    pl.Int64: LoomDtype.INT64,
-    pl.UInt8: LoomDtype.UINT8,
-    pl.UInt16: LoomDtype.UINT16,
-    pl.UInt32: LoomDtype.UINT32,
-    pl.UInt64: LoomDtype.UINT64,
-    pl.Float32: LoomDtype.FLOAT32,
-    pl.Float64: LoomDtype.FLOAT64,
-    pl.String: LoomDtype.UTF8,
-    pl.Boolean: LoomDtype.BOOLEAN,
-    pl.Date: LoomDtype.DATE,
-    pl.Datetime: LoomDtype.DATETIME,
-}
-
-
-def _polars_dtype_to_loom(dtype: pl.DataType) -> LoomDtype:
-    return _POLARS_TO_LOOM.get(type(dtype), LoomDtype.NULL)
+from tests.unit.etl.engines.stored_polars_types import polars_to_frame_type  # noqa: E402
 
 
 @pytest.fixture
@@ -89,7 +69,7 @@ def seed_table(
         # Use deltalake directly to avoid polars<->deltalake version skew
         write_deltalake(str(path), data, mode="overwrite")
         schema = tuple(
-            ColumnSchema(name=col, dtype=_polars_dtype_to_loom(dt))
+            ColumnSchema(name=col, dtype=polars_to_frame_type(dt))
             for col, dt in zip(data.columns, data.dtypes, strict=True)
         )
         delta_catalog.update_schema(table_ref, schema)

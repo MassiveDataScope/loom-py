@@ -5,7 +5,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Generic, TypeVar
 
-from loom.core.errors import InvalidUse
 from loom.etl.declarative.target import SchemaMode
 from loom.etl.engines._schema_aligner._aligner import SchemaAligner
 
@@ -25,15 +24,9 @@ class SchemaAlignmentPolicy(Generic[FrameT, SchemaT]):
     def __init__(self, aligner: SchemaAligner[FrameT, SchemaT, Any]) -> None:
         self._aligner = aligner
 
-    def align(self, frame: FrameT, schema: SchemaT | None, mode: SchemaMode) -> FrameT:
+    def align(self, frame: FrameT, schema: SchemaT, mode: SchemaMode) -> FrameT:
         if mode is SchemaMode.OVERWRITE:
             return frame
-
-        if schema is None:
-            raise InvalidUse(
-                f"No table schema to align the frame to under SchemaMode.{mode.name}. "
-                "Pass the table's schema, or use SchemaMode.OVERWRITE, which skips alignment."
-            )
 
         decision = self._analyze(frame, schema)
         return self._apply(frame, decision, mode)

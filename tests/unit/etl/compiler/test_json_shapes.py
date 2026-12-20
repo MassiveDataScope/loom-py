@@ -44,7 +44,6 @@ _UNSUPPORTED = {
     "coarse-array": (LoomDtype.ARRAY, "$"),
     "coarse-struct": (LoomDtype.STRUCT, "$"),
     "coarse-enum": (LoomDtype.ENUM, "$"),
-    "datetime-with-unknown-unit": (DatetimeType("s"), "$"),
     "binary-in-a-struct": (_in_struct(LoomDtype.BINARY), "$.v"),
     "time-in-a-list": (ListType(LoomDtype.TIME), "$[]"),
     "duration-in-an-array": (ArrayType(DurationType(), 2), "$[]"),

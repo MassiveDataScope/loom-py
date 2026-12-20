@@ -19,7 +19,7 @@ from loom.etl.engines.spark._schema_aligner import SparkModelSchemaAligner, Spar
 from loom.etl.schema._schema import SchemaNotFoundError, StructType
 from loom.etl.storage import CatalogLocation, PathLocation, TableLocation
 
-__all__ = ["apply_schema_spark", "SparkPhysicalSchema", "SparkPhysicalTable"]
+__all__ = ["SparkPhysicalSchema", "SparkPhysicalTable"]
 
 
 @dataclass(frozen=True)
@@ -160,11 +160,3 @@ class _PathTable:
     def save(self, writer: DataFrameWriter) -> None:
         """Finish *writer* at the path."""
         writer.save(self.uri)
-
-
-def apply_schema_spark(
-    frame: DataFrame,
-    schema: T.StructType | None,
-    mode: SchemaMode,
-) -> DataFrame:
-    return SchemaAlignmentPolicy(SparkSchemaAligner()).align(frame, schema, mode)
