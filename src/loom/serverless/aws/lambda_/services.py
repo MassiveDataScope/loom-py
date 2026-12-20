@@ -1,34 +1,41 @@
-"""``lambda.functions``: several Lambdas served from one configuration.
+"""``services``: several deployed services from one configuration.
 
-``app.entry`` (or ``LOOM__APP__ENTRY``) names the function a deployment
-serves, and its ``trigger`` what invokes it. An ``http`` function serves the
-interfaces it lists, a Python one by its class name and a YAML one by its
-``app.rest.interfaces`` key; a ``jobs`` function runs the loom jobs of a queue;
-an ``eventbridge``, ``s3``, ``sns`` or ``schedule`` function runs the job it
+``app.entry`` (or ``LOOM__APP__ENTRY``) names the service a deployment
+serves, its ``runtime`` where it runs, its ``trigger`` what invokes it and its
+``stores`` the stores it uses. An ``http`` service serves the interfaces it
+lists, a Python one by its class name and a YAML one by its
+``app.rest.interfaces`` key; a ``jobs`` service runs the loom jobs of a queue;
+an ``eventbridge``, ``s3``, ``sns`` or ``schedule`` service runs the job it
 declares for each event, invoked directly or through a ``queue``.
 
-Beside its ``trigger``, a function declares what the deployment gives it:
-``memory_mb``, ``timeout_s``, ``architecture``, ``ephemeral_storage_mb`` and
-``log_retention_days``; ``lambda.defaults`` completes what it leaves out.
+The ``runtime`` names its ``kind`` and what the deployment gives it.
+``services.defaults`` is no service: by kind of runtime, it completes what each
+service leaves out.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+import re
+from collections.abc import Collection, Iterator, Mapping
 from enum import StrEnum
-from typing import Annotated, Literal, Self
+from typing import Annotated, Any, ClassVar, Final, Literal, Self
 
 import msgspec
 
 from loom.core.config import ConfigContext, ConfigError, ConfigSection
-from loom.core.config.keys import INTERPOLATION
+from loom.core.config.keys import FASTAPI_ENTRY, INTERPOLATION
 from loom.core.config.loader import convert_section
 from loom.core.identity import RESERVED_ATTRIBUTE_PREFIX
 from loom.core.model import LoomFrozenStruct
 from loom.core.model.redaction import RedactedMap
+from loom.core.store_key import SETTINGS_KEY, store_key
 from loom.jobs.aws.queue import QueueConfig
 
-_SECTION = "lambda.functions"
+DEFAULTS_KEY: Final = "defaults"
+"""The reserved key of ``services`` holding what every service shares."""
+DEFAULT_HANDLER: Final = "entry.app"
+"""The handler of an application that declares none."""
+_SERVICE_NAME: Final = re.compile(r"[A-Za-z_]\w*", re.ASCII)
 _FIFO_BATCH_LIMIT = 10
 _VISIBILITY_PER_TIMEOUT = 6
 """AWS's advice for a queue a function consumes: six times its timeout, plus the batching window."""
@@ -37,6 +44,13 @@ DEFAULT_MAXIMUM_RETRY_ATTEMPTS = 2
 """Retries of a direct trigger's failed event when undeclared, Lambda's own default."""
 DEFAULT_MAXIMUM_EVENT_AGE_S = 21600
 """Age past which a direct trigger's event goes unrun to its destination, Lambda's default."""
+
+
+class Exposure(StrEnum):
+    """From where an HTTP service is meant to be reached."""
+
+    PRIVATE = "private"
+    INTERNET = "internet"
 
 
 class HttpTrigger(
@@ -49,11 +63,14 @@ class HttpTrigger(
 ):
     """API Gateway requests to the ``interfaces`` listed.
 
-    ``auth`` has the ``app.rest.auth`` schema and replaces it for the function.
+    ``auth`` has the ``app.rest.auth`` schema and replaces it for the service.
+    ``exposure`` only tells the deployment whether the service is meant to be
+    reached from the internet: every route and its authentication stay as declared.
     """
 
     interfaces: Annotated[tuple[str, ...], msgspec.Meta(min_length=1)]
     auth: RedactedMap | None = None
+    exposure: Exposure = Exposure.PRIVATE
 
     def served(self, _where: str, _ctx: ConfigContext | None = None) -> list[str]:
         """The interfaces that only this trigger of the deployment may serve."""
@@ -134,7 +151,7 @@ class JobsTrigger(
         """The queue this trigger serves, required at *where*."""
         if self.queue is None:
             raise ConfigError(
-                f"{where}: a jobs function must declare trigger.queue, "
+                f"{where}: a jobs service must declare trigger.queue, "
                 "the sqs.queues entry it consumes"
             )
         return self.queue.served(where, ctx)
@@ -283,158 +300,287 @@ class FunctionConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown
         return msgspec.structs.replace(self, **undeclared)
 
 
-class LambdaFunction(FunctionConfig, frozen=True, kw_only=True, forbid_unknown_fields=True):
-    """One function: what invokes it and what the deployment gives it."""
+class RuntimeKind(StrEnum):
+    """What a service can run on."""
 
+    LAMBDA = "lambda"
+
+    @classmethod
+    def check(cls, written: object, where: str) -> None:
+        """Refuse the kind *written* at *where* when loom does not serve it.
+
+        Raises:
+            ConfigError: Naming the only kind there is.
+        """
+        if written not in tuple(cls):
+            raise ConfigError(
+                f"{where} must be {cls.LAMBDA}, the only kind of runtime, not {written!r}"
+            )
+
+
+class LambdaServiceRuntime(
+    FunctionConfig,
+    frozen=True,
+    kw_only=True,
+    forbid_unknown_fields=True,
+    tag=RuntimeKind.LAMBDA.value,
+    tag_field="kind",
+):
+    """A service that runs on AWS Lambda, and what its function is given."""
+
+    @property
+    def kind(self) -> RuntimeKind:
+        """The ``kind`` this runtime is declared with."""
+        return RuntimeKind.LAMBDA
+
+
+class LambdaDefaults(FunctionConfig, frozen=True, kw_only=True, forbid_unknown_fields=True):
+    """What every service on Lambda shares.
+
+    Attributes:
+        handler: The import path each function runs, one for the application.
+    """
+
+    handler: str = DEFAULT_HANDLER
+
+
+class ServiceDefaults(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fields=True):
+    """The ``services.defaults`` block: what the services of each kind of runtime share."""
+
+    lambda_: LambdaDefaults = msgspec.field(name="lambda", default_factory=LambdaDefaults)
+
+    @classmethod
+    def from_written(cls, written: dict[str, Any]) -> ServiceDefaults:
+        """Decode the block as written.
+
+        Raises:
+            ConfigError: When the block declares a service, a kind of runtime
+                loom does not serve, or an invalid setting.
+        """
+        where = f"{ConfigSection.SERVICES}.{DEFAULTS_KEY}"
+        if "runtime" in written or "trigger" in written:
+            raise ConfigError(
+                f"{where} is reserved for what every service shares, so no service can take "
+                "that name"
+            )
+        for kind in written:
+            RuntimeKind.check(kind, f"a key of {where}")
+        return convert_section(written, where, cls)
+
+
+class Service(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fields=True):
+    """One service: where it runs, what invokes it and the stores it uses.
+
+    ``stores`` tells the deployment what to give the service access to. loom
+    does not compare it with the ``__store__`` of the models it uses.
+    """
+
+    runtime: LambdaServiceRuntime
     trigger: Trigger
+    stores: tuple[str, ...] = ()
+
+    @classmethod
+    def from_written(cls, name: str, written: dict[str, Any]) -> Service:
+        """Decode the service *name* as written.
+
+        Raises:
+            ConfigError: When its name is no Python identifier or the one that
+                serves FastAPI, its kind of runtime is not one loom serves, or a
+                key is unknown, missing or invalid.
+        """
+        where = f"{ConfigSection.SERVICES}.{name}"
+        if not _SERVICE_NAME.fullmatch(name):
+            raise ConfigError(f"{where} must be named by a Python identifier")
+        if name == FASTAPI_ENTRY:
+            raise ConfigError(
+                f"{where} is reserved: app.entry {name!r} serves the application with FastAPI, "
+                "so it could not name this service"
+            )
+        runtime = written.get("runtime")
+        if isinstance(runtime, dict):
+            RuntimeKind.check(runtime.get("kind"), f"{where}.runtime.kind")
+        return convert_section(written, where, cls)
+
+    def with_defaults(self, defaults: ServiceDefaults) -> Service:
+        """This service, what its runtime leaves out taken from *defaults*."""
+        return msgspec.structs.replace(self, runtime=self.runtime.with_defaults(defaults.lambda_))
+
+    def check_stores(self, name: str, declared: Collection[str]) -> None:
+        """Refuse a store of service *name* that is repeated or not among *declared*.
+
+        Raises:
+            ConfigError: Naming the store, and ``stores.settings`` as reserved.
+        """
+        where = f"{ConfigSection.SERVICES}.{name}.stores"
+        for store in self.stores:
+            key = store_key(store, owner=where)
+            if key not in declared:
+                raise ConfigError(
+                    f"{where} names {key!r}, which is no key of {ConfigSection.STORES} "
+                    f"(declared: {', '.join(sorted(declared)) or 'none'})"
+                )
+            if self.stores.count(store) > 1:
+                raise ConfigError(f"{where} names {key!r} more than once")
 
     @property
     def queue_mapping(self) -> QueueMapping | None:
-        """The mapping of the queue that invokes this function; ``None`` when no queue does."""
+        """The mapping of the queue that invokes this service; ``None`` when no queue does."""
         trigger = self.trigger
         return None if isinstance(trigger, HttpTrigger) else trigger.queue
 
     def consumed(self, queue: QueueConfig, name: str) -> QueueConfig:
-        """*queue* as function *name* consumes it: its visibility timeout derived when undeclared.
+        """*queue* as service *name* consumes it: its visibility timeout derived when undeclared.
 
         The derived one is six times ``timeout_s`` plus the mapping's
         ``batching_window_s``; without a ``timeout_s`` nothing is derived.
 
         Raises:
             ConfigError: When the mapping exceeds FIFO limits or the queue's
-                visibility timeout is under this function's ``timeout_s``.
+                visibility timeout is under this service's ``timeout_s``.
         """
         mapping = self.queue_mapping
         if mapping is None:
             return queue
-        mapping.check_queue_type(queue, f"{_SECTION}.{name}.trigger")
-        if self.timeout_s is None:
+        mapping.check_queue_type(queue, f"{ConfigSection.SERVICES}.{name}.trigger")
+        timeout = self.runtime.timeout_s
+        if timeout is None:
             return queue
-        derived = _VISIBILITY_PER_TIMEOUT * self.timeout_s + (mapping.batching_window_s or 0)
+        derived = _VISIBILITY_PER_TIMEOUT * timeout + (mapping.batching_window_s or 0)
         visibility = queue.visibility_timeout_s
         if visibility is None:
             return msgspec.structs.replace(queue, visibility_timeout_s=derived)
-        if visibility < self.timeout_s:
+        if visibility < timeout:
             raise ConfigError(
                 f"sqs.queues.{mapping.name}.visibility_timeout_s ({visibility}) is under "
-                f"{_SECTION}.{name}.timeout_s ({self.timeout_s}): Lambda refuses the event "
-                f"source mapping. Remove it from sqs.queues.{mapping.name} or sqs.queue_defaults "
-                f"to derive {_VISIBILITY_PER_TIMEOUT} x timeout_s + batching_window_s "
+                f"{ConfigSection.SERVICES}.{name}.runtime.timeout_s ({timeout}): "
+                "Lambda refuses the event source mapping. Remove it from "
+                f"sqs.queues.{mapping.name} or sqs.queue_defaults to derive "
+                f"{_VISIBILITY_PER_TIMEOUT} x timeout_s + batching_window_s "
                 f"({derived}), or raise it"
             )
         return queue
 
 
-class LambdaConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fields=True):
-    """The ``lambda`` section; ``handler`` is the import path every function's deployment runs.
+class ServicesConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fields=True):
+    """The ``services`` section: each service by name, beside the reserved ``defaults``."""
 
-    ``defaults`` completes what each function of ``functions`` leaves out.
-    """
+    HANDLER_KEY: ClassVar[str] = f"{ConfigSection.SERVICES}.{DEFAULTS_KEY}.lambda.handler"
 
-    handler: str | None = None
-    defaults: FunctionConfig = msgspec.field(default_factory=FunctionConfig)
-    functions: dict[str, LambdaFunction] = msgspec.field(default_factory=dict)
+    defaults: ServiceDefaults = msgspec.field(default_factory=ServiceDefaults)
+    services: dict[str, Service] = msgspec.field(default_factory=dict)
 
     @property
     def has_job_triggers(self) -> bool:
-        """Whether a declared function runs or consumes a discovered job."""
+        """Whether a declared service runs or consumes a discovered job."""
         return any(
-            isinstance(function.trigger, (EventTrigger, JobsTrigger))
-            for function in self.functions.values()
+            isinstance(service.trigger, (EventTrigger, JobsTrigger))
+            for service in self.services.values()
         )
 
-    def deployed_functions(self, function: str | None = None) -> dict[str, LambdaFunction]:
-        """The functions a deployment takes, by name: every one, sorted, or *function* alone.
+    def deployed_services(self, service: str | None = None) -> dict[str, Service]:
+        """The services a deployment takes, by name: every one, sorted, or *service* alone.
 
         Raises:
-            ConfigError: When no function is declared, or none is called *function*.
+            ConfigError: When no service is declared, or none is called *service*.
         """
-        if not self.functions:
-            raise ConfigError(f"{_SECTION} declares no function to deploy")
-        if function is not None:
-            return {function: self.named_function(function)}
-        return {name: self.functions[name] for name in sorted(self.functions)}
+        if not self.services:
+            raise ConfigError(f"{ConfigSection.SERVICES} declares no service to deploy")
+        if service is not None:
+            return {service: self.named_service(service)}
+        return {name: self.services[name] for name in sorted(self.services)}
 
     def consumed_queues(self, queues: Mapping[str, QueueConfig]) -> dict[str, QueueConfig]:
-        """*queues* as the declared functions consume them; a queue no function consumes, as given.
+        """*queues* as the declared services consume them; a queue no service consumes, as given.
 
         Raises:
             ConfigError: When a mapping names an undeclared queue, exceeds FIFO
                 limits, or consumes a queue with insufficient visibility.
         """
         consumed = dict(queues)
-        for name, function in self.functions.items():
-            mapping = function.queue_mapping
+        for name, service in self.services.items():
+            mapping = service.queue_mapping
             if mapping is None:
                 continue
-            queue = mapping.queue_in(consumed, f"{_SECTION}.{name}.trigger")
-            consumed[mapping.name] = function.consumed(queue, name)
+            queue = mapping.queue_in(consumed, f"{ConfigSection.SERVICES}.{name}.trigger")
+            consumed[mapping.name] = service.consumed(queue, name)
         return consumed
 
     @classmethod
-    def declared_in(cls, ctx: ConfigContext) -> LambdaConfig:
-        """Decode ``lambda`` as written, ``defaults`` applied to every function.
+    def declared_in(cls, ctx: ConfigContext) -> ServicesConfig:
+        """Decode ``services`` as written, ``defaults`` applied to every service.
 
         Raises:
-            ConfigError: When a function declares an unknown key, a value out
-                of range, a trigger key of another source, a queued trigger a
-                retry key, a placeholder in its ``job`` or ``identity``, a
-                ``batch_size`` over 10 without a ``batching_window_s`` (reported
-                as a FIFO limit when the written queue URL is FIFO), or an
-                interface or a queue another function serves.
+            ConfigError: When a service is called ``defaults``, ``fastapi`` or
+                by no Python identifier, names a kind of runtime loom does not
+                serve or a store that is undeclared, repeated or ``settings``,
+                declares an unknown key, a value out of range, a trigger key of
+                another source, a queued trigger a retry key, a placeholder in
+                its ``job`` or ``identity``, a ``batch_size`` over 10 without a
+                ``batching_window_s`` (reported as a FIFO limit when the
+                written queue URL is FIFO), or an interface or a queue another
+                service serves.
         """
         config = cls._unresolved(ctx)
         owners: dict[str, str] = {}
-        for name, function in config.functions.items():
-            for item in function.trigger.served(f"{_SECTION}.{name}.trigger", ctx):
+        stores = ctx.raw(ConfigSection.STORES)
+        declared = stores.keys() - {SETTINGS_KEY} if isinstance(stores, dict) else ()
+        for name, service in config.services.items():
+            service.check_stores(name, declared)
+            for item in service.trigger.served(f"{ConfigSection.SERVICES}.{name}.trigger", ctx):
                 owner = owners.setdefault(item, name)
                 if owner != name:
                     raise ConfigError(
-                        f"{item} is served by both {_SECTION}.{owner} and {_SECTION}.{name}"
+                        f"{item} is served by both {ConfigSection.SERVICES}.{owner} "
+                        f"and {ConfigSection.SERVICES}.{name}"
                     )
-        functions = {
-            name: function.with_defaults(config.defaults)
-            for name, function in config.functions.items()
+        services = {
+            name: service.with_defaults(config.defaults)
+            for name, service in config.services.items()
         }
-        return msgspec.structs.replace(config, functions=functions)
+        return msgspec.structs.replace(config, services=services)
 
     @classmethod
-    def _unresolved(cls, ctx: ConfigContext) -> LambdaConfig:
-        """``lambda`` as written: another function's ``auth`` may name secrets this one cannot read.
+    def _unresolved(cls, ctx: ConfigContext) -> ServicesConfig:
+        """``services`` as written, since a service cannot read every secret the others name.
 
-        Only the function served resolves its own ``auth``, through its section path.
+        Only the service served resolves its own ``auth``, through its section path.
         """
-        raw = ctx.raw(ConfigSection.LAMBDA)
+        raw = ctx.raw(ConfigSection.SERVICES)
         if raw is None:
             return cls()
-        return convert_section(raw, ConfigSection.LAMBDA, cls)
+        blocks = convert_section(raw, ConfigSection.SERVICES.value, dict[str, dict[str, Any]])
+        defaults = ServiceDefaults.from_written(blocks.pop(DEFAULTS_KEY, {}))
+        services = {name: Service.from_written(name, block) for name, block in blocks.items()}
+        return cls(defaults=defaults, services=services)
 
     def served_trigger(
-        self, function: str | None, entry: str | None
+        self, service: str | None, entry: str | None
     ) -> tuple[str | None, Trigger | None]:
-        """The function served and its trigger: *function*, else the one *entry* names.
+        """The service served and its trigger: *service*, else the one *entry* names.
 
-        ``(None, None)`` when neither names a declared function: HTTP, every interface.
+        ``(None, None)`` when neither names a declared service: HTTP, every interface.
 
         Raises:
-            ConfigError: When *function* names no declared function.
+            ConfigError: When *service* names no declared service.
         """
-        name = function if function is not None or entry not in self.functions else entry
+        name = service if service is not None or entry not in self.services else entry
         if name is None:
             return None, None
-        return name, self.named_function(name).trigger
+        return name, self.named_service(name).trigger
 
-    def named_function(self, name: str) -> LambdaFunction:
-        """The function *name* declared in this configuration.
+    def named_service(self, name: str) -> Service:
+        """The service *name* declared in this configuration.
 
         Raises:
-            ConfigError: When no function is called *name*.
+            ConfigError: When no service is called *name*.
         """
-        function = self.functions.get(name)
-        if function is None:
-            declared = ", ".join(self.functions) or "none"
-            raise ConfigError(f"{_SECTION} declares no function {name!r} (declared: {declared})")
-        return function
+        service = self.services.get(name)
+        if service is None:
+            declared = ", ".join(self.services) or "none"
+            raise ConfigError(
+                f"{ConfigSection.SERVICES} declares no service {name!r} (declared: {declared})"
+            )
+        return service
 
 
 def source_of(trigger: msgspec.Struct) -> str:

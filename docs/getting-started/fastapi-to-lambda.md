@@ -66,12 +66,12 @@ and requires identical replies. Some features have no Lambda equivalent:
 Placeholders such as `${secrets:...}` and `${ssm:...}` resolve once, during
 Init, and the values stay in the container's memory.
 
-Several functions can share one configuration, each with its own `trigger`:
-an HTTP API, a worker for loom jobs, or a function run by EventBridge, S3,
+Several services can share one configuration, each with its own `trigger`:
+an HTTP API, a worker for loom jobs, or a service run by EventBridge, S3,
 SNS or a schedule. See [Composition and lifecycle](composition.md) for
-`lambda.functions` and `LOOM__APP__ENTRY=<function>`. Each function may also
-declare its `memory_mb`, `timeout_s`, `architecture`, `ephemeral_storage_mb`
-and `log_retention_days`, and `lambda.defaults` those the functions share;
+`services` and `LOOM__APP__ENTRY=<service>`. The `runtime` of each service may
+also declare its `memory_mb`, `timeout_s`, `architecture`, `ephemeral_storage_mb`
+and `log_retention_days`, and `services.defaults.lambda` those the services share;
 [Deploy manifest](deploy-manifest.md) lists them for the deployment tool.
 
 ### Database connections on Lambda
@@ -160,8 +160,9 @@ loom deploy manifest config/ --env production
 
 `loom check --deploy` runs every deploy check without starting the
 application and exits `1` when an error remains. `loom deploy manifest`
-prints a JSON description of each function: its handler, its trigger and what
-it reaches; it needs `lambda.handler`, here `entry.app`. Packaging and
+prints a JSON description of each service: its runtime, its trigger and what
+it reaches. The handler is `entry.app` unless `services.defaults.lambda.handler`
+names another. Packaging and
 infrastructure stay in CI/CD: your deployment tool reads the manifest, as
 [Deploy manifest](deploy-manifest.md) describes. loom ships no infrastructure
 code.

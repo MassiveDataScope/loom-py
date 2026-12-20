@@ -4,6 +4,28 @@
 
 ## 💥 Breaking
 
+- **Serverless:** every deployed service is declared in one section, `services`, in place of
+  `lambda`, which is now refused with an error that says where each key goes. A service is
+  `services.<name>`, with its `runtime` (`kind: lambda`, the only kind, and the settings of the
+  function), its `trigger`, and `stores`, the keys of `stores` it uses. `services.defaults.lambda`
+  holds what the services share and the one `handler` of the application, `entry.app` when
+  omitted; no service can be called `defaults`. An `http` trigger takes `exposure`, `private` by
+  default or `internet`, which only tells the deployment. No `config.overridable` entry may open
+  `services.*.trigger`, `services.*.stores` or `services.defaults.lambda.handler`. The deploy
+  manifest is version 4: `functions` is `services`, each with its `runtime`, `handler` included,
+  and its `stores`. Rename `--function` of `loom deploy` to `--service`, and `function=` of
+  `LambdaRuntime`, `LambdaTestClient` and `LambdaWorker` to `service=`. In
+  `loom.serverless.aws.lambda_`, the module `functions` is `services`, `LambdaConfig` is
+  `ServicesConfig`, `LambdaFunction` is `Service`, `FunctionJobs` is `ServiceJobs`,
+  `FunctionManifest` is `ServiceManifest` and `HttpFunction` is `HttpService`.
+
+- **Jobs:** a job declares the queue it is read from as `__input_queue__` and the queues it
+  sends other jobs to as `__output_queues__`, a tuple. Rename `__queue__`, which now raises
+  `TypeError` when the class is defined, and `jobs.<Job>.queue`, which is now
+  `jobs.<Job>.input_queue`. `queue=` of a dispatch keeps its name. The deploy manifest lists
+  the `jobs` and `output_queues` of each service. `loom check --deploy` refuses an output
+  queue that is not a key of `sqs.queues`, and warns of a job that no service runs.
+
 - **ETL:** what a retry resumes from is now the run progress, in `loom.etl.deployment`, and
   `loom.prefect` no longer exports it. Rename `S3JsonManifestStore` to `S3RunProgressStore`,
   `ManifestStore` to `RunProgressStore`, `RunManifest` to `RunProgress`, `StepEntry` to
@@ -704,27 +726,27 @@
   `${ssm:...}` are listed in `secrets` and `ssm_parameters`.
   Null auth is absent, non-null scalar auth is refused, and null secret
   entries stay null. Remove a blank `secret` written beside `secret_path`.
-  A blank secret entry in any `trigger.auth` stops every function of the
+  A blank secret entry in any `trigger.auth` stops every service of the
   deployment at start-up. Manifest generation also refuses blank inherited
   `app.rest.auth` secret entries.
-  `HttpTrigger.auth` and `HttpFunction.auth` require a `RedactedMap` or `None`.
-  Use `dump_config` to serialize a `LambdaConfig` with trigger auth. Native
-  msgspec JSON and builtin encoders raise `TypeError`. `HttpFunction` takes
-  keyword arguments only, requires a function name for an auth override,
+  `HttpTrigger.auth` and `HttpService.auth` require a `RedactedMap` or `None`.
+  Use `dump_config` to serialize a `ServicesConfig` with trigger auth. Native
+  msgspec JSON and builtin encoders raise `TypeError`. `HttpService` takes
+  keyword arguments only, requires a service name for an auth override,
   and derives `auth_section` from that name.
 
-- **serverless:** Loom 12.0.0 publishes deploy manifest version 3, following
-  version 2 in loom 11.x. `DeployManifest` requires `manifest_version: 3`
+- **serverless:** Loom 12.0.0 publishes deploy manifest version 4, following
+  version 2 in loom 11.x. `DeployManifest` requires `manifest_version: 4`
   and refuses a missing field or any other version. Each loom major release
   states its manifest version. The field replaces `MANIFEST_VERSION`.
-  `event.dead_letter_required` is `false` for a function consuming an
+  `event.dead_letter_required` is `false` for a service consuming an
   `abandoned: discard` queue.
   `check --deploy` and `deploy manifest` refuse mappings that name a missing
   queue. For FIFO mappings, both commands refuse a `batch_size` over 10 or
   a `batching_window_s` over 0. A FIFO batch over 10 reports the FIFO limit
   when the batching window is missing or zero. Lambda accepts those settings
-  only in provisioned mode. `deploy manifest --function X` also fails when
-  another function names a missing queue or exceeds a FIFO limit.
+  only in provisioned mode. `deploy manifest --service X` also fails when
+  another service names a missing queue or exceeds a FIFO limit.
   `check --deploy` reads `sqs.queues` as written even for configurations
   without Lambda functions. A placeholder in a numeric queue attribute
   fails the check.
@@ -824,13 +846,13 @@
 
 - **rest:** every command that loads the checked project (`loom check`, `loom deploy manifest`,
   `loom deploy verify`) reads the REST declarations as start-up reads them, for `app.rest` and
-  for each http function of `lambda.functions`, whenever the process uses `app.rest`. A
+  for each http service of `services`, whenever the process uses `app.rest`. A
   declaration start-up refuses now fails the command with
   `<where> cannot be composed: <start-up text>`, where `<where>` is `app.rest declarations`,
-  `app.rest` or `lambda.functions.<name>`, whatever `checks.silenced` lists; `--skip app.rest`
-  leaves the declarations unread. An http function whose `trigger.interfaces` names no
+  `app.rest` or `services.<name>`, whatever `checks.silenced` lists; `--skip app.rest`
+  leaves the declarations unread. An http service whose `trigger.interfaces` names no
   interface, or a name two interfaces share, is refused with start-up's own text
-  (`lambda.functions.<name>.trigger.interfaces names ...`) instead of serving nothing; like any
+  (`services.<name>.trigger.interfaces names ...`) instead of serving nothing; like any
   configuration error raised while loading, it makes `loom check` exit before printing the
   findings report. The REST declarations and the scan are read before any check is called, so a
   refused declaration or an unscannable package is reported instead of a check that raises; an
@@ -847,8 +869,8 @@
 - **composition:** `Project.checks` is `Project.check_run`.
 - **serverless:** `TriggerJobs` replaces `trigger_job` and `check_triggers` in
   `loom.serverless.aws.lambda_.trigger_jobs`. Use `TriggerJobs(by_name=jobs).job_of(name, trigger)`
-  for a job mapping, or `TriggerJobs.from_jobs(project.discovered.jobs).check(declared)`
-  with a decoded `LambdaConfig` to validate a declaration.
+  for a job mapping, or `ServiceJobs.resolve(project.config, declared, project.discovered.jobs, queues)`
+  with a decoded `ServicesConfig` and the keys of `sqs.queues` to validate a declaration.
 - **cli (Python API):** `check_config(config, env, skip)` returns `(project, report)`;
   `print_report` is gone: `DeployReport.lines(environment)` gives the printed lines.
 - **rest:** `RestRoutes(source)` names its argument `source` (a `Project` or a `CheckRun`)
@@ -867,14 +889,14 @@
   `Authenticator` and propagates `AttributeError` for a missing `www_authenticate`. An invalid
   challenge value raises `ConfigError`.
 - **rest:** Verified-caller refusals name the effective authentication section when a selector
-  or JWT audience is missing, including `lambda.functions.<name>.trigger.auth` for an override.
+  or JWT audience is missing, including `services.<name>.trigger.auth` for an override.
 - **rest:** Reject simultaneous JWT and custom selectors during configuration decode, before
   stores build. `loom check --deploy` reports `loom.rest.E004` for conflicting REST or Lambda
   trigger selectors without resolving their secrets.
-- **rest:** `loom.rest.E001`, `E002`, `E003` and `E004` read each Lambda function's
-  `trigger.auth` from its own mapping, so a function whose name holds a dot is judged correctly.
+- **rest:** `loom.rest.E001`, `E002`, `E003` and `E004` read each service's
+  `trigger.auth` from its own mapping, so a service whose name holds a dot is judged correctly.
   A JWT trigger on `api.v1` that names neither `audience` nor `issuer` now reports `E002` and
-  `E003` under `lambda.functions.api.v1.trigger.auth`, where it reported `E001` before.
+  `E003` under `services.api.v1.trigger.auth`, where it reported `E001` before.
 - **rest:** `RestDeclaration` holds the planned auth and SQL configuration and exposes resolved
   `auth` and `sql` only after composition. It is mutable and no longer hashable.
   `SqlExposure.from_config` is removed. Use `Project.sql_config` to read the SQL section, decoded
@@ -1344,7 +1366,7 @@
 - `invocation(coordinator, read_only=...)` is now `InvocationScope.open(coordinator, read_only=...)`.
 - **REST:** Import `RestRoutes` and `InterfaceSelector` from `loom.rest.discovery`.
   HTTP deployment manifests can build their route keys without FastAPI.
-  Use `HttpFunction.from_config` to read a Lambda HTTP function's configuration.
+  Use `HttpService.from_config` to read an HTTP service's configuration.
 - **Generated CRUD:** Strict startup refuses an operation its model's own
   repository cannot serve and names the missing contract, in every composition.
   Use an explicit `include` or provide a repository that serves the contract;
@@ -2095,18 +2117,18 @@
   and DynamoDB and Mongo, which do not enforce one, refuse it with
   `UnsupportedQuery` before any write. `IGNORE` still skips by primary key
   only.
-- **serverless:** A function of `lambda.functions` declares, beside its
-  `trigger`, `memory_mb` (128–10240), `timeout_s` (1–1800), `architecture`
+- **serverless:** The `runtime` of a service of `services` declares, beside its
+  `kind`, `memory_mb` (128–10240), `timeout_s` (1–1800), `architecture`
   (`arm64`, `x86_64`), `ephemeral_storage_mb` (512–10240) and
   `log_retention_days` (a retention CloudWatch Logs accepts).
-  `lambda.defaults` completes what a function leaves out;
-  `LambdaConfig.declared_in` returns the functions with it applied. A queue a
-  function consumes that declares no `visibility_timeout_s` takes six times
-  the function's `timeout_s` plus its `batching_window_s`; one declared under
+  `services.defaults.lambda` completes what a service leaves out;
+  `ServicesConfig.declared_in` returns the services with it applied. A queue a
+  service consumes that declares no `visibility_timeout_s` takes six times
+  the service's `timeout_s` plus its `batching_window_s`; one declared under
   the `timeout_s` is refused by `loom check --deploy` and `loom deploy
-  manifest`, as Lambda refuses the mapping. `LambdaConfig.consumed_queues`
-  gives the queues as the functions consume them. The manifest lists the
-  five settings of each function in version 3, with `null` for undeclared
+  manifest`, as Lambda refuses the mapping. `ServicesConfig.consumed_queues`
+  gives the queues as the services consume them. The manifest lists the
+  five settings of each service under its `runtime`, with `null` for undeclared
   settings.
 - **jobs:** An entry of `sqs.queues` declares what its deployment creates:
   `visibility_timeout_s` (0–43200), `message_retention_s` (60–1209600) and,
@@ -2245,10 +2267,10 @@
   an agent whose probe raises is recorded as `unavailable`. The background probe
   now runs it every `health_cache_ttl_ms`, and `health` still only reads what was
   recorded. On a host that was not entered it raises `InvalidUse`.
-- `loom deploy verify [--function NAME]` loads the project as a function does and
-  composes each function of `lambda.functions`, resolving the placeholders it reads,
-  and serves nothing; it exits 1 with `lambda.functions.<name> cannot be composed:
-  <error>` for the first function that does not compose.
+- `loom deploy verify [--service NAME]` loads the project as a service does and
+  composes each service of `services`, resolving the placeholders it reads,
+  and serves nothing; it exits 1 with `services.<name> cannot be composed:
+  <error>` for the first service that does not compose.
 - **REST:** `app.rest.middleware` declares ordered ASGI middleware classes
   for FastAPI and Lambda HTTP. The first entry wraps the others, inside
   authentication. Invalid references fail at composition.
@@ -2984,7 +3006,7 @@
   configuration paths (`app.rest`), no longer ids or areas (`loom.rest`);
   `loom.rest.E001` and `loom.rest.W001` no longer fire for a configuration
   that declares no `app.rest`, except for one that serves HTTP (`app.entry:
-  fastapi`, or a `lambda.functions` entry with an `http` trigger), which
+  fastapi`, or a `services` entry with an `http` trigger), which
   requires it as start-up does; a `--skip` path that matches no check set and
   no declared key is a usage error (exit 2). **Migration:** replace
   `--skip loom.rest` with `--skip app.rest`.
@@ -3153,27 +3175,27 @@
   `app.rest.disable_routes` itself, the placeholders are read by OmegaConf's
   grammar (`loom.core.config.resolver.referenced`; an escaped `\${secrets:...}`
   is no longer listed, `${secrets:a,b}` names `a`), the resolvers' `.reference()`
-  methods are gone and `FunctionManifest.event` is a `dict` with the same keys
+  methods are gone and `ServiceManifest.event` is a `dict` with the same keys
   the removed `Route`, `HttpEvent` and `SqsEvent`
   structs encoded. The JSON does not change. `omegaconf` is bound to `<2.4`:
   the manifest reads its generated grammar (`loom.core.config._interpolations`).
   **Migration:** call `served_routes(source)` without building the interface
-  list first, and read `FunctionManifest.event` as a `dict` with the keys of
+  list first, and read `ServiceManifest.event` as a `dict` with the keys of
   the removed structs.
 
 - **lambda:** one runtime, `LambdaRuntime`, serves every Lambda function: it
-  binds the handler of the trigger the deployed function declares. Nothing
+  binds the handler of the trigger the deployed service declares. Nothing
   of the previous surface remains:
 
   | Before | Now |
   |---|---|
   | `LambdaHTTPAdapter()` | `LambdaRuntime()` |
-  | `LambdaSQSAdapter(jobs=...)` | `LambdaRuntime(jobs=...)` on a function with `trigger: {source: jobs, queue: {name: ...}}` |
+  | `LambdaSQSAdapter(jobs=...)` | `LambdaRuntime(jobs=...)` on a service with `trigger: {source: jobs, queue: {name: ...}}` |
   | `app.entry: lambda_http` | `app.entry: lambda` |
-  | `app.entry: lambda_sqs` | `app.entry: <function>` with `trigger: {source: jobs, queue: {name: ...}}` |
-  | `lambda.functions.<f>.http: [...]` | `lambda.functions.<f>.trigger: {source: http, interfaces: [...]}` |
-  | `lambda.functions.<f>.auth` | `lambda.functions.<f>.trigger.auth` |
-  | `lambda.functions.<f>.sqs: true` | `lambda.functions.<f>.trigger: {source: jobs, queue: {name: ...}}` |
+  | `app.entry: lambda_sqs` | `app.entry: <service>` with `trigger: {source: jobs, queue: {name: ...}}` |
+  | `lambda.functions.<f>.http: [...]` | `services.<name>.trigger: {source: http, interfaces: [...]}` |
+  | `lambda.functions.<f>.auth` | `services.<name>.trigger.auth` |
+  | `lambda.functions.<f>.sqs: true` | `services.<name>.trigger: {source: jobs, queue: {name: ...}}` |
   | `lambda.functions.<f>.queue`, `batch_size`, `batching_window_s`, `max_concurrency` | The same keys under `trigger.queue` (`queue` becomes `queue.name`) |
   | `lambda.functions.<f>.report_batch_item_failures` | Removed: `ReportBatchItemFailures` is always on |
   | `loom.serverless.aws.lambda_.http` | `loom.serverless.aws.lambda_.triggers.http` |
@@ -3184,14 +3206,14 @@
   | `loom.serverless.aws.lambda_.sqs.MALFORMED_JOB`, `TIMEOUT_SAFETY_MARGIN_MS` | Internal |
   | `loom.testing.sqs_record(Job, payload, ...)` | `loom.testing.LambdaEvent.jobs(Job, payload, ...)` |
   | `loom.testing.sqs_raw_record(body, ...)` | `loom.testing.LambdaEvent.sqs_record(body, ...)["Records"][0]` |
-  | Deploy manifest `manifest_version: 2` | `manifest_version: 3` adds function settings and queue attributes |
+  | Deploy manifest `manifest_version: 2` | `manifest_version: 4` describes each entry of `services`, with its runtime settings, and the queue attributes |
 
   `loom.serverless.aws.lambda_` exports `LambdaRuntime`, `LambdaHandler`,
   `LambdaUnservedConfigError` and `S3Object` only.
 
 - **lambda:** a `jobs` trigger must declare `trigger.queue`, naming the
   `sqs.queues` entry it consumes: without it the configuration is refused at
-  load, naming the function, and `loom deploy manifest` refuses it too.
+  load, naming the service, and `loom deploy manifest` refuses it too.
   **Migration:** add `queue: {name: <queue>}` to the trigger.
 - **lambda:** `ReportBatchItemFailures` is mandatory: the deploy manifest always
   declares `report_batch_item_failures: true`, and the key is removed from
@@ -3204,8 +3226,8 @@
 
 ### config
 
-- **config:** a `config.overridable` entry reaching `lambda.handler`,
-  `app.discovery` or `lambda.functions.*.trigger` stops every load, as one
+- **config:** a `config.overridable` entry reaching
+  `services.defaults.lambda.handler`, `app.discovery` or `services.*.trigger` stops every load, as one
   reaching `aws` or `sqs.queues` does; `app.*` is such an entry.
   **Migration:** remove such an entry from `config.overridable` and set the
   key in the deployed configuration.
@@ -4017,20 +4039,19 @@
   event, which Lambda retries, then sends to its on-failure destination;
   through a queue it is reported, then dead-lettered. See "Event triggers" in
   the composition guide.
-- **lambda:** `loom deploy manifest <config> [--function x]` prints a
-  versioned JSON manifest (`manifest_version: 3`) of each function of
-  `lambda.functions` for a deployment tool: the handler, code path and
-  queues once, then per function its trigger's `source` and `via`, what its
+- **lambda:** `loom deploy manifest <config> [--service x]` prints a
+  versioned JSON manifest (`manifest_version: 4`) of each service of
+  `services` for a deployment tool: the code path and
+  queues once, then per service its runtime, its trigger's `source` and `via`, what its
   event needs deployed (http routes and `auth`, the queue and its event
   source mapping, or a direct trigger's job, identity and `on_failure`), and
   the secret and SSM parameter names it resolves (never values; no resolver
   runs). It runs the deploy checks of `loom check --deploy` first, prints
-  their findings to stderr and no manifest when one fails. The manifest
-  requires `lambda.handler`. A trigger that consumes a queue must name its
+  their findings to stderr and no manifest when one fails. A trigger that consumes a queue must name its
   entry in `sqs.queues`.
-- **rest:** `loom.rest.E001` also fails a `lambda.functions.<name>.trigger.auth`
+- **rest:** `loom.rest.E001` also fails a `services.<name>.trigger.auth`
   that names no mechanism (`{}`, `jwt: null`, `custom: false`): it replaces
-  `app.rest.auth` for that function.
+  `app.rest.auth` for that service.
 - **lambda:** a Lambda function hosts the `ai` section and manifest `AGENTS`
   on every trigger (`http`, `jobs`, `eventbridge`, `s3`, `sns`, `schedule`). The agent host and every reachable MCP
   server's session open once at Init and stay open across warm invocations.

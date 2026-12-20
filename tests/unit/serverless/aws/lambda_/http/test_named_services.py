@@ -1,4 +1,4 @@
-"""One configuration, several Lambdas: ``app.entry`` and ``lambda.functions``."""
+"""One configuration, several Lambdas: ``app.entry`` and ``services``."""
 
 from __future__ import annotations
 
@@ -25,6 +25,7 @@ from tests.helpers.authenticators import HeaderAuthenticator
 from tests.helpers.aws_island import FakeAwsIsland
 from tests.helpers.composition import AMBIGUOUS_INTERFACE, UNKNOWN_INTERFACE
 from tests.helpers.lambda_jobs import jobs_trigger
+from tests.helpers.lambda_services import lambda_service
 from tests.unit.serverless.aws.lambda_.http._clients import lambda_client
 from tests.unit.serverless.aws.lambda_.http._contract_app import bearer
 from tests.unit.serverless.aws.lambda_.http.doubles import (
@@ -33,19 +34,19 @@ from tests.unit.serverless.aws.lambda_.http.doubles import (
     OK_HEADERS,
     PUBLIC_AND_ADMIN,
     ContractProject,
-    FunctionSecrets,
     NamedProject,
     OpenNamedProject,
     Serve,
+    ServiceSecrets,
 )
 
-_UNSERVED_WARNING = "No function of lambda.functions serves"
+_UNSERVED_WARNING = "No service serves"
 _UNAUTHENTICATED_ITEM = NamedProject.http("ItemInterface", auth={})
 _CUSTOM_AUTH_ITEM = NamedProject.http("ItemInterface", auth={"custom": True})
 
 
-class TestNamedFunctions:
-    def test_a_dynamodb_function_refuses_what_a_sibling_interface_lists(
+class TestNamedServices:
+    def test_a_dynamodb_service_refuses_what_a_sibling_interface_lists(
         self, dynamodb_sibling_project: str, serve: Serve
     ) -> None:
         with pytest.raises(
@@ -54,7 +55,7 @@ class TestNamedFunctions:
         ):
             serve(dynamodb_sibling_project)
 
-    def test_an_http_function_serves_only_its_interfaces(
+    def test_an_http_service_serves_only_its_interfaces(
         self, project: OpenNamedProject, serve: Serve
     ) -> None:
         call = lambda_client(
@@ -75,7 +76,7 @@ class TestNamedFunctions:
         assert call("GET", "/yaml/12", headers=bearer("alice")).status == 200
         assert call("GET", "/items/12", headers=bearer("alice")).status == 404
 
-    def test_the_entry_variable_selects_the_function_in_production(
+    def test_the_entry_variable_selects_the_service_in_production(
         self, project: OpenNamedProject, serve: Serve, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         path = project("public_api", PUBLIC_AND_ADMIN).silence_cursor_check().save()
@@ -86,17 +87,17 @@ class TestNamedFunctions:
         assert call("GET", "/items/12", headers=bearer("alice")).status == 404
         assert call("GET", "/ops/admin", headers=bearer("alice", "admin")).status == 200
 
-    def test_a_function_authenticating_no_caller_stops_startup_in_production(
+    def test_a_service_authenticating_no_caller_stops_startup_in_production(
         self, project: OpenNamedProject, serve: Serve
     ) -> None:
-        functions = {"public_api": _UNAUTHENTICATED_ITEM}
-        path = project("public_api", functions).silence_cursor_check().save()
+        services = {"public_api": _UNAUTHENTICATED_ITEM}
+        path = project("public_api", services).silence_cursor_check().save()
 
-        with pytest.raises(DeployCheckError, match="lambda.functions.public_api.trigger.auth"):
+        with pytest.raises(DeployCheckError, match="services.public_api.trigger.auth"):
             serve(path, environment="production")
 
     @pytest.mark.parametrize(
-        ("function", "authenticator", "headers", "status"),
+        ("service", "authenticator", "headers", "status"),
         [
             (ITEM_HTTP, None, {}, 401),
             (_UNAUTHENTICATED_ITEM, None, {}, 200),
@@ -105,25 +106,25 @@ class TestNamedFunctions:
         ],
         ids=[
             "application-jwt-applies",
-            "function-without-authentication",
+            "service-without-authentication",
             "installer-authenticates",
             "installer-refuses",
         ],
     )
-    def test_a_function_auth_replaces_the_application_auth(
+    def test_a_service_auth_replaces_the_application_auth(
         self,
         project: OpenNamedProject,
         serve: Serve,
-        function: Mapping[str, object],
+        service: Mapping[str, object],
         authenticator: Authenticator | None,
         headers: dict[str, str],
         status: int,
         auth_installer: AuthInstaller,
     ) -> None:
-        named = project("public_api", {"public_api": function})
+        named = project("public_api", {"public_api": service})
         packages = (auth_installer.package(authenticator),) if authenticator is not None else ()
         path = named.save(packages=packages)
-        adapter = LambdaRuntime(function="public_api")
+        adapter = LambdaRuntime(service="public_api")
 
         reply = lambda_client(cast(LambdaHTTPHandler, serve(path, runtime=adapter)))(
             "GET", "/items/12", headers=headers
@@ -135,11 +136,11 @@ class TestNamedFunctions:
         self, project: OpenNamedProject, serve: Serve, auth_installer: AuthInstaller
     ) -> None:
         binding = HeaderAuthenticator()
-        functions = PUBLIC_AND_ADMIN | {"public_api": _CUSTOM_AUTH_ITEM}
-        path = project("public_api", functions).save(packages=(auth_installer.package(binding),))
+        services = PUBLIC_AND_ADMIN | {"public_api": _CUSTOM_AUTH_ITEM}
+        path = project("public_api", services).save(packages=(auth_installer.package(binding),))
         custom = lambda_client(cast(LambdaHTTPHandler, serve(path)))
         jwt = lambda_client(
-            cast(LambdaHTTPHandler, serve(path, runtime=LambdaRuntime(function="admin_api")))
+            cast(LambdaHTTPHandler, serve(path, runtime=LambdaRuntime(service="admin_api")))
         )
 
         custom_status = custom("GET", "/items/12", headers=OK_HEADERS).status
@@ -147,16 +148,16 @@ class TestNamedFunctions:
 
         assert (custom_status, jwt_status, len(binding.seen)) == (200, 200, 1)
 
-    def test_the_entry_selects_the_function_of_a_runtime_built_in_code(
+    def test_the_entry_selects_the_service_of_a_runtime_built_in_code(
         self,
         project: OpenNamedProject,
         serve: Serve,
         monkeypatch: pytest.MonkeyPatch,
         auth_installer: AuthInstaller,
     ) -> None:
-        functions = PUBLIC_AND_ADMIN | {"public_api": _CUSTOM_AUTH_ITEM}
+        services = PUBLIC_AND_ADMIN | {"public_api": _CUSTOM_AUTH_ITEM}
         monkeypatch.setenv("LOOM__APP__ENTRY", "public_api")
-        path = project("admin_api", functions).save(
+        path = project("admin_api", services).save(
             packages=(auth_installer.package(HeaderAuthenticator()),)
         )
         adapter = LambdaRuntime()
@@ -166,7 +167,7 @@ class TestNamedFunctions:
         assert call("GET", "/items/12", headers=OK_HEADERS).status == 200
         assert call("GET", "/ops/admin", headers=OK_HEADERS).status == 404
 
-    def test_a_route_disabled_in_another_function_still_composes(
+    def test_a_route_disabled_in_another_service_still_composes(
         self, project: OpenNamedProject, serve: Serve
     ) -> None:
         path = project("public_api", PUBLIC_AND_ADMIN).disable("GET", "/ops/explode").save()
@@ -175,7 +176,7 @@ class TestNamedFunctions:
 
         assert call("GET", "/items/12", headers=bearer("alice")).status == 200
 
-    def test_a_disabled_route_no_function_declares_is_refused(
+    def test_a_disabled_route_no_service_declares_is_refused(
         self, project: OpenNamedProject, serve: Serve
     ) -> None:
         path = project("public_api", PUBLIC_AND_ADMIN).disable("GET", "/ops/nowhere").save()
@@ -207,7 +208,7 @@ class TestNamedFunctions:
     def test_an_sqs_entry_serves_the_jobs(
         self, project: OpenNamedProject, serve: Serve, island: FakeAwsIsland
     ) -> None:
-        worker = {"trigger": jobs_trigger()}
+        worker = lambda_service(jobs_trigger())
         path = project("worker", {"worker": worker}).manifest_discovery().jobs_queue().save()
 
         handler = cast(SQSBatch, serve(path))
@@ -227,7 +228,6 @@ class TestNamedFunctions:
         self, project: OpenNamedProject, recwarn: pytest.WarningsRecorder
     ) -> None:
         named = project("public_api", ITEM_ONLY)
-        named.config["lambda"]["handler"] = "entry.handler"
         written = Project.as_written(named.save())
 
         DeployManifest.from_project(written)
@@ -235,7 +235,7 @@ class TestNamedFunctions:
         assert not any(_UNSERVED_WARNING in str(warning.message) for warning in recwarn)
 
     @pytest.mark.parametrize(
-        ("entry", "functions", "message"),
+        ("entry", "services", "message"),
         [
             (
                 "public_api",
@@ -250,48 +250,52 @@ class TestNamedFunctions:
             (
                 "public_api",
                 {"public_api": ITEM_HTTP, "other": deepcopy(ITEM_HTTP)},
-                r"'ItemInterface' is served by both lambda\.functions\.(other|public_api) and",
+                r"'ItemInterface' is served by both services\.(other|public_api) and",
             ),
             (
                 "public_api",
                 {
-                    "public_api": {
-                        "trigger": {
+                    "public_api": lambda_service(
+                        {
                             "source": "http",
                             "interfaces": ["ItemInterface"],
                             "queue": "orders",
                         }
-                    }
+                    )
                 },
                 "unknown field `queue`",
             ),
-            ("public_api", {"public_api": {}}, "missing required field `trigger`"),
+            (
+                "public_api",
+                {"public_api": {"runtime": {"kind": "lambda"}}},
+                "missing required field `trigger`",
+            ),
             (
                 "worker",
-                {"worker": {"trigger": {"source": "jobs", "auth": {}}}},
+                {"worker": lambda_service({"source": "jobs", "auth": {}})},
                 "unknown field `auth`",
             ),
-            ("missing", ITEM_ONLY, r"declares no function 'missing' \(declared: public_api\)"),
+            ("missing", ITEM_ONLY, r"declares no service 'missing' \(declared: public_api\)"),
         ],
         ids=[
             "unknown-interface",
             "unknown-sibling-interface",
-            "interface-in-two-functions",
+            "interface-in-two-services",
             "http-with-a-queue",
             "neither",
             "auth-on-jobs",
             "undeclared-entry",
         ],
     )
-    def test_a_misdeclared_function_fails_at_startup(
+    def test_a_misdeclared_service_fails_at_startup(
         self,
         project: OpenNamedProject,
         serve: Serve,
         entry: str,
-        functions: Mapping[str, object],
+        services: Mapping[str, object],
         message: str,
     ) -> None:
-        path = project(entry, functions).save()
+        path = project(entry, services).save()
         with pytest.raises(ConfigError, match=message):
             serve(path)
 
@@ -302,12 +306,12 @@ class TestNamedFunctions:
         with pytest.raises(ConfigError, match=AMBIGUOUS_INTERFACE):
             serve(path)
 
-    def test_an_explicit_undeclared_function_fails_at_startup(
+    def test_an_explicit_undeclared_service_fails_at_startup(
         self, project: OpenNamedProject, serve: Serve
     ) -> None:
         path = project("lambda", ITEM_ONLY).save()
-        with pytest.raises(ConfigError, match=r"declares no function 'typo'"):
-            serve(path, runtime=LambdaRuntime(function="typo"))
+        with pytest.raises(ConfigError, match=r"declares no service 'typo'"):
+            serve(path, runtime=LambdaRuntime(service="typo"))
 
     def test_without_an_entry_create_app_needs_a_runtime(
         self, contract_project: ContractProject, serve: Serve
@@ -320,12 +324,12 @@ class TestNamedFunctions:
     @pytest.mark.parametrize(
         ("entry", "read"),
         [("public_api", []), ("admin_api", ["admin_api"])],
-        ids=["another-function", "admin_api-read1"],
+        ids=["another-service", "admin_api-read1"],
     )
-    def test_a_function_resolves_only_its_own_secrets(
+    def test_a_service_resolves_only_its_own_secrets(
         self, project: OpenNamedProject, serve: Serve, entry: str, read: list[str]
     ) -> None:
-        secrets = FunctionSecrets()
+        secrets = ServiceSecrets()
         named = project(entry, PUBLIC_AND_ADMIN).auth_through_secret("admin_api")
         secrets.path = str(named.path.parent / "jwt.key")
 

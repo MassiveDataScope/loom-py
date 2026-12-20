@@ -44,12 +44,13 @@ from tests.helpers.auth_installer import CUSTOM_AUTH
 from tests.helpers.aws_island import FakeAwsIsland
 from tests.helpers.celery import WorkerDouble
 from tests.helpers.composition import Serving, WithOverrides, composition_project
+from tests.helpers.lambda_services import lambda_service
 from tests.integration.hexagonal.adapters import ANA, BO, gateway_root
 from tests.integration.hexagonal.shipping import TrackShipment, TrackShipmentJob
 
 SHIPPING = "tests.integration.hexagonal.shipping"
-API_FUNCTION = "acme-api"
-WORKER_FUNCTION = "acme-worker"
+API_SERVICE = "acme_api"
+WORKER_SERVICE = "acme_worker"
 STATUS = "in transit"
 PATH_TO_GATEWAY = "TrackShipment -> queries: ShipmentQueries: gateway"
 CALLERS = pytest.mark.parametrize("caller", [ANA, BO], ids=["ana", "bo"])
@@ -266,11 +267,9 @@ def shipping_config() -> dict[str, Any]:
                 }
             }
         },
-        "lambda": {
-            "functions": {
-                API_FUNCTION: {"trigger": api},
-                WORKER_FUNCTION: {"trigger": {"source": "jobs", "queue": {"name": "jobs"}}},
-            }
+        "services": {
+            API_SERVICE: lambda_service(api),
+            WORKER_SERVICE: lambda_service({"source": "jobs", "queue": {"name": "jobs"}}),
         },
         "celery": {
             "broker_url": "memory://",
@@ -282,8 +281,8 @@ def shipping_config() -> dict[str, Any]:
 
 TRANSPORTS: dict[str, Callable[[], Runtime[Any]]] = {
     "fastapi": FastAPIRuntime,
-    "lambda-http": lambda: LambdaRuntime(function=API_FUNCTION),
-    "lambda-jobs": lambda: LambdaRuntime(function=WORKER_FUNCTION, jobs=(TrackShipmentJob,)),
+    "lambda-http": lambda: LambdaRuntime(service=API_SERVICE),
+    "lambda-jobs": lambda: LambdaRuntime(service=WORKER_SERVICE, jobs=(TrackShipmentJob,)),
     "celery": lambda: CeleryRuntime(jobs=(TrackShipmentJob,)),
     "inline-jobs": lambda: Serving(use_cases=(TrackShipment,), jobs=(TrackShipmentJob,)),
 }

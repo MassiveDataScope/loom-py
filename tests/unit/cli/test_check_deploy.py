@@ -16,6 +16,7 @@ from typer.testing import CliRunner
 
 from loom.cli.app import app
 from tests.helpers.deploy_checks import write_failing_check_module
+from tests.helpers.lambda_services import lambda_service
 from tests.unit.cli.conftest import (
     _ALERTS_URL,
     _MISSING_WORKER_QUEUE,
@@ -224,7 +225,7 @@ class TestCheckDeploy:
         self, tmp_path: Path, write_config: WriteConfig, options: tuple[str, ...]
     ) -> None:
         trigger = {"source": "eventbridge", "job": "Missing", "identity": {"subject": "svc:x"}}
-        document = {"app": _SAFE_APP, "lambda": {"functions": {"events": {"trigger": trigger}}}}
+        document = {"app": _SAFE_APP, "services": {"events": lambda_service(trigger)}}
         config = write_config(tmp_path / "app.yaml", document)
 
         result = runner.invoke(app, ["check", "--deploy", *options, str(config)])
@@ -237,9 +238,7 @@ class TestCheckDeploy:
         [
             (
                 {
-                    "lambda": {
-                        "functions": {"worker": _trigger("jobs", queue={"name": "unknown"})}
-                    },
+                    "services": {"worker": _trigger("jobs", queue={"name": "unknown"})},
                     "sqs": {
                         "queues": {"alerts": {"url": _ALERTS_URL}, "jobs": {"url": _QUEUE_URL}}
                     },
@@ -252,7 +251,7 @@ class TestCheckDeploy:
                 "Expected `int` >= 0 - at `$[...].visibility_timeout_s`",
             ),
         ],
-        ids=["function-names-no-queue", "producer-with-invalid-queue-attribute"],
+        ids=["service-names-no-queue", "producer-with-invalid-queue-attribute"],
     )
     def test_queue_declarations_are_checked(
         self, tmp_path: Path, write_config: WriteConfig, declarations: dict[str, Any], message: str
@@ -264,14 +263,14 @@ class TestCheckDeploy:
         assert result.exit_code == 1
         assert message in result.stderr
 
-    def test_a_visibility_under_the_timeout_of_the_consuming_function_fails(
+    def test_a_visibility_under_the_timeout_of_the_consuming_service_fails(
         self, tmp_path: Path, write_config: WriteConfig
     ) -> None:
-        worker = {"timeout_s": 60, "trigger": {"source": "jobs", "queue": {"name": "jobs"}}}
+        worker = lambda_service({"source": "jobs", "queue": {"name": "jobs"}}, timeout_s=60)
         queue = {"url": "https://sqs.eu-west-1.amazonaws.com/1/jobs", "visibility_timeout_s": 30}
         document = {
             "app": _SAFE_APP,
-            "lambda": {"functions": {"worker": worker}},
+            "services": {"worker": worker},
             "sqs": {"queues": {"jobs": queue}},
         }
         config = write_config(tmp_path / "app.yaml", document)
@@ -281,7 +280,7 @@ class TestCheckDeploy:
         assert result.exit_code == 1
         assert (
             "sqs.queues.jobs.visibility_timeout_s (30) is under "
-            "lambda.functions.worker.timeout_s (60)"
+            "services.worker.runtime.timeout_s (60)"
         ) in result.output
 
     def test_a_missing_server_package_does_not_hide_the_rest_checks(

@@ -29,6 +29,7 @@ from tests.helpers.ai import CountingEngineProvider
 from tests.helpers.aws_island import FakeAwsIsland
 from tests.helpers.composition import WithOverrides, composition_project
 from tests.helpers.lambda_jobs import jobs_queue, jobs_trigger
+from tests.helpers.lambda_services import lambda_service
 from tests.helpers.package_writer import ScanPackage
 from tests.integration.ai.adapters.doubles import (
     AGENT,
@@ -134,7 +135,7 @@ def project(
             "startup_timeout_ms": 2000,
         },
         **jobs_queue(),
-        "lambda": {"functions": {WORKER: {"trigger": jobs_trigger()}}},
+        "services": {WORKER: lambda_service(jobs_trigger())},
     }
     yield composition_project(
         ConfigContext.from_dict(document),

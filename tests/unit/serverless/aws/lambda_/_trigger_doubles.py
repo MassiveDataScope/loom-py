@@ -14,7 +14,7 @@ from loom.core.use_case import Input
 from loom.serverless.aws.lambda_ import S3Object
 from tests.helpers.aws import ACCOUNT
 
-EVENT_FUNCTION = "invoices_in"
+EVENT_SERVICE = "invoices_in"
 EVENTS_ARN = f"arn:aws:sqs:eu-west-1:{ACCOUNT}:events"
 
 

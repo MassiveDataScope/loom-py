@@ -1,4 +1,4 @@
-"""Acme shipping over HTTP, on FastAPI and on the Lambda ``http`` function.
+"""Acme shipping over HTTP, on FastAPI and on the Lambda ``http`` service.
 
 H1 on both, the callers each refuses, H7 over concurrent FastAPI requests,
 H5/H6, the start-up refusal on every entry point, and the swap of the

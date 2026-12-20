@@ -1,4 +1,4 @@
-"""The deploy manifest: what each function of ``lambda.functions`` needs deployed.
+"""The deploy manifest: what each service needs deployed.
 
 ``loom deploy manifest`` prints it for a deployment tool. It resolves no
 secret, parameter or variable: a ``${secrets:...}`` or ``${ssm:...}``
@@ -14,7 +14,7 @@ from typing import Any, Final, Literal
 import msgspec
 
 from loom.composition.project import Project
-from loom.core.config import ConfigError
+from loom.core.config import ConfigError, ConfigSection
 from loom.core.config.convert import dump_config
 from loom.core.config.keys import INTERPOLATION
 from loom.core.config.loader import config_strings
@@ -22,101 +22,113 @@ from loom.core.config.resolver import fetched_name, referenced
 from loom.core.model import LoomFrozenStruct
 from loom.jobs.aws.queue import QueueConfig
 from loom.rest.selection import UncomposableDeclaration
-from loom.serverless.aws.lambda_.functions import (
+from loom.serverless.aws.lambda_.interfaces import HttpService
+from loom.serverless.aws.lambda_.services import (
     DEFAULT_MAXIMUM_EVENT_AGE_S,
     DEFAULT_MAXIMUM_RETRY_ATTEMPTS,
     Architecture,
     EventTrigger,
     HttpTrigger,
     JobsTrigger,
-    LambdaConfig,
-    LambdaFunction,
+    RuntimeKind,
+    Service,
+    ServicesConfig,
     SnsTrigger,
     source_of,
 )
-from loom.serverless.aws.lambda_.interfaces import HttpFunction
-from loom.serverless.aws.lambda_.trigger_jobs import TriggerJobs
+from loom.serverless.aws.lambda_.trigger_jobs import ServiceJobs
 
 _HANDLER: Final = re.compile(r"[A-Za-z_][\w.]*\.\w+", re.ASCII)
-_FUNCTION: Final = re.compile(r"[A-Za-z_]\w*", re.ASCII)
 _RESOLVERS: Final = ("secrets", "ssm")
 _MAPPING_KEYS: Final = ("batch_size", "batching_window_s", "max_concurrency")
 
 
-class FunctionManifest(LoomFrozenStruct, frozen=True, kw_only=True):
-    """What triggers one function, what the deployment gives it, and the names it resolves."""
+class RuntimeManifest(LoomFrozenStruct, frozen=True, kw_only=True):
+    """Where one service runs, the code it runs and what the deployment gives it."""
 
-    source: str
-    via: str | None
+    kind: RuntimeKind
+    handler: str
     memory_mb: int | None
     timeout_s: int | None
     architecture: Architecture | None
     ephemeral_storage_mb: int | None
     log_retention_days: int | None
+
+
+class ServiceManifest(LoomFrozenStruct, frozen=True, kw_only=True):
+    """What runs one service, what triggers it, and the names it reaches and resolves."""
+
+    runtime: RuntimeManifest
+    source: str
+    via: str | None
     event: dict[str, Any]
+    stores: tuple[str, ...]
+    jobs: tuple[str, ...]
+    output_queues: tuple[str, ...]
     secrets: tuple[str, ...]
     ssm_parameters: tuple[str, ...]
 
 
 class DeployManifest(LoomFrozenStruct, frozen=True, kw_only=True):
-    """Every function a configuration deploys, for one environment."""
+    """Every service a configuration deploys, for one environment."""
 
-    manifest_version: Literal[3]
+    manifest_version: Literal[4]
     environment: str
-    handler: str
     code_path: str
     queues: dict[str, QueueConfig]
-    functions: dict[str, FunctionManifest]
+    services: dict[str, ServiceManifest]
 
     @classmethod
-    def from_project(cls, project: Project, function: str | None = None) -> DeployManifest:
-        """The manifest of every function of ``lambda.functions``, or of *function* alone.
+    def from_project(cls, project: Project, service: str | None = None) -> DeployManifest:
+        """The manifest of every service, or of *service* alone.
 
         The application's REST declarations are read once, before any
-        function, as every function reads them when it starts; HTTP functions
+        service, as every service reads them when it starts; HTTP services
         list the routes their trigger and ``app.rest.disable_routes`` select.
-        Repository contracts are checked when the function starts.
+        Repository contracts are checked when the service starts.
 
         Args:
             project: The configuration as written, from ``Project.as_written``;
                 its scan of ``app.packages`` is the only one.
-            function: The one function to describe; every function by default.
+            service: The one service to describe; every service by default.
 
         Raises:
-            ConfigError: When ``lambda.handler`` is missing or malformed, no
-                function is declared, a function or a placeholder cannot be
-                named, a section the functions read is misdeclared, an event
-                trigger names a job startup would refuse, a REST declaration
-                is invalid (reported against ``app.rest``), or an HTTP route
-                selection is invalid (reported against its function).
+            ConfigError: When ``services.defaults.lambda.handler`` is malformed, no
+                service is declared, a service or a placeholder cannot be
+                named, a section the services read is misdeclared, an event
+                trigger names a job startup would refuse, a job's input queue is
+                a placeholder or an output queue is undeclared, a REST
+                declaration is invalid (reported against ``app.rest``), or an HTTP route
+                selection is invalid (reported against its service).
         """
         ctx = project.config
-        declared = LambdaConfig.declared_in(ctx)
-        handler = _literal("lambda.handler", declared.handler)
+        declared = ServicesConfig.declared_in(ctx)
+        handler = _literal(ServicesConfig.HANDLER_KEY, declared.defaults.lambda_.handler)
         if not _HANDLER.fullmatch(handler):
-            raise ConfigError(f"lambda.handler {handler!r} must be 'module.attribute'")
-        deployed = declared.deployed_functions(function)
+            raise ConfigError(
+                f"{ServicesConfig.HANDLER_KEY} {handler!r} must be 'module.attribute'"
+            )
+        deployed = declared.deployed_services(service)
         queues = declared.consumed_queues(QueueConfig.declared_in(ctx))
         for queue, config in queues.items():
             _literal(f"sqs.queues.{queue}.url", config.url)
-        if declared.has_job_triggers:
-            TriggerJobs.from_jobs(project.discovered.jobs).check(declared)
-        builder = _ManifestBuilder(project, declared, queues)
+        discovered = project.discovered.jobs if declared.has_job_triggers else ()
+        jobs = ServiceJobs.resolve(ctx, declared, discovered, queues)
+        builder = _ManifestBuilder(project, declared, queues, jobs)
         return cls(
-            manifest_version=3,
+            manifest_version=4,
             environment=str(project.environment),
-            handler=handler,
             code_path=project.app.code_path,
             queues=queues,
-            functions={name: builder.function(name, found) for name, found in deployed.items()},
+            services={name: builder.service(name, found) for name, found in deployed.items()},
         )
 
 
 class _ManifestBuilder:
-    """Describe functions from one validated project and deployment configuration.
+    """Describe services from one validated project and deployment configuration.
 
     The application's REST declarations are read once, when the builder is
-    made, as every function reads them when it starts.
+    made, as every service reads them when it starts.
 
     Raises:
         ConfigError: A REST declaration is invalid, reported against
@@ -126,8 +138,9 @@ class _ManifestBuilder:
     def __init__(
         self,
         project: Project,
-        declared: LambdaConfig,
+        declared: ServicesConfig,
         queues: Mapping[str, QueueConfig],
+        jobs: ServiceJobs,
     ) -> None:
         from loom.rest.discovery import RestRoutes
 
@@ -135,38 +148,41 @@ class _ManifestBuilder:
         self._declared = declared
         self._document = project.config.document()
         self._queues = queues
+        self._jobs = jobs
         with UncomposableDeclaration.at("app.rest declarations"):
             self._routes = RestRoutes(project)
 
-    def function(self, name: str, function: LambdaFunction) -> FunctionManifest:
-        """Describe the function *name* and the resources its trigger uses."""
-        if not _FUNCTION.fullmatch(name):
-            raise ConfigError(f"lambda.functions.{name} must be named by a Python identifier")
-        trigger = function.trigger
+    def service(self, name: str, service: Service) -> ServiceManifest:
+        """Describe the service *name* and the resources its trigger uses."""
+        trigger = service.trigger
         event: dict[str, Any]
         if isinstance(trigger, HttpTrigger):
-            with UncomposableDeclaration.at(f"lambda.functions.{name}"):
-                event = self._http_event(name)
+            with UncomposableDeclaration.at(f"{ConfigSection.SERVICES}.{name}"):
+                event = self._http_event(name, trigger)
         elif isinstance(trigger, EventTrigger) and not trigger.is_queued:
             event = self._direct_event(trigger)
         else:
             event = self._queue_event(trigger)
+        jobs = self._jobs.by_service[name]
         secrets, parameters = self._references(name)
-        return FunctionManifest(
+        return ServiceManifest(
+            runtime=RuntimeManifest(
+                kind=service.runtime.kind,
+                handler=self._declared.defaults.lambda_.handler,
+                **msgspec.structs.asdict(service.runtime),
+            ),
             source=source_of(trigger),
             via=trigger.via if isinstance(trigger, EventTrigger) else None,
-            memory_mb=function.memory_mb,
-            timeout_s=function.timeout_s,
-            architecture=function.architecture,
-            ephemeral_storage_mb=function.ephemeral_storage_mb,
-            log_retention_days=function.log_retention_days,
             event=event,
+            stores=tuple(sorted(service.stores)),
+            jobs=jobs.names,
+            output_queues=jobs.output_queues,
             secrets=secrets,
             ssm_parameters=parameters,
         )
 
     def _queue_event(self, trigger: JobsTrigger | EventTrigger) -> dict[str, Any]:
-        """The key of ``sqs.queues`` the function consumes and its event source mapping.
+        """The key of ``sqs.queues`` the service consumes and its event source mapping.
 
         The resolved queue decides whether a dead-letter queue is required. A
         queued event trigger adds its ``job`` and ``identity``; an sns one,
@@ -206,16 +222,17 @@ class _ManifestBuilder:
             },
         }
 
-    def _http_event(self, name: str) -> dict[str, Any]:
-        """Publish the routes and masked authentication the HTTP function serves.
+    def _http_event(self, name: str, trigger: HttpTrigger) -> dict[str, Any]:
+        """Publish the exposure, routes and masked authentication the HTTP service declares.
 
         Each route says whether it is ``public``, as its declaration does, so a
         gateway authorizer can skip it.
         """
-        served = HttpFunction.from_config(self._project.config, name, self._declared)
+        served = HttpService.from_config(self._project.config, name, self._declared)
         published = self._routes.select_routes(served.select).published_routes
         routes = sorted(published, key=lambda keyed: (keyed.key.full_path, keyed.key.method))
         return {
+            "exposure": trigger.exposure.value,
             "routes": [
                 {
                     "method": keyed.key.method,
@@ -228,13 +245,13 @@ class _ManifestBuilder:
         }
 
     def _references(self, name: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
-        """The secret and parameter names function *name* resolves, the other functions' left out.
+        """The secret and parameter names service *name* resolves, the other services' left out.
 
         Raises:
             ConfigError: When a placeholder nests another, or names a wildcard.
         """
         found: dict[str, set[str]] = {resolver: set() for resolver in _RESOLVERS}
-        for path, text in self._function_strings(name):
+        for path, text in self._service_strings(name):
             try:
                 references = referenced(text, _RESOLVERS)
             except ConfigError as exc:
@@ -248,20 +265,18 @@ class _ManifestBuilder:
                 )
         return tuple(sorted(found["secrets"])), tuple(sorted(found["ssm"]))
 
-    def _function_strings(self, name: str) -> Iterator[tuple[tuple[str, ...], str]]:
-        """Yield project strings and paths visible to the named function."""
+    def _service_strings(self, name: str) -> Iterator[tuple[tuple[str, ...], str]]:
+        """Yield project strings and paths visible to the named service."""
         for path, text in config_strings(self._document):
-            if path[:2] == ("lambda", "functions") and path[2:3] != (name,):
+            if path[:1] == (ConfigSection.SERVICES,) and path[1:2] != (name,):
                 continue
             yield path, text
 
 
-def _literal(key: str, value: str | None) -> str:
-    if value is None:
-        raise ConfigError(f"{key} is missing: the manifest names it")
+def _literal(key: str, value: str) -> str:
     if INTERPOLATION in value:
         raise ConfigError(f"{key} must be written as a value, not a placeholder")
     return value
 
 
-__all__ = ["DeployManifest", "FunctionManifest"]
+__all__ = ["DeployManifest", "RuntimeManifest", "ServiceManifest"]

@@ -381,9 +381,9 @@ class TestProjectScan:
         [
             pytest.param(lambda: CeleryRuntime(), _CELERY, id="celery"),
             pytest.param(
-                lambda: LambdaRuntime(function="worker"),
-                "lambda:\n  functions:\n    worker:\n      trigger:\n        source: jobs\n"
-                "        queue:\n          name: jobs\n",
+                lambda: LambdaRuntime(service="worker"),
+                "services:\n  worker:\n    runtime: {kind: lambda}\n    trigger:\n"
+                "      source: jobs\n      queue:\n        name: jobs\n",
                 id="lambda-jobs",
             ),
             pytest.param(

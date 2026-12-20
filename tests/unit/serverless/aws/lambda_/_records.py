@@ -1,4 +1,4 @@
-"""SQS record builders and the jobs function shared by Lambda adapter tests."""
+"""SQS record builders and the jobs service shared by Lambda adapter tests."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ import msgspec
 
 from loom.core.job.envelope import JobEnvelope
 from loom.testing import LambdaEvent, make
+from tests.helpers.lambda_services import lambda_service
 
 RecordFactory = Callable[..., dict[str, Any]]
 WORKER = "worker"
@@ -29,13 +30,13 @@ def consumed_queues(*names: str) -> dict[str, Any]:
 
 
 def with_worker(document: dict[str, Any], **mapping: Any) -> dict[str, Any]:
-    """*document* declaring the jobs function :data:`WORKER`, its ``queue`` block *mapping*.
+    """*document* declaring the jobs service :data:`WORKER`, its ``queue`` block *mapping*.
 
     The queue of the block is mapped by ``sqs.queues``, as a consumer needs.
     """
     trigger = {"source": "jobs", "queue": {"name": "jobs", **mapping}}
-    worker = {"trigger": trigger}
-    return consumed_queues("jobs") | document | {"lambda": {"functions": {WORKER: worker}}}
+    worker = lambda_service(trigger)
+    return consumed_queues("jobs") | document | {"services": {WORKER: worker}}
 
 
 def make_record(

@@ -31,6 +31,7 @@ from tests.helpers.composition import composition_project
 from tests.helpers.dynamodb import MotoTable
 from tests.helpers.jobs import BROKER
 from tests.helpers.lambda_jobs import jobs_queue, jobs_trigger
+from tests.helpers.lambda_services import lambda_service
 from tests.helpers.package_writer import ScanPackage
 from tests.unit.celery_bootstrap.doubles import (
     CachedWorkerModel,
@@ -137,12 +138,9 @@ def worker_interfaces(mocked_aws: None, monkeypatch: pytest.MonkeyPatch) -> Work
                         },
                     },
                     "celery": {"broker_url": "memory://", "result_backend": "cache+memory://"},
-                    "lambda": {
-                        "handler": "entry.handler",
-                        "functions": {
-                            "api": {"trigger": {"source": "http", "interfaces": ["RecordLabels"]}},
-                            "worker": {"trigger": jobs_trigger()},
-                        },
+                    "services": {
+                        "api": lambda_service({"source": "http", "interfaces": ["RecordLabels"]}),
+                        "worker": lambda_service(jobs_trigger()),
                     },
                     **jobs_queue(),
                     "stores": {

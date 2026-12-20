@@ -37,7 +37,7 @@ from tests.unit.celery_bootstrap.conftest import WorkerInterfaces
 
 
 class _SyncJob(Job[int]):
-    __queue__ = "default"
+    __input_queue__ = "default"
     __countdown__ = 0
     __timeout__ = None
     __priority__ = 0
@@ -325,14 +325,14 @@ _COMPOSITIONS = pytest.mark.parametrize(
     "runtime",
     [
         pytest.param(FastAPIRuntime, id="fastapi"),
-        pytest.param(lambda: LambdaRuntime(function="api"), id="lambda-http-other-interface"),
-        pytest.param(lambda: LambdaRuntime(function="worker"), id="lambda-jobs"),
+        pytest.param(lambda: LambdaRuntime(service="api"), id="lambda-http-other-interface"),
+        pytest.param(lambda: LambdaRuntime(service="worker"), id="lambda-jobs"),
         pytest.param(adapter.CeleryRuntime, id="celery"),
     ],
 )
 
 
-@pytest.mark.filterwarnings("ignore:No function of lambda.functions serves")
+@pytest.mark.filterwarnings("ignore:No service serves")
 class TestWorkerInterfaces:
     @_COMPOSITIONS
     def test_every_composition_refuses_a_default_crud_the_store_cannot_list(

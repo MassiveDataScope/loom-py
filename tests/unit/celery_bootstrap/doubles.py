@@ -18,14 +18,14 @@ class WorkerProject(Protocol):
 
 
 class PingJob(Job[int]):
-    __queue__ = "default"
+    __input_queue__ = "default"
 
     def execute(self) -> int:
         return 1
 
 
 class SecondJob(Job[int]):
-    __queue__ = "default"
+    __input_queue__ = "default"
 
     def execute(self) -> int:
         return 2
@@ -37,7 +37,7 @@ class LookupUseCase(UseCase[object, object]):
 
 
 class NoopJob(Job[None]):
-    __queue__ = "default"
+    __input_queue__ = "default"
     __countdown__ = 0
     __timeout__ = None
     __priority__ = 0

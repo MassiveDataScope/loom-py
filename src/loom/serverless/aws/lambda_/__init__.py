@@ -1,7 +1,7 @@
-"""AWS Lambda: one runtime serving the trigger each deployed function declares.
+"""AWS Lambda: one runtime serving the trigger each deployed service declares.
 
-The names load on first access, so a function running jobs or events never
-loads the HTTP stack (FastAPI, Starlette, Mangum). An ``http`` function needs
+The names load on first access, so a service running jobs or events never
+loads the HTTP stack (FastAPI, Starlette, Mangum). An ``http`` service needs
 the ``lambda`` extra; the others need none::
 
     pip install "loom-kernel[lambda]"

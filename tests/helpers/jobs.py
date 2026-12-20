@@ -44,7 +44,7 @@ SQS_FIFO_URL = "https://sqs.eu-west-1.amazonaws.com/123456789012/orders.fifo"
 
 
 class EmailJob(Job[str]):
-    __queue__ = "emails"
+    __input_queue__ = "emails"
 
     def execute(self) -> str:
         return "email"

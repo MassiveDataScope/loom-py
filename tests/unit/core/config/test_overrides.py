@@ -375,13 +375,18 @@ class TestConfigOverridableAllowlist:
             "aws.*",
             "sqs.queues.default",
             "sqs.*.default",
-            "lambda.functions.*.trigger",
-            "lambda.functions.worker.trigger.job",
-            "Lambda.Functions.worker.Trigger.identity.subject",
-            "lambda.functions.worker.trigger.identity.roles",
-            "lambda.functions.*.*.via",
-            "lambda.*.*.trigger.queue",
-            "lambda.handler",
+            "services.*.trigger",
+            "services.worker.trigger.job",
+            "Services.worker.Trigger.identity.subject",
+            "services.worker.trigger.identity.roles",
+            "services.*.*.queue",
+            "services.worker.stores",
+            "services.*.stores",
+            "Services.worker.Stores",
+            "services.*.trigger.queue",
+            "services.defaults.lambda.handler",
+            "services.*.lambda.handler",
+            "services.defaults.*.handler",
             "app.packages",
             "app.entry_points",
             "app.agents",
@@ -564,6 +569,28 @@ class TestRetiredKeysCannotReturn:
 
         with pytest.raises(ConfigError, match=r"database was removed.*stores\.default"):
             ConfigContext.for_application(path, environment=Environment.LOCAL)
+
+    def test_loading_an_application_file_refuses_the_retired_lambda_section(
+        self, yaml_tree: YamlTree
+    ) -> None:
+        path = yaml_tree.document({"app": {"name": "x"}, "lambda": {"functions": {}}})
+
+        with pytest.raises(ConfigError) as error:
+            ConfigContext.for_application(path, environment=Environment.LOCAL)
+
+        assert str(error.value) == (
+            "lambda was removed; declare each function as services.<name>, its settings under "
+            "runtime with kind: lambda, and move lambda.defaults and lambda.handler to "
+            "services.defaults.lambda"
+        )
+
+    def test_every_retired_section_is_named_at_once(self, yaml_tree: YamlTree) -> None:
+        document = {"app": {"name": "x"}, "database": {"url": "sqlite://"}, "lambda": {"a": 1}}
+
+        with pytest.raises(ConfigError, match=r"database was removed.*; lambda was removed"):
+            ConfigContext.for_application(
+                yaml_tree.document(document), environment=Environment.LOCAL
+            )
 
     def test_an_override_cannot_bring_a_retired_key_back(
         self, yaml_tree: YamlTree, monkeypatch: pytest.MonkeyPatch

@@ -1,4 +1,4 @@
-"""A jobs function settles each SQS message by what its job came to, and calls SQS no more."""
+"""A jobs service settles each SQS message by what its job came to, and calls SQS no more."""
 
 from __future__ import annotations
 
@@ -101,7 +101,7 @@ def serve(
         document = with_worker(
             {
                 "app": {"name": "lambda-sqs"},
-                "jobs": {job.__name__: {"queue": "jobs"} for job in _JOB_TYPES},
+                "jobs": {job.__name__: {"input_queue": "jobs"} for job in _JOB_TYPES},
             },
             batch_size=5,
         )

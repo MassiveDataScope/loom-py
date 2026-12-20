@@ -229,7 +229,7 @@ from loom.core.use_case import Input, LoadById
 
 
 class SendRestockEmailJob(Job[bool]):
-    __queue__ = "notifications"
+    __input_queue__ = "notifications"
 
     async def execute(
         self,

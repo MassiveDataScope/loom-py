@@ -1,6 +1,6 @@
-"""A function running jobs: composed with Lambda pool defaults, each job run within the invocation.
+"""A service running jobs: composed with Lambda pool defaults, each job run within the invocation.
 
-Shared by the ``jobs`` function, the queued event triggers and the direct ones.
+Shared by the ``jobs`` service, the queued event triggers and the direct ones.
 """
 
 from __future__ import annotations
@@ -133,7 +133,7 @@ class QueueConsumer(JobConsumer):
         """
         config = SQSConfig.load(application.config)
         if queue_name not in config.queues:
-            raise ConfigError(f"sqs.queues.{queue_name} is missing: a function consumes that queue")
+            raise ConfigError(f"sqs.queues.{queue_name} is missing: a service consumes that queue")
         clients = application.kernel.container.resolve(AwsClients)
         settlement = SQSJobSettlement(clients, config, queue_name)
         queue = settlement.queue

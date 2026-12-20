@@ -4,20 +4,18 @@ from loom.core.di.container import LoomContainer
 from loom.core.di.installer import Installer
 from loom.core.resources import Resource
 from loom.http.auth.abc import Authenticator
+from tests.helpers.lambda_services import lambda_service
 from tests.helpers.package_writer import ScanPackage
 
 CUSTOM_AUTH = {"custom": True}
-CUSTOM_LAMBDA = {
-    "handler": "entry.handler",
-    "functions": {
-        "api": {
-            "trigger": {
-                "source": "http",
-                "interfaces": ["ConfigPingInterface"],
-                "auth": CUSTOM_AUTH,
-            }
+CUSTOM_SERVICES = {
+    "api": lambda_service(
+        {
+            "source": "http",
+            "interfaces": ["ConfigPingInterface"],
+            "auth": CUSTOM_AUTH,
         }
-    },
+    )
 }
 
 

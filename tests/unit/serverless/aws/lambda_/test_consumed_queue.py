@@ -1,4 +1,4 @@
-"""A function consuming an SQS queue checks it at Init; only a consumer asks SQS about it."""
+"""A service consuming an SQS queue checks it at Init; only a consumer asks SQS about it."""
 
 from __future__ import annotations
 
@@ -38,7 +38,7 @@ Mount = Callable[..., Application]
 
 @pytest.fixture
 def mount(monkeypatch: pytest.MonkeyPatch, scanned_package: ScanPackage) -> Mount:
-    """Compose, mount and close a jobs function over *client*.
+    """Compose, mount and close a jobs service over *client*.
 
     A ``None`` client leaves AWS as is.
     """
@@ -98,7 +98,7 @@ class TestConsumedQueue:
     def test_max_attempts_on_a_job_of_a_dead_letter_queue_fails_start_up(
         self, tmp_path: Path, probe: tuple[type[Job[None]], Probe], mount: Mount
     ) -> None:
-        jobs = {probe[0].__name__: {"queue": "jobs", "retry": {"max_attempts": 7}}}
+        jobs = {probe[0].__name__: {"input_queue": "jobs", "retry": {"max_attempts": 7}}}
 
         with pytest.raises(
             ConfigError, match=r"declares jobs\.<Job>\.retry\.max_attempts.*maxReceiveCount"
@@ -108,7 +108,7 @@ class TestConsumedQueue:
     def test_a_job_of_another_queue_is_not_checked_against_this_one(
         self, tmp_path: Path, probe: tuple[type[Job[None]], Probe], mount: Mount
     ) -> None:
-        jobs = {probe[0].__name__: {"queue": "elsewhere", "retry": {"max_attempts": 7}}}
+        jobs = {probe[0].__name__: {"input_queue": "elsewhere", "retry": {"max_attempts": 7}}}
 
         mount(tmp_path, probe, FakeSqs(_POLICY), jobs=jobs)
 
@@ -116,7 +116,7 @@ class TestConsumedQueue:
         self, tmp_path: Path, probe: tuple[type[Job[None]], Probe], mount: Mount
     ) -> None:
         client = FakeSqs()
-        jobs = {probe[0].__name__: {"queue": "jobs", "retry": {"max_attempts": 7}}}
+        jobs = {probe[0].__name__: {"input_queue": "jobs", "retry": {"max_attempts": 7}}}
 
         mount(tmp_path, probe, client, queue={"abandoned": "discard"}, jobs=jobs)
 
@@ -126,7 +126,7 @@ class TestConsumedQueue:
         self, tmp_path: Path, probe: tuple[type[Job[None]], Probe], mount: Mount
     ) -> None:
         jobs = {"defaults": {"retry": {"max_attempts": 9}}}
-        jobs[probe[0].__name__] = {"queue": "jobs"}
+        jobs[probe[0].__name__] = {"input_queue": "jobs"}
 
         application = mount(tmp_path, probe, FakeSqs(_POLICY), jobs=jobs)
 
@@ -139,7 +139,7 @@ class TestConsumedQueue:
         caplog: pytest.LogCaptureFixture,
         mount: Mount,
     ) -> None:
-        jobs = {probe[0].__name__: {"queue": "jobs"}}
+        jobs = {probe[0].__name__: {"input_queue": "jobs"}}
 
         mount(tmp_path, probe, FakeSqs(_POLICY), jobs=jobs)
 
@@ -186,7 +186,7 @@ class TestConsumedQueue:
         mount: Mount,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        jobs = {probe[0].__name__: {"queue": "jobs"}}
+        jobs = {probe[0].__name__: {"input_queue": "jobs"}}
         island = FakeAwsIsland(make_client=lambda service, config: FakeSqs(_POLICY)).install(
             monkeypatch
         )

@@ -14,6 +14,7 @@ from loom.serverless.aws.lambda_ import LambdaRuntime
 from loom.serverless.aws.lambda_.triggers.http import LambdaHTTPHandler
 from loom.testing import LambdaTestClient
 from loom.testing.lambda_http import EventFormat
+from tests.helpers.lambda_services import lambda_service
 from tests.unit.serverless.aws.lambda_.http._contract_app import bearer, write_contract_project
 
 pytestmark = pytest.mark.timeout(60)
@@ -21,15 +22,13 @@ pytestmark = pytest.mark.timeout(60)
 
 @pytest.fixture(scope="module")
 def config(tmp_path_factory: pytest.TempPathFactory) -> str:
-    functions: dict[str, Any] = {
-        "functions": {
-            "items": {"trigger": {"source": "http", "interfaces": ["ItemInterface"]}},
-            "ops": {
-                "trigger": {"source": "http", "interfaces": ["OpsInterface", "PublicInterface"]}
-            },
-        }
+    services: dict[str, Any] = {
+        "items": lambda_service({"source": "http", "interfaces": ["ItemInterface"]}),
+        "ops": lambda_service(
+            {"source": "http", "interfaces": ["OpsInterface", "PublicInterface"]}
+        ),
     }
-    return write_contract_project(tmp_path_factory.mktemp("lambda-client"), **{"lambda": functions})
+    return write_contract_project(tmp_path_factory.mktemp("lambda-client"), services=services)
 
 
 @pytest.fixture(scope="module")
@@ -87,7 +86,7 @@ class TestLambdaTestClient:
 
         assert (response.status_code, response.json()["detail"]["code"]) == (400, "bad_request")
 
-    def test_the_function_sees_the_decoded_path(self, client: LambdaTestClient) -> None:
+    def test_the_service_sees_the_decoded_path(self, client: LambdaTestClient) -> None:
         assert client.post("/public/who%61mi").json() == {"subject": ""}
 
     @pytest.mark.parametrize(
@@ -135,11 +134,11 @@ class TestLambdaTestClient:
 
         assert (response.status_code, response.json()["detail"]["code"]) == (403, "forbidden")
 
-    def test_a_client_built_from_the_configuration_serves_only_its_function(
+    def test_a_client_built_from_the_configuration_serves_only_its_service(
         self, config: str
     ) -> None:
         alice = bearer("alice")
-        with LambdaTestClient(config, function="items", environment="test") as client:
+        with LambdaTestClient(config, service="items", environment="test") as client:
             served = client.get("/items/7", headers=alice).status_code
             unserved = client.get("/ops/admin", headers=alice).status_code
 
@@ -157,14 +156,14 @@ class TestLambdaTestClient:
         monkeypatch.delenv("LOOM_CONFIG_DIR", raising=False)
         if source == "variable":
             monkeypatch.setenv("LOOM_CONFIG_DIR", str(directory))
-        with LambdaTestClient(function="items", environment="test") as client:
+        with LambdaTestClient(service="items", environment="test") as client:
             served = client.get("/items/7", headers=bearer("alice")).status_code
 
         assert served == 200
 
     def test_a_handler_takes_no_create_app_options(self, handler: LambdaHTTPHandler) -> None:
         with pytest.raises(ValueError, match="need a configuration path"):
-            LambdaTestClient(handler, function="items")
+            LambdaTestClient(handler, service="items")
 
     def test_closing_a_client_leaves_a_handler_passed_in_open(
         self, handler: LambdaHTTPHandler, alice: dict[str, str]

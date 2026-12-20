@@ -22,7 +22,7 @@ from tests.helpers.celery import CeleryBroker
 from tests.helpers.jobs import BROKER, JobsAdapter, job_project
 from tests.helpers.loggers import CapturedLog
 
-_CONFIGURED = {"queue": "reports", "countdown": 5, "priority": 3, "timeout": 60}
+_CONFIGURED = {"input_queue": "reports", "countdown": 5, "priority": 3, "timeout": 60}
 _DECLARED = {"queue": "default", "countdown": 0, "priority": 0, "soft_time_limit": None}
 
 
@@ -93,7 +93,7 @@ class TestJobSettings:
             },
             "plain": _DECLARED,
         }
-        assert (_ReportJob.__queue__, _ReportJob.__countdown__, _ReportJob.__timeout__) == (
+        assert (_ReportJob.__input_queue__, _ReportJob.__countdown__, _ReportJob.__timeout__) == (
             "default",
             0,
             None,

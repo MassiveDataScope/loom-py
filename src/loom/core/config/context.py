@@ -13,7 +13,11 @@ from loom.core.config.errors import ConfigError
 from loom.core.config.keys import ConfigSection
 from loom.core.config.loader import load_config
 from loom.core.config.loader import section as _section
-from loom.core.config.retired import retired_database_keys, retired_persistence_keys
+from loom.core.config.retired import (
+    retired_database_keys,
+    retired_lambda_section,
+    retired_persistence_keys,
+)
 from loom.core.errors import InvalidType
 from loom.core.model.types import PositiveSeconds
 
@@ -114,8 +118,8 @@ class ConfigContext:
         Raises:
             ConfigError: When a file cannot be loaded, an override is refused
                 (see :meth:`~loom.core.config.overrides.ApplicationOverrides.apply`),
-                or the result declares a retired persistence key (``database``,
-                ``persistence``, ...), naming its ``stores`` replacement.
+                or the result declares a retired section (``database``,
+                ``persistence``, ``lambda``), naming its replacement.
         """
         from loom.core.config.overrides import ApplicationOverrides
 
@@ -193,23 +197,25 @@ class ConfigContext:
         return cast("dict[str, Any]", OmegaConf.to_container(self._config, resolve=False))
 
     def reject_retired_sections(self) -> None:
-        """Fail when the configuration declares persistence outside ``stores``.
+        """Fail when the configuration declares a section loom no longer reads.
 
         ``database``, ``database.<name>`` and ``persistence`` were replaced by the
         ``stores.<name>`` sections and ``stores.settings``. Reading them next to
         ``stores`` would mix two contracts, so every load refuses them and names
-        the replacement. The sections are read as written: no placeholder resolves.
+        the replacement. ``lambda`` was replaced by ``services``. The sections are
+        read as written: no placeholder resolves.
 
         Raises:
-            ConfigError: Naming every retired key found and its ``stores.``
-                replacement.
+            ConfigError: Naming every retired key found and its replacement.
         """
-        problems = [
+        persistence = [
             *retired_database_keys(self.raw("database")),
             *retired_persistence_keys(self.raw("persistence")),
         ]
+        problems = [f"{'; '.join(persistence)} (ADR 0008)"] if persistence else []
+        problems += retired_lambda_section(self.raw("lambda"))
         if problems:
-            raise ConfigError("; ".join(problems) + " (ADR 0008)")
+            raise ConfigError("; ".join(problems))
 
     def section_optional(self, key: str | ConfigSection, target: type[T]) -> T | None:
         """Extract *key* as *target* when present, otherwise return ``None``.

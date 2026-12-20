@@ -43,6 +43,7 @@ from tests.helpers.auth_installer import CUSTOM_AUTH
 from tests.helpers.authenticators import RecordingAuthenticator
 from tests.helpers.compiled_routes import MountedApp, SelectRoutes
 from tests.helpers.composition import NO_DOCS, ProjectFactory, write_project
+from tests.helpers.lambda_services import lambda_service
 from tests.helpers.openapi import AppSurface, InterfaceDocument, OpenApiDocument
 from tests.helpers.package_writer import ScanPackage
 from tests.unit.http.doubles import AsgiClient, HmacConfig, JwtSection
@@ -190,10 +191,7 @@ def refused_converter(
         rest={**NO_DOCS, "interfaces": interfaces},
         sections={
             "checks": {"silenced": ["loom.cursors.E001", "loom.rest.E001"]},
-            "lambda": {
-                "handler": "entry.handler",
-                "functions": {"api": {"trigger": {"source": "http", "interfaces": [served]}}},
-            },
+            "services": {"api": lambda_service({"source": "http", "interfaces": [served]})},
         },
     )
     refusal = f"{served}: route (GET, {_CONVERTER_PATH!r}): " + NOT_A_NAME.format(

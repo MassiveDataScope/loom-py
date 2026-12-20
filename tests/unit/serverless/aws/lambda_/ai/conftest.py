@@ -43,7 +43,7 @@ def agent_written(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def jobs_project(tmp_path: Path) -> JobsProject:
-    """A jobs function's project with the packages of *manifest* and the ``ai`` section."""
+    """A jobs service's project with the packages of *manifest* and the ``ai`` section."""
 
     def build(manifest: str, ai: dict[str, Any]) -> Project:
         document = with_worker(
@@ -67,7 +67,7 @@ def jobs_project(tmp_path: Path) -> JobsProject:
 
 @pytest.fixture(params=["http", "jobs"], ids=["http", "jobs"])
 def stdio_project(request: pytest.FixtureRequest, jobs_project: JobsProject) -> Project:
-    """A function of each kind whose ``ai`` section speaks to an MCP server over stdio."""
+    """A service of each kind whose ``ai`` section speaks to an MCP server over stdio."""
     if request.param == "http":
         return composition_project(
             ConfigContext.from_dict({"app": _UNDISCOVERABLE_APP, "ai": STDIO_AI})

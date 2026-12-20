@@ -18,6 +18,7 @@ import yaml
 
 from loom.core.environment_variables import CONFIG_DIR_VARIABLE, ENVIRONMENT_VARIABLE
 from tests.helpers.aws_island import FakeAwsIsland
+from tests.helpers.lambda_services import lambda_service
 
 SRC = Path(__file__).resolve().parents[3] / "src"
 
@@ -42,7 +43,7 @@ _UNAUTHENTICATED_APP: dict[str, Any] = {
 }
 
 _MISSING_WORKER_QUEUE = (
-    "lambda.functions.worker.trigger.queue.name must name the queue it consumes, "
+    "services.worker.trigger.queue.name must name the queue it consumes, "
     "a key of sqs.queues (declared: alerts, jobs)"
 )
 
@@ -230,20 +231,18 @@ def _config(package: str) -> dict[str, Any]:
         },
         "sqs": {"queues": {"jobs": {"url": _QUEUE_URL}, "alerts": {"url": _ALERTS_URL}}},
         "checks": {"silenced": ["loom.cursors.E001"]},
-        "lambda": {
-            "handler": "entry.handler",
-            "functions": {
-                "public": _trigger("http", interfaces=["OrdersInterface", "health"]),
-                "admin": _trigger("http", interfaces=["AdminInterface"], auth=admin_auth),
-                "worker": _trigger("jobs", queue={"name": "jobs", "batch_size": 5}),
-                "invoices_in": _trigger(
-                    "eventbridge",
-                    job="ImportInvoice",
-                    identity={"subject": "svc:invoices", "roles": ["invoice_importer"]},
-                    maximum_retry_attempts=1,
-                ),
-                "alerts": _trigger("sns", queue={"name": "alerts"}, job="ImportInvoice"),
-            },
+        "services": {
+            "defaults": {"lambda": {"handler": "entry.handler"}},
+            "public": _trigger("http", interfaces=["OrdersInterface", "health"]),
+            "admin": _trigger("http", interfaces=["AdminInterface"], auth=admin_auth),
+            "worker": _trigger("jobs", queue={"name": "jobs", "batch_size": 5}),
+            "invoices_in": _trigger(
+                "eventbridge",
+                job="ImportInvoice",
+                identity={"subject": "svc:invoices", "roles": ["invoice_importer"]},
+                maximum_retry_attempts=1,
+            ),
+            "alerts": _trigger("sns", queue={"name": "alerts"}, job="ImportInvoice"),
         },
     }
 
@@ -251,7 +250,7 @@ def _config(package: str) -> dict[str, Any]:
 def _trigger(source: str, **declared: Any) -> dict[str, Any]:
     if source in {"eventbridge", "s3", "sns", "schedule"}:
         declared = {"identity": {"subject": "svc:test"}, **declared}
-    return {"trigger": {"source": source, **declared}}
+    return lambda_service({"source": source, **declared})
 
 
 _DELETE = object()

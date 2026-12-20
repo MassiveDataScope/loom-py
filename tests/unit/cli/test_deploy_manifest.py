@@ -1,4 +1,4 @@
-"""``loom deploy``: what each Lambda function needs deployed, and if it composes."""
+"""``loom deploy``: what each Lambda service needs deployed, and if it composes."""
 
 from __future__ import annotations
 
@@ -92,20 +92,64 @@ class SettleInvoice(Job[None]):
 _SENTINEL = "resolved-secret-value"
 _JOB_SECRETS = {"secrets": ["/shop/jwt"], "ssm_parameters": ["/shop/db-url"]}
 
+_SENDING_JOBS_SOURCE = """\
+from loom.core.job.job import Job
+
+
+class ChargeOrder(Job[None]):
+    __input_queue__ = "jobs"
+    __output_queues__ = ("receipts", "alerts")
+
+    async def execute(self) -> None:
+        return None
+
+
+class RefundOrder(Job[None]):
+    __input_queue__ = "jobs"
+    __output_queues__ = ("alerts",)
+
+    async def execute(self) -> None:
+        return None
+
+
+class AuditOrder(Job[None]):
+    __input_queue__ = "audit"
+    __output_queues__ = ("archive",)
+
+    async def execute(self) -> None:
+        return None
+"""
+_API_JOB_SENDING_SOURCE = """\
+from loom.core.job.job import Job
+from loom.core.use_case import Input
+from PACKAGE.api import InvoiceArrived
+
+
+class FileInvoice(Job[None]):
+    __output_queues__ = ("jobs",)
+
+    async def execute(self, invoice: InvoiceArrived = Input()) -> None:
+        return None
+"""
+_RECEIPTS_QUEUE = SetKey(
+    "sqs.queues.receipts",
+    {"url": "https://sqs.eu-west-1.amazonaws.com/123456789012/shop-receipts"},
+)
+
 
 _JWT_SECRET = "app.rest.auth.jwt.secret_path"
 _APP_AUTH = "app.rest.auth"
-_TRIGGER_AUTH = "lambda.functions.admin.trigger.auth"
+_TRIGGER_AUTH = "services.admin.trigger.auth"
 _WRITTEN_AUTH_CASES = pytest.mark.parametrize(
-    ("auth_section", "function"),
+    ("auth_section", "service"),
     [(_APP_AUTH, "public"), (_TRIGGER_AUTH, "admin")],
-    ids=["app", "function"],
+    ids=["app", "service"],
 )
 _REST = "app.rest declarations"
-_WORKER_ONLY = ("--function", "worker")
-_UNDECLARED_FUNCTION = dict.fromkeys(
-    ("memory_mb", "timeout_s", "architecture", "ephemeral_storage_mb", "log_retention_days")
-)
+_HANDLER = "services.defaults.lambda.handler"
+_WORKER_ONLY = ("--service", "worker")
+_SETTINGS = ("memory_mb", "timeout_s", "architecture", "ephemeral_storage_mb", "log_retention_days")
+_BARE_RUNTIME = {"kind": "lambda", "handler": "entry.handler", **dict.fromkeys(_SETTINGS)}
 _UNDECLARED_QUEUE = dict.fromkeys(
     ("visibility_timeout_s", "message_retention_s", "max_receive_count", "dead_letter_retention_s")
 )
@@ -137,20 +181,23 @@ class TestDeployManifest:
             }
         }
         return {
-            "manifest_version": 3,
+            "manifest_version": 4,
             "environment": "production",
-            "handler": "entry.handler",
             "code_path": "src",
             "queues": {
                 "alerts": {"url": _ALERTS_URL, "abandoned": "dead_letter", **_UNDECLARED_QUEUE},
                 "jobs": {"url": _QUEUE_URL, "abandoned": "dead_letter", **_UNDECLARED_QUEUE},
             },
-            "functions": {
+            "services": {
                 "admin": {
                     "source": "http",
                     "via": None,
-                    **_UNDECLARED_FUNCTION,
+                    "runtime": _BARE_RUNTIME,
+                    "stores": [],
+                    "jobs": [],
+                    "output_queues": [],
                     "event": {
+                        "exposure": "private",
                         "routes": [{"method": "POST", "path": "/admin/purge", "public": False}],
                         "auth": admin_auth,
                     },
@@ -160,7 +207,10 @@ class TestDeployManifest:
                 "alerts": {
                     "source": "sns",
                     "via": "sqs",
-                    **_UNDECLARED_FUNCTION,
+                    "runtime": _BARE_RUNTIME,
+                    "stores": [],
+                    "jobs": ["ImportInvoice"],
+                    "output_queues": [],
                     "event": {
                         "queue": "alerts",
                         "batch_size": None,
@@ -177,7 +227,10 @@ class TestDeployManifest:
                 "invoices_in": {
                     "source": "eventbridge",
                     "via": None,
-                    **_UNDECLARED_FUNCTION,
+                    "runtime": _BARE_RUNTIME,
+                    "stores": [],
+                    "jobs": ["ImportInvoice"],
+                    "output_queues": [],
                     "event": {
                         "job": "ImportInvoice",
                         "identity": {
@@ -192,8 +245,12 @@ class TestDeployManifest:
                 "public": {
                     "source": "http",
                     "via": None,
-                    **_UNDECLARED_FUNCTION,
+                    "runtime": _BARE_RUNTIME,
+                    "stores": [],
+                    "jobs": [],
+                    "output_queues": [],
                     "event": {
+                        "exposure": "private",
                         "routes": [
                             {"method": "GET", "path": "/orders", "public": False},
                             {"method": "GET", "path": "/orders/{order_id}", "public": True},
@@ -208,7 +265,10 @@ class TestDeployManifest:
                 "worker": {
                     "source": "jobs",
                     "via": None,
-                    **_UNDECLARED_FUNCTION,
+                    "runtime": _BARE_RUNTIME,
+                    "stores": [],
+                    "jobs": [],
+                    "output_queues": [],
                     "event": {
                         "queue": "jobs",
                         "batch_size": 5,
@@ -223,7 +283,7 @@ class TestDeployManifest:
             },
         }
 
-    def test_the_manifest_describes_every_function(self, project: Project) -> None:
+    def test_the_manifest_describes_every_service(self, project: Project) -> None:
         result = self._manifest(project())
 
         assert result.exit_code == 0, result.stderr
@@ -245,9 +305,9 @@ class TestDeployManifest:
 
         assert result.exit_code == 0, result.stderr
         document = json.loads(result.stdout)
-        assert (document["functions"]["worker"]["event"], document["queues"]["jobs"]) == (
+        assert (document["services"]["worker"]["event"], document["queues"]["jobs"]) == (
             {
-                **self._expected()["functions"]["worker"]["event"],
+                **self._expected()["services"]["worker"]["event"],
                 "dead_letter_required": False,
             },
             {"url": _QUEUE_URL, "abandoned": "discard", **_UNDECLARED_QUEUE},
@@ -255,23 +315,23 @@ class TestDeployManifest:
 
     @_WRITTEN_AUTH_CASES
     def test_production_manifest_masks_literal_keys(
-        self, literal_auth_config: Path, function: str, auth_canary: str
+        self, literal_auth_config: Path, service: str, auth_canary: str
     ) -> None:
         result = self._manifest(literal_auth_config)
 
         assert result.exit_code == 0, result.stderr
         assert auth_canary not in result.output
         assert (
-            json.loads(result.stdout)["functions"][function]["event"]["auth"]["jwt"]["secret"]
+            json.loads(result.stdout)["services"][service]["event"]["auth"]["jwt"]["secret"]
             == "***"
         )
 
     @_WRITTEN_AUTH_CASES
     def test_manifest_object_holds_masked_builtins(
-        self, literal_auth_config: Path, function: str
+        self, literal_auth_config: Path, service: str
     ) -> None:
         manifest = DeployManifest.from_project(LoomProject.as_written(str(literal_auth_config)))
-        auth = manifest.functions[function].event["auth"]
+        auth = manifest.services[service].event["auth"]
 
         assert type(auth) is dict
         assert auth["jwt"]["secret"] == "***"
@@ -281,15 +341,15 @@ class TestDeployManifest:
 
         manifest = DeployManifest.from_project(LoomProject.as_written(str(path)))
 
-        assert manifest.functions["admin"].event["auth"] == {}
-        assert manifest.functions["public"].event["auth"]["jwt"]["secret_path"] == "***"
+        assert manifest.services["admin"].event["auth"] == {}
+        assert manifest.services["public"].event["auth"]["jwt"]["secret_path"] == "***"
 
     def test_manifest_keeps_absent_auth_null(self, project: Project) -> None:
         path = project(SetKey(_APP_AUTH, _DELETE))
 
         manifest = DeployManifest.from_project(LoomProject.as_written(str(path)))
 
-        assert manifest.functions["public"].event["auth"] is None
+        assert manifest.services["public"].event["auth"] is None
 
     def test_manifest_refuses_a_blank_app_key(self, project: Project) -> None:
         result = self._manifest(project(SetKey(f"{_APP_AUTH}.jwt.secret", "")))
@@ -340,34 +400,60 @@ class TestDeployManifest:
         assert [queues[name]["max_receive_count"] for name in ("alerts", "jobs")] == [5, 3]
         assert {queue["message_retention_s"] for queue in queues.values()} == {345600}
 
-    def test_each_function_lists_its_settings_with_the_lambda_defaults_applied(
+    def test_each_service_lists_its_settings_with_the_lambda_defaults_applied(
         self, project: Project
     ) -> None:
         defaults = {"memory_mb": 512, "timeout_s": 60, "architecture": "arm64"}
         path = project(
-            SetKey("lambda.defaults", defaults),
-            SetKey("lambda.functions.worker.memory_mb", 1024),
-            SetKey("lambda.functions.alerts.log_retention_days", 30),
+            SetKey("services.defaults.lambda", {"handler": "entry.handler", **defaults}),
+            SetKey("services.worker.runtime.memory_mb", 1024),
+            SetKey("services.alerts.runtime.log_retention_days", 30),
         )
 
         result = self._manifest(path)
 
         assert result.exit_code == 0, result.stderr
-        functions = json.loads(result.stdout)["functions"]
-        assert {key: functions["worker"][key] for key in _UNDECLARED_FUNCTION} == {
-            **_UNDECLARED_FUNCTION,
+        services = json.loads(result.stdout)["services"]
+        assert services["worker"]["runtime"] == {
+            **_BARE_RUNTIME,
             **defaults,
             "memory_mb": 1024,
         }
-        assert functions["alerts"]["log_retention_days"] == 30
-        assert {function["timeout_s"] for function in functions.values()} == {60}
+        assert services["alerts"]["runtime"]["log_retention_days"] == 30
+        assert {service["runtime"]["timeout_s"] for service in services.values()} == {60}
 
-    def test_one_function_lists_the_visibility_each_queue_takes_from_its_own_function(
+    def test_without_a_declared_handler_every_service_runs_entry_app(
+        self, project: Project
+    ) -> None:
+        result = self._manifest(project(SetKey("services.defaults", _DELETE)))
+
+        assert result.exit_code == 0, result.stderr
+        services = json.loads(result.stdout)["services"]
+        assert {service["runtime"]["handler"] for service in services.values()} == {"entry.app"}
+
+    def test_a_service_lists_its_stores_sorted_and_its_exposure(self, project: Project) -> None:
+        path = project(
+            SetKey("services.public.stores", ["reports", "default"]),
+            SetKey("services.public.trigger.exposure", "internet"),
+        )
+
+        result = self._manifest(path)
+
+        assert result.exit_code == 0, result.stderr
+        public = json.loads(result.stdout)["services"]["public"]
+        expected = self._expected()["services"]["public"]
+        assert public == {
+            **expected,
+            "stores": ["default", "reports"],
+            "event": {**expected["event"], "exposure": "internet"},
+        }
+
+    def test_one_service_lists_the_visibility_each_queue_takes_from_its_own_service(
         self, project: Project
     ) -> None:
         path = project(
-            SetKey("lambda.functions.worker.timeout_s", 30),
-            SetKey("lambda.functions.alerts.timeout_s", 120),
+            SetKey("services.worker.runtime.timeout_s", 30),
+            SetKey("services.alerts.runtime.timeout_s", 120),
         )
 
         result = self._manifest(path, *_WORKER_ONLY)
@@ -376,12 +462,87 @@ class TestDeployManifest:
         queues = json.loads(result.stdout)["queues"]
         assert [queues[name]["visibility_timeout_s"] for name in ("jobs", "alerts")] == [180, 720]
 
-    def test_one_function_is_described_alone(self, project: Project) -> None:
-        result = self._manifest(project(), "--function", "worker")
+    def test_a_service_lists_the_jobs_of_its_queue_and_where_they_send(
+        self, project: Project, declare: Declare
+    ) -> None:
+        root = project(declare(None, None, _SENDING_JOBS_SOURCE), _RECEIPTS_QUEUE)
+
+        result = self._manifest(root)
+
+        assert result.exit_code == 0, result.stderr
+        services = json.loads(result.stdout)["services"]
+        assert {name: service["output_queues"] for name, service in services.items()} == {
+            "admin": [],
+            "alerts": [],
+            "invoices_in": [],
+            "public": [],
+            "worker": ["alerts", "receipts"],
+        }
+        assert services["worker"]["jobs"] == ["ChargeOrder", "RefundOrder"]
+
+    def test_the_check_warns_of_a_job_no_service_runs(
+        self, project: Project, declare: Declare
+    ) -> None:
+        root = project(declare(None, None, _SENDING_JOBS_SOURCE), _RECEIPTS_QUEUE)
+
+        result = runner.invoke(app, ["check", "--deploy", "--env", "production", str(root)])
+
+        warned = [line for line in result.stdout.splitlines() if "runs the job" in line]
+        assert warned == ["WARNING no service runs the job AuditOrder"]
+
+    def test_an_event_service_lists_the_queues_its_job_sends_to(
+        self, project: Project, declare: Declare
+    ) -> None:
+        source = _API_JOB_SENDING_SOURCE
+        root = project(declare("services.invoices_in.trigger.job", "FileInvoice", source))
+
+        result = self._manifest(root)
+
+        assert result.exit_code == 0, result.stderr
+        assert json.loads(result.stdout)["services"]["invoices_in"]["output_queues"] == ["jobs"]
+
+    def test_the_input_queue_of_the_configuration_decides_which_service_runs_a_job(
+        self, project: Project, declare: Declare
+    ) -> None:
+        moved = SetKey("jobs.ChargeOrder.input_queue", "elsewhere")
+        root = project(declare(None, None, _SENDING_JOBS_SOURCE), _RECEIPTS_QUEUE, moved)
+
+        result = self._manifest(root)
+
+        assert result.exit_code == 0, result.stderr
+        assert json.loads(result.stdout)["services"]["worker"]["output_queues"] == ["alerts"]
+
+    @pytest.mark.parametrize("command", [["deploy", "manifest"], ["check", "--deploy"]])
+    def test_an_output_queue_without_a_declaration_is_refused(
+        self, project: Project, declare: Declare, command: list[str]
+    ) -> None:
+        root = project(declare(None, None, _SENDING_JOBS_SOURCE))
+
+        result = runner.invoke(app, [*command, "--env", "production", str(root)])
+
+        assert result.exit_code == 1
+        assert (
+            "services.worker runs ChargeOrder, whose __output_queues__ names receipts: "
+            "each must be a key of sqs.queues (declared: alerts, jobs)"
+        ) in result.stderr
+
+    def test_an_input_queue_given_by_a_placeholder_is_refused(
+        self, project: Project, declare: Declare
+    ) -> None:
+        placeholder = SetKey("jobs.ChargeOrder.input_queue", "${oc.env:QUEUE}")
+        root = project(declare(None, None, _SENDING_JOBS_SOURCE), _RECEIPTS_QUEUE, placeholder)
+
+        result = self._manifest(root)
+
+        assert (result.exit_code, result.stdout) == (1, "")
+        assert "jobs.ChargeOrder.input_queue must be written as a queue name" in result.stderr
+
+    def test_one_service_is_described_alone(self, project: Project) -> None:
+        result = self._manifest(project(), "--service", "worker")
 
         assert result.exit_code == 0, result.stderr
         manifest = json.loads(result.stdout)
-        assert manifest["functions"] == {"worker": self._expected()["functions"]["worker"]}
+        assert manifest["services"] == {"worker": self._expected()["services"]["worker"]}
 
     def test_no_secret_or_parameter_is_resolved(
         self, project: Project, monkeypatch: pytest.MonkeyPatch
@@ -405,9 +566,12 @@ class TestDeployManifest:
     @pytest.mark.parametrize(
         ("edit", "options", "message"),
         [
-            (SetKey("lambda.handler", _DELETE), (), "lambda.handler is missing"),
-            (SetKey("lambda.handler", "${oc.env:HANDLER}"), (), "lambda.handler must be written"),
-            (SetKey("lambda.handler", "entry"), (), "must be 'module.attribute'"),
+            (
+                SetKey(_HANDLER, "${oc.env:HANDLER}"),
+                (),
+                f"{_HANDLER} must be written",
+            ),
+            (SetKey(_HANDLER, "entry"), (), "must be 'module.attribute'"),
             (
                 SetKey("sqs.queues.jobs.url", "${ssm:/shop/url}"),
                 (),
@@ -418,36 +582,36 @@ class TestDeployManifest:
                 (),
                 "sqs.queues.jobs is a URL; write it as a mapping: {url: ",
             ),
-            (SetKey("lambda.functions", {}), (), "declares no function to deploy"),
+            (SetKey("services", {}), (), "declares no service to deploy"),
             (
-                SetKey("lambda.functions.worker.trigger.queue", _DELETE),
+                SetKey("services.worker.trigger.queue", _DELETE),
                 (),
-                "worker.trigger: a jobs function must declare trigger.queue",
+                "worker.trigger: a jobs service must declare trigger.queue",
             ),
             (
-                SetKey("lambda.functions.worker.trigger.queue.name", "unknown"),
+                SetKey("services.worker.trigger.queue.name", "unknown"),
                 (),
                 _MISSING_WORKER_QUEUE,
             ),
             (
-                SetKey("lambda.functions.alerts.trigger.queue.name", "unknown"),
+                SetKey("services.alerts.trigger.queue.name", "unknown"),
                 (),
                 "alerts.trigger.queue.name must name the queue",
             ),
             (
-                SetKey("lambda.functions.invoices_in.trigger.job", "MissingJob"),
+                SetKey("services.invoices_in.trigger.job", "MissingJob"),
                 (),
                 "'MissingJob', which is no discovered Job",
             ),
             (
-                SetKey("lambda.functions.bad-name", _trigger("schedule", job="ImportInvoice")),
+                SetKey("services.bad-name", _trigger("schedule", job="ImportInvoice")),
                 (),
-                "lambda.functions.bad-name must be named by a Python identifier",
+                "services.bad-name must be named by a Python identifier",
             ),
             (
-                SetKey("lambda.functions.función", _trigger("schedule", job="ImportInvoice")),
+                SetKey("services.función", _trigger("schedule", job="ImportInvoice")),
                 (),
-                "lambda.functions.función must be named by a Python identifier",
+                "services.función must be named by a Python identifier",
             ),
             (
                 SetKey(_JWT_SECRET, "${secrets:${oc.env:JWT}}"),
@@ -466,27 +630,26 @@ class TestDeployManifest:
                 (),
                 "matches no route declared by a Python interface",
             ),
-            (_unchanged, ("--function", "billing"), "declares no function 'billing'"),
+            (_unchanged, ("--service", "billing"), "declares no service 'billing'"),
         ],
         ids=[
-            "no-handler",
             "handler-placeholder",
             "handler-malformed",
             "queue-placeholder",
             "queue-as-bare-url",
-            "no-function",
+            "no-service",
             "no-queue",
             "unknown-queue",
             "unknown-queue-on-event-trigger",
             "undiscovered-job",
-            "function-name",
-            "non-ascii-function-name",
+            "service-name",
+            "non-ascii-service-name",
             "nested",
             "nested-spaced",
             "wildcard-secret",
             "wildcard-parameter",
             "unmatched-disabled-route",
-            "unknown-function",
+            "unknown-service",
         ],
     )
     def test_a_manifest_that_cannot_be_complete_is_refused(
@@ -544,10 +707,10 @@ class TestDeployManifest:
                 id="unresolvable-execute-annotation",
             ),
             pytest.param(
-                "lambda.functions.invoices_in.trigger.job",
+                "services.invoices_in.trigger.job",
                 "SettleInvoice",
                 _UNRESOLVABLE_JOB_SOURCE,
-                "lambda.functions.invoices_in",
+                "services.invoices_in",
                 "SettleInvoice.execute annotations cannot be resolved "
                 "(name 'InvoiceArrived' is not defined); import the names they use at runtime, "
                 "not only under TYPE_CHECKING\n",
@@ -573,19 +736,19 @@ class TestDeployManifest:
         assert f"{where} cannot be composed" in result.stderr
         assert message in result.stderr
 
-    @pytest.mark.parametrize("function", ["public", "admin", "worker", "invoices_in", "alerts"])
-    def test_a_broken_declaration_refuses_the_manifest_of_every_function(
-        self, project: Project, declare: Declare, function: str
+    @pytest.mark.parametrize("service", ["public", "admin", "worker", "invoices_in", "alerts"])
+    def test_a_broken_declaration_refuses_the_manifest_of_every_service(
+        self, project: Project, declare: Declare, service: str
     ) -> None:
         broken = declare(None, None, _UNDISCOVERED_MODEL_SOURCE)
 
-        result = self._manifest(project(broken), "--function", function)
+        result = self._manifest(project(broken), "--service", service)
 
         assert (result.exit_code, result.stdout) == (1, "")
         assert f"{_REST} cannot be composed" in result.stderr
 
     def test_no_skip_hides_an_event_trigger_naming_no_job(self, project: Project) -> None:
-        missing = SetKey("lambda.functions.invoices_in.trigger.job", "MissingJob")
+        missing = SetKey("services.invoices_in.trigger.job", "MissingJob")
 
         result = self._manifest(project(missing), "--skip", "app.rest")
 
@@ -605,10 +768,10 @@ class TestDeployManifest:
     def test_a_placeholder_written_with_spaces_or_quotes_is_named(
         self, project: Project, written: str, named: str
     ) -> None:
-        result = self._manifest(project(SetKey(_JWT_SECRET, written)), "--function", "public")
+        result = self._manifest(project(SetKey(_JWT_SECRET, written)), "--service", "public")
 
         assert result.exit_code == 0, result.stderr
-        assert json.loads(result.stdout)["functions"]["public"]["secrets"] == [named]
+        assert json.loads(result.stdout)["services"]["public"]["secrets"] == [named]
 
     def test_no_variable_is_read(self, project: Project, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("LEAK", _SENTINEL)
@@ -694,11 +857,11 @@ class TestDeployVerify:
         ("options", "composed"),
         [
             ((), ("admin", "alerts", "invoices_in", "public", "worker")),
-            (("--function", "public"), ("public",)),
+            (("--service", "public"), ("public",)),
         ],
-        ids=("every-function", "one-function"),
+        ids=("every-service", "one-service"),
     )
-    def test_each_function_composes_with_its_placeholders_resolved(
+    def test_each_service_composes_with_its_placeholders_resolved(
         self,
         project: Project,
         resolvable: None,
@@ -708,18 +871,14 @@ class TestDeployVerify:
         result = self._verify(project(), *options)
 
         assert result.exit_code == 0, result.stderr
-        assert result.stdout.splitlines() == [
-            f"lambda.functions.{name} composes" for name in composed
-        ]
+        assert result.stdout.splitlines() == [f"services.{name} composes" for name in composed]
         assert "loom.composition.phase_ms" in result.stderr
 
-    def test_an_unknown_function_is_refused_before_anything_resolves(
-        self, project: Project
-    ) -> None:
-        result = self._verify(project(), "--function", "billing")
+    def test_an_unknown_service_is_refused_before_anything_resolves(self, project: Project) -> None:
+        result = self._verify(project(), "--service", "billing")
 
         assert result.exit_code == 1
-        assert "declares no function 'billing'" in result.stderr
+        assert "declares no service 'billing'" in result.stderr
         assert _JWT_SECRET not in result.stderr
 
     def test_an_observability_section_start_up_refuses_is_refused(
@@ -745,7 +904,7 @@ class TestDeployVerify:
         [
             (
                 SetKey("stores.default", _DYNAMODB),
-                ("--function", "catalog"),
+                ("--service", "catalog"),
                 "Listable[Item] is not served by the repository of Item",
                 "catalog",
                 (),
@@ -758,7 +917,7 @@ class TestDeployVerify:
                 (),
             ),
             (
-                SetKey("lambda.functions.invoices_in.trigger.job", "MissingJob"),
+                SetKey("services.invoices_in.trigger.job", "MissingJob"),
                 (),
                 "MissingJob",
                 "invoices_in",
@@ -767,7 +926,7 @@ class TestDeployVerify:
         ],
         ids=("unserved-contract", "setting-lambda-refuses", "after-three-compose"),
     )
-    def test_the_first_function_that_does_not_compose_stops_the_run_naming_its_refusal(
+    def test_the_first_service_that_does_not_compose_stops_the_run_naming_its_refusal(
         self,
         project: Project,
         resolvable: None,
@@ -780,14 +939,12 @@ class TestDeployVerify:
         composed: tuple[str, ...],
     ) -> None:
         (tmp_path / "src" / package / "catalog.py").write_text(_CATALOG_SOURCE, encoding="utf-8")
-        catalog = SetKey("lambda.functions.catalog", _trigger("http", interfaces=["ItemInterface"]))
+        catalog = SetKey("services.catalog", _trigger("http", interfaces=["ItemInterface"]))
         config = project(edit, catalog)
 
         result = self._verify(config, *options)
 
         assert result.exit_code == 1
-        assert result.stdout.splitlines() == [
-            f"lambda.functions.{name} composes" for name in composed
-        ]
-        assert f"lambda.functions.{failing} cannot be composed" in result.stderr
+        assert result.stdout.splitlines() == [f"services.{name} composes" for name in composed]
+        assert f"services.{failing} cannot be composed" in result.stderr
         assert refusal in result.stderr

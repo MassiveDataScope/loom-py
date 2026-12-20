@@ -317,21 +317,21 @@ def inline() -> Inline:
 
 
 class NotifyJob(Job[str]):
-    __queue__ = "emails"
+    __input_queue__ = "emails"
 
     def execute(self) -> str:
         return "notified"
 
 
 class ReportJob(Job[str]):
-    __queue__ = "reports"
+    __input_queue__ = "reports"
 
     def execute(self) -> str:
         return "reported"
 
 
 class DelayedJob(Job[str]):
-    __queue__ = "emails"
+    __input_queue__ = "emails"
     __countdown__ = 12
 
     def execute(self) -> str:

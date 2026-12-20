@@ -87,8 +87,9 @@ _PROTECTED: Final = (
     ("stores", "settings", "cursors"),
     ("aws",),
     ("sqs", "queues"),
-    ("lambda", "functions", "*", "trigger"),
-    ("lambda", "handler"),
+    (ConfigSection.SERVICES, "*", "trigger"),
+    (ConfigSection.SERVICES, "*", "stores"),
+    (ConfigSection.SERVICES, "defaults", "lambda", "handler"),
     ("app", "packages"),
     ("app", "entry_points"),
     ("app", "agents"),
@@ -98,10 +99,10 @@ _PROTECTED: Final = (
 ``config`` and ``checks`` are read as written, so the files cannot route them to
 the environment any other way. ``stores.settings.cursors`` decides whether, and with
 which key, cursor tokens are signed, ``aws`` and ``sqs.queues`` where AWS calls
-and jobs go, a Lambda function's ``trigger`` what invokes it, which job runs
-and as whom, ``lambda.handler`` the code every function runs and
-``app.packages``, ``app.entry_points`` and ``app.agents`` the code it loads: no
-per-deploy variable may change them."""
+and jobs go, a service's ``trigger`` what invokes it, which job runs and as
+whom, its ``stores`` what it is given access to, ``services.defaults.lambda.handler``
+the code every service runs and ``app.packages``, ``app.entry_points`` and
+``app.agents`` the code it loads: no per-deploy variable may change them."""
 
 OVERRIDABLE: Final = (
     "app.entry",
@@ -357,7 +358,8 @@ class _Allowlist:
             raise ConfigError(
                 f"{_ALLOWLIST_KEY} entry {entry!r} opens a key no override may set: '*' as the "
                 "first level, checks, config, stores.settings.cursors, aws, sqs.queues, "
-                "lambda.functions.*.trigger, lambda.handler or app.packages"
+                "services.*.trigger, services.*.stores, services.defaults.lambda.handler or "
+                "app.packages"
             )
 
     def require(self, override: _VariableOverride, environment: Environment) -> None:

@@ -19,6 +19,7 @@ from tests.helpers.auth_installer import AuthInstaller
 from tests.helpers.authenticators import HeaderAuthenticator
 from tests.helpers.aws import REGION, build_moto_client
 from tests.helpers.dynamodb import MotoTable
+from tests.helpers.lambda_services import lambda_service
 from tests.helpers.package_writer import ScanPackage
 from tests.unit.serverless.aws.lambda_.http._clients import Client, LambdaProject, driven_by
 from tests.unit.serverless.aws.lambda_.http.doubles import (
@@ -105,7 +106,7 @@ def serve() -> Iterator[Serve]:
 def dynamodb_sibling_project(
     tmp_path: Path, mocked_aws: None, request: pytest.FixtureRequest
 ) -> str:
-    """Write a DynamoDB app with two functions; the sibling's interface lists the model."""
+    """Write a DynamoDB app with two services; the sibling's interface lists the model."""
     table = MotoTable.create(build_moto_client("dynamodb"), "records")
     table.client.put_item(TableName=table.name, Item={"id": {"N": "12"}, "name": {"S": "Sample"}})
     module = f"lambda_records_{tmp_path.name}"
@@ -142,12 +143,9 @@ class Others(RestInterface[Record]):
             "default": {"backend": "dynamodb", "region": REGION, "table": table.name},
             "settings": {"cursors": {"signing": "ephemeral"}},
         },
-        "lambda": {
-            "handler": "entry.handler",
-            "functions": {
-                name: {"trigger": {"source": "http", "interfaces": [interface]}}
-                for name, interface in (("records", "Records"), ("others", "Others"))
-            },
+        "services": {
+            name: lambda_service({"source": "http", "interfaces": [interface]})
+            for name, interface in (("records", "Records"), ("others", "Others"))
         },
     }
     path = tmp_path / "app.yaml"

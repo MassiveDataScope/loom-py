@@ -1,4 +1,4 @@
-"""Doubles for named-function Lambda tests."""
+"""Doubles for named-service Lambda tests."""
 
 from __future__ import annotations
 
@@ -36,6 +36,7 @@ from loom.serverless.aws.lambda_.triggers.http import LambdaHTTPHandler
 from tests.helpers.auth_installer import CUSTOM_AUTH, AuthInstaller
 from tests.helpers.authenticators import SUBJECT_HEADER
 from tests.helpers.lambda_jobs import jobs_queue as jobs_queue_section
+from tests.helpers.lambda_services import lambda_service
 from tests.helpers.package_writer import ScanPackage
 from tests.unit.serverless.aws.lambda_.http._clients import (
     Client,
@@ -405,8 +406,8 @@ class MiddlewareConfig:
         return str(path)
 
 
-class FunctionSecrets:
-    """Serves ``${secret:<function>}`` as the contract key's path, recording each lookup."""
+class ServiceSecrets:
+    """Serves ``${secret:<service>}`` as the contract key's path, recording each lookup."""
 
     name = "secret"
 
@@ -424,7 +425,7 @@ class HttpTriggerOptions(TypedDict, total=False):
 
 
 class NamedProject:
-    """One contract project's YAML and folder, mutated by named-function tests."""
+    """One contract project's YAML and folder, mutated by named-service tests."""
 
     def __init__(self, config: dict[str, Any], path: Path) -> None:
         self.config = config
@@ -432,8 +433,8 @@ class NamedProject:
 
     @staticmethod
     def http(*interfaces: str, **options: Unpack[HttpTriggerOptions]) -> dict[str, object]:
-        """Build a function declaration with an HTTP trigger."""
-        return {"trigger": {"source": "http", "interfaces": list(interfaces), **options}}
+        """Build a service declaration with an HTTP trigger."""
+        return lambda_service({"source": "http", "interfaces": list(interfaces), **options})
 
     def save(self, *, packages: tuple[str, ...] = ()) -> str:
         config = {
@@ -491,11 +492,11 @@ class NamedProject:
             "    routes = (RestRoute(use_case=OtherPing, method='GET', path='/'),)\n",
         )
 
-    def auth_through_secret(self, function: str) -> Self:
+    def auth_through_secret(self, service: str) -> Self:
         jwt_auth = dict(
-            self.config["app"]["rest"]["auth"]["jwt"], secret_path=f"${{secret:{function}}}"
+            self.config["app"]["rest"]["auth"]["jwt"], secret_path=f"${{secret:{service}}}"
         )
-        self.config["lambda"]["functions"][function]["trigger"]["auth"] = {"jwt": jwt_auth}
+        self.config["services"][service]["trigger"]["auth"] = {"jwt": jwt_auth}
         return self
 
 
@@ -503,11 +504,11 @@ class OpenNamedProject:
     def __init__(self, project: ContractProject) -> None:
         self._project = project
 
-    def __call__(self, entry: str, functions: Mapping[str, object]) -> NamedProject:
+    def __call__(self, entry: str, services: Mapping[str, object]) -> NamedProject:
         path = Path(self._project())
         config = yaml.safe_load(path.read_text(encoding="utf-8"))
         config["app"]["entry"] = entry
-        config["lambda"] = {"functions": deepcopy(dict(functions))}
+        config["services"] = deepcopy(dict(services))
         return NamedProject(config, path)
 
 

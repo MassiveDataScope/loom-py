@@ -22,6 +22,7 @@ from tests.helpers.aws_island import FakeAwsIsland
 from tests.helpers.composition import composition_project
 from tests.helpers.delegation import acting_as
 from tests.helpers.jobs import SQSClient, sqs_service
+from tests.helpers.lambda_services import lambda_service
 from tests.helpers.package_writer import ScanPackage
 from tests.helpers.sqs import FakeSqs
 
@@ -59,10 +60,8 @@ def handler(
             {
                 "aws": {"region": REGION},
                 "sqs": {"queues": {"jobs": TEST_QUEUE}},
-                "lambda": {
-                    "functions": {
-                        "worker": {"trigger": {"source": "jobs", "queue": {"name": "jobs"}}}
-                    }
+                "services": {
+                    "worker": lambda_service({"source": "jobs", "queue": {"name": "jobs"}})
                 },
             }
         ),

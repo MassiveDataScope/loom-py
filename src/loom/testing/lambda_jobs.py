@@ -1,9 +1,9 @@
-"""Run a Lambda ``jobs`` function in process, over the queue its configuration declares, in moto.
+"""Run a Lambda ``jobs`` service in process, over the queue its configuration declares, in moto.
 
 Needs the ``testing-aws`` extra (moto). In the usage below, ``redeliver`` finds
 nothing left to run once the delivery succeeded. Usage::
 
-    with LambdaWorker("config.yaml", function="worker", environment="test") as worker:
+    with LambdaWorker("config.yaml", service="worker", environment="test") as worker:
         result = worker.deliver(SendEmailJob, {"to": "ada@example.com"})
         assert result == {"batchItemFailures": []}
         assert worker.redeliver() == {"batchItemFailures": []}
@@ -28,8 +28,8 @@ from loom.core.job.policy import Countdown
 from loom.core.plugins.optional import import_optional
 from loom.jobs.aws.queue import AbandonedMessage, QueueConfig, SQSQueue
 from loom.jobs.aws.sqs import SQSConfig
-from loom.serverless.aws.lambda_.functions import JobsTrigger, LambdaConfig
 from loom.serverless.aws.lambda_.handler import LambdaRuntime
+from loom.serverless.aws.lambda_.services import JobsTrigger, ServicesConfig
 from loom.testing.overrides import Override, OverrideRuntime
 
 _ISLAND = "loom.testing._moto"
@@ -40,35 +40,35 @@ _RECEIVE_LIMIT = 10
 
 
 class LambdaWorker:
-    """The handler of a Lambda ``jobs`` function, composed over a moto SQS.
+    """The handler of a Lambda ``jobs`` service, composed over a moto SQS.
 
-    The harness enters moto's AWS mock and creates the queue the function consumes,
+    The harness enters moto's AWS mock and creates the queue the service consumes,
     and for a ``dead_letter`` queue its dead-letter queue with a real ``RedrivePolicy``, before
-    the function binds, which reads the queue at Init. It does so with an ``sqs`` client
+    the service binds, which reads the queue at Init. It does so with an ``sqs`` client
     of its own, built as the application's: botocore resolves the region as it does for
     the application (``aws.region``, a profile, ``AWS_DEFAULT_REGION``) and moto's account
     is ``MOTO_ACCOUNT_ID`` or its default. The harness sets and restores no environment,
     and the queue must come out at the configured URL. The worker owns the mock and that
-    client; the function owns the application and its clients, and closing the worker
-    closes the function. Inside a user's own ``mock_aws()`` the worker joins it, and
+    client; the service owns the application and its clients, and closing the worker
+    closes the service. Inside a user's own ``mock_aws()`` the worker joins it, and
     closing it leaves that one running.
 
     Args:
         config: A configuration path, or none for the default config directory.
-        function: The ``jobs`` function of ``lambda.functions`` to serve.
+        service: The ``jobs`` service to serve, by its name under ``services``.
         overrides: Substitutions of the composed application.
         **options: Keyword arguments of ``Project.load`` (``environment``, ...).
 
     Attributes:
-        sqs: A boto3 ``sqs`` client of the mock, to read what the function left in
+        sqs: A boto3 ``sqs`` client of the mock, to read what the service left in
             the queues.
-        queue_url: The URL of the queue the function consumes: the configured one.
+        queue_url: The URL of the queue the service consumes: the configured one.
         dead_letter_url: The URL of its dead-letter queue; ``None`` on a ``discard`` queue.
         application: The composed application, to reach its container.
 
     Raises:
         MissingExtraError: When moto is not installed, naming the ``testing-aws`` extra.
-        ConfigError: When *function* is no jobs function, its queue is not mapped or its URL
+        ConfigError: When *service* is no jobs service, its queue is not mapped or its URL
             is no AWS SQS one, a request of the application's ``sqs`` client goes
             unanswered by moto (an endpoint override or a dualstack endpoint: nothing is
             ever sent to the network), or the queue moto makes is of another region or
@@ -82,17 +82,17 @@ class LambdaWorker:
         self,
         config: str | None = None,
         *,
-        function: str,
+        service: str,
         overrides: Sequence[Override] = (),
         **options: Any,
     ) -> None:
         island = import_optional(_ISLAND, extra=_EXTRA)
         project = Project.load(*(() if config is None else (config,)), **options)
-        _, trigger = LambdaConfig.declared_in(project.config).served_trigger(
-            function, project.app.entry
+        _, trigger = ServicesConfig.declared_in(project.config).served_trigger(
+            service, project.app.entry
         )
         if not isinstance(trigger, JobsTrigger) or trigger.queue is None:
-            raise ConfigError(f"lambda.functions.{function} is not a jobs function")
+            raise ConfigError(f"{ConfigSection.SERVICES}.{service} is not a jobs service")
         sqs_config = SQSConfig.load(project.config)
         entry = sqs_config.queues.get(trigger.queue.name)
         if entry is None:
@@ -110,7 +110,7 @@ class LambdaWorker:
             if "region" in (project.config.raw(ConfigSection.SQS) or {})
             else "aws.region or AWS_DEFAULT_REGION"
         )
-        self._runtime = LambdaRuntime(function=function)
+        self._runtime = LambdaRuntime(service=service)
         with ExitStack() as opening:
             self._mock = island.start()
             opening.callback(self._mock.stop)
@@ -183,7 +183,7 @@ class LambdaWorker:
         return self.redeliver()
 
     def redeliver(self) -> dict[str, Any]:
-        """Receive what the queue shows, up to ``batch_size``, and invoke the function.
+        """Receive what the queue shows, up to ``batch_size``, and invoke the service.
 
         The records carry the real receipt handle and ``ApproximateReceiveCount`` of the
         delivery, so a failed message comes back when its visibility timeout ends,
@@ -211,7 +211,7 @@ class LambdaWorker:
         return result
 
     def close(self) -> None:
-        """Close the function, which closes the application and its clients, then stop the mock.
+        """Close the service, which closes the application and its clients, then stop the mock.
 
         A second call does nothing.
         """

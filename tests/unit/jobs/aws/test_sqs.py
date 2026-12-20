@@ -64,7 +64,7 @@ _CONFIG = {
 
 
 class OrderJob(Job[None]):
-    __queue__ = "orders"
+    __input_queue__ = "orders"
     __group_by__ = "customer"
 
     def execute(self) -> None:
@@ -72,14 +72,14 @@ class OrderJob(Job[None]):
 
 
 class UngroupedOrderJob(Job[None]):
-    __queue__ = "orders"
+    __input_queue__ = "orders"
 
     def execute(self) -> None:
         return None
 
 
 class ReportJob(Job[None]):
-    __queue__ = "reports"
+    __input_queue__ = "reports"
 
     def execute(self) -> None:
         return None
@@ -283,13 +283,13 @@ class TestSQSDispatch:
         self, tmp_path: Path, client: SQSClient, compose: Compose
     ) -> None:
         """``reports`` has no URL: the job starts and is sent only because its section moves it."""
-        section = {"ReportJob": {"queue": "emails", "countdown": 7, "priority": 3}}
+        section = {"ReportJob": {"input_queue": "emails", "countdown": 7, "priority": 3}}
         service = compose(tmp_path, {**_CONFIG, "jobs": section}, client, ReportJob)
 
         _, request = await self._sent(service, client, ReportJob, priority=3)
 
         assert (request["QueueUrl"], request["DelaySeconds"]) == (_URL, 7)
-        assert (ReportJob.__queue__, ReportJob.__countdown__) == ("reports", 0)
+        assert (ReportJob.__input_queue__, ReportJob.__countdown__) == ("reports", 0)
 
     def test_jobs_on_celery_queues_need_no_sqs_url(
         self, tmp_path: Path, island: FakeAwsIsland

@@ -69,14 +69,14 @@ class JobConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fiel
     :class:`~loom.core.job.job.Job` subclass.
 
     Attributes:
-        queue: Target Celery queue name.
+        input_queue: The queue the job is read from.
         retry: The job's retry layer over ``jobs.defaults.retry``.
         countdown: Delay in seconds before first execution.
         timeout: Soft time limit in seconds.
         priority: Task priority (broker-dependent interpretation).
     """
 
-    queue: str | None = None
+    input_queue: str | None = None
     retry: RetryConfig = _NO_RETRY
     countdown: int | None = None
     timeout: int | None = None
@@ -277,7 +277,7 @@ class JobOptions:
                 f"a countdown is 0 to {Countdown.MAX_SECONDS} seconds"
             ) from exc
         return cls(
-            queue=job_type.__queue__ if config.queue is None else config.queue,
+            queue=job_type.__input_queue__ if config.input_queue is None else config.input_queue,
             retry=ResolvedRetry.resolve(job_type, defaults.retry, config.retry),
             countdown=countdown,
             timeout=job_type.__timeout__ if config.timeout is None else config.timeout,
@@ -324,6 +324,30 @@ class JobSettings:
             f"{ConfigSection.JOBS}.shutdown", JobShutdown, CANCEL_AT_SHUTDOWN
         )
         return cls(resolved, shutdown)
+
+    @staticmethod
+    def written_input_queues(
+        ctx: ConfigContext, jobs: Iterable[type[Job[Any]]]
+    ) -> dict[type[Job[Any]], str]:
+        """The input queue of each of *jobs* in *ctx* as written, resolving no placeholder.
+
+        Raises:
+            ConfigError: When a ``jobs.<Job>.input_queue`` is not a literal name.
+        """
+        sections = ctx.raw(ConfigSection.JOBS)
+        queues: dict[type[Job[Any]], str] = {}
+        for job_type in jobs:
+            section = sections.get(job_type.__name__) if isinstance(sections, dict) else None
+            written = section.get("input_queue") if isinstance(section, dict) else None
+            if written is None:
+                written = job_type.__input_queue__
+            elif not isinstance(written, str) or INTERPOLATION in written:
+                raise ConfigError(
+                    f"{ConfigSection.JOBS}.{job_type.__name__}.input_queue must be written "
+                    "as a queue name, not a placeholder"
+                )
+            queues[job_type] = written
+        return queues
 
     def options_for(self, job_type: type[Job[Any]]) -> JobOptions:
         """The options of *job_type* in this application.

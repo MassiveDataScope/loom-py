@@ -62,16 +62,16 @@ class TestLambdaRecipe:
                 BootstrapError,
                 match=r"main_repo: Listable\[Record\] is not served by the repository of Record",
             ),
-            LambdaTestClient(dynamodb_sibling_project, function="others", environment=_TEST),
+            LambdaTestClient(dynamodb_sibling_project, service="others", environment=_TEST),
         ):
             pytest.fail("the Lambda function accepted an unserved repository contract")
 
     def test_manifest_keeps_the_declared_list_route(self, dynamodb_sibling_project: str) -> None:
         project = Project.load(dynamodb_sibling_project, environment=_TEST)
 
-        manifest = DeployManifest.from_project(project, function="others")
+        manifest = DeployManifest.from_project(project, service="others")
 
-        routes = manifest.functions["others"].event["routes"]
+        routes = manifest.services["others"].event["routes"]
 
         assert {"method": "GET", "path": "/others/", "public": False} in routes
 

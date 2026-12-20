@@ -203,7 +203,9 @@ from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.core.job.event import JobEvent
 trigger = {"source": "jobs", "queue": {"name": "q"}}
 project = Project(
-    config=ConfigContext.from_dict({"lambda": {"functions": {"worker": {"trigger": trigger}}}}),
+    config=ConfigContext.from_dict(
+        {"services": {"worker": {"runtime": {"kind": "lambda"}, "trigger": trigger}}}
+    ),
     environment=Environment.TEST,
     code_path=Path.cwd(),
     config_root=Path.cwd(),

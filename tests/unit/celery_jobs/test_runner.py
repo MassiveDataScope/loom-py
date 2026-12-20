@@ -50,7 +50,7 @@ class DoubleJob(Job[int]):
 
 
 class UpperJob(Job[str]):
-    __queue__ = "heavy"
+    __input_queue__ = "heavy"
     __timeout__ = 300
 
     async def execute(self, msg: str) -> str:

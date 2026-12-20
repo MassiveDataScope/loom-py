@@ -2,7 +2,7 @@
 
 ``http`` and ``sqs`` serve their requests and batches. ``eventbridge``,
 ``s3``, ``sns`` and ``schedule`` decode an event, parsed, into the payloads
-of the jobs it runs: never the job, nor the identity, which the function's
+of the jobs it runs: never the job, nor the identity, which the service's
 configuration declares. The source decides the decoder; nothing is sniffed.
 """
 
