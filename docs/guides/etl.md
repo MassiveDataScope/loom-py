@@ -1661,6 +1661,46 @@ the error names both files.
 
 ---
 
+## Running a deployment from another launcher
+
+`DeploymentRunCoordinator` runs a deployment without Prefect, for example from a
+Lambda handler:
+
+```python
+from loom.etl.deployment import (
+    DeploymentIdentity,
+    DeploymentRunCoordinator,
+    DeploymentRunRequest,
+    S3RunProgressStore,
+)
+
+coordinator = DeploymentRunCoordinator(
+    identity=DeploymentIdentity.named("orders-daily"),
+    pipeline=DailyOrders,
+    params_type=DailyOrdersParams,
+    run_key_field="business_date",
+    storage_config_path="config/storage.yaml",
+    progress_store=S3RunProgressStore(bucket="acme-etl-state"),
+)
+
+
+def handler(event, context):
+    result = coordinator.run(DeploymentRunRequest(params=event["params"]))
+    return {"run_id": result.attempt.run_id, "attempt": result.attempt.number}
+```
+
+- The run key is the deployment's name and the value of `run_key_field`. Without that
+  field it is the `launch` of the request: pass the launcher's own execution id, the same
+  on every retry.
+- A failed run raises its error and keeps its progress. The next launch of the same run
+  key is the next attempt: same `run_id`, and the steps that succeeded are skipped.
+- A launch after a success is a new run, and so is every launch without a
+  `progress_store`.
+- `include` names the processes or steps to run; an empty one runs none. `anchor` is the
+  instant the placeholders count from.
+- With retries and no `progress_store`, each retry repeats the steps that succeeded.
+- Do not run one key twice at once: the two runs delete each other's temporaries.
+
 ## End-to-end example
 
 A full working example with Polars and Spark pipelines, Delta Lake, and observability is

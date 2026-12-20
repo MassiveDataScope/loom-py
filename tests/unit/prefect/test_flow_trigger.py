@@ -15,13 +15,13 @@ from prefect.server.schemas.core import FlowRun
 from prefect.utilities.schema_tools.hydration import HydrationContext, hydrate
 
 from loom.etl import ETLParams, ETLPipeline, ETLProcess, ETLStep, FromTable, IntoTable
+from loom.etl.deployment._params import resolve_run_params
 from loom.prefect import FlowTrigger as RootFlowTrigger
 from loom.prefect import deploy_flow, etl_flow
 from loom.prefect._meta import LOOM_ETL_META_ATTR, FlowTrigger
 from loom.prefect.flow import FlowTrigger as FlowPackageFlowTrigger
 from loom.prefect.flow import check_inherited_params
 from loom.prefect.flow._assemble import flow_settings_from_mapping
-from loom.prefect.flow._params import resolve_run_params
 
 
 class AcmeTriggerParams(ETLParams, frozen=True):  # type: ignore[misc]

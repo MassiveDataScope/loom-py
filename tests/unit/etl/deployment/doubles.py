@@ -1,0 +1,67 @@
+"""A pipeline whose last step fails when it is told to."""
+
+from __future__ import annotations
+
+from datetime import date
+from typing import Any
+
+from loom.etl import ETLParams, ETLPipeline, ETLProcess, ETLStep, FromTable, IntoTable
+
+
+class AcmeOrdersParams(ETLParams, frozen=True):  # type: ignore[misc]
+    """The day to run, and whether publishing it fails."""
+
+    day: date
+    fails: bool = False
+
+
+class AcmeExtract(ETLStep[AcmeOrdersParams]):
+    """Copies the raw orders."""
+
+    src = FromTable("raw.orders")
+    target = IntoTable("staging.orders").replace()
+
+    def execute(self, params: AcmeOrdersParams, *, src: Any) -> Any:  # type: ignore[override]
+        return src
+
+
+class AcmePublish(ETLStep[AcmeOrdersParams]):
+    """Publishes the orders, or fails."""
+
+    src = FromTable("raw.orders")
+    target = IntoTable("model.orders").replace()
+
+    def execute(self, params: AcmeOrdersParams, *, src: Any) -> Any:  # type: ignore[override]
+        if params.fails:
+            raise ConnectionError("model unavailable")
+        return src
+
+
+class AcmeExtractProcess(ETLProcess[AcmeOrdersParams]):
+    """Runs the extraction."""
+
+    steps = [AcmeExtract]
+
+
+class AcmePublishProcess(ETLProcess[AcmeOrdersParams]):
+    """Runs the publication."""
+
+    steps = [AcmePublish]
+
+
+class AcmeOrdersPipeline(ETLPipeline[AcmeOrdersParams]):
+    """Extracts, then publishes."""
+
+    processes = [AcmeExtractProcess, AcmePublishProcess]
+
+
+class AcmeExtractAgainProcess(ETLProcess[AcmeOrdersParams]):
+    """Runs the same extraction as another process."""
+
+    steps = [AcmeExtract]
+
+
+class AcmeTwinStepPipeline(ETLPipeline[AcmeOrdersParams]):
+    """Two processes with one step name."""
+
+    processes = [AcmeExtractProcess, AcmeExtractAgainProcess]

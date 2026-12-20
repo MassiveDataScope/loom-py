@@ -289,7 +289,7 @@ class TestBackfillFlow:
 
         assert flow.name == "orders-ledger"
         assert flow.fn.__name__ == attribute
-        assert recording_progress.loaded == expected
+        assert recording_progress.deleted == expected
         runs = pl.read_delta(tmp_path / "lineage" / "pipeline_runs")
         assert sorted(runs["run_key"].to_list()) == sorted(expected)
 

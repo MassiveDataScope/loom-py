@@ -3,18 +3,26 @@
 from __future__ import annotations
 
 import inspect
+import logging
 from typing import Any
 
 import msgspec
 
-from loom.core.errors import InvalidValue
-from loom.etl.compiler import ETLCompiler
-from loom.etl.deployment import NoRunProgressStore, RunProgressStore
+from loom.core.log_names import LogField
+from loom.etl.deployment import DeploymentRunCoordinator, RunProgressStore
 from loom.etl.pipeline import ETLPipeline
 from loom.prefect._meta import DEFAULT_STORAGE_CONFIG_PATH, FlowIdentity
+from loom.prefect.event import PrefectEvent, PrefectKey
 from loom.prefect.flow._assemble import FlowSettings, load_flow_settings
 from loom.prefect.flow._body import EtlFlowBody
 from loom.prefect.flow._signature import synthesise_flow_signature
+
+_log = logging.getLogger(__name__)
+
+_NO_PROGRESS_REASON = (
+    "the flow has retries and no progress_store: a retry repeats the steps that succeeded, "
+    "and two runs of one run key at once delete each other's RUN_KEY temporaries"
+)
 
 _EXTRA_PARAMETERS = (
     inspect.Parameter(
@@ -60,7 +68,8 @@ def etl_flow(
             reads at flow-run time inside the container. Defaults to
             ``/app/config.yaml`` (the path baked into the image).
         progress_store: Optional :class:`~loom.etl.deployment.RunProgressStore` for
-            cross-attempt resume. ``None`` keeps no progress.
+            cross-attempt resume. ``None`` keeps no progress: a retry starts from
+            the first step, and a flow with retries logs a warning when it is built.
         deployment: Prefect deployment name, when several deployments
             group under the flow ``name``. ``None`` names the deployment
             ``name``, and the run key, run progress and entrypoint
@@ -75,6 +84,8 @@ def etl_flow(
             :class:`~loom.prefect.FlowIdentity`.
         InvalidValue: When ``progress_store`` is given and two processes or
             steps of ``pipeline`` have one name.
+        KeyError: When the ``correlation_field`` of the settings is not a field of
+            ``params_type``.
     """
     return build_etl_flow(
         name=name,
@@ -122,23 +133,29 @@ def build_etl_flow(
             :class:`~loom.prefect.FlowIdentity`.
         InvalidValue: When ``progress_store`` is given and two processes or
             steps of ``pipeline`` have one name.
+        KeyError: When the ``correlation_field`` of the settings is not a field of
+            ``params_type``.
     """
     identity = FlowIdentity.named(name, deployment)
-    plan = ETLCompiler().compile(pipeline)
-    if progress_store is not None and plan.repeated_stage_names:
-        raise InvalidValue(
-            f"{pipeline.__name__} has more than one process or step named "
-            f"{sorted(plan.repeated_stage_names)}. The run progress tells them apart only by name: "
-            "give each its own name, or leave progress_store out."
+    if progress_store is None and settings.retry_policy.retries:
+        _log.warning(
+            PrefectEvent.RETRIES_WITHOUT_PROGRESS,
+            extra={
+                PrefectKey.FLOW: identity.flow,
+                PrefectKey.DEPLOYMENT: identity.deployment,
+                LogField.REASON: _NO_PROGRESS_REASON,
+            },
         )
     flow_body = EtlFlowBody(
-        identity=identity,
-        pipeline=pipeline,
+        coordinator=DeploymentRunCoordinator(
+            identity=identity,
+            pipeline=pipeline,
+            params_type=params_type,
+            run_key_field=settings.correlation_field,
+            storage_config_path=storage_config_path,
+            progress_store=progress_store,
+        ),
         params_type=params_type,
-        plan=plan,
-        correlation_field=settings.correlation_field,
-        storage_config_path=storage_config_path,
-        progress_store=NoRunProgressStore() if progress_store is None else progress_store,
     )
     return settings.assemble(
         identity=identity,

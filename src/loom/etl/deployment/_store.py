@@ -27,18 +27,4 @@ class RunProgressStore(Protocol):
         ...
 
 
-class NoRunProgressStore:
-    """``RunProgressStore`` that keeps nothing: every run starts from the first step."""
-
-    def load(self, run_key: str) -> RunProgress | None:
-        """Return ``None``."""
-        return None
-
-    def save(self, progress: RunProgress) -> None:
-        """Do nothing."""
-
-    def delete(self, run_key: str) -> None:
-        """Do nothing."""
-
-
-__all__ = ["NoRunProgressStore", "RunProgressStore"]
+__all__ = ["RunProgressStore"]

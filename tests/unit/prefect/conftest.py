@@ -314,10 +314,9 @@ def maintenance_config(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
 @pytest.fixture
 def from_yaml(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     recorder = MagicMock()
+    monkeypatch.setattr(ETLRunner, "from_yaml", recorder)
     for module in (_body, _backfill_body):
-        monkeypatch.setattr(module.ETLRunner, "from_yaml", recorder)
         monkeypatch.setattr(module, "build_observers", lambda *a, **k: [])
-        monkeypatch.setattr(module, "prefect_flow_run_id", lambda: None)
     return recorder
 
 
@@ -349,17 +348,12 @@ def client(monkeypatch: pytest.MonkeyPatch, events: list[str]) -> AcmePrefectCli
 
 
 @pytest.fixture
-def invoked(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, Any]]:
+def invoked(from_yaml: MagicMock) -> list[tuple[Any, Any]]:
     """Captures ``(params, run_key)`` of every runner invocation of ``etl_flow``."""
     calls: list[tuple[Any, Any]] = []
-    monkeypatch.setattr(
-        _body.EtlFlowBody,
-        "_invoke_runner",
-        lambda _self, _path, params, _pending, attempt, *_rest, **_kw: calls.append(
-            (params, attempt.run_key)
-        ),
+    from_yaml.return_value.run.side_effect = lambda _pipeline, params, *, attempt, **_: (
+        calls.append((params, attempt.run_key))
     )
-    monkeypatch.setattr(_body, "build_observers", lambda *a, **k: [])
     return calls
 
 

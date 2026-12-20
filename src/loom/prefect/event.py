@@ -15,6 +15,7 @@ class PrefectEvent(LogEvent):
     SCHEDULES_PAUSE_FAILED = "loom.prefect.schedules_pause_failed"
     BACKFILL_CHUNK_STARTED = "loom.prefect.backfill_chunk_started"
     BACKFILL_FINALIZE_STARTED = "loom.prefect.backfill_finalize_started"
+    RETRIES_WITHOUT_PROGRESS = "loom.prefect.retries_without_progress"
     PARAMETERS_RECORD_FAILED = "loom.prefect.parameters_record_failed"
 
 

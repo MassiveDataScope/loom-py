@@ -6,19 +6,14 @@ import os
 import uuid
 
 from loom.core.observability.protocol import LifecycleObserver
-from loom.etl.deployment import RunProgressObserver
 from loom.prefect.observer import PrefectTaskRunObserver
 
 
-def build_observers(
-    flow_run_id: uuid.UUID | None,
-    progress: RunProgressObserver,
-) -> list[LifecycleObserver]:
+def build_observers(flow_run_id: uuid.UUID | None) -> list[LifecycleObserver]:
     """Assemble the lifecycle observers for one runner invocation."""
     observers: list[LifecycleObserver] = []
     if flow_run_id is not None:
         observers.append(PrefectTaskRunObserver(flow_run_id=flow_run_id))
-    observers.append(progress)
     prometheus = _maybe_build_prometheus_adapter()
     if prometheus is not None:
         observers.append(prometheus)

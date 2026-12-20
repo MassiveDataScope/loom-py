@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+import logging
 import sys
 import textwrap
 import time
@@ -16,6 +17,7 @@ import msgspec
 import pytest
 
 from loom.core.errors import InvalidValue
+from loom.core.log_names import LogField
 from loom.etl import (
     CheckpointScope,
     ETLParams,
@@ -25,25 +27,26 @@ from loom.etl import (
     FromTable,
     IntoTable,
 )
-from loom.etl.deployment import RunProgress, RunProgressObserver, StepProgress
+from loom.etl.deployment import RunProgress, StepProgress
+from loom.etl.deployment._params import (
+    normalize_datetime_fields as _normalize_datetime_fields,
+)
+from loom.etl.deployment._params import unit_of_work
+from loom.etl.deployment._placeholders import resolve_placeholder
 from loom.etl.lineage._records import RunStatus
 from loom.etl.testing import InMemoryTargetWriter
 from loom.prefect import etl_flow
 from loom.prefect._flow_yaml import read_yaml
 from loom.prefect._meta import LOOM_ETL_META_ATTR as _LOOM_ETL_META_ATTR
-from loom.prefect._placeholders import resolve_placeholder
+from loom.prefect.event import PrefectEvent
 from loom.prefect.flow import flow_attribute_name
 from loom.prefect.flow._assemble import flow_settings_from_mapping
 from loom.prefect.flow._factory import build_etl_flow
-from loom.prefect.flow._run_name import correlation_value
-from loom.prefect.flow._signature import (
-    normalize_datetime_fields as _normalize_datetime_fields,
-)
 from loom.testing import make
 from tests.helpers.run_progress import RecordingProgressStore
 from tests.unit.prefect.doubles import AcmeSampleParams, AcmeSharedTempPipeline
 
-_BOTH = ["AcmeCollectStep", "AcmePublishStep"]
+_BOTH = ("AcmeCollectStep", "AcmePublishStep")
 
 
 class AcmeSampleStep(ETLStep[AcmeSampleParams]):
@@ -122,14 +125,16 @@ class TestProcessesOfOneRun:
         assert [spec.table_ref.ref for _, spec in published.written] == ["staging.events"]
 
     @pytest.mark.parametrize(
-        ("scope", "done", "processes", "expected", "number"),
+        ("scope", "done", "processes", "expected"),
         [
-            pytest.param("attempt", (), None, _BOTH, 1, id="every-step"),
-            pytest.param("attempt", (), ["AcmePublishProcess"], _BOTH[1:], 1, id="one-process"),
-            pytest.param("run_key", _BOTH[:1], None, _BOTH[1:], 2, id="resumed"),
-            pytest.param("attempt", _BOTH[:1], None, _BOTH, 2, id="resumed-without-its-temp"),
+            pytest.param("attempt", (), None, None, id="every-step"),
             pytest.param(
-                "attempt", _BOTH[:1], ["AcmePublishProcess"], _BOTH, 2, id="resumed-one-process"
+                "attempt", (), ["AcmePublishProcess"], ("AcmePublishProcess",), id="one-process"
+            ),
+            pytest.param("run_key", _BOTH[:1], None, _BOTH[1:], id="resumed"),
+            pytest.param("attempt", _BOTH[:1], None, _BOTH, id="resumed-without-its-temp"),
+            pytest.param(
+                "attempt", _BOTH[:1], ["AcmePublishProcess"], _BOTH, id="resumed-one-process"
             ),
         ],
     )
@@ -140,10 +145,9 @@ class TestProcessesOfOneRun:
         recording_progress: RecordingProgressStore,
         empty_progress: RunProgress,
         scope: str,
-        done: list[str],
+        done: tuple[str, ...],
         processes: list[str] | None,
-        expected: list[str],
-        number: int,
+        expected: tuple[str, ...] | None,
     ) -> None:
         recording_progress.stored = msgspec.structs.replace(
             empty_progress,
@@ -164,8 +168,7 @@ class TestProcessesOfOneRun:
             processes=processes,
         )
 
-        run = from_yaml.return_value.run.call_args.kwargs
-        assert (run["include"], run["attempt"].number) == (expected, number)
+        assert from_yaml.return_value.run.call_args.kwargs["include"] == expected
 
     @pytest.mark.parametrize(
         ("done", "deleted"),
@@ -178,7 +181,7 @@ class TestProcessesOfOneRun:
         from_yaml: MagicMock,
         recording_progress: RecordingProgressStore,
         empty_progress: RunProgress,
-        done: list[str],
+        done: tuple[str, ...],
         deleted: list[str],
     ) -> None:
         recording_progress.stored = msgspec.structs.replace(
@@ -201,6 +204,27 @@ class TestProcessesOfOneRun:
         )
 
         assert recording_progress.deleted == deleted
+
+    @pytest.mark.usefixtures("in_run")
+    def test_the_retries_of_a_flow_run_without_a_correlation_field_share_a_run_key(
+        self, write_yaml: Callable[[str, str], Path], invoked: list[tuple[Any, Any]]
+    ) -> None:
+        flow_obj = etl_flow(
+            name="sample-etl",
+            pipeline=AcmeSamplePipeline,
+            params_type=AcmeSampleParams,
+            config_path=str(write_yaml("etl.yaml", "params: {}")),
+            source_file=__file__,
+        )
+        window = {
+            "updated_at_from": datetime(2024, 1, 1, tzinfo=UTC),
+            "updated_at_to": datetime(2024, 1, 2, tzinfo=UTC),
+        }
+
+        flow_obj.fn(**window)
+        flow_obj.fn(**window)
+
+        assert len({run_key for _, run_key in invoked}) == 1
 
     def test_a_flow_with_a_progress_store_needs_a_name_for_each_step(
         self, sample_config: Path, recording_progress: RecordingProgressStore
@@ -346,25 +370,21 @@ class TestEtlFlow:
     def test_prometheus_adapter_is_wired_when_env_is_set(
         self,
         monkeypatch: pytest.MonkeyPatch,
-        recording_progress: RecordingProgressStore,
-        empty_progress: RunProgress,
     ) -> None:
         from loom.prefect.flow._runtime import build_observers
 
         monkeypatch.setenv("PROMETHEUS_PUSHGATEWAY_URL", "https://pushgateway:9091")
-        observers = build_observers(None, RunProgressObserver(recording_progress, empty_progress))
+        observers = build_observers(None)
         assert any(type(o).__name__ == "PrometheusLifecycleObserver" for o in observers)
 
     def test_prometheus_adapter_is_absent_when_env_is_missing(
         self,
         monkeypatch: pytest.MonkeyPatch,
-        recording_progress: RecordingProgressStore,
-        empty_progress: RunProgress,
     ) -> None:
         from loom.prefect.flow._runtime import build_observers
 
         monkeypatch.delenv("PROMETHEUS_PUSHGATEWAY_URL", raising=False)
-        observers = build_observers(None, RunProgressObserver(recording_progress, empty_progress))
+        observers = build_observers(None)
         assert not any(type(o).__name__ == "PrometheusLifecycleObserver" for o in observers)
 
     def test_rejects_non_string_tags(self, tmp_path: Path) -> None:
@@ -444,7 +464,7 @@ class TestDatetimeFieldNormalisation:
             {"updated_at_from": "2026-06-03T00:00:00+02:00"},
             AcmeSampleParams,
         )
-        assert correlation_value("updated_at_from", resolved) == "20260602t220000"
+        assert unit_of_work(resolved["updated_at_from"]) == "20260602t220000"
 
     def test_a_date_on_a_datetime_field_becomes_its_midnight_in_utc(self) -> None:
         out = _normalize_datetime_fields(
@@ -463,16 +483,16 @@ class TestDatetimeFieldNormalisation:
         madrid = timezone(timedelta(hours=2))
         at_madrid = {"updated_at_from": datetime(2026, 6, 3, 0, 0, tzinfo=madrid)}
         at_utc = {"updated_at_from": datetime(2026, 6, 3, 0, 0, tzinfo=UTC)}
-        assert correlation_value("updated_at_from", at_madrid) == "20260602t220000"
-        assert correlation_value("updated_at_from", at_utc) == "20260603t000000"
+        assert unit_of_work(at_madrid["updated_at_from"]) == "20260602t220000"
+        assert unit_of_work(at_utc["updated_at_from"]) == "20260603t000000"
 
     def test_correlation_id_keeps_a_fraction_of_a_second(self) -> None:
         resolved = {"at": datetime(2026, 6, 3, microsecond=100_000, tzinfo=UTC)}
-        assert correlation_value("at", resolved) == "20260603t000000_100000"
+        assert unit_of_work(resolved["at"]) == "20260603t000000_100000"
 
     def test_correlation_id_of_a_date_keeps_its_day(self) -> None:
         resolved = {"updated_at_from": date(2026, 6, 3)}
-        assert correlation_value("updated_at_from", resolved) == "20260603t000000"
+        assert unit_of_work(resolved["updated_at_from"]) == "20260603t000000"
 
     def test_correlation_id_of_a_naive_datetime_ignores_the_local_zone(
         self,
@@ -483,7 +503,7 @@ class TestDatetimeFieldNormalisation:
         time.tzset()
         try:
             resolved = {"updated_at_from": datetime(2026, 6, 3, 0, 0)}
-            assert correlation_value("updated_at_from", resolved) == "20260603t000000"
+            assert unit_of_work(resolved["updated_at_from"]) == "20260603t000000"
         finally:
             monkeypatch.undo()
             time.tzset()
@@ -563,6 +583,38 @@ class TestBuildEtlFlow:
         )
         assert getattr(flow_obj, _LOOM_ETL_META_ATTR).config_path == "s3://b/x.yaml"
 
+    @pytest.mark.parametrize(
+        ("max_attempts", "stored", "logged"),
+        [
+            pytest.param(3, False, [PrefectEvent.RETRIES_WITHOUT_PROGRESS], id="no-store"),
+            pytest.param(3, True, [], id="store"),
+            pytest.param(1, False, [], id="no-retries"),
+        ],
+    )
+    def test_retries_without_a_progress_store_are_warned_about(
+        self,
+        recording_progress: RecordingProgressStore,
+        caplog: pytest.LogCaptureFixture,
+        max_attempts: int,
+        stored: bool,
+        logged: list[PrefectEvent],
+    ) -> None:
+        caplog.set_level(logging.WARNING)
+
+        build_etl_flow(
+            name="orders-daily",
+            pipeline=AcmeSamplePipeline,
+            params_type=AcmeSampleParams,
+            settings=flow_settings_from_mapping({"retry": {"max_attempts": max_attempts}}),
+            config_path="s3://acme-config/orders.yaml",
+            source_file=__file__,
+            progress_store=recording_progress if stored else None,
+        )
+
+        assert [
+            (r.msg, "repeats the steps" in r.__dict__[LogField.REASON]) for r in caplog.records
+        ] == [(event, True) for event in logged]
+
     def test_flow_attribute_name_replaces_hyphens(self) -> None:
         assert flow_attribute_name("daily-orders") == "daily_orders"
         assert flow_attribute_name("daily_orders") == "daily_orders"
@@ -588,34 +640,34 @@ class TestValidateProcesses:
         return frozenset(process.name for process in plan.processes)
 
     def test_accepts_known_name(self, known: frozenset[str]) -> None:
-        from loom.prefect.flow._stages import validate_stage_names
+        from loom.etl.deployment._stages import validate_stage_names
 
         assert validate_stage_names(["AcmeSampleProcess"], known) == ("AcmeSampleProcess",)
 
     def test_none_passes_through(self, known: frozenset[str]) -> None:
-        from loom.prefect.flow._stages import validate_stage_names
+        from loom.etl.deployment._stages import validate_stage_names
 
         assert validate_stage_names(None, known) is None
 
-    def test_empty_list_normalises_to_none(self, known: frozenset[str]) -> None:
-        from loom.prefect.flow._stages import validate_stage_names
+    def test_an_empty_list_selects_nothing(self, known: frozenset[str]) -> None:
+        from loom.etl.deployment._stages import validate_stage_names
 
-        assert validate_stage_names([], known) is None
+        assert validate_stage_names([], known) == ()
 
     def test_rejects_unknown_name(self, known: frozenset[str]) -> None:
-        from loom.prefect.flow._stages import validate_stage_names
+        from loom.etl.deployment._stages import validate_stage_names
 
         with pytest.raises(ValueError, match="unknown"):
             validate_stage_names(["DoesNotExist"], known)
 
     def test_rejects_non_list_value(self, known: frozenset[str]) -> None:
-        from loom.prefect.flow._stages import validate_stage_names
+        from loom.etl.deployment._stages import validate_stage_names
 
         with pytest.raises(TypeError, match="processes"):
             validate_stage_names("not-a-list", known)
 
     def test_rejects_non_string_entries(self, known: frozenset[str]) -> None:
-        from loom.prefect.flow._stages import validate_stage_names
+        from loom.etl.deployment._stages import validate_stage_names
 
         with pytest.raises(TypeError, match="processes"):
             validate_stage_names([1, 2], known)

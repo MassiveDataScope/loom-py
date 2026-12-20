@@ -8,14 +8,13 @@ from typing import Any
 
 import msgspec
 
-from loom.etl.compiler import ETLCompiler
-from loom.etl.deployment import NoRunProgressStore, RunProgressStore
+from loom.etl.deployment import DeploymentRunCoordinator, RunProgressStore
+from loom.etl.deployment._stages import validate_stage_names
 from loom.etl.pipeline import ETLPipeline
 from loom.prefect._meta import FlowIdentity
 from loom.prefect.flow._assemble import load_flow_settings
 from loom.prefect.flow._backfill_body import BackfillBody, BackfillChunk
 from loom.prefect.flow._signature import synthesise_flow_signature
-from loom.prefect.flow._stages import validate_stage_names
 
 
 def backfill_flow(
@@ -70,8 +69,8 @@ def backfill_flow(
         storage_config_path: Path to the loom storage YAML read at runtime.
             Overridable via ``LOOM_STORAGE_CONFIG_PATH``.
         progress_store: Optional store of the run progress, for observability only.
-            Each chunk gets its own run key so its progress never leaks
-            across chunks. Completed steps are NOT skipped on re-runs — the
+            Each chunk saves its own, under its own run key. Every chunk starts
+            from its first step, also after a failure: the
             only resume mechanism is ``start_from``, at chunk granularity.
         deployment: Prefect deployment name, for a backfill grouped under the
             flow ``name`` next to its daily deployment. ``None`` names it
@@ -99,21 +98,28 @@ def backfill_flow(
     settings = load_flow_settings(config_path)
     identity = FlowIdentity.named(name, deployment)
 
-    known = ETLCompiler().compile(pipeline).stage_names
+    coordinator = DeploymentRunCoordinator(
+        identity=identity,
+        pipeline=pipeline,
+        params_type=params_type,
+        run_key_field=None,
+        storage_config_path=storage_config_path,
+        progress_store=progress_store,
+        resume=False,
+    )
+    known = coordinator.plan.stage_names
     validate_stage_names(per_chunk_processes, known, field="per_chunk_processes")
     validate_stage_names(finalize_processes, known, field="finalize_processes")
 
     flow_body = BackfillBody(
         identity=identity,
-        pipeline=pipeline,
+        coordinator=coordinator,
         params_type=params_type,
         per_chunk_processes=per_chunk_processes,
         finalize_processes=finalize_processes,
         chunk=chunk,
         window_start_field=window_start_field,
         window_end_field=window_end_field,
-        storage_config_path=storage_config_path,
-        progress_store=NoRunProgressStore() if progress_store is None else progress_store,
     )
     signature = synthesise_flow_signature(
         params_type,

@@ -11,23 +11,20 @@ from typing import Any, Literal
 
 import msgspec
 
-from loom.core.environment import Environment, process_variables
-from loom.core.environment_variables import STORAGE_CONFIG_VARIABLE
+from loom.core.environment import Environment
 from loom.core.errors import InvalidValue
 from loom.core.log_names import LogField
 from loom.core.plugins.entrypoints import InstalledEntryPoints
-from loom.etl._run_attempt import RunAttempt
-from loom.etl.deployment import RunProgress, RunProgressObserver, RunProgressStore
-from loom.etl.pipeline import ETLPipeline
-from loom.etl.runner import ETLRunner
+from loom.etl.deployment import DeploymentRunCoordinator, DeploymentRunRequest
+from loom.etl.deployment._params import coerce_to_utc, resolve_run_params
+from loom.etl.deployment._placeholders import resolve_placeholder
 from loom.prefect._meta import FlowIdentity
-from loom.prefect._placeholders import resolve_placeholder
 from loom.prefect._summary import set_run_summary
 from loom.prefect.event import PrefectEvent, PrefectKey
 from loom.prefect.flow._common import prefect_flow_run_id, prefect_run_anchor
-from loom.prefect.flow._params import record_run_params, resolve_run_params
+from loom.prefect.flow._params import record_run_params
 from loom.prefect.flow._runtime import build_observers
-from loom.prefect.flow._signature import ENV_SOURCE, coerce_to_utc
+from loom.prefect.flow._signature import ENV_SOURCE
 
 _log = logging.getLogger(__name__)
 
@@ -91,15 +88,13 @@ class BackfillBody:
     """Runtime inputs and execution of a deployment's backfill slices."""
 
     identity: FlowIdentity
-    pipeline: type[ETLPipeline[Any]]
+    coordinator: DeploymentRunCoordinator
     params_type: type[msgspec.Struct]
     per_chunk_processes: list[str]
     finalize_processes: list[str]
     chunk: BackfillChunk
     window_start_field: str
     window_end_field: str
-    storage_config_path: str
-    progress_store: RunProgressStore
 
     def run(self, **kwargs: Any) -> None:
         """Execute the chunk windows followed by the finalize pass."""
@@ -115,9 +110,6 @@ class BackfillBody:
         windows = _chunk_windows(window_start, window_end, self.chunk, start_from)
         installed = InstalledEntryPoints.read()
 
-        actual_path = (
-            process_variables.loom_variable(STORAGE_CONFIG_VARIABLE) or self.storage_config_path
-        )
         for index, (chunk_start, chunk_end) in enumerate(windows, start=1):
             chunk_params = msgspec.structs.replace(
                 params, **{self.window_start_field: chunk_start, self.window_end_field: chunk_end}
@@ -135,7 +127,6 @@ class BackfillBody:
                 },
             )
             self._run_slice(
-                actual_path,
                 chunk_params,
                 self.per_chunk_processes,
                 self.identity.run_key(label),
@@ -157,7 +148,6 @@ class BackfillBody:
             },
         )
         self._run_slice(
-            actual_path,
             finalize_params,
             self.finalize_processes,
             self.identity.run_key("finalize"),
@@ -173,8 +163,7 @@ class BackfillBody:
 
     def _run_slice(
         self,
-        config_path: str,
-        params: Any,
+        params: msgspec.Struct,
         include: list[str],
         run_key: str,
         *,
@@ -182,26 +171,17 @@ class BackfillBody:
         environment: Environment,
         installed: InstalledEntryPoints,
     ) -> None:
-        """Run one backfill slice (a chunk or the finalize pass) as an isolated unit.
-
-        Each slice loads its own progress under ``run_key`` — for
-        observability only — so progress never leaks across chunks.
-        """
-        progress = self.progress_store.load(run_key) or RunProgress.not_started(run_key)
-        observers = build_observers(flow_run_id, RunProgressObserver(self.progress_store, progress))
-        runner = ETLRunner.from_yaml(
-            config_path,
-            extra_observers=observers,
-            environment=environment,
+        """Run a chunk or the finalize pass as a run of its own."""
+        self.coordinator.run(
+            DeploymentRunRequest(
+                run_key=run_key,
+                include=tuple(include),
+                environment=environment,
+            ),
+            params=params,
+            observers=build_observers(flow_run_id),
             installed=installed,
         )
-        runner.run(
-            self.pipeline,
-            params,
-            include=include,
-            attempt=RunAttempt.first(run_key=run_key),
-        )
-        self.progress_store.delete(run_key)
 
 
 def _chunk_windows(

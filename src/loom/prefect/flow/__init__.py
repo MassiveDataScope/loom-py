@@ -30,12 +30,10 @@ The sub-modules here split the factory's concerns:
   and its chunk-slicing runtime body.
 - ``_assemble`` — YAML settings loading plus the ``prefect.flow`` decoration
   and deployer-metadata attachment shared by every factory.
-- ``_runtime`` — run progress and observer wiring shared by the flow
-  bodies.
-- ``_stages`` — process/step name validation against the compiled plan.
+- ``_runtime`` — observer wiring shared by the flow bodies.
 - ``_common`` — small helpers shared by the factories (tag coercion, …).
 - ``_signature`` — synthesising the flow's parameter signature from a
-  ``msgspec.Struct`` plus the submitted-datetime coercion to tz-aware.
+  ``msgspec.Struct``.
 - ``_run_name`` — computing each run's display name (cron slot vs.
   correlation id vs. fallback timestamp).
 - ``_hooks`` — Prefect ``on_failure`` hook (deactivate the deployment's

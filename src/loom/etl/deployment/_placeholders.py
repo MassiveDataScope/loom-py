@@ -11,12 +11,12 @@ Any value that looks like ``${...}`` but does not match one of the three
 valid patterns raises :class:`ValueError`. Non-string values and strings
 that do not look like placeholders pass through unchanged.
 
-Tokens count from an *anchor* instant, read in UTC. Inside a Prefect flow
-run the anchor is the run's scheduled start, so the processed window belongs
-to the run and not to the moment it happens to execute:
+Tokens count from an *anchor* instant, read in UTC. A launcher gives the
+scheduled start of the run (Prefect's flow run, for one), so the processed window
+belongs to the run and not to the moment it happens to execute:
 
 - a scheduled run resolves against its slot, even when it starts late;
-- a retry (by the engine or "Retry" in the UI) resolves against the same slot;
+- a retry resolves against the same slot;
 - a manual run resolves against the time it was created.
 
 A run that starts late therefore gets ``${now}`` up to its scheduled time,
@@ -50,8 +50,7 @@ def _signed_int(sign: str | None, amount: str | None) -> int:
 def utc_datetime(value: datetime) -> datetime:
     """Return *value* as a stdlib UTC ``datetime``, a naive value read as UTC.
 
-    A subclass such as pendulum's ``DateTime``, which Prefect returns for a
-    run's scheduled start, is rebuilt as a plain ``datetime``: msgspec decodes
+    A subclass such as pendulum's ``DateTime`` is rebuilt as a plain ``datetime``: msgspec decodes
     only the exact stdlib types, and ``DateTime.date()`` is not a stdlib
     ``date`` either.
     """

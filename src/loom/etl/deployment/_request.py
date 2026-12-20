@@ -1,0 +1,53 @@
+"""What a launcher asks of a deployment, and what it gets back."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
+
+from loom.core.model import LoomFrozenStruct
+from loom.etl._run_attempt import RunAttempt
+
+
+class DeploymentRunRequest(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fields=True):
+    """One launch of a deployment, as any launcher states it.
+
+    Args:
+        params: Parameters of the run; a value may be a placeholder such as
+            ``${yesterday}``. Leave it out when the launcher passes decoded ones.
+        run_key: The unit of work, used as given. ``None`` takes it from the
+            run key field of the deployment.
+        launch: Name the launcher gives this execution, such as a Prefect flow
+            run id, the same when it tries the execution again. It is the unit of
+            work of a deployment without a run key field.
+        include: Names of the processes and steps to run; ``None`` for all, and
+            an empty tuple for none.
+        anchor: Instant the placeholders count from; ``None`` for now.
+        environment: Environment the launch is meant for. The run fails when the
+            process is in another one.
+    """
+
+    params: dict[str, Any] = {}
+    run_key: str | None = None
+    launch: str | None = None
+    include: tuple[str, ...] | None = None
+    anchor: datetime | None = None
+    environment: str | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class DeploymentRunResult:
+    """How a launch ended.
+
+    Attributes:
+        attempt: The attempt that ran. When no step was pending, the last one, or
+            a first one that did not run when there was none.
+        summary: One line that says which steps of each process are done.
+    """
+
+    attempt: RunAttempt
+    summary: str
+
+
+__all__ = ["DeploymentRunRequest", "DeploymentRunResult"]

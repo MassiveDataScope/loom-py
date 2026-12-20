@@ -14,7 +14,7 @@ import msgspec
 import pytest
 from prefect.runtime import flow_run as prefect_flow_run
 
-from loom.etl import ETLParams, ETLPipeline, ETLProcess, ETLStep, FromTable, IntoTable
+from loom.etl import ETLParams, ETLPipeline, ETLProcess, ETLRunner, ETLStep, FromTable, IntoTable
 from loom.etl.maintenance._runner import MaintenanceReport
 from loom.etl.maintenance._step import MaintenanceStep
 from loom.prefect import backfill_flow, etl_flow
@@ -319,7 +319,7 @@ class TestBackfillRunParams:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         runner = MagicMock()
-        monkeypatch.setattr(_backfill_body.ETLRunner, "from_yaml", lambda *a, **k: runner)
+        monkeypatch.setattr(ETLRunner, "from_yaml", lambda *a, **k: runner)
         monkeypatch.setattr(_backfill_body, "build_observers", lambda *a, **k: [])
         cfg = tmp_path / "backfill.yaml"
         cfg.write_text("params: {}\n", encoding="utf-8")
