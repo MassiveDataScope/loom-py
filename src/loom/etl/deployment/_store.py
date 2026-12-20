@@ -8,22 +8,28 @@ from loom.etl.deployment._progress import RunProgress
 
 
 class RunProgressStore(Protocol):
-    """Keeps the progress of each run key.
+    """Keeps the progress of each run key. Every write is a compare-and-swap.
 
-    A run goes on without its progress, so ``load`` and ``delete`` handle their
-    own failures: an error they raise ends the run. ``save`` may raise.
+    The progress of a finished run stays. Delete old ones with the expiry of the
+    store itself, such as an S3 lifecycle rule or a DynamoDB TTL.
     """
 
     def load(self, run_key: str) -> RunProgress | None:
-        """Return the stored progress, or ``None`` when there is none or it cannot be read."""
+        """Return the stored progress with its revision, or ``None`` when the key has none.
+
+        Progress that exists and cannot be read is an error, never ``None``.
+        """
         ...
 
-    def save(self, progress: RunProgress) -> None:
-        """Store *progress* under its run key."""
-        ...
+    def save(self, progress: RunProgress) -> RunProgress | None:
+        """Store *progress* in place of the copy it was read from.
 
-    def delete(self, run_key: str) -> None:
-        """Remove the progress of *run_key*. Does nothing when there is none."""
+        Progress without a revision is stored only when its key has none.
+
+        Returns:
+            The progress with its new revision, or ``None`` when the stored copy is no
+            longer the one it was read from, and stays as it is.
+        """
         ...
 
 

@@ -15,16 +15,38 @@
   `cannot name an S3 object`. The objects are now
   `<prefix>/<run_key>.json`, by default under `loom/run-progress`. Finish unfinished retries
   before upgrading: one that is left starts from the first step, and its old object stays in
-  the bucket. The events `loom.prefect.manifest_*_failed` are `loom.etl.run_progress_*_failed`;
-  the load and delete ones carry `loom.etl.run_key` in place of `loom.correlation_id`.
+  the bucket. The event `loom.prefect.manifest_save_failed` is
+  `loom.etl.run_progress_save_failed` and carries `loom.etl.run_key`; the load and delete
+  ones are gone.
+
+- **ETL:** two launches of one run key never work at once. With a progress store, the second
+  raises `RunKeyBusy` before any step, where both used to run and delete each other's
+  `RUN_KEY` temporaries. A killed attempt keeps its key for at most 60 seconds; give the
+  retries of a flow a longer delay. An attempt that loses its key while it runs ends with
+  `RunKeyTakenOver`. For a `RunProgressStore` of your own: `save` is a compare-and-swap on
+  `RunProgress.revision` and returns the saved progress, or `None` when the stored copy is
+  another; `load` raises for progress it cannot read; and `delete` is gone, because the
+  progress of a finished run stays. Expire old objects with a lifecycle rule (see the ETL
+  guide). `RunProgressObserver` is gone: the coordinator saves the progress.
+
+- **ETL:** `S3RunProgressStore` uses the AWS client of loom (the `aws` extra) and not `s3fs`,
+  takes `config=` and `clients=`, and also needs the `s3:ListBucket` permission. An object it
+  cannot read now stops the launch; it used to start the run from its first step.
+
+- **ETL:** a launch of some processes that leaves steps undone no longer ends the run. Its
+  progress and its `RUN_KEY` temporaries stay, and the next launch of the run key runs only
+  the steps that are left. `ETLRunner.run` takes `finishes_run=False` for this, and
+  `CheckpointStore.close_attempt` takes `run_finished=` in place of `succeeded=`.
+
+- **ETL:** a launch delivered again after its run was completed, with the same
+  `DeploymentRunRequest.launch`, runs nothing. In Prefect the launch is the flow run id.
 
 - **ETL:** the attempts of a run are now counted and share its `run_id`. With a progress
   store, each retry used to open a new `run_id` and always said it was attempt 2; now the
   progress keeps the run and its last attempt, so the lineage rows of one run join by
   `run_id`. `RunProgress` has the new fields `run_id`, `attempt_id` and `number`, and
   `StepProgress.error`, which nothing filled, is gone: read the error of a step in the
-  lineage tables. Progress saved without those fields cannot be read and counts as none:
-  finish unfinished retries before upgrading. `plan.steps_left(done, processes)` is `plan.steps_left(done, include)`, and
+  lineage tables. `plan.steps_left(done, processes)` is `plan.steps_left(done, include)`, and
   takes names of steps too.
 
 - **Prefect:** an `etl_flow` without `correlation_field` uses the flow run id in its run key, not

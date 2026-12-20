@@ -419,6 +419,7 @@ class ETLRunner:
         *,
         include: Sequence[str] | None = None,
         attempt: RunAttempt | None = None,
+        finishes_run: bool = True,
     ) -> None:
         """Compile, optionally filter, and execute *pipeline*.
 
@@ -427,11 +428,14 @@ class ETLRunner:
 
         One call is one attempt. A caller that splits an attempt into several
         calls gets several attempts, each with its own temporaries. The
-        ``RUN_KEY`` temporaries are deleted when the attempt succeeds; a
-        selection that keeps no step runs nothing and leaves them. They are also
+        ``RUN_KEY`` temporaries are deleted when the attempt succeeds and
+        finishes the run; a selection that keeps no step runs nothing and leaves
+        them. They are also
         deleted before a first attempt, whatever steps it selects, so a new run
-        never reads what an earlier one left. Do not run one key twice at once:
-        the two runs delete each other's ``RUN_KEY`` temporaries.
+        never reads what an earlier one left. Nothing here keeps two runs of one
+        key apart, and they would delete each other's ``RUN_KEY`` temporaries:
+        :class:`~loom.etl.deployment.DeploymentRunCoordinator` with a progress
+        store does.
 
         Args:
             pipeline: ETLPipeline class to compile and execute.
@@ -440,6 +444,9 @@ class ETLRunner:
             attempt: The attempt this call is. ``None`` opens a new run. A
                 retry passes :meth:`RunAttempt.next_attempt` of the failed one,
                 which keeps its ``RUN_KEY`` temporaries.
+            finishes_run: Whether the run is done once this attempt succeeds.
+                ``False`` keeps the ``RUN_KEY`` temporaries, for a later attempt or
+                until the caller ends the run with :meth:`cleanup_run_key`.
 
         Raises:
             InvalidUse: When a selected step writes or reads a ``RUN_KEY`` temporary
@@ -462,23 +469,23 @@ class ETLRunner:
             )
         if self._checkpoint_store is not None and plan.steps:
             self._checkpoint_store.discard_earlier_runs(attempt)
-        succeeded = False
+        finished = False
         try:
             self._executor.run_pipeline(plan, params, attempt)
-            succeeded = bool(plan.steps)
+            finished = finishes_run and bool(plan.steps)
         finally:
             try:
                 flush_runner(self)
             finally:
                 if self._checkpoint_store is not None:
-                    self._checkpoint_store.close_attempt(attempt, succeeded=succeeded)
+                    self._checkpoint_store.close_attempt(attempt, run_finished=finished)
 
     def flush(self) -> None:
         """Flush buffered ETL observability sinks after a run."""
         self._executor.flush()
 
     def cleanup_run_key(self, run_key: str) -> None:
-        """Delete the ``RUN_KEY`` intermediates of a run abandoned after a failure."""
+        """Delete the ``RUN_KEY`` intermediates of a run that no attempt will continue."""
         if self._checkpoint_store is None:
             raise InvalidUse(
                 "cleanup_run_key() requires checkpoint_root (storage.temp.root) "
