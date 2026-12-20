@@ -93,6 +93,14 @@ class TestNoCopy:
         ):
             catalog_of(_PAYMENT_KEY, **sections)
 
+    def test_a_value_calling_a_resolver_named_by_a_placeholder_is_refused(
+        self, catalog_of: CatalogOf
+    ) -> None:
+        sections = {"which": "oc.select", "copy": "${${which}:secrets.payment_api_key.ssm}"}
+
+        with pytest.raises(ConfigError, match="copy names its resolver with a placeholder"):
+            catalog_of(_PAYMENT_KEY, **sections)
+
     def test_a_value_reading_a_secret_by_its_name_is_no_copy(self, catalog_of: CatalogOf) -> None:
         catalog = catalog_of(_PAYMENT_KEY, payments={"api_key": "${secret:payment_api_key}"})
 

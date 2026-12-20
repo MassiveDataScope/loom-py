@@ -42,8 +42,8 @@ kept even when the store of its model is not opened.
 No value is copied from a store: `${stores.default.url}` in another store or
 section fails at startup and in `loom check`. Two names for one database are
 one store, so use that store by its name. The rule reads the configuration as
-written: it does not see a copy made by a resolver of your own, or by one whose
-name is itself a placeholder.
+written, so a placeholder that names the section copied from, or the resolver
+called, is refused too. It does not see a copy made by a resolver of your own.
 
 Without a
 `stores.default` section the API fails at startup, as it did without `database`, and the Celery worker runs

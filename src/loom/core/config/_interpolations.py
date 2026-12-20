@@ -64,8 +64,7 @@ def referenced_keys(text: str, at: tuple[str, ...]) -> Iterator[tuple[str, ...]]
 
     ``${a.b}``, the relative ``${.b}`` and the resolvers that take a key, as
     ``${oc.select:a.b}``, are read. Nothing is resolved, so the part of a key
-    that a nested placeholder names stays as written, and a resolver whose own
-    name is a placeholder is not read.
+    that a nested placeholder names stays as written.
 
     Args:
         text: The string as written.
@@ -73,7 +72,7 @@ def referenced_keys(text: str, at: tuple[str, ...]) -> Iterator[tuple[str, ...]]
 
     Raises:
         ConfigError: When a placeholder names the section a key copies from,
-            which no reading as written can know.
+            or the resolver of a call, which no reading as written can know.
     """
     if INTERPOLATION not in text:
         return
@@ -87,7 +86,10 @@ def referenced_keys(text: str, at: tuple[str, ...]) -> Iterator[tuple[str, ...]]
             key = written.getText().removeprefix(INTERPOLATION).removesuffix("}").strip()
         elif isinstance(node, Grammar.InterpolationResolverContext):
             call: Any = node
-            if call.resolverName().getText() not in _KEY_RESOLVERS or call.sequence() is None:
+            name = call.resolverName().getText()
+            if INTERPOLATION in name:
+                raise ConfigError(f"{'.'.join(at)} names its resolver with a placeholder: write it")
+            if name not in _KEY_RESOLVERS or call.sequence() is None:
                 continue
             key = _key_argument(call.sequence().element()[0])
         else:

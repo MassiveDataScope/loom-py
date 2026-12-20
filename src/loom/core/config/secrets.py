@@ -216,18 +216,22 @@ class SecretScope:
     it resolves, and its resolver cache can be cleared by anyone. So each root's
     scope is kept here, by the root's identity, from the first time loom meets
     the root until the root is collected, and its grant never changes. The
-    catalog is read from the root as written, once.
+    catalog is read from the root as written when the scope opens, before any
+    value of the root resolves, so a copy of a secret's entry fails before
+    anything reads it.
 
     Args:
         root: The configuration root.
         grant: The secrets the root opens.
+
+    Raises:
+        ConfigError: As :meth:`SecretCatalog.from_document`.
     """
 
-    __slots__ = ("_catalog", "_root", "grant")
+    __slots__ = ("catalog", "grant")
 
     def __init__(self, root: DictConfig, grant: SecretGrant) -> None:
-        self._root = weakref.ref(root)
-        self._catalog: SecretCatalog | None = None
+        self.catalog = SecretCatalog.from_document(self._written(root))
         self.grant = grant
 
     @classmethod
@@ -235,7 +239,8 @@ class SecretScope:
         """Open the secrets of *root* under *grant*, for as long as *root* lives.
 
         Raises:
-            ConfigError: When the secrets of *root* already open under a grant.
+            ConfigError: When the secrets of *root* already open under a grant,
+                or as :meth:`SecretCatalog.from_document`.
         """
         with _SCOPES_LOCK:
             if id(root) in _SCOPES:
@@ -259,20 +264,6 @@ class SecretScope:
         """The scope of *root*; a root met for the first time opens as ``app.entry`` names."""
         with _SCOPES_LOCK:
             return _SCOPES.get(id(root)) or cls.serving(root, None)
-
-    @property
-    def catalog(self) -> SecretCatalog:
-        """The secrets the root declares, read once as written.
-
-        Raises:
-            ConfigError: As :meth:`SecretCatalog.from_document`.
-        """
-        if self._catalog is None:
-            root = self._root()
-            if root is None:
-                raise ConfigError("the configuration of these secrets is gone")
-            self._catalog = SecretCatalog.from_document(self._written(root))
-        return self._catalog
 
     @staticmethod
     def _written(root: DictConfig) -> dict[str, Any]:

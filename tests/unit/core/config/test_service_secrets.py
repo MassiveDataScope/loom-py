@@ -180,6 +180,14 @@ class TestFixedGrant:
         with pytest.raises(SecretNotGranted):
             payments.api_key.reveal()
 
+    def test_a_value_copying_a_secret_fails_before_any_section_is_read(
+        self, shop_config: ShopConfig
+    ) -> None:
+        app = {**_SERVING_ORDERS, "name": "${secrets.payment_api_key.ssm}"}
+
+        with pytest.raises(ConfigError, match=r"app\.name copies secrets\.payment_api_key\.ssm"):
+            shop_config(app=app)
+
     def test_threads_meeting_a_root_together_share_one_scope(
         self, crowded_root: DictConfig
     ) -> None:
@@ -223,22 +231,19 @@ class TestFixedGrant:
 
 class TestLiteralSource:
     def test_a_source_pointing_at_another_key_is_refused(self, shop_config: ShopConfig) -> None:
-        config = shop_config(
-            secrets={"alias_key": {"ssm": "${alias}"}, "payment_api_key": {"ssm": "/shop/key"}},
-            alias="${secret:payment_api_key}",
-            mail={"token": "${secret:alias_key}"},
-        )
-
         with pytest.raises(ConfigError, match=r"secrets\.alias_key\.ssm must be written as it is"):
-            config.section("mail", dict)
+            shop_config(
+                secrets={"alias_key": {"ssm": "${alias}"}, "payment_api_key": {"ssm": "/shop/key"}},
+                alias="${secret:payment_api_key}",
+                mail={"token": "${secret:alias_key}"},
+            )
 
     def test_a_secret_the_service_does_not_list_resolves_nothing(
         self, shop_config: ShopConfig, secret_island: FakeAwsIsland
     ) -> None:
         config = shop_config(
             app=_SERVING_ORDERS,
-            secrets={"unguarded": {"ssm": "${path}"}},
-            path="${ssm:/unguarded}",
+            secrets={"unguarded": {"ssm": "/unguarded"}},
             mail={"token": "${secret:unguarded}"},
         )
 
