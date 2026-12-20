@@ -30,7 +30,7 @@ The sub-modules here split the factory's concerns:
   and its chunk-slicing runtime body.
 - ``_assemble`` — YAML settings loading plus the ``prefect.flow`` decoration
   and deployer-metadata attachment shared by every factory.
-- ``_runtime`` — manifest lifecycle and observer wiring shared by the flow
+- ``_runtime`` — run progress and observer wiring shared by the flow
   bodies.
 - ``_stages`` — process/step name validation against the compiled plan.
 - ``_common`` — small helpers shared by the factories (tag coercion, …).

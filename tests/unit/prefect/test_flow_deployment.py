@@ -1,7 +1,7 @@
 """Several Prefect deployments may group under one flow.
 
 A deployment not named after its flow gets its own entrypoint attribute,
-correlation ids and manifests, so a daily run and a replay of the same flow
+correlation ids and run progress, so a daily run and a replay of the same flow
 and day never resume each other's steps. A deployment named after its flow,
 or left unnamed, keeps every name it had before deployments could differ.
 """
@@ -161,26 +161,26 @@ class TestEtlFlow:
         )
 
     def test_a_flow_without_deployment_keeps_its_correlation_id(
-        self, tmp_path: Path, deployment_flows, recording_manifest
+        self, tmp_path: Path, deployment_flows, recording_progress
     ) -> None:
-        deployment_flows(manifest_store=recording_manifest).fn(**_WINDOW)
+        deployment_flows(progress_store=recording_progress).fn(**_WINDOW)
 
         runs = pl.read_delta(tmp_path / "lineage" / "pipeline_runs")
         assert runs["run_key"].to_list() == ["orders-ledger-20240101t000000"]
-        assert recording_manifest.loaded == ["orders-ledger-20240101t000000"]
+        assert recording_progress.loaded == ["orders-ledger-20240101t000000"]
 
-    def test_two_deployments_of_one_flow_and_day_load_different_manifests(
-        self, tmp_path: Path, deployment_flows, recording_manifest
+    def test_two_deployments_of_one_flow_and_day_load_different_progress(
+        self, tmp_path: Path, deployment_flows, recording_progress
     ) -> None:
-        deployment_flows("daily", recording_manifest).fn(**_WINDOW)
-        deployment_flows("replay-model-by-day", recording_manifest).fn(**_WINDOW)
+        deployment_flows("daily", recording_progress).fn(**_WINDOW)
+        deployment_flows("replay-model-by-day", recording_progress).fn(**_WINDOW)
 
         runs = pl.read_delta(tmp_path / "lineage" / "pipeline_runs")
-        assert recording_manifest.loaded == [
+        assert recording_progress.loaded == [
             "orders-ledger__daily-20240101t000000",
             "orders-ledger__replay-model-by-day-20240101t000000",
         ]
-        assert sorted(runs["run_key"].to_list()) == sorted(recording_manifest.loaded)
+        assert sorted(runs["run_key"].to_list()) == sorted(recording_progress.loaded)
         assert runs["run_id"].n_unique() == 2
 
 
@@ -282,14 +282,14 @@ class TestBackfillFlow:
         ids=["classic-backfill", "grouped-backfill"],
     )
     def test_backfill_scopes_the_chunks_and_finalize(
-        self, deployment_backfills, recording_manifest, tmp_path, deployment, attribute, expected
+        self, deployment_backfills, recording_progress, tmp_path, deployment, attribute, expected
     ) -> None:
         flow = deployment_backfills(deployment)
         flow.fn(**_WINDOW)
 
         assert flow.name == "orders-ledger"
         assert flow.fn.__name__ == attribute
-        assert recording_manifest.loaded == expected
+        assert recording_progress.loaded == expected
         runs = pl.read_delta(tmp_path / "lineage" / "pipeline_runs")
         assert sorted(runs["run_key"].to_list()) == sorted(expected)
 

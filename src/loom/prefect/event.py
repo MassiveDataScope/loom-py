@@ -6,12 +6,9 @@ from loom.core.log_names import LogEvent, LogKey, ValueKind
 
 
 class PrefectEvent(LogEvent):
-    """The events the Prefect flows, observers, notifiers and manifest store log."""
+    """The events the Prefect flows, observers and notifiers log."""
 
     NOTIFICATION_FAILED = "loom.prefect.notification_failed"
-    MANIFEST_LOAD_FAILED = "loom.prefect.manifest_load_failed"
-    MANIFEST_SAVE_FAILED = "loom.prefect.manifest_save_failed"
-    MANIFEST_DELETE_FAILED = "loom.prefect.manifest_delete_failed"
     STEP_EVENT_RECEIVED = "loom.prefect.step_event_received"
     STEP_EVENT_FAILED = "loom.prefect.step_event_failed"
     SCHEDULES_PAUSED = "loom.prefect.schedules_paused"

@@ -13,13 +13,13 @@ class FlowCtx(msgspec.Struct, frozen=True, kw_only=True):
 
     Args:
         correlation_id: Logical business unit. Stable across all Prefect flow
-            retries (new Fargate containers). Key for the S3 manifest and for
+            retries (new Fargate containers). Key for the run progress and for
             loom lineage propagation.
         run_id: Identifier of this specific execution. Key for loom lineage
             records. Callers provide it so Prefect and loom share the same
             traceability identifier.
         dry_run: When ``True``, steps run without writing to real destinations.
-        force: When ``True``, ignores any existing manifest and reruns all steps.
+        force: When ``True``, ignores any saved progress and reruns all steps.
         processes: Names of ``ETLProcess`` subclasses to execute. ``None`` runs
             every process. Example: ``("prepared", "model")``.
     """

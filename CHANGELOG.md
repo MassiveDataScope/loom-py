@@ -4,6 +4,15 @@
 
 ## 💥 Breaking
 
+- **ETL:** what a retry resumes from is now the run progress, in `loom.etl.deployment`, and
+  `loom.prefect` no longer exports it. Rename `S3JsonManifestStore` to `S3RunProgressStore`,
+  `ManifestStore` to `RunProgressStore`, `RunManifest` to `RunProgress`, `StepEntry` to
+  `StepProgress`, `correlation_id` to `run_key` in them, and the `manifest_store=` of
+  `etl_flow` and `backfill_flow` to `progress_store=`. The objects are now
+  `<prefix>/<run_key>.json`, by default under `loom/run-progress`. Finish unfinished retries
+  before upgrading: one that is left starts from the first step, and its old object stays in
+  the bucket. The events `loom.prefect.manifest_*_failed` are `loom.etl.run_progress_*_failed`.
+
 - **Config:** `development` is a deployed environment: it runs the deploy checks, refuses
   unsigned cursors, limits the `LOOM__*` overrides and logs JSON. A developer's machine
   uses the new environment `local`: set `LOOM_ENV=local`, rename `development.yaml` to
@@ -44,17 +53,17 @@
   whatever steps it selects, and fails if it cannot; pass `failed.next_attempt()`
   to keep it. Do not run one key twice at once, nor use it
   for two pipelines: the runs delete each other's temps.
-  A Prefect flow continues only when its manifest has a finished step, and then runs again
+  A Prefect flow continues only when its run progress has a finished step, and then runs again
   the finished steps whose `ATTEMPT` temp a pending step reads. Without one it starts from
   scratch, so selecting with `processes` only the steps that read a `RUN_KEY` temp no longer
-  finds it. Selecting only finished processes no longer deletes the manifest of the others.
+  finds it. Selecting only finished processes no longer deletes the progress of the others.
 
 - **ETL:** `FromTemp` reads a fan-in temp from the writers that run before it in the
   pipeline, and fails if the part of one is missing; before, it read whatever was there.
   It looks only in the folder of the scope the temp is written with.
   Selecting with `include` the reader and only some writers of a new run is now an error.
   Parts written by an earlier version are not read: start a run that failed before the
-  upgrade again with `RunAttempt.first`, and in Prefect delete its manifest.
+  upgrade again with `RunAttempt.first`; a Prefect flow does so by itself.
 
 - **ETL:** a fan-in temp has every column of every writer, null where a writer lacks it.
   Before, the first writer fixed the columns: the others lost their extra ones, and values
@@ -76,8 +85,8 @@
   (`InvalidValue`): `sales/daily` was stored in the folder of `sales`, and `a*` also read the
   rows of `ab`. Rename it, for example `sales/daily` to `sales_daily`.
 
-- **Prefect:** `etl_flow` with a `manifest_store` refuses a pipeline where two processes or
-  steps have one name (`InvalidValue`), also one step listed twice. The manifest knows them
+- **Prefect:** `etl_flow` with a `progress_store` refuses a pipeline where two processes or
+  steps have one name (`InvalidValue`), also one step listed twice. The run progress knows them
   only by name: when one finished, a retry skipped the other. Give each its own name.
 
 - **ETL:** `ETLRunner.run` takes the attempt as one object. Replace `run_id`,

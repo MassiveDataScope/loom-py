@@ -12,6 +12,7 @@ from loom.core.environment_variables import STORAGE_CONFIG_VARIABLE
 from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.etl._run_attempt import RunAttempt
 from loom.etl.compiler import PipelinePlan
+from loom.etl.deployment import RunProgress, RunProgressStore
 from loom.etl.pipeline import ETLPipeline
 from loom.etl.runner import ETLRunner
 from loom.prefect._meta import FlowIdentity
@@ -21,12 +22,11 @@ from loom.prefect.flow._params import record_run_params, resolve_run_params
 from loom.prefect.flow._run_name import correlation_value
 from loom.prefect.flow._runtime import (
     build_observers,
-    load_or_init_manifest,
-    maybe_delete_manifest,
+    load_or_init_progress,
+    maybe_delete_progress,
 )
 from loom.prefect.flow._signature import ENV_SOURCE
 from loom.prefect.flow._stages import validate_stage_names
-from loom.prefect.manifest import ManifestStore, RunManifest, completed_steps
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -39,7 +39,7 @@ class EtlFlowBody:
     plan: PipelinePlan
     correlation_field: str | None
     storage_config_path: str
-    manifest_store: ManifestStore | None
+    progress_store: RunProgressStore | None
 
     def run(self, **kwargs: Any) -> None:
         """Resume and execute the pending steps of one deployment run."""
@@ -61,32 +61,32 @@ class EtlFlowBody:
             process_variables.loom_variable(STORAGE_CONFIG_VARIABLE) or self.storage_config_path
         )
 
-        manifest = load_or_init_manifest(self.manifest_store, run_key)
-        done = completed_steps(manifest)
+        progress = load_or_init_progress(self.progress_store, run_key)
+        done = progress.completed_steps
         pending = list(self.plan.steps_left(done, processes))
 
         if not pending:
             if not self.plan.steps_left(done):
-                maybe_delete_manifest(self.manifest_store, run_key)
+                maybe_delete_progress(self.progress_store, run_key)
             return
 
-        observers = build_observers(flow_run_id, self.manifest_store, manifest)
+        observers = build_observers(flow_run_id, self.progress_store, progress)
         self._invoke_runner(
             actual_config_path,
             params_obj,
             pending,
-            self._open_attempt(run_key, manifest),
+            self._open_attempt(run_key, progress),
             observers,
             environment,
         )
         set_run_summary(self._etl_summary(pending))
-        maybe_delete_manifest(self.manifest_store, run_key)
+        maybe_delete_progress(self.progress_store, run_key)
 
     @staticmethod
-    def _open_attempt(run_key: str, manifest: RunManifest) -> RunAttempt:
+    def _open_attempt(run_key: str, progress: RunProgress) -> RunAttempt:
         """Continue the run when some steps are done; otherwise start it from scratch."""
         first = RunAttempt.first(run_key=run_key)
-        return first.next_attempt() if completed_steps(manifest) else first
+        return first.next_attempt() if progress.completed_steps else first
 
     def _invoke_runner(
         self,

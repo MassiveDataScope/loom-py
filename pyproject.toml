@@ -659,6 +659,7 @@ containers = ["loom.etl"]
 exhaustive = true
 layers = [
     "testing",
+    "deployment",
     "runner",
     "engines",
     "executor | maintenance",

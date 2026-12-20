@@ -1398,11 +1398,11 @@ A deployment not named after its flow changes every derived name:
 | Prefect deployment | `orders-ledger` | `daily` |
 | Tags | `[orders-ledger, *tags]` | `[orders-ledger, deployment:orders-ledger/daily, *tags]` |
 | Entrypoint attribute | `orders_ledger` | `orders_ledger__daily` |
-| Correlation id and manifest key | `orders-ledger-<value>` | `orders-ledger__daily-<value>` |
+| Run key | `orders-ledger-<value>` | `orders-ledger__daily-<value>` |
 | Backfill chunk ids | `orders-ledger-<chunk>` | `orders-ledger__daily-<chunk>` |
 | Slack header and SNS subject | `orders-ledger` | `orders-ledger/daily` |
 
-So the daily run and the replay of the same day never share a manifest, and
+So the daily run and the replay of the same day never share their progress, and
 one never skips the steps the other completed. A deployment named after its
 flow, or left unnamed, takes the flow name alone. When the name or the value
 has other characters than lower-case letters, digits, `-` and `_`, or the value
@@ -1416,7 +1416,7 @@ for a YAML declaration). So no grouped name contains `__`, and the attribute
 maps back to one identity: two grouped deployments never share a key. A classic name keeps its looser rules, which
 leaves one trap: a classic `orders-ledger__daily` and the grouped
 `orders-ledger`/`daily` share the key, the entrypoint attribute and therefore
-the manifests. A YAML declaration refuses the pair, as two declarations
+the run progress. A YAML declaration refuses the pair, as two declarations
 mapping to one attribute; `flows_package=` and `deploy_flow` do not. Keep `_`
 out of classic names to rule it out.
 
@@ -1455,7 +1455,7 @@ logs it at `ERROR`, in the run's logs, and runs anyway; the run then keeps
 showing the placeholders.
 
 Because every attempt of a run resolves the same values, the correlation id,
-and therefore the manifest a retry resumes from, is stable across attempts.
+and therefore the progress a retry resumes from, is stable across attempts.
 
 ### Running a deployment after another one
 
@@ -1637,8 +1637,8 @@ attribute, is a `ConfigError` at import time listing the known attributes.
 The worker imports and validates only the requested ETL; sibling declarations
 in the same file are checked at deploy time.
 
-YAML-declared ETLs have no manifest store; use `flows_package=` when an ETL
-needs a `ManifestStore`.
+YAML-declared ETLs have no progress store; use `flows_package=` when an ETL
+needs one, such as `S3RunProgressStore` (`loom.etl.deployment`).
 
 ### Trust boundary
 

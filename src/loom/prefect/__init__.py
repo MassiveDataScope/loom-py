@@ -20,9 +20,6 @@ Public API
   one Prefect deployment per ETL.
 - :func:`deploy_flow` — registers the Prefect deployment of one flow built
   by a loom flow factory.
-- :class:`ManifestStore` / :class:`RunManifest` / :class:`StepEntry` —
-  ephemeral retry manifest types.
-- :class:`S3JsonManifestStore` — S3-backed manifest implementation.
 - :class:`PrefectObserver` — ``LifecycleObserver`` writing loom's lifecycle
   records and the pipeline summary artifact.
 - :func:`resolve_placeholder` — date/datetime DSL used by parameter
@@ -44,12 +41,6 @@ from loom.prefect._meta import FlowIdentity, FlowTrigger
 from loom.prefect._placeholders import resolve_placeholder
 from loom.prefect.deploy import deploy_flow, discover_and_deploy_etls
 from loom.prefect.flow import BackfillChunk, backfill_flow, etl_flow, maintenance_flow
-from loom.prefect.manifest import (
-    ManifestStore,
-    RunManifest,
-    S3JsonManifestStore,
-    StepEntry,
-)
 from loom.prefect.observer import PrefectObserver, PrefectTaskRunObserver
 
 __all__ = [
@@ -57,12 +48,8 @@ __all__ = [
     "FlowCtx",
     "FlowIdentity",
     "FlowTrigger",
-    "ManifestStore",
     "PrefectObserver",
     "PrefectTaskRunObserver",
-    "RunManifest",
-    "S3JsonManifestStore",
-    "StepEntry",
     "backfill_flow",
     "deploy_flow",
     "discover_and_deploy_etls",

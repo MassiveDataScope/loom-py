@@ -9,12 +9,12 @@ import msgspec
 
 from loom.core.errors import InvalidValue
 from loom.etl.compiler import ETLCompiler
+from loom.etl.deployment import RunProgressStore
 from loom.etl.pipeline import ETLPipeline
 from loom.prefect._meta import DEFAULT_STORAGE_CONFIG_PATH, FlowIdentity
 from loom.prefect.flow._assemble import FlowSettings, load_flow_settings
 from loom.prefect.flow._body import EtlFlowBody
 from loom.prefect.flow._signature import synthesise_flow_signature
-from loom.prefect.manifest import ManifestStore
 
 _EXTRA_PARAMETERS = (
     inspect.Parameter(
@@ -40,7 +40,7 @@ def etl_flow(
     config_path: str,
     source_file: str,
     storage_config_path: str = DEFAULT_STORAGE_CONFIG_PATH,
-    manifest_store: ManifestStore | None = None,
+    progress_store: RunProgressStore | None = None,
     deployment: str | None = None,
 ) -> Any:
     """Build a per-ETL Prefect flow with a typed, synthesised signature.
@@ -59,11 +59,11 @@ def etl_flow(
         storage_config_path: Path to the loom storage YAML the runner
             reads at flow-run time inside the container. Defaults to
             ``/app/config.yaml`` (the path baked into the image).
-        manifest_store: Optional :class:`~loom.prefect.ManifestStore` for
-            cross-attempt resume. ``None`` disables manifest persistence.
+        progress_store: Optional :class:`~loom.etl.deployment.RunProgressStore` for
+            cross-attempt resume. ``None`` keeps no progress.
         deployment: Prefect deployment name, when several deployments
             group under the flow ``name``. ``None`` names the deployment
-            ``name``, and the correlation id, manifest and entrypoint
+            ``name``, and the correlation id, run progress and entrypoint
             attribute stay those of a flow named ``name``.
 
     Returns:
@@ -73,7 +73,7 @@ def etl_flow(
     Raises:
         ValueError: When ``name`` and ``deployment`` break a rule of
             :class:`~loom.prefect.FlowIdentity`.
-        InvalidValue: When ``manifest_store`` is given and two processes or
+        InvalidValue: When ``progress_store`` is given and two processes or
             steps of ``pipeline`` have one name.
     """
     return build_etl_flow(
@@ -85,7 +85,7 @@ def etl_flow(
         config_path=config_path,
         source_file=source_file,
         storage_config_path=storage_config_path,
-        manifest_store=manifest_store,
+        progress_store=progress_store,
     )
 
 
@@ -98,7 +98,7 @@ def build_etl_flow(
     config_path: str,
     source_file: str,
     storage_config_path: str = DEFAULT_STORAGE_CONFIG_PATH,
-    manifest_store: ManifestStore | None = None,
+    progress_store: RunProgressStore | None = None,
     deployment: str | None = None,
 ) -> Any:
     """Assemble the per-ETL flow from already-resolved settings.
@@ -111,7 +111,7 @@ def build_etl_flow(
         config_path: Path or URI of the per-ETL YAML recorded in the metadata.
         source_file: ``__file__`` of the module Prefect loads the flow from.
         storage_config_path: Storage YAML path read at flow-run time.
-        manifest_store: Optional store for cross-attempt resume.
+        progress_store: Optional store for cross-attempt resume.
         deployment: Prefect deployment name; ``None`` names it ``name``.
 
     Returns:
@@ -120,16 +120,16 @@ def build_etl_flow(
     Raises:
         ValueError: When ``name`` and ``deployment`` break a rule of
             :class:`~loom.prefect.FlowIdentity`.
-        InvalidValue: When ``manifest_store`` is given and two processes or
+        InvalidValue: When ``progress_store`` is given and two processes or
             steps of ``pipeline`` have one name.
     """
     identity = FlowIdentity.named(name, deployment)
     plan = ETLCompiler().compile(pipeline)
-    if manifest_store is not None and plan.repeated_stage_names:
+    if progress_store is not None and plan.repeated_stage_names:
         raise InvalidValue(
             f"{pipeline.__name__} has more than one process or step named "
-            f"{sorted(plan.repeated_stage_names)}. A manifest tells them apart only by name: "
-            "give each its own name, or leave manifest_store out."
+            f"{sorted(plan.repeated_stage_names)}. The run progress tells them apart only by name: "
+            "give each its own name, or leave progress_store out."
         )
     flow_body = EtlFlowBody(
         identity=identity,
@@ -138,7 +138,7 @@ def build_etl_flow(
         plan=plan,
         correlation_field=settings.correlation_field,
         storage_config_path=storage_config_path,
-        manifest_store=manifest_store,
+        progress_store=progress_store,
     )
     return settings.assemble(
         identity=identity,

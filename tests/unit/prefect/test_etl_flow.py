@@ -25,6 +25,7 @@ from loom.etl import (
     FromTable,
     IntoTable,
 )
+from loom.etl.deployment import RunProgress, StepProgress
 from loom.etl.lineage._records import RunStatus
 from loom.etl.testing import InMemoryTargetWriter
 from loom.prefect import etl_flow
@@ -38,7 +39,6 @@ from loom.prefect.flow._run_name import correlation_value
 from loom.prefect.flow._signature import (
     normalize_datetime_fields as _normalize_datetime_fields,
 )
-from loom.prefect.manifest import RunManifest, StepEntry
 from tests.unit.prefect.doubles import AcmeSampleParams, AcmeSharedTempPipeline
 
 _BOTH = ["AcmeCollectStep", "AcmePublishStep"]
@@ -135,17 +135,17 @@ class TestProcessesOfOneRun:
         self,
         sample_config: Path,
         from_yaml: MagicMock,
-        recording_manifest: Any,
-        empty_manifest: RunManifest,
+        recording_progress: Any,
+        empty_progress: RunProgress,
         scope: str,
         done: list[str],
         processes: list[str] | None,
         expected: list[str],
         number: int,
     ) -> None:
-        recording_manifest.stored = msgspec.structs.replace(
-            empty_manifest,
-            steps=tuple(StepEntry(step=name, status=RunStatus.SUCCESS) for name in done),
+        recording_progress.stored = msgspec.structs.replace(
+            empty_progress,
+            steps=tuple(StepProgress(step=name, status=RunStatus.SUCCESS) for name in done),
         )
         flow_obj = etl_flow(
             name="sample-etl",
@@ -153,7 +153,7 @@ class TestProcessesOfOneRun:
             params_type=AcmeSampleParams,
             config_path=str(sample_config),
             source_file=__file__,
-            manifest_store=recording_manifest,
+            progress_store=recording_progress,
         )
 
         flow_obj.fn(
@@ -170,18 +170,18 @@ class TestProcessesOfOneRun:
         [(_BOTH[:1], []), (_BOTH, ["sample-etl-20240101t000000"])],
         ids=["some-left", "all-done"],
     )
-    def test_a_run_with_nothing_to_do_deletes_only_a_finished_manifest(
+    def test_a_run_with_nothing_to_do_deletes_only_a_finished_progress(
         self,
         sample_config: Path,
         from_yaml: MagicMock,
-        recording_manifest: Any,
-        empty_manifest: RunManifest,
+        recording_progress: Any,
+        empty_progress: RunProgress,
         done: list[str],
         deleted: list[str],
     ) -> None:
-        recording_manifest.stored = msgspec.structs.replace(
-            empty_manifest,
-            steps=tuple(StepEntry(step=name, status=RunStatus.SUCCESS) for name in done),
+        recording_progress.stored = msgspec.structs.replace(
+            empty_progress,
+            steps=tuple(StepProgress(step=name, status=RunStatus.SUCCESS) for name in done),
         )
         flow_obj = etl_flow(
             name="sample-etl",
@@ -189,7 +189,7 @@ class TestProcessesOfOneRun:
             params_type=AcmeSampleParams,
             config_path=str(sample_config),
             source_file=__file__,
-            manifest_store=recording_manifest,
+            progress_store=recording_progress,
         )
 
         flow_obj.fn(
@@ -198,10 +198,10 @@ class TestProcessesOfOneRun:
             processes=["AcmeCollectProcess"],
         )
 
-        assert recording_manifest.deleted == deleted
+        assert recording_progress.deleted == deleted
 
-    def test_a_flow_with_a_manifest_needs_a_name_for_each_step(
-        self, sample_config: Path, recording_manifest: Any
+    def test_a_flow_with_a_progress_store_needs_a_name_for_each_step(
+        self, sample_config: Path, recording_progress: Any
     ) -> None:
         class TwinProcess(ETLProcess[AcmeSampleParams]):
             steps = [type("AcmeSampleStep", (AcmeSampleStep,), dict(vars(AcmeSampleStep)))]
@@ -216,7 +216,7 @@ class TestProcessesOfOneRun:
                 params_type=AcmeSampleParams,
                 config_path=str(sample_config),
                 source_file=__file__,
-                manifest_store=recording_manifest,
+                progress_store=recording_progress,
             )
 
 
@@ -347,7 +347,7 @@ class TestEtlFlow:
         from loom.prefect.flow._runtime import build_observers
 
         monkeypatch.setenv("PROMETHEUS_PUSHGATEWAY_URL", "https://pushgateway:9091")
-        observers = build_observers(flow_run_id=None, manifest_store=None, manifest=None)
+        observers = build_observers(flow_run_id=None, progress_store=None, progress=None)
         assert any(type(o).__name__ == "PrometheusLifecycleObserver" for o in observers)
 
     def test_prometheus_adapter_is_absent_when_env_is_missing(
@@ -356,7 +356,7 @@ class TestEtlFlow:
         from loom.prefect.flow._runtime import build_observers
 
         monkeypatch.delenv("PROMETHEUS_PUSHGATEWAY_URL", raising=False)
-        observers = build_observers(flow_run_id=None, manifest_store=None, manifest=None)
+        observers = build_observers(flow_run_id=None, progress_store=None, progress=None)
         assert not any(type(o).__name__ == "PrometheusLifecycleObserver" for o in observers)
 
     def test_rejects_non_string_tags(self, tmp_path: Path) -> None:
@@ -433,7 +433,7 @@ class TestDatetimeFieldNormalisation:
 
     def test_correlation_id_of_an_offset_bearing_string_uses_its_utc_instant(self) -> None:
         # The coercion feeds the correlation id as well as the params struct, so the
-        # string keys the manifest store by the instant it names, not by its wall clock.
+        # string keys the progress store by the instant it names, not by its wall clock.
         resolved = _normalize_datetime_fields(
             {"updated_at_from": "2026-06-03T00:00:00+02:00"},
             AcmeSampleParams,
