@@ -477,6 +477,19 @@ class TestDeployManifest:
         assert (result.exit_code, result.stdout) == (1, "")
         assert "shop.webhook fetches a secret or a parameter that every service" in result.stderr
 
+    def test_the_settings_every_store_shares_fetching_by_path_refuse_the_manifest(
+        self, project: Project
+    ) -> None:
+        path = project(
+            SetKey("stores.settings.cursors.key", "${ssm:/shop/cursor-key}"),
+            SetKey("checks.silenced", ["loom.cursors.E001", "loom.secrets.E001"]),
+        )
+
+        result = self._manifest(path)
+
+        assert (result.exit_code, result.stdout) == (1, "")
+        assert "stores.settings.cursors.key fetches a secret or a parameter" in result.stderr
+
     def test_a_service_listing_a_secret_secrets_does_not_declare_refuses_the_manifest(
         self, project: Project
     ) -> None:

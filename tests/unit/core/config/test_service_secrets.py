@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import logging
 import pickle
+import time
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
 import msgspec
 import pytest
@@ -12,7 +15,7 @@ from omegaconf import DictConfig, OmegaConf
 from loom.core.config import ConfigContext, ConfigError
 from loom.core.config.convert import dump_config
 from loom.core.config.event import ConfigEvent
-from loom.core.config.secrets import SecretScope
+from loom.core.config.secrets import SecretGrant, SecretScope
 from loom.core.errors import SecretNotGranted
 from loom.core.model import LoomFrozenStruct
 from loom.core.model.redaction import Dsn, Secret
@@ -177,6 +180,28 @@ class TestFixedGrant:
 
         with pytest.raises(SecretNotGranted):
             payments.api_key.reveal()
+
+    def test_threads_meeting_a_root_together_share_one_scope(
+        self, shop_root: DictConfig, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        threads = 16
+        barrier = Barrier(threads)
+        deciding = SecretGrant.serving
+
+        def slow_decision(document: dict[str, object], service: str | None) -> SecretGrant:
+            time.sleep(0.05)
+            return deciding(document, service)
+
+        monkeypatch.setattr(SecretGrant, "serving", staticmethod(slow_decision))
+
+        def first_meeting() -> SecretScope:
+            barrier.wait()
+            return SecretScope.of(shop_root)
+
+        with ThreadPoolExecutor(threads) as pool:
+            scopes = list(pool.map(lambda _index: first_meeting(), range(threads)))
+
+        assert len({id(scope) for scope in scopes}) == 1
 
     def test_a_configuration_serving_another_service_opens_its_secrets(
         self, shop_config: ShopConfig

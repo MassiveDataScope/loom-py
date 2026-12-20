@@ -24,6 +24,7 @@ from loom.core.config.secrets import (
     SERVICE_DEFAULTS,
     SecretOrigin,
 )
+from loom.core.store_key import SETTINGS_KEY
 
 if TYPE_CHECKING:
     from loom.core.checks import CheckRun
@@ -79,13 +80,23 @@ class _WrittenSecrets:
         return listed
 
     def fetching_keys(self) -> list[str]:
-        """The keys outside a store that fetch by path: ``${ssm:...}`` or ``${secrets:...}``."""
+        """The keys outside a named store that fetch by path: ``${ssm:...}`` or ``${secrets:...}``.
+
+        ``stores.settings`` is shared by every store, so it is no named store.
+        """
         return [
             ".".join(path)
             for path, text in config_strings(self.document)
-            if path[0] not in (ConfigSection.STORES, ConfigSection.SECRETS)
+            if not self._kept_apart(path)
             if self._fetches(text)
         ]
+
+    @staticmethod
+    def _kept_apart(path: tuple[str, ...]) -> bool:
+        """Whether *path* is read only by the services it is given to: a secret or a named store."""
+        if path[0] == ConfigSection.SECRETS:
+            return True
+        return path[0] == ConfigSection.STORES and path[1:2] != (SETTINGS_KEY,)
 
     def undeclared_reads(self) -> list[str]:
         """``<key> reads '<name>'`` for each ``${secret:<name>}`` of an undeclared secret."""

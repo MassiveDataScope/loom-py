@@ -11,6 +11,7 @@ and no other; a process serving none opens every one.
 
 from __future__ import annotations
 
+import threading
 import weakref
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -204,6 +205,7 @@ class SecretGrant:
 
 
 _SCOPES: dict[int, SecretScope] = {}
+_SCOPES_LOCK: Final = threading.RLock()
 
 
 class SecretScope:
@@ -234,10 +236,11 @@ class SecretScope:
         Raises:
             ConfigError: When the secrets of *root* already open under a grant.
         """
-        if id(root) in _SCOPES:
-            raise ConfigError("the secrets of this configuration already open under a grant")
-        scope = cls(root, grant)
-        _SCOPES[id(root)] = scope
+        with _SCOPES_LOCK:
+            if id(root) in _SCOPES:
+                raise ConfigError("the secrets of this configuration already open under a grant")
+            scope = cls(root, grant)
+            _SCOPES[id(root)] = scope
         weakref.finalize(root, _SCOPES.pop, id(root), None)
         return scope
 
@@ -253,7 +256,8 @@ class SecretScope:
     @classmethod
     def of(cls, root: DictConfig) -> SecretScope:
         """The scope of *root*; a root met for the first time opens as ``app.entry`` names."""
-        return _SCOPES.get(id(root)) or cls.serving(root, None)
+        with _SCOPES_LOCK:
+            return _SCOPES.get(id(root)) or cls.serving(root, None)
 
     @property
     def catalog(self) -> SecretCatalog:

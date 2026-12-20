@@ -358,9 +358,10 @@ class _ManifestBuilder:
         """Yield the strings of the stores service *name* opens and of its section, with paths.
 
         Raises:
-            ConfigError: When a string outside ``secrets``, ``stores`` and
+            ConfigError: When a string outside ``secrets``, a named store and
                 ``services`` fetches a secret or a parameter, which loom cannot
-                give to the services that read it alone.
+                give to the services that read it alone. ``stores.settings`` is
+                shared by every store, so it is no named store.
         """
         unopened = self._project.catalog.specs.keys() - set(service.stores)
         for path, text in config_strings(self._document):
@@ -370,7 +371,7 @@ class _ManifestBuilder:
             if section == ConfigSection.SERVICES:
                 if path[1:2] == (name,):
                     yield path, text
-            elif section == ConfigSection.STORES:
+            elif section == ConfigSection.STORES and path[1] != SETTINGS_KEY:
                 if path[1] not in unopened:
                     yield path, text
             elif referenced(text, FETCHING_RESOLVERS):

@@ -12,6 +12,7 @@ from omegaconf import DictConfig, OmegaConf
 from loom.connections.resolvers import with_built_in_resolvers
 from loom.core.config import ConfigContext
 from loom.core.config.loader import load_config
+from loom.core.config.secrets import SecretCatalog
 from loom.core.environment import Environment
 from loom.core.stores.profile import SERVER_PROFILE
 from loom.stores.dynamodb.plugin import DynamoDBStorePlugin
@@ -28,6 +29,10 @@ if TYPE_CHECKING:
 
 class ShopConfig(Protocol):
     def __call__(self, **sections: Any) -> ConfigContext: ...
+
+
+class CatalogOf(Protocol):
+    def __call__(self, secrets: dict[str, Any], **sections: Any) -> SecretCatalog: ...
 
 
 class SecretFindings:
@@ -212,3 +217,13 @@ def shop_config(yaml_tree: YamlTree, secret_island: FakeAwsIsland) -> ShopConfig
         )
 
     return load
+
+
+@pytest.fixture
+def catalog_of() -> CatalogOf:
+    """Read the secrets a configuration declares, next to the other sections given."""
+
+    def read(secrets: dict[str, Any], **sections: Any) -> SecretCatalog:
+        return ConfigContext.from_dict({"secrets": secrets, **sections}).secrets
+
+    return read

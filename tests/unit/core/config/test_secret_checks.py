@@ -65,6 +65,13 @@ class TestSecretChecks:
 
         assert findings.of(FETCHED_OUTSIDE_SECRETS_CHECK, {"stores": stores}) == []
 
+    def test_the_settings_every_store_shares_fetching_by_path_are_refused(
+        self, findings: SecretFindings
+    ) -> None:
+        stores = {"settings": {"cursors": {"key": "${ssm:/shop/cursor-key}"}}}
+
+        assert findings.of(FETCHED_OUTSIDE_SECRETS_CHECK, {"stores": stores}) != []
+
     def test_reading_a_secret_secrets_does_not_declare_is_refused(
         self, findings: SecretFindings
     ) -> None:
