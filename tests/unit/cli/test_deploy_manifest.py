@@ -25,6 +25,7 @@ from tests.unit.cli.conftest import (
     _QUEUE_URL,
     Declare,
     Edit,
+    Edits,
     Project,
     SetKey,
     _trigger,
@@ -90,7 +91,7 @@ class SettleInvoice(Job[None]):
 """
 
 _SENTINEL = "resolved-secret-value"
-_JOB_SECRETS = {"secrets": ["/shop/jwt"], "ssm_parameters": []}
+_JOB_SECRETS: dict[str, list[str]] = {"secrets": [], "ssm_parameters": []}
 
 _SENDING_JOBS_SOURCE = """\
 from loom.core.job.job import Job
@@ -138,6 +139,8 @@ _RECEIPTS_QUEUE = SetKey(
 
 
 _JWT_SECRET = "app.rest.auth.jwt.secret_path"
+_STORE_URL = "stores.default.url"
+_PUBLIC_OPENS_THE_STORE = SetKey("services.public.stores", ["default"])
 _APP_AUTH = "app.rest.auth"
 _TRIGGER_AUTH = "services.admin.trigger.auth"
 _WRITTEN_AUTH_CASES = pytest.mark.parametrize(
@@ -175,7 +178,7 @@ class TestDeployManifest:
         admin_auth = {
             "jwt": {
                 "algorithms": ["HS256"],
-                "audience": "${ssm:/shop/admin-audience}",
+                "audience": "${secret:admin_audience}",
                 "issuer": "shop-idp",
                 "secret_path": "***",
             }
@@ -205,7 +208,7 @@ class TestDeployManifest:
                         "routes": [{"method": "POST", "path": "/admin/purge", "public": False}],
                         "auth": admin_auth,
                     },
-                    "secrets": ["/shop/admin-key", "/shop/jwt"],
+                    "secrets": ["/shop/admin-key"],
                     "ssm_parameters": ["/shop/admin-audience"],
                 },
                 "alerts": {
@@ -265,7 +268,7 @@ class TestDeployManifest:
                     "secrets": ["/shop/jwt"],
                     "ssm_parameters": [],
                 },
-                # The worker lists app.rest.auth's secret: it resolves the whole app section.
+                # The worker reads the app section, app.rest.auth's secret left closed.
                 "worker": {
                     "source": "jobs",
                     "via": None,
@@ -281,8 +284,7 @@ class TestDeployManifest:
                         "report_batch_item_failures": True,
                         "dead_letter_required": True,
                     },
-                    "secrets": ["/shop/jwt"],
-                    "ssm_parameters": [],
+                    **_JOB_SECRETS,
                 },
             },
         }
@@ -434,6 +436,59 @@ class TestDeployManifest:
         assert result.exit_code == 0, result.stderr
         services = json.loads(result.stdout)["services"]
         assert {service["runtime"]["handler"] for service in services.values()} == {"entry.app"}
+
+    def test_a_service_lists_the_secrets_it_declares_by_where_each_is_kept(
+        self, project: Project
+    ) -> None:
+        path = project(SetKey("services.worker.secrets", ["admin_audience", "jwt"]))
+
+        result = self._manifest(path, *_WORKER_ONLY)
+
+        assert result.exit_code == 0, result.stderr
+        worker = json.loads(result.stdout)["services"]["worker"]
+        assert (worker["secrets"], worker["ssm_parameters"]) == (
+            ["/shop/jwt"],
+            ["/shop/admin-audience"],
+        )
+
+    def test_a_secret_kept_as_a_value_gives_no_service_access_to_anything(
+        self, project: Project
+    ) -> None:
+        path = project(
+            SetKey("secrets.jwt", {"value": "local-jwt"}),
+            SetKey("checks.silenced", ["loom.cursors.E001", "loom.secrets.E004"]),
+        )
+
+        result = self._manifest(path, "--service", "public")
+
+        assert result.exit_code == 0, result.stderr
+        assert json.loads(result.stdout)["services"]["public"]["secrets"] == []
+
+    def test_a_section_fetching_by_path_refuses_the_manifest_even_with_its_check_silenced(
+        self, project: Project
+    ) -> None:
+        path = project(
+            SetKey("shop.webhook", "${ssm:/shop/webhook}"),
+            SetKey("checks.silenced", ["loom.cursors.E001", "loom.secrets.E001"]),
+        )
+
+        result = self._manifest(path)
+
+        assert (result.exit_code, result.stdout) == (1, "")
+        assert "shop.webhook fetches a secret or a parameter that every service" in result.stderr
+
+    def test_a_service_listing_a_secret_secrets_does_not_declare_refuses_the_manifest(
+        self, project: Project
+    ) -> None:
+        path = project(
+            SetKey("services.worker.secrets", ["mail_token"]),
+            SetKey("checks.silenced", ["loom.cursors.E001", "loom.secrets.E003"]),
+        )
+
+        result = self._manifest(path, *_WORKER_ONLY)
+
+        assert (result.exit_code, result.stdout) == (1, "")
+        assert "secrets declares no secret 'mail_token'" in result.stderr
 
     def test_a_service_lists_its_stores_sorted_and_its_exposure(self, project: Project) -> None:
         path = project(
@@ -609,7 +664,7 @@ class TestDeployManifest:
             ),
             (SetKey(_HANDLER, "entry"), (), "must be 'module.attribute'"),
             (
-                SetKey("sqs.queues.jobs.url", "${ssm:/shop/url}"),
+                SetKey("sqs.queues.jobs.url", "${oc.env:JOBS_QUEUE_URL}"),
                 (),
                 "sqs.queues.jobs.url must be written",
             ),
@@ -650,17 +705,30 @@ class TestDeployManifest:
                 "services.función must be named by a Python identifier",
             ),
             (
-                SetKey(_JWT_SECRET, "${secrets:${oc.env:JWT}}"),
+                Edits((_PUBLIC_OPENS_THE_STORE, SetKey(_STORE_URL, "${secrets:${oc.env:DB}}"))),
                 (),
-                f"{_JWT_SECRET} nests a placeholder",
+                f"{_STORE_URL} nests a placeholder",
             ),
             (
-                SetKey(_JWT_SECRET, "${ secrets : /shop/${oc.env:JWT} }"),
+                Edits(
+                    (
+                        _PUBLIC_OPENS_THE_STORE,
+                        SetKey(_STORE_URL, "${ secrets : /shop/${oc.env:DB} }"),
+                    )
+                ),
                 (),
-                f"{_JWT_SECRET} nests a placeholder",
+                f"{_STORE_URL} nests a placeholder",
             ),
-            (SetKey(_JWT_SECRET, "${secrets:/shop/*}"), (), "'/shop/*' holds a wildcard"),
-            (SetKey(_JWT_SECRET, "${ssm:/shop/key?}"), (), "'/shop/key?' holds a wildcard"),
+            (
+                Edits((_PUBLIC_OPENS_THE_STORE, SetKey(_STORE_URL, "${secrets:/shop/*}"))),
+                (),
+                "'/shop/*' holds a wildcard",
+            ),
+            (
+                Edits((_PUBLIC_OPENS_THE_STORE, SetKey(_STORE_URL, "${ssm:/shop/key?}"))),
+                (),
+                "'/shop/key?' holds a wildcard",
+            ),
             (
                 SetKey("app.rest.disable_routes", [{"method": "GET", "path": "/nowhere"}]),
                 (),
@@ -822,16 +890,20 @@ class TestDeployManifest:
     def test_a_placeholder_written_with_spaces_or_quotes_is_named(
         self, project: Project, written: str, named: str
     ) -> None:
-        result = self._manifest(project(SetKey(_JWT_SECRET, written)), "--service", "public")
+        path = project(_PUBLIC_OPENS_THE_STORE, SetKey(_STORE_URL, written))
+
+        result = self._manifest(path, "--service", "public")
 
         assert result.exit_code == 0, result.stderr
-        assert json.loads(result.stdout)["services"]["public"]["secrets"] == [named]
+        assert json.loads(result.stdout)["services"]["public"]["secrets"] == sorted(
+            ["/shop/jwt", named]
+        )
 
     def test_no_variable_is_read(self, project: Project, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("LEAK", _SENTINEL)
-        leaking = SetKey(_JWT_SECRET, "${secrets:/shop/${oc.env:LEAK}}")
+        leaking = SetKey(_STORE_URL, "${secrets:/shop/${oc.env:LEAK}}")
 
-        result = self._manifest(project(leaking))
+        result = self._manifest(project(_PUBLIC_OPENS_THE_STORE, leaking))
 
         assert result.exit_code == 1
         assert _SENTINEL not in result.output

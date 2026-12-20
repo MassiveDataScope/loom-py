@@ -19,6 +19,7 @@ from loom.core.config import ConfigContext, ConfigError, ConfigResolver, ConfigS
 from loom.core.config.application import AppConfig, LoadedConfig
 from loom.core.config.keys import FASTAPI_ENTRY, INTERPOLATION
 from loom.core.config.loader import convert_section
+from loom.core.config.secrets import SecretCatalog
 from loom.core.discovery.scanner import PackageScanner
 from loom.core.engine.declared_observers import check_written_execution_observers
 from loom.core.environment import Environment, select_config_sources
@@ -241,8 +242,8 @@ class Project:
         Raises:
             ConfigError: When the configuration does not load, breaks an ``app``
                 rule, ``app.code_path`` is not a literal path, a declared store's
-                backend is unknown or not installed, or the ``app`` section does
-                not convert.
+                backend is unknown or not installed, ``secrets`` is invalid or
+                copied from, or the ``app`` section does not convert.
         """
         loaded = LoadedConfig.from_sources(
             *select_config_sources(config_paths, config_dir, caller="loom check"),
@@ -261,6 +262,7 @@ class Project:
         if installed is None:
             installed = InstalledEntryPoints.read()
         StoreCatalog.from_config(ctx, installed=installed).require_installed()
+        SecretCatalog.from_config(ctx)
         return cls(
             config=ctx,
             environment=loaded.environment,
@@ -379,6 +381,15 @@ class Project:
         """
         return StoreCatalog.from_config(self.config, installed=self.installed)
 
+    @functools.cached_property
+    def secrets(self) -> SecretCatalog:
+        """The secrets ``secrets`` declares, read once as written.
+
+        Raises:
+            ConfigError: When ``secrets`` is invalid, or a value copies from it.
+        """
+        return SecretCatalog.from_config(self.config)
+
     def compose(
         self,
         runtime: Runtime[object],
@@ -386,7 +397,9 @@ class Project:
         """Compose the application *runtime* asks for, without mounting a transport.
 
         Opens nothing: building a backend creates its engine or client, not a
-        connection. :meth:`Application.check` and :meth:`Application.running`
+        connection. Until the recipe is made, the configuration opens the
+        secrets of the service ``app.entry`` names; from then on, those the
+        recipe grants. :meth:`Application.check` and :meth:`Application.running`
         are what reach the outside. Logs one ``loom.composition.application_composed`` info
         event with the milliseconds of each phase.
 
@@ -398,6 +411,7 @@ class Project:
 
         Raises:
             ConfigError: When a package in ``app.packages`` cannot be scanned,
+                ``secrets`` is invalid or names no secret the recipe grants,
                 a model belongs to a store the catalog does not serve, or the
                 store section is invalid, or a job transport cannot be built, or two
                 resources share a ``kind:name`` or a readiness key.
@@ -411,7 +425,9 @@ class Project:
         """
         clock = PhaseClock()
         clock.lap("scan", self.discovered)
+        self.secrets.withdraw_grant()
         recipe = runtime.recipe(self)
+        self.secrets.grant(recipe.granted_secrets)
         if not recipe.lenient:
             self.check_run.enforce(recipe.check_scope)
         clock.lap("plan", recipe)

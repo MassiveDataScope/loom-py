@@ -36,6 +36,7 @@ from loom.core.errors.jobs import (
     UnknownJob,
 )
 from loom.core.errors.model import BoundaryValidationError, UnsupportedBoundaryType
+from loom.core.errors.secrets import SecretNotGranted
 from loom.core.errors.stores import (
     ForeignSessionError,
     NestedElevation,
@@ -79,6 +80,7 @@ __all__ = [
     "RuleViolationError",
     "RuleViolationsError",
     "ScopeOwnershipError",
+    "SecretNotGranted",
     "StoreNotOpened",
     "StoresNotCommittedError",
     "SystemError",

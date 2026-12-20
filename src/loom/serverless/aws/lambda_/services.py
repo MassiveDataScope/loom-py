@@ -369,16 +369,19 @@ class ServiceDefaults(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknow
 
 
 class Service(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fields=True):
-    """One service: where it runs, what invokes it and the stores it uses.
+    """One service: where it runs, what invokes it, and the stores and secrets it uses.
 
     ``stores`` are the only ones the service opens, and tell the deployment
     what to give it access to. A store left out fails the use case or job
-    that uses it, with :class:`~loom.core.errors.StoreNotOpened`.
+    that uses it, with :class:`~loom.core.errors.StoreNotOpened`. ``secrets``
+    are, by name under ``secrets``, the only ones it opens; reading another
+    fails with :class:`~loom.core.errors.SecretNotGranted`.
     """
 
     runtime: LambdaServiceRuntime
     trigger: Trigger
     stores: tuple[str, ...] = ()
+    secrets: tuple[str, ...] = ()
 
     @classmethod
     def from_written(cls, name: str, written: dict[str, Any]) -> Service:

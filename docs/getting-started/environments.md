@@ -394,11 +394,15 @@ payments:
 
 The variable is named, never interpolated.
 
-On other platforms, the `${secrets:...}` and `${ssm:...}` resolvers read
-Secrets Manager and SSM at load time, and `${file:...}` reads a mounted file
+On other platforms, declare each secret once under `secrets`, with the SSM
+parameter or Secrets Manager secret that keeps it, and read it with
+`${secret:<name>}`: each service opens only the secrets it lists (see
+[Secrets by service](../rest/secrets.md)). The `${secrets:...}` and `${ssm:...}`
+resolvers, which read Secrets Manager and SSM by path, are kept for the
+sections of `stores`. `${file:...}` reads a mounted file
 or a cloud object (`s3://`, `gs://`, `abfss://`), the same paths `ConfigContext.from_yaml`
 reads. A field typed `Secret` keeps the value out of reprs, logs and dumps.
-These three are loom's built-in resolvers; a new source is one more
+These are loom's built-in resolvers; a new source is one more
 `ConfigResolver` passed to `create_app` or `ConfigContext.from_yaml`.
 
 loom has no check for secrets written into the configuration. Scan the

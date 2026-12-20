@@ -11,7 +11,7 @@ from importlib.metadata import EntryPoint
 from importlib.util import find_spec
 from pathlib import Path
 from types import ModuleType
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, Protocol
 
 import pytest
 import pytest_asyncio
@@ -62,6 +62,10 @@ else:
     clickhouse_registry = None
 
 __all__ = ["event_loops"]
+
+
+class PaymentsProject(Protocol):
+    def __call__(self, **services: list[str]) -> Project: ...
 
 
 class ConfigFile:
@@ -605,3 +609,21 @@ def project_with_authz() -> Callable[[Project, object], Project]:
         return replace(project, installed=LoadedEntryPoint.with_authz(project.installed, target))
 
     return with_authz
+
+
+@pytest.fixture
+def payments_project(catalogue_config: str, installed: InstalledEntryPoints) -> PaymentsProject:
+    """The catalogue application, whose ``payments`` key only the ``worker`` service lists."""
+    path = Path(catalogue_config)
+    document = yaml.safe_load(path.read_text(encoding="utf-8"))
+    document["secrets"] = {"payment_api_key": {"value": "local-key"}}
+    document["payments"] = {"api_key": "${secret:payment_api_key}", "timeout_s": 5}
+    document["services"]["worker"]["secrets"] = ["payment_api_key"]
+
+    def load(**services: list[str]) -> Project:
+        for name, secrets in services.items():
+            document["services"][name]["secrets"] = secrets
+        path.write_text(yaml.safe_dump(document), encoding="utf-8")
+        return Project.load(catalogue_config, environment="test", installed=installed)
+
+    return load

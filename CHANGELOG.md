@@ -104,6 +104,20 @@
   `loom deploy manifest` refuses a store `backend` given by a placeholder: write its value.
   No value may be copied from a store with `${stores.<name>...}`: use that store by its name.
 
+- **Serverless:** a service opens only the `secrets` it lists. A secret is declared once under
+  `secrets.<name>`, with the one place it is kept (`ssm`, `secretsmanager`, or a `value` outside
+  a deployed environment), and read with `${secret:<name>}`. A secret the service does not list
+  is never fetched: in a `Secret` or `Dsn` field it stays closed and `reveal()` raises
+  `SecretNotGranted`, so a section that mixes it with other keys still reads; in a field of
+  another type the section read raises `SecretNotGranted`, naming the key. A process that
+  serves no service opens every secret. The deploy manifest lists in each service the secrets
+  and parameters of the secrets it lists, the stores it opens and its own section, and refuses
+  a `${secrets:...}` or `${ssm:...}` placeholder anywhere else, which it used to give to every
+  service: move it under `secrets` and list it in the services that read it. A store keeps its
+  own placeholders. `loom check --deploy` reports `loom.secrets.E001` to `E004` and `W001`. No
+  value may be copied from `secrets`, and no `config.overridable` entry may open `secrets` or
+  `services.*.secrets`. `secret` is a built-in resolver name.
+
 - **Jobs:** a job declares the queue it is read from as `__input_queue__` and the queues it
   sends other jobs to as `__output_queues__`, a tuple. Rename `__queue__`, which now raises
   `TypeError` when the class is defined, and `jobs.<Job>.queue`, which is now

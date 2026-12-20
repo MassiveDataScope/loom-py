@@ -81,6 +81,7 @@ Companion demo application:
    rest/celery
    rest/sql
    rest/stores
+   rest/secrets
    rest/cache
    rest/examples
    rest/testing

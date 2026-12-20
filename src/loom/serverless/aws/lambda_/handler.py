@@ -124,8 +124,8 @@ class LambdaRuntime:
     def recipe(self, project: Project) -> Recipe:
         """Compose what the service's trigger serves, with the Lambda pool profile.
 
-        Only the ``stores`` the service declares are opened; without a declared
-        service, every store.
+        Only the ``stores`` and ``secrets`` the service declares are opened;
+        without a declared service, every one.
 
         Raises:
             LambdaUnservedConfigError: When the configuration or the manifest
@@ -155,8 +155,12 @@ class LambdaRuntime:
             recipe, self._bind = self._compose_jobs(project, name, trigger)
         if name is None:
             return recipe
-        stores = frozenset(declared.named_service(name).stores)
-        return dataclasses.replace(recipe, opened_stores=stores)
+        service = declared.named_service(name)
+        return dataclasses.replace(
+            recipe,
+            opened_stores=frozenset(service.stores),
+            granted_secrets=frozenset(service.secrets),
+        )
 
     def mount(self, application: Application) -> LambdaHandler:
         """Open *application* once, at Init, and return the warm invocation handler.

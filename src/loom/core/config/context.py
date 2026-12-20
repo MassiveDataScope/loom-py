@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from omegaconf import DictConfig
 
     from loom.core.config.resolver import ConfigResolver
+    from loom.core.config.secrets import SecretGrant
     from loom.core.environment import Environment
 
 T = TypeVar("T")
@@ -216,6 +217,21 @@ class ConfigContext:
         problems += retired_lambda_section(self.raw("lambda"))
         if problems:
             raise ConfigError("; ".join(problems))
+
+    def grant_secrets(self, grant: SecretGrant | None) -> None:
+        """Open the secrets of this configuration under *grant* from now on.
+
+        A ``${secret:<name>}`` that *grant* does not admit resolves to a
+        :class:`~loom.core.model.redaction.ClosedSecret`, and nothing is fetched.
+        ``None`` drops the grant given before, so the service ``app.entry``
+        names decides again (see :class:`~loom.core.config.secrets.SecretGrant`).
+        """
+        if grant is None:
+            from loom.core.config.secrets import SecretGrant
+
+            SecretGrant.withdraw(self._config)
+            return
+        grant.install(self._config)
 
     def section_optional(self, key: str | ConfigSection, target: type[T]) -> T | None:
         """Extract *key* as *target* when present, otherwise return ``None``.

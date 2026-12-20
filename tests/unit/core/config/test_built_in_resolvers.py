@@ -57,14 +57,14 @@ class TestDefaultResolvers:
         merged = merge_resolvers([vault], built_in_resolvers())
 
         assert merged[0] is vault
-        assert self._names(merged) == ("secrets", "ssm", "file")
+        assert self._names(merged) == ("secrets", "ssm", "secret", "file")
 
     def test_merge_resolvers_drops_default_already_registered(self, secrets_yaml: str) -> None:
         load_config(secrets_yaml, resolvers=[StubResolver("secrets", "vault")])
 
         merged = merge_resolvers((), built_in_resolvers())
 
-        assert self._names(merged) == ("ssm", "file")
+        assert self._names(merged) == ("ssm", "secret", "file")
         assert load_config(secrets_yaml, resolvers=merged).token == "vault:k"
 
     def test_merge_resolvers_logs_skipped_default_already_registered(
@@ -94,8 +94,8 @@ class TestDefaultResolvers:
         merged = with_built_in_resolvers([vault])
 
         assert merged[0] is vault
-        assert self._names(merged) == ("secrets", "ssm", "file")
-        assert self._names(with_built_in_resolvers()) == ("secrets", "ssm", "file")
+        assert self._names(merged) == ("secrets", "ssm", "secret", "file")
+        assert self._names(with_built_in_resolvers()) == ("secrets", "ssm", "secret", "file")
 
     def test_the_core_defaults_need_no_technology(self) -> None:
         assert self._names(default_resolvers()) == ("file",)
@@ -119,7 +119,7 @@ class TestDefaultResolvers:
     def test_built_in_resolvers_construct_without_boto3(self, absent_boto3: None) -> None:
         resolvers = built_in_resolvers()
 
-        assert self._names(resolvers) == ("secrets", "ssm", "file")
+        assert self._names(resolvers) == ("secrets", "ssm", "secret", "file")
         for resolver in resolvers[:2]:
             with pytest.raises(ConfigError, match=r"loom-kernel\[aws\]"):
                 resolver.resolve("/x")

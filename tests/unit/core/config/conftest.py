@@ -4,21 +4,50 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 import pytest
 from omegaconf import OmegaConf
 
+from loom.connections.resolvers import with_built_in_resolvers
 from loom.core.config import ConfigContext
+from loom.core.environment import Environment
 from loom.core.stores.profile import SERVER_PROFILE
 from loom.stores.dynamodb.plugin import DynamoDBStorePlugin
+from tests.helpers.aws import moto_client
 from tests.helpers.aws_island import FakeAwsIsland
 from tests.helpers.call_counts import CallCounter
+from tests.helpers.deploy_checks import DeployReportFactory
 from tests.helpers.persistence import build_backend
 from tests.unit.core.config.doubles import DEPLOYED_DOCUMENT, YamlTree
 
 if TYPE_CHECKING:
     from tests.unit.core.config.test_aws_section import _Built
+
+
+class ShopConfig(Protocol):
+    def __call__(self, **sections: Any) -> ConfigContext: ...
+
+
+class SecretFindings:
+    """The messages of one check over a configuration, in the environment given."""
+
+    def __init__(self, deploy_report: DeployReportFactory) -> None:
+        self._deploy_report = deploy_report
+
+    def of(
+        self,
+        check_id: str,
+        document: dict[str, Any],
+        environment: Environment = Environment.PRODUCTION,
+    ) -> list[str]:
+        report = self._deploy_report(ConfigContext.from_dict(document), environment=environment)
+        return [result.message for result in report.results if result.id == check_id]
+
+
+@pytest.fixture
+def findings(deploy_report: DeployReportFactory) -> SecretFindings:
+    return SecretFindings(deploy_report)
 
 
 @pytest.fixture(autouse=True)
@@ -128,3 +157,50 @@ def config_file(yaml_tree: YamlTree) -> str:
 @pytest.fixture
 def deployed_file(yaml_tree: YamlTree) -> str:
     return yaml_tree.document(DEPLOYED_DOCUMENT)
+
+
+SHOP_SECRETS: dict[str, Any] = {
+    "secrets": {
+        "payment_api_key": {"ssm": "/shop/storefront/payment-api-key"},
+        "payment_url": {"secretsmanager": "/shop/storefront/payment-url"},
+        "mail_token": {"value": "local-mail-token"},
+    },
+    "payments": {
+        "api_key": "${secret:payment_api_key}",
+        "url": "${secret:payment_url}",
+        "timeout_s": 5,
+    },
+    "services": {
+        "storefront": {"secrets": ["payment_api_key", "payment_url"]},
+        "orders": {},
+    },
+}
+"""The secrets of the shop, read by ``payments``, which only ``storefront`` lists."""
+
+
+@pytest.fixture
+def secret_island(mocked_aws: None, monkeypatch: pytest.MonkeyPatch) -> FakeAwsIsland:
+    """moto's SSM and Secrets Manager holding the shop's secrets, each client built recorded."""
+    del mocked_aws
+    moto_client("ssm").put_parameter(
+        Name="/shop/storefront/payment-api-key", Value="fetched-key", Type="SecureString"
+    )
+    moto_client("secretsmanager").create_secret(
+        Name="/shop/storefront/payment-url", SecretString="https://pay.example/v1"
+    )
+    island = FakeAwsIsland(make_client=lambda service, _config: moto_client(service))
+    return island.install(monkeypatch)
+
+
+@pytest.fixture
+def shop_config(yaml_tree: YamlTree, secret_island: FakeAwsIsland) -> ShopConfig:
+    """Load the shop's secrets, merged with the edits of the test, with loom's resolvers."""
+    del secret_island
+
+    def load(**sections: Any) -> ConfigContext:
+        document = {**SHOP_SECRETS, **sections}
+        return ConfigContext.from_yaml(
+            yaml_tree.document(document), resolvers=with_built_in_resolvers()
+        )
+
+    return load

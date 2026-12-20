@@ -1,8 +1,9 @@
 """The deploy manifest: what each service needs deployed.
 
 ``loom deploy manifest`` prints it for a deployment tool. It resolves no
-secret, parameter or variable: a ``${secrets:...}`` or ``${ssm:...}``
-placeholder appears by the name of the secret or parameter.
+secret, parameter or variable: a secret a service declares, and a
+``${secrets:...}`` or ``${ssm:...}`` placeholder of a store it opens or of its
+own section, appear by the name of the secret or parameter.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from loom.core.config.convert import dump_config
 from loom.core.config.keys import INTERPOLATION
 from loom.core.config.loader import config_strings
 from loom.core.config.resolver import fetched_name, referenced
+from loom.core.config.secrets import FETCHING_RESOLVERS, SecretOrigin
 from loom.core.model import LoomFrozenStruct
 from loom.core.stores.catalog import (
     BACKEND_KEY,
@@ -47,7 +49,7 @@ from loom.serverless.aws.lambda_.services import (
 from loom.serverless.aws.lambda_.trigger_jobs import ServiceJobs
 
 _HANDLER: Final = re.compile(r"[A-Za-z_][\w.]*\.\w+", re.ASCII)
-_RESOLVERS: Final = ("secrets", "ssm")
+_RESOLVER_OF: Final = {SecretOrigin.SECRETS_MANAGER: "secrets", SecretOrigin.SSM: "ssm"}
 _CONFIG_REFERENCE: Final = re.compile(r"\$\{\s*([A-Za-z_][\w-]*(?:\.[\w-]+)*)\s*\}", re.ASCII)
 _MAPPING_KEYS: Final = ("batch_size", "batching_window_s", "max_concurrency")
 
@@ -169,7 +171,8 @@ class DeployManifest(LoomFrozenStruct, frozen=True, kw_only=True):
                 named, a section the services read is misdeclared, an event
                 trigger names a job startup would refuse, a job's input queue is
                 a placeholder or an output queue is undeclared, the backend,
-                table or bucket of a store cannot be named, a REST
+                table or bucket of a store cannot be named, a secret is
+                undeclared or fetched outside its section, a REST
                 declaration is invalid (reported against ``app.rest``), or an HTTP route
                 selection is invalid (reported against its service).
         """
@@ -320,19 +323,28 @@ class _ManifestBuilder:
     def _references(self, name: str, service: Service) -> tuple[tuple[str, ...], tuple[str, ...]]:
         """The secret and parameter names service *name* resolves.
 
-        The other services' are left out, and those of the stores it does not open.
+        Those are the secrets it declares, and the placeholders of the stores it
+        opens and of its own section. A secret kept as a ``value`` has no name to
+        give access to.
 
         Raises:
-            ConfigError: When a placeholder nests another, or names a wildcard.
+            ConfigError: When a placeholder nests another, names a wildcard, or
+                fetches outside ``secrets``, a store and a service; or when the
+                service declares a secret that ``secrets`` does not.
         """
-        found: dict[str, set[str]] = {resolver: set() for resolver in _RESOLVERS}
+        found: dict[str, set[str]] = {resolver: set() for resolver in FETCHING_RESOLVERS}
         for path, text in self._service_strings(name, service):
             try:
-                references = referenced(text, _RESOLVERS)
+                references = referenced(text, FETCHING_RESOLVERS)
             except ConfigError as exc:
                 raise ConfigError(f"{'.'.join(path)} {exc}") from exc
             for resolver, keys in references.items():
                 found[resolver].update(fetched_name(key) for key in keys)
+        for secret in service.secrets:
+            source = self._project.secrets.source(secret)
+            fetched_by = _RESOLVER_OF.get(source.origin)
+            if fetched_by is not None:
+                found[fetched_by].add(fetched_name(source.locator))
         for reference in sorted(found["secrets"] | found["ssm"]):
             if "*" in reference or "?" in reference:
                 raise ConfigError(
@@ -343,14 +355,30 @@ class _ManifestBuilder:
     def _service_strings(
         self, name: str, service: Service
     ) -> Iterator[tuple[tuple[str, ...], str]]:
-        """Yield the project strings the service *name* reads, each with its path."""
+        """Yield the strings of the stores service *name* opens and of its section, with paths.
+
+        Raises:
+            ConfigError: When a string outside ``secrets``, ``stores`` and
+                ``services`` fetches a secret or a parameter, which loom cannot
+                give to the services that read it alone.
+        """
         unopened = self._project.catalog.specs.keys() - set(service.stores)
         for path, text in config_strings(self._document):
-            if path[:1] == (ConfigSection.SERVICES,) and path[1:2] != (name,):
+            section = path[0]
+            if section == ConfigSection.SECRETS:
                 continue
-            if path[:1] == (ConfigSection.STORES,) and path[1] in unopened:
-                continue
-            yield path, text
+            if section == ConfigSection.SERVICES:
+                if path[1:2] == (name,):
+                    yield path, text
+            elif section == ConfigSection.STORES:
+                if path[1] not in unopened:
+                    yield path, text
+            elif referenced(text, FETCHING_RESOLVERS):
+                raise ConfigError(
+                    f"{'.'.join(path)} fetches a secret or a parameter that every service "
+                    "would read: declare it under secrets, read it with ${secret:<name>}, "
+                    "and list it in the secrets of the services that read it"
+                )
 
 
 def _literal(key: str, value: str) -> str:

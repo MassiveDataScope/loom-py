@@ -12,11 +12,11 @@ import re
 from collections.abc import Iterator, Mapping, Sequence
 from functools import cache
 from itertools import islice
-from typing import Any, Generic, TypeVar, get_origin
+from typing import Any, Generic, NoReturn, TypeVar, get_origin
 
 import msgspec
 
-from loom.core.errors import InvalidType, InvalidValue
+from loom.core.errors import InvalidType, InvalidValue, SecretNotGranted
 from loom.core.model.inference import Annotation
 
 T = TypeVar("T")
@@ -133,6 +133,95 @@ class Dsn:
 
     def __hash__(self) -> int:
         return hash(self._value)
+
+
+class ClosedSecret(Secret[Any]):
+    """A secret the running service does not declare, so nothing was fetched.
+
+    It displays as ``***`` like any :class:`Secret`. :meth:`reveal` raises, and
+    so does ``str``: a text written around the secret fails instead of
+    carrying the mask.
+
+    Args:
+        name: The secret, by its name under ``secrets``.
+    """
+
+    __slots__ = ("name",)
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    def reveal(self) -> NoReturn:
+        """Refuse the credential.
+
+        Raises:
+            SecretNotGranted: Always, naming the secret.
+        """
+        raise SecretNotGranted(self.name)
+
+    def as_dsn(self) -> ClosedDsn:
+        """This secret, read into a :class:`Dsn` field."""
+        return ClosedDsn(self)
+
+    def __str__(self) -> NoReturn:
+        raise SecretNotGranted(self.name)
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, ClosedSecret) and other.name == self.name
+
+    def __hash__(self) -> int:
+        return hash((ClosedSecret, self.name))
+
+
+class ClosedDsn(Dsn):
+    """An address held in a secret the running service does not declare.
+
+    It displays as ``***``; reading the address or any part of it raises.
+
+    Args:
+        secret: The closed secret holding the address.
+    """
+
+    __slots__ = ("_secret",)
+
+    def __init__(self, secret: ClosedSecret) -> None:
+        self._secret = secret
+
+    def reveal(self) -> NoReturn:
+        """Refuse the address.
+
+        Raises:
+            SecretNotGranted: Always, naming the secret.
+        """
+        self._secret.reveal()
+
+    @property
+    def scheme(self) -> NoReturn:
+        """Refuse the scheme, as :meth:`reveal` does."""
+        self._secret.reveal()
+
+    def query_names(self) -> NoReturn:
+        """Refuse the query, as :meth:`reveal` does."""
+        self._secret.reveal()
+
+    def has_userinfo(self) -> NoReturn:
+        """Refuse the authority, as :meth:`reveal` does."""
+        self._secret.reveal()
+
+    def __repr__(self) -> str:
+        return MASK
+
+    def __str__(self) -> str:
+        return MASK
+
+    def __format__(self, format_spec: str) -> str:
+        return MASK
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, ClosedDsn) and other._secret == self._secret
+
+    def __hash__(self) -> int:
+        return hash(self._secret)
 
 
 class RedactedMap(Mapping[str, Any]):
@@ -555,6 +644,8 @@ def _freeze(value: object) -> object:
 
 __all__ = [
     "MASK",
+    "ClosedDsn",
+    "ClosedSecret",
     "Dsn",
     "RedactedMap",
     "Secret",

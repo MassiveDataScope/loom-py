@@ -11,6 +11,7 @@ import msgspec
 
 from loom.core.config.convert import convert_config
 from loom.core.config.errors import ConfigError
+from loom.core.errors import SecretNotGranted
 
 T = TypeVar("T")
 
@@ -90,6 +91,8 @@ class StructBinder:
     ) -> object:
         try:
             return convert_config(value, cast("type[Any]", annotation), strict=self._strict)
+        except SecretNotGranted as exc:
+            raise exc.under(name) from None
         except msgspec.ValidationError as exc:
             raise ConfigError(f"{target.__name__}.{name}: {exc}") from exc
 

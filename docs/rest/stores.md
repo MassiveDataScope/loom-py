@@ -34,7 +34,9 @@ model whose `__store__` points at it fails at startup). An `s3` store,
 `{backend: s3, bucket: <name>}`, is connection-only too: it names a bucket a
 service uses, and the application reads and writes it with its own S3 client.
 A service of `services` opens only the stores it lists; using another raises
-`StoreNotOpened`. A repository the application binds itself is its own: it is
+`StoreNotOpened`. A store keeps its credentials in its own section, with
+`${ssm:...}` or `${secrets:...}`: opening it grants them. Any other secret is
+declared under `secrets` (see [Secrets by service](secrets.md)). A repository the application binds itself is its own: it is
 kept even when the store of its model is not opened.
 
 No value is copied from a store: `${stores.default.url}` in another store or

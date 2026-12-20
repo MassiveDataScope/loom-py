@@ -64,6 +64,10 @@ class Recipe:
             every one. The repositories and sessions of the others stay bound, but
             their sections are never resolved and using one raises
             :class:`~loom.core.errors.StoreNotOpened`.
+        granted_secrets: The secrets, by name under ``secrets``, this entry point
+            opens, or ``None`` for every one. Another resolves closed: nothing
+            is fetched and revealing it raises
+            :class:`~loom.core.errors.SecretNotGranted`.
         aws: The application's AWS clients: the one object the stores, the job
             transports and the container's ``AwsClients`` binding share. The
             key is reserved, so no installer or override can replace it; a
@@ -94,6 +98,7 @@ class Recipe:
     pool_metrics: PoolMetricsSink | None = None
     connection_only: bool = False
     opened_stores: frozenset[str] | None = None
+    granted_secrets: frozenset[str] | None = None
     aws: AwsClients = field(default_factory=AwsClients)
     overrides: tuple[Callable[[LoomContainer], None], ...] = ()
     lenient: bool = False

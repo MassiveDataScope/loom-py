@@ -95,6 +95,7 @@ from loom.core.config._includes import (
 from loom.core.config.convert import convert_config
 from loom.core.config.errors import ConfigError
 from loom.core.config.keys import INTERPOLATION
+from loom.core.errors import SecretNotGranted
 
 if TYPE_CHECKING:
     from omegaconf import DictConfig
@@ -629,9 +630,13 @@ def convert_section(data: Any, key: str, target_type: type[T]) -> T:
 
     Raises:
         ConfigError: When ``msgspec`` validation fails.
+        SecretNotGranted: When a secret the service does not declare reaches
+            a field that is neither ``Secret`` nor ``Dsn``, naming its key.
     """
     try:
         return convert_config(data, target_type, strict=False)
+    except SecretNotGranted as exc:
+        raise exc.under(key) from None
     except msgspec.ValidationError as exc:
         raise ConfigError(
             f"Config section {key!r} failed validation as {target_type.__name__!r}: {exc}"
