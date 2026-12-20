@@ -13,6 +13,7 @@ from types import ModuleType
 from typing import Any
 
 from prefect import Flow
+from prefect.client.schemas.objects import ConcurrencyLimitConfig, ConcurrencyLimitStrategy
 from prefect.events import DeploymentEventTrigger
 from prefect.exceptions import ScriptError
 from prefect.utilities.importtools import load_script_as_module
@@ -24,6 +25,10 @@ from loom.prefect._meta import LOOM_ETL_META_ATTR, ETLFlowMeta, FlowTrigger
 from loom.prefect.deploy import entrypoint
 from loom.prefect.deploy._schedule import build_cron_schedule
 from loom.prefect.deploy._yaml_etls import EtlDeclaration, read_declarations
+
+_ONE_RUN_AT_A_TIME = ConcurrencyLimitConfig(
+    limit=1, collision_strategy=ConcurrencyLimitStrategy.ENQUEUE
+)
 
 
 def discover_and_deploy_etls(
@@ -43,6 +48,7 @@ def discover_and_deploy_etls(
     ``environments.<env>`` block. Each deployment records the environment
     as its ``env`` parameter; a run confirms it against the worker's
     ``LOOM_ENV`` and fails on a worker in another environment.
+    A deployment runs once at a time; the runs that arrive meanwhile queue.
 
     The ``config`` path exports ``LOOM_ETL_CONFIG`` in the process
     environment around each ``from_source`` call, so it is not thread-safe.
@@ -93,7 +99,8 @@ def deploy_flow(
     Registers exactly what :func:`discover_and_deploy_etls` registers for the
     same flow found in a ``flows_package``: the deployment takes the flow's
     name, tags, default parameters, schedule and trigger, and the work-pool
-    settings of ``environments.<env>`` in its YAML. Use it when the flows
+    settings of ``environments.<env>`` in its YAML, and it runs once at a
+    time, queueing the rest. Use it when the flows
     are not one module attribute per ETL, for instance built on demand by a
     module ``__getattr__``, or to deploy a single ETL by name.
 
@@ -273,7 +280,7 @@ class _DeploymentPlan:
     def deploy_declaration(
         cls, declaration: EtlDeclaration, work_pool: str, env: Environment
     ) -> str:
-        flow_obj = entrypoint.build_flow(declaration)
+        flow_obj = declaration.build_flow(entrypoint.__file__)
         meta = getattr(flow_obj, LOOM_ETL_META_ATTR)
         plan = cls.resolve(meta, work_pool, env)._with_recorded_env(declaration.config_uri)
         with process_variables.scoped_loom_variable(ETL_CONFIG_VARIABLE, declaration.config_uri):
@@ -300,6 +307,7 @@ class _DeploymentPlan:
             "parameters": {**self.meta.raw_params, "env": self.environment.value},
             "job_variables": self.job_variables,
             "enforce_parameter_schema": False,
+            "concurrency_limit": _ONE_RUN_AT_A_TIME,
         }
         if self.image is not None:
             kwargs["image"] = self.image

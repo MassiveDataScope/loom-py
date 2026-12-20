@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import os
+from dataclasses import dataclass
 from typing import Any
 
 from loom.core.config.errors import ConfigError
 from loom.core.environment import Environment
 from loom.core.log_names import LogField
 from loom.core.model import LoomFrozenStruct
+from loom.etl.event import EtlKey
 from loom.prefect._meta import FlowIdentity
 from loom.prefect._summary import get_run_summary
 from loom.prefect.event import PrefectKey
@@ -19,12 +21,12 @@ class NotifyEvent(LoomFrozenStruct, frozen=True, kw_only=True):
 
     Args:
         flow_name: Prefect flow name.
-        flow_run_name: Computed run name (e.g. correlation_id + HHMMSS).
+        flow_run_name: Computed run name (e.g. the run key and HHMMSS).
         flow_run_url: Direct link to the flow run in the Prefect UI.
         state: Terminal Prefect state name (``"Completed"``, ``"Failed"``,
             ``"Crashed"``).
-        correlation_id: Business correlation id of the run. Empty string
-            when not applicable (e.g. maintenance flows).
+        run_key: The ``run_key`` parameter of the run; empty when the launch
+            gave none.
         duration_seconds: Wall-clock time from flow start to terminal state,
             as reported by Prefect. ``None`` when unavailable.
         env: Environment the run ran in, the process one (e.g.
@@ -44,7 +46,7 @@ class NotifyEvent(LoomFrozenStruct, frozen=True, kw_only=True):
     flow_run_name: str
     flow_run_url: str
     state: str
-    correlation_id: str
+    run_key: str
     duration_seconds: float | None = None
     env: str | None = None
     message: str | None = None
@@ -54,16 +56,17 @@ class NotifyEvent(LoomFrozenStruct, frozen=True, kw_only=True):
     @classmethod
     def from_run(cls, identity: FlowIdentity, flow_run: Any, state_name: str) -> NotifyEvent:
         """Capture a Prefect run and its Loom summary for a terminal state."""
+        run = _FinishedRun(flow_run)
         return cls(
             flow_name=identity.flow,
             deployment=None if identity.shares_name else identity.deployment,
             label=identity.label,
-            flow_run_name=getattr(flow_run, "name", "") or "",
-            flow_run_url=_run_url(flow_run),
+            flow_run_name=run.name,
+            flow_run_url=run.url,
             state=state_name,
-            correlation_id=_correlation_from_params(flow_run),
-            duration_seconds=_duration_from_run(flow_run),
-            env=_env_from_params(flow_run),
+            run_key=run.run_key,
+            duration_seconds=run.duration_seconds,
+            env=run.environment,
             message=get_run_summary(),
         )
 
@@ -77,8 +80,8 @@ class NotifyEvent(LoomFrozenStruct, frozen=True, kw_only=True):
         details = [("run", self.flow_run_name)]
         if self.env:
             details.append(("env", self.env))
-        if self.correlation_id:
-            details.append(("correlation", self.correlation_id))
+        if self.run_key:
+            details.append(("run key", self.run_key))
         if self.duration_seconds is not None:
             details.append(("duration", self._format_duration(self.duration_seconds)))
         return details
@@ -95,52 +98,55 @@ class NotifyEvent(LoomFrozenStruct, frozen=True, kw_only=True):
         return f"{h}h {m:02d}m {s:02d}s"
 
     def log_fields(self) -> dict[str, str]:
-        """The fields a record about this notification carries: flow, state and correlation id."""
+        """The fields a record about this notification carries: flow, state and run key."""
         fields: dict[str, str] = {PrefectKey.FLOW: self.flow_name, LogField.STATUS: self.state}
-        if self.correlation_id:
-            fields[LogField.CORRELATION_ID] = self.correlation_id
+        if self.run_key:
+            fields[EtlKey.RUN_KEY] = self.run_key
         return fields
 
 
-def _run_url(flow_run: Any) -> str:
-    base = os.environ.get("PREFECT_UI_URL") or os.environ.get("PREFECT_API_URL", "")
-    base = base.rstrip("/").removesuffix("/api")
-    run_id = getattr(flow_run, "id", None)
-    return f"{base}/flow-runs/flow-run/{run_id}" if base and run_id else ""
+@dataclass(frozen=True, slots=True)
+class _FinishedRun:
+    """Reads what a notification says from the run Prefect passes to its hooks."""
 
+    flow_run: Any
 
-def _correlation_from_params(flow_run: Any) -> str:
-    params = getattr(flow_run, "parameters", None) or {}
-    return str(params.get("correlation_id") or "")
+    @property
+    def name(self) -> str:
+        return getattr(self.flow_run, "name", "") or ""
 
+    @property
+    def url(self) -> str:
+        """Link to the run in the Prefect UI, or empty when its address is not known."""
+        base = os.environ.get("PREFECT_UI_URL") or os.environ.get("PREFECT_API_URL", "")
+        base = base.rstrip("/").removesuffix("/api")
+        run_id = getattr(self.flow_run, "id", None)
+        return f"{base}/flow-runs/flow-run/{run_id}" if base and run_id else ""
 
-def _env_from_params(flow_run: Any) -> str:
-    """Name the environment the run ran in: the process one.
+    @property
+    def run_key(self) -> str:
+        return str(self._parameters.get("run_key") or "")
 
-    The run's ``env`` parameter only confirms it. When the process selector
-    is itself invalid, the run failed on it, and the notification reports the
-    parameter as given instead of failing a second time.
-    """
-    try:
-        return str(Environment.resolve())
-    except ConfigError:
-        params = getattr(flow_run, "parameters", None) or {}
-        return str(params.get("env"))
+    @property
+    def environment(self) -> str:
+        """The environment of the process, or the ``env`` parameter when that one is invalid."""
+        try:
+            return str(Environment.resolve())
+        except ConfigError:
+            return str(self._parameters.get("env"))
 
+    @property
+    def duration_seconds(self) -> float | None:
+        """Run time as Prefect recorded it; ``None`` when it has none yet."""
+        recorded = getattr(self.flow_run, "total_run_time", None)
+        if recorded is None:
+            return None
+        seconds = recorded.total_seconds()
+        return seconds if seconds > 0 else None
 
-def _duration_from_run(flow_run: Any) -> float | None:
-    """Extract wall-clock duration from Prefect's flow_run object.
-
-    Prefect exposes ``total_run_time`` as a ``datetime.timedelta`` on the
-    flow run object passed to ``on_failure`` / ``on_completion`` hooks.
-    Returns ``None`` when the attribute is absent or zero (run was so fast
-    Prefect hadn't recorded it yet).
-    """
-    t = getattr(flow_run, "total_run_time", None)
-    if t is None:
-        return None
-    seconds = t.total_seconds()
-    return seconds if seconds > 0 else None
+    @property
+    def _parameters(self) -> dict[str, Any]:
+        return getattr(self.flow_run, "parameters", None) or {}
 
 
 __all__ = ["NotifyEvent"]

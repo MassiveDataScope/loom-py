@@ -21,18 +21,6 @@ LOOM_ETL_META_ATTR = "__loom_etl_meta__"
 DEFAULT_STORAGE_CONFIG_PATH = "/app/config.yaml"
 
 
-def flow_attribute_name(name: str) -> str:
-    """Derive the Python attribute name a flow body carries for *name*.
-
-    Args:
-        name: Logical flow name, free-form (hyphens allowed).
-
-    Returns:
-        *name* with hyphens replaced by underscores.
-    """
-    return name.replace("-", "_")
-
-
 class FlowIdentity(DeploymentIdentity, frozen=True, kw_only=True):
     """A deployment's identity with the names Prefect needs of it.
 
@@ -78,7 +66,7 @@ class FlowIdentity(DeploymentIdentity, frozen=True, kw_only=True):
     @property
     def attribute(self) -> str:
         """Module attribute the worker imports the flow from: :attr:`key` as an identifier."""
-        return flow_attribute_name(self.key)
+        return self.key.replace("-", "_")
 
     @property
     def tags(self) -> tuple[str, ...]:
@@ -143,8 +131,8 @@ class ETLFlowMeta(LoomFrozenStruct, frozen=True, kw_only=True):
         config_path: Resolved absolute path of the per-ETL YAML, or the cloud
             URI verbatim.
         source_file: Absolute path to the user's flow module (``__file__``).
-        correlation_field: Name of the parameter used as correlation
-            value, or ``None`` for random suffixes.
+        run_key_field: Name of the parameter whose value goes into the run
+            key, or ``None``.
         schedule: The ``schedule`` block from the YAML, or ``None``.
         raw_params: Default parameter mapping pre-bound at deploy time.
         pool_config: Per-environment work-pool overrides
@@ -159,7 +147,7 @@ class ETLFlowMeta(LoomFrozenStruct, frozen=True, kw_only=True):
     name: str
     config_path: str
     source_file: str
-    correlation_field: str | None
+    run_key_field: str | None
     schedule: dict[str, Any] | None
     raw_params: dict[str, Any]
     pool_config: dict[Environment, dict[str, Any]]
@@ -179,5 +167,4 @@ __all__ = [
     "ETLFlowMeta",
     "FlowIdentity",
     "FlowTrigger",
-    "flow_attribute_name",
 ]

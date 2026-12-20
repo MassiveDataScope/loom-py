@@ -32,7 +32,7 @@ class TestSnsNotifier:
                 flow_run_name="run-1",
                 flow_run_url="",
                 state="Completed",
-                correlation_id="c-1",
+                run_key="c-1",
             )
         )
 

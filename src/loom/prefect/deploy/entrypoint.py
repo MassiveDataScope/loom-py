@@ -16,30 +16,7 @@ from typing import Any
 from loom.core.config import ConfigError
 from loom.core.environment import process_variables
 from loom.core.environment_variables import ETL_CONFIG_VARIABLE
-from loom.prefect.deploy._yaml_etls import EtlDeclaration, load_declaration
-from loom.prefect.flow import build_etl_flow
-
-
-def build_flow(declaration: EtlDeclaration) -> Any:
-    """Build the Prefect flow of a YAML declaration, sourced from this module.
-
-    Args:
-        declaration: Resolved ETL declaration.
-
-    Returns:
-        A ``@prefect.flow``-decorated callable with ``__loom_etl_meta__``
-        attached.
-    """
-    return build_etl_flow(
-        name=declaration.identity.flow,
-        deployment=declaration.identity.deployment,
-        pipeline=declaration.pipeline,
-        params_type=declaration.params_type,
-        settings=declaration.settings,
-        config_path=declaration.config_uri,
-        source_file=__file__,
-        storage_config_path=declaration.storage_config_path,
-    )
+from loom.prefect.deploy._yaml_etls import load_declaration
 
 
 def __getattr__(attribute: str) -> Any:
@@ -51,7 +28,4 @@ def __getattr__(attribute: str) -> Any:
             f"{ETL_CONFIG_VARIABLE} is not set; it must name the YAML file declaring "
             f"the ETL behind entrypoint attribute {attribute!r}"
         )
-    return build_flow(load_declaration(config_uri, attribute))
-
-
-__all__ = ["build_flow"]
+    return load_declaration(config_uri, attribute).build_flow(__file__)

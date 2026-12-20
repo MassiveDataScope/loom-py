@@ -21,7 +21,7 @@ from loom.prefect import backfill_flow, etl_flow
 from loom.prefect.event import PrefectEvent, PrefectKey
 from loom.prefect.flow import _backfill_body, _maintenance, _params
 from loom.prefect.flow._common import prefect_run_anchor
-from loom.prefect.flow._run_name import make_run_name_callback
+from loom.prefect.flow._run_name import FlowRunName
 from tests.helpers.loggers import logged_fields
 from tests.unit.prefect.doubles import (
     PREFECT_SLOT,
@@ -66,7 +66,7 @@ def _etl(tmp_path: Path) -> Any:
     cfg.write_text(
         textwrap.dedent(
             """\
-            correlation_field: run_date
+            run_key_field: run_date
             params:
               run_date: ${yesterday}
               updated_at_to: ${now}
@@ -264,16 +264,20 @@ class TestEtlRunParams:
 @pytest.mark.usefixtures("in_run")
 class TestRunName:
     def test_resolves_against_the_slot(self) -> None:
-        run_name = make_run_name_callback("run_date")
+        run_name = FlowRunName("run_date")
         assert run_name(run_date="${yesterday}").startswith("20260921T000000-")
 
+    def test_the_run_key_of_the_launch_comes_before_the_field(self) -> None:
+        run_name = FlowRunName("run_date")
+        assert run_name(run_key="orders-again", run_date="${yesterday}").startswith("orders-again-")
+
     def test_a_run_name_shows_whole_seconds(self) -> None:
-        run_name = make_run_name_callback("at")
+        run_name = FlowRunName("at")
         at = datetime(2026, 9, 21, microsecond=100_000, tzinfo=UTC)
         assert run_name(at=at).startswith("20260921T000000-")
 
-    def test_scheduled_run_without_correlation_value_is_named_by_its_slot(self) -> None:
-        run_name = make_run_name_callback(None)
+    def test_scheduled_run_without_a_run_key_is_named_by_its_slot(self) -> None:
+        run_name = FlowRunName(None)
         assert run_name(run_date="${yesterday}") == "2026-09-22T23:30"
 
 

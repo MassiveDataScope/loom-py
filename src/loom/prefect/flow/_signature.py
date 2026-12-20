@@ -57,7 +57,7 @@ def synthesise_flow_signature(
     so the run resolves it like any loom process (``LOOM_ENV``, else
     production), and set by the deployment to the environment it was
     deployed for; each factory appends its own extras
-    (``correlation_id``/``processes`` for ``etl_flow``, ``start_from`` for
+    (``run_key``/``processes`` for ``etl_flow``, ``start_from`` for
     ``backfill_flow``, none for ``maintenance_flow``).
 
     Args:

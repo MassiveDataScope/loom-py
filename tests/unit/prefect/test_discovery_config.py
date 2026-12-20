@@ -363,7 +363,7 @@ class TestDiscoverAndDeployEtls:
             f"""\
             etl: daily-orders
             pipeline: {PIPELINES}.OrdersPipeline
-            correlation_field: run_date
+            run_key_field: run_date
             tags: [orders]
             environments:
               production:
@@ -386,7 +386,7 @@ class TestDiscoverAndDeployEtls:
         meta: ETLFlowMeta = getattr(flow_obj, LOOM_ETL_META_ATTR)
         assert meta.name == "daily-orders"
         assert meta.config_path == str(path)
-        assert meta.correlation_field == "run_date"
+        assert meta.run_key_field == "run_date"
         assert meta.tags == ("orders",)
         assert flow_obj._entrypoint == f"{ENTRYPOINT_MODULE}.daily_orders"
         assert ENV_VAR not in os.environ

@@ -8,7 +8,7 @@
   `loom.prefect` no longer exports it. Rename `S3JsonManifestStore` to `S3RunProgressStore`,
   `ManifestStore` to `RunProgressStore`, `RunManifest` to `RunProgress`, `StepEntry` to
   `StepProgress`, `ManifestObserver` to `RunProgressObserver`, `correlation_id` to `run_key`
-  in them, and the `manifest_store=` of `etl_flow`, `build_etl_flow` and `backfill_flow` to
+  in them, and the `manifest_store=` of `etl_flow` and `backfill_flow` to
   `progress_store=`. `completed_steps(manifest)` is now the property
   `progress.completed_steps`, and `mark_step(manifest, ...)` is `progress.with_step(...)`.
   A run key that ends in a line break is now refused, and the error of a refused key says
@@ -49,11 +49,31 @@
   lineage tables. `plan.steps_left(done, processes)` is `plan.steps_left(done, include)`, and
   takes names of steps too.
 
-- **Prefect:** an `etl_flow` without `correlation_field` uses the flow run id in its run key, not
+- **Prefect:** the names of the run key are the ones of the ETL core. In the YAML,
+  `correlation_field` is `run_key_field`; the old key is a `ConfigError`. The flow parameter
+  `correlation_id` is `run_key`, and so is the field of `NotifyEvent`: notifications say
+  `run key`, and their log records carry `loom.etl.run_key` in place of the correlation id.
+  Deploy the flows again after you rename them.
+
+- **Prefect:** a deployment runs once at a time. Every deployment is registered with a
+  concurrency limit of 1, and the runs that arrive meanwhile queue; one that you start
+  several times at once, such as a backfill per month, now runs them one after another. It
+  needs `prefect>=3.8.5`, which keeps the place of a run while it waits for a retry.
+
+- **Prefect:** `loom.prefect` exports less. `FlowCtx` is gone, because no flow read it: its
+  `dry_run` and `force` did nothing. So are `PrefectTaskRunObserver`, which the flows add by
+  themselves (it stays in `loom.prefect.observer`), and `resolve_placeholder`. In
+  `loom.prefect.flow`, `flow_settings_from_mapping(body)` is `FlowSettings.from_mapping(body)`
+  and `check_inherited_params(settings.trigger, params_type, name=name)` is
+  `settings.check_trigger(params_type, name=name)`; `build_etl_flow` and
+  `flow_attribute_name` are internal, as is the former `deploy.entrypoint.build_flow`. Use
+  `etl_flow`, and `FlowIdentity.named(name).attribute`.
+
+- **Prefect:** an `etl_flow` without `run_key_field` uses the flow run id in its run key, not
   a random value, so with a progress store its retries skip the steps that succeeded.
   The summary of a run marks a process with `✓` when all its steps are done; it said `0/3`.
   A flow with retries and no `progress_store` logs `loom.prefect.retries_without_progress`
-  when it is built: its retries start from the first step. A `correlation_field` that the
+  when it is built: its retries start from the first step. A `run_key_field` that the
   params type does not have is refused when the flow is built, not when it runs.
 
 - **Config:** `development` is a deployed environment: it runs the deploy checks, refuses

@@ -198,7 +198,7 @@ def notification_event():
                 "flow_run_name": "run-1",
                 "flow_run_url": "https://prefect/runs/1",
                 "state": "Failed",
-                "correlation_id": "corr-1",
+                "run_key": "orders-2026-06-03",
                 "message": "boom",
                 **fields,
             },
@@ -210,7 +210,7 @@ def notification_event():
 _SOURCE_FILE = "/app/src/flows/orders_ledger.py"
 _YAML = textwrap.dedent(
     """\
-    correlation_field: updated_at_from
+    run_key_field: updated_at_from
     tags: [ads]
     params: {}
     environments:

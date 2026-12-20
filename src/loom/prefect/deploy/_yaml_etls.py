@@ -29,8 +29,8 @@ from loom.core.errors import UnknownKey
 from loom.etl import ETLPipeline
 from loom.prefect._flow_yaml import read_yaml, resolve_config_uri
 from loom.prefect._meta import DEFAULT_STORAGE_CONFIG_PATH, FlowIdentity
-from loom.prefect.flow import FlowSettings, flow_settings_from_mapping
-from loom.prefect.flow._assemble import check_inherited_params
+from loom.prefect.flow import FlowSettings
+from loom.prefect.flow._factory import EtlFlowDefinition
 
 
 class _NameOrigin(StrEnum):
@@ -65,6 +65,26 @@ class EtlDeclaration:
     def attribute(self) -> str:
         """Entrypoint attribute derived from :attr:`identity`; a Python identifier."""
         return self.identity.attribute
+
+    def build_flow(self, source_file: str) -> Any:
+        """Build the Prefect flow of the declaration.
+
+        Args:
+            source_file: File of the module the worker imports the flow from.
+
+        Returns:
+            A ``@prefect.flow``-decorated callable with ``__loom_etl_meta__``
+            attached.
+        """
+        return EtlFlowDefinition(
+            identity=self.identity,
+            pipeline=self.pipeline,
+            params_type=self.params_type,
+            settings=self.settings,
+            config_path=self.config_uri,
+            source_file=source_file,
+            storage_config_path=self.storage_config_path,
+        ).build()
 
 
 def read_declarations(config: str) -> tuple[EtlDeclaration, ...]:
@@ -242,8 +262,8 @@ class _DeclarationBody:
         pipeline = _import_pipeline(name, body.get("pipeline"), uri)
         params_type = _resolve_params_type(name, body.get("params_type"), pipeline, uri)
         try:
-            settings = flow_settings_from_mapping(body)
-            check_inherited_params(settings.trigger, params_type, name=name)
+            settings = FlowSettings.from_mapping(body)
+            settings.check_trigger(params_type, name=name)
         except (ConfigError, UnknownKey, TypeError, ValueError) as exc:
             raise ConfigError(f"{uri}: ETL {name!r}: {exc}") from exc
         self._reject_reserved_env(name, settings)
