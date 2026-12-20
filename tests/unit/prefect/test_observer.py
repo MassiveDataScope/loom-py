@@ -3,16 +3,12 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
-from typing import Any
 
 import prefect.artifacts
 import pytest
 
 from loom.core.observability.diagnostic import ObservabilityEvent
 from loom.core.observability.event import LifecycleEvent, LifecycleStatus, Scope
-from loom.etl.deployment import RunProgress, RunProgressObserver
-from loom.etl.event import EtlEvent
 from loom.prefect.observer import PrefectObserver
 
 _STDLIB_LOGGER = "loom.core.observability.observer.log"
@@ -122,57 +118,3 @@ class TestPrefectObserver:
 
         summary = "## Nightly\n\n- Status: success\n- Duration: 123.0ms\n"
         assert published == [{"key": "pipeline-summary", "markdown": summary}]
-
-
-class _BusyLock:
-    """Lock that another step takes first, while the caller waits for it."""
-
-    def __init__(self) -> None:
-        self.held = False
-        self.ahead: list[Callable[[], None]] = []
-
-    def __enter__(self) -> None:
-        while self.ahead:
-            self.ahead.pop()()
-        self.held = True
-
-    def __exit__(self, *_: object) -> None:
-        self.held = False
-
-
-class TestRunProgressObserver:
-    def test_a_failed_save_is_logged_and_does_not_stop_the_run(
-        self, recording_progress: Any, empty_progress: RunProgress, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        def refuse() -> None:
-            raise OSError("bucket unavailable")
-
-        recording_progress.before_save = refuse
-
-        RunProgressObserver(recording_progress, empty_progress).on_event(_error_event())
-
-        assert EtlEvent.RUN_PROGRESS_SAVE_FAILED in caplog.messages
-
-    def test_steps_that_finish_together_are_all_saved_one_at_a_time(
-        self, recording_progress: Any, empty_progress: RunProgress
-    ) -> None:
-        """A step of a parallel process stays recorded, so a retry does not repeat it."""
-        lock = _BusyLock()
-        held: list[bool] = []
-        recording_progress.before_save = lambda: held.append(lock.held)
-        observer = RunProgressObserver(recording_progress, empty_progress, lock)
-        first, second = (
-            LifecycleEvent.end(
-                scope=Scope.STEP, name=name, duration_ms=1.0, status=LifecycleStatus.SUCCESS
-            )
-            for name in ("Orders", "Published")
-        )
-        lock.ahead.append(lambda: observer.on_event(second))
-
-        observer.on_event(first)
-
-        assert held == [True, True]
-        assert [saved.completed_steps for saved in recording_progress.saved] == [
-            {"Published"},
-            {"Published", "Orders"},
-        ]

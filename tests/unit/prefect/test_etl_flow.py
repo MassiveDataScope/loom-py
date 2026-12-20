@@ -25,7 +25,7 @@ from loom.etl import (
     FromTable,
     IntoTable,
 )
-from loom.etl.deployment import RunProgress, StepProgress
+from loom.etl.deployment import RunProgress, RunProgressObserver, StepProgress
 from loom.etl.lineage._records import RunStatus
 from loom.etl.testing import InMemoryTargetWriter
 from loom.prefect import etl_flow
@@ -342,21 +342,27 @@ class TestEtlFlow:
         assert "loom-etl" not in deploy_kwargs["tags"]
 
     def test_prometheus_adapter_is_wired_when_env_is_set(
-        self, monkeypatch: pytest.MonkeyPatch
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        recording_progress: Any,
+        empty_progress: RunProgress,
     ) -> None:
         from loom.prefect.flow._runtime import build_observers
 
         monkeypatch.setenv("PROMETHEUS_PUSHGATEWAY_URL", "https://pushgateway:9091")
-        observers = build_observers(flow_run_id=None, progress_store=None, progress=None)
+        observers = build_observers(None, RunProgressObserver(recording_progress, empty_progress))
         assert any(type(o).__name__ == "PrometheusLifecycleObserver" for o in observers)
 
     def test_prometheus_adapter_is_absent_when_env_is_missing(
-        self, monkeypatch: pytest.MonkeyPatch
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        recording_progress: Any,
+        empty_progress: RunProgress,
     ) -> None:
         from loom.prefect.flow._runtime import build_observers
 
         monkeypatch.delenv("PROMETHEUS_PUSHGATEWAY_URL", raising=False)
-        observers = build_observers(flow_run_id=None, progress_store=None, progress=None)
+        observers = build_observers(None, RunProgressObserver(recording_progress, empty_progress))
         assert not any(type(o).__name__ == "PrometheusLifecycleObserver" for o in observers)
 
     def test_rejects_non_string_tags(self, tmp_path: Path) -> None:
@@ -431,9 +437,7 @@ class TestDatetimeFieldNormalisation:
         assert out["updated_at_from"].tzinfo is offset
         assert out["updated_at_from"].utcoffset() == timedelta(hours=2)
 
-    def test_correlation_id_of_an_offset_bearing_string_uses_its_utc_instant(self) -> None:
-        # The coercion feeds the correlation id as well as the params struct, so the
-        # string keys the progress store by the instant it names, not by its wall clock.
+    def test_the_run_key_of_an_offset_bearing_string_uses_its_utc_instant(self) -> None:
         resolved = _normalize_datetime_fields(
             {"updated_at_from": "2026-06-03T00:00:00+02:00"},
             AcmeSampleParams,

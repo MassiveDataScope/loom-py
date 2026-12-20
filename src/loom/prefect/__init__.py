@@ -25,7 +25,7 @@ Public API
 - :func:`resolve_placeholder` — date/datetime DSL used by parameter
   defaults (``${today}``, ``${now-1h}``, ...).
 - :class:`FlowIdentity` — a deployment's flow and deployment names, and the
-  entrypoint attribute, correlation key and tags derived from them.
+  entrypoint attribute, run key and tags derived from them.
 - :class:`FlowTrigger` — the per-flow YAML ``trigger`` block: run after
   another deployment completes, inheriting some of its parameters.
 

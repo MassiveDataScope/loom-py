@@ -8,10 +8,14 @@ from loom.etl.deployment._progress import RunProgress
 
 
 class RunProgressStore(Protocol):
-    """Keeps the progress of each run key."""
+    """Keeps the progress of each run key.
+
+    A run goes on without its progress, so ``load`` and ``delete`` handle their
+    own failures: an error they raise ends the run. ``save`` may raise.
+    """
 
     def load(self, run_key: str) -> RunProgress | None:
-        """Return the stored progress, or ``None`` when the key has none."""
+        """Return the stored progress, or ``None`` when there is none or it cannot be read."""
         ...
 
     def save(self, progress: RunProgress) -> None:
@@ -23,4 +27,18 @@ class RunProgressStore(Protocol):
         ...
 
 
-__all__ = ["RunProgressStore"]
+class NoRunProgressStore:
+    """``RunProgressStore`` that keeps nothing: every run starts from the first step."""
+
+    def load(self, run_key: str) -> RunProgress | None:
+        """Return ``None``."""
+        return None
+
+    def save(self, progress: RunProgress) -> None:
+        """Do nothing."""
+
+    def delete(self, run_key: str) -> None:
+        """Do nothing."""
+
+
+__all__ = ["NoRunProgressStore", "RunProgressStore"]

@@ -12,7 +12,7 @@ from loom.core.environment_variables import STORAGE_CONFIG_VARIABLE
 from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.etl._run_attempt import RunAttempt
 from loom.etl.compiler import PipelinePlan
-from loom.etl.deployment import RunProgress, RunProgressStore
+from loom.etl.deployment import RunProgress, RunProgressObserver, RunProgressStore
 from loom.etl.pipeline import ETLPipeline
 from loom.etl.runner import ETLRunner
 from loom.prefect._meta import FlowIdentity
@@ -20,11 +20,7 @@ from loom.prefect._summary import set_run_summary
 from loom.prefect.flow._common import prefect_flow_run_id, prefect_run_anchor
 from loom.prefect.flow._params import record_run_params, resolve_run_params
 from loom.prefect.flow._run_name import correlation_value
-from loom.prefect.flow._runtime import (
-    build_observers,
-    load_or_init_progress,
-    maybe_delete_progress,
-)
+from loom.prefect.flow._runtime import build_observers
 from loom.prefect.flow._signature import ENV_SOURCE
 from loom.prefect.flow._stages import validate_stage_names
 
@@ -39,7 +35,7 @@ class EtlFlowBody:
     plan: PipelinePlan
     correlation_field: str | None
     storage_config_path: str
-    progress_store: RunProgressStore | None
+    progress_store: RunProgressStore
 
     def run(self, **kwargs: Any) -> None:
         """Resume and execute the pending steps of one deployment run."""
@@ -61,32 +57,27 @@ class EtlFlowBody:
             process_variables.loom_variable(STORAGE_CONFIG_VARIABLE) or self.storage_config_path
         )
 
-        progress = load_or_init_progress(self.progress_store, run_key)
+        progress = self.progress_store.load(run_key) or RunProgress.not_started(run_key)
         done = progress.completed_steps
         pending = list(self.plan.steps_left(done, processes))
 
         if not pending:
             if not self.plan.steps_left(done):
-                maybe_delete_progress(self.progress_store, run_key)
+                self.progress_store.delete(run_key)
             return
 
-        observers = build_observers(flow_run_id, self.progress_store, progress)
+        observers = build_observers(flow_run_id, RunProgressObserver(self.progress_store, progress))
+        first = RunAttempt.first(run_key=run_key)
         self._invoke_runner(
             actual_config_path,
             params_obj,
             pending,
-            self._open_attempt(run_key, progress),
+            first.next_attempt() if done else first,
             observers,
             environment,
         )
         set_run_summary(self._etl_summary(pending))
-        maybe_delete_progress(self.progress_store, run_key)
-
-    @staticmethod
-    def _open_attempt(run_key: str, progress: RunProgress) -> RunAttempt:
-        """Continue the run when some steps are done; otherwise start it from scratch."""
-        first = RunAttempt.first(run_key=run_key)
-        return first.next_attempt() if progress.completed_steps else first
+        self.progress_store.delete(run_key)
 
     def _invoke_runner(
         self,

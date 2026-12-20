@@ -9,7 +9,7 @@ from typing import Any
 import msgspec
 
 from loom.etl.compiler import ETLCompiler
-from loom.etl.deployment import RunProgressStore
+from loom.etl.deployment import NoRunProgressStore, RunProgressStore
 from loom.etl.pipeline import ETLPipeline
 from loom.prefect._meta import FlowIdentity
 from loom.prefect.flow._assemble import load_flow_settings
@@ -70,12 +70,12 @@ def backfill_flow(
         storage_config_path: Path to the loom storage YAML read at runtime.
             Overridable via ``LOOM_STORAGE_CONFIG_PATH``.
         progress_store: Optional store of the run progress, for observability only.
-            Each chunk gets its own correlation id so its progress never leaks
+            Each chunk gets its own run key so its progress never leaks
             across chunks. Completed steps are NOT skipped on re-runs — the
             only resume mechanism is ``start_from``, at chunk granularity.
         deployment: Prefect deployment name, for a backfill grouped under the
             flow ``name`` next to its daily deployment. ``None`` names it
-            ``name``. Chunk correlation ids start with the identity's key, so
+            ``name``. Chunk run keys start with the identity's key, so
             a backfill never shares its progress with another deployment.
 
     Returns:
@@ -113,7 +113,7 @@ def backfill_flow(
         window_start_field=window_start_field,
         window_end_field=window_end_field,
         storage_config_path=storage_config_path,
-        progress_store=progress_store,
+        progress_store=progress_store or NoRunProgressStore(),
     )
     signature = synthesise_flow_signature(
         params_type,

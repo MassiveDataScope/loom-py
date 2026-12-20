@@ -38,6 +38,11 @@ class RunProgress(LoomFrozenStruct, frozen=True, kw_only=True):
     steps: tuple[StepProgress, ...]
     updated_at: datetime
 
+    @classmethod
+    def not_started(cls, run_key: str) -> Self:
+        """The progress of a run none of whose steps has ended."""
+        return cls(run_key=run_key, steps=(), updated_at=datetime.now(tz=UTC))
+
     @property
     def completed_steps(self) -> frozenset[str]:
         """Names of the steps that succeeded, which the next attempt skips."""

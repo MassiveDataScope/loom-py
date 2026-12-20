@@ -9,7 +9,7 @@ import msgspec
 
 from loom.core.errors import InvalidValue
 from loom.etl.compiler import ETLCompiler
-from loom.etl.deployment import RunProgressStore
+from loom.etl.deployment import NoRunProgressStore, RunProgressStore
 from loom.etl.pipeline import ETLPipeline
 from loom.prefect._meta import DEFAULT_STORAGE_CONFIG_PATH, FlowIdentity
 from loom.prefect.flow._assemble import FlowSettings, load_flow_settings
@@ -63,7 +63,7 @@ def etl_flow(
             cross-attempt resume. ``None`` keeps no progress.
         deployment: Prefect deployment name, when several deployments
             group under the flow ``name``. ``None`` names the deployment
-            ``name``, and the correlation id, run progress and entrypoint
+            ``name``, and the run key, run progress and entrypoint
             attribute stay those of a flow named ``name``.
 
     Returns:
@@ -138,7 +138,7 @@ def build_etl_flow(
         plan=plan,
         correlation_field=settings.correlation_field,
         storage_config_path=storage_config_path,
-        progress_store=progress_store,
+        progress_store=progress_store or NoRunProgressStore(),
     )
     return settings.assemble(
         identity=identity,

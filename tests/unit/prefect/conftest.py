@@ -30,6 +30,7 @@ from loom.prefect.flow import _backfill_body, _body, _maintenance, _params
 from loom.prefect.notify import NotifyEvent
 from loom.testing import make
 from tests.helpers.aws import OTHER_REGION, moto_client
+from tests.helpers.run_progress import RecordingProgressStore
 from tests.unit.prefect.doubles import (
     PREFECT_SLOT,
     RUN_ID,
@@ -113,7 +114,7 @@ def environment_reads(monkeypatch: pytest.MonkeyPatch) -> list[EntryPoints]:
 @pytest.fixture
 def recording_progress():
     """Record the keys passed through the progress-store port."""
-    return _RecordingProgressStore()
+    return RecordingProgressStore()
 
 
 @pytest.fixture
@@ -212,28 +213,6 @@ _YAML = textwrap.dedent(
     """
 )
 _STAGING = AcmeWindowStagingProcess.__name__
-
-
-class _RecordingProgressStore:
-    """Records the run key of the progress a run loads or deletes, and every one saved."""
-
-    def __init__(self) -> None:
-        self.loaded: list[str] = []
-        self.deleted: list[str] = []
-        self.saved: list[RunProgress] = []
-        self.stored: RunProgress | None = None
-        self.before_save: Callable[[], None] = lambda: None
-
-    def load(self, run_key: str) -> RunProgress | None:
-        self.loaded.append(run_key)
-        return self.stored
-
-    def save(self, progress: RunProgress) -> None:
-        self.before_save()
-        self.saved.append(progress)
-
-    def delete(self, run_key: str) -> None:
-        self.deleted.append(run_key)
 
 
 class _RecordingNotifier:

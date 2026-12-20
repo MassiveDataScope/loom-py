@@ -1406,7 +1406,7 @@ So the daily run and the replay of the same day never share their progress, and
 one never skips the steps the other completed. A deployment named after its
 flow, or left unnamed, takes the flow name alone. When the name or the value
 has other characters than lower-case letters, digits, `-` and `_`, or the value
-has a `-`, the correlation id is written in those characters and ends in a digest.
+has a `-`, the run key is written in those characters and ends in a digest.
 
 The names of a grouped deployment are words of letters and digits joined by
 single hyphens (`replay-model-by-day`), and the flow name must yield a Python
@@ -1454,7 +1454,7 @@ The update is a single attempt with a 10-second timeout. If it fails, the flow
 logs it at `ERROR`, in the run's logs, and runs anyway; the run then keeps
 showing the placeholders.
 
-Because every attempt of a run resolves the same values, the correlation id,
+Because every attempt of a run resolves the same values, the run key,
 and therefore the progress a retry resumes from, is stable across attempts.
 
 ### Running a deployment after another one

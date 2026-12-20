@@ -7,11 +7,15 @@
 - **ETL:** what a retry resumes from is now the run progress, in `loom.etl.deployment`, and
   `loom.prefect` no longer exports it. Rename `S3JsonManifestStore` to `S3RunProgressStore`,
   `ManifestStore` to `RunProgressStore`, `RunManifest` to `RunProgress`, `StepEntry` to
-  `StepProgress`, `correlation_id` to `run_key` in them, and the `manifest_store=` of
-  `etl_flow` and `backfill_flow` to `progress_store=`. The objects are now
+  `StepProgress`, `ManifestObserver` to `RunProgressObserver`, `correlation_id` to `run_key`
+  in them, and the `manifest_store=` of `etl_flow`, `build_etl_flow` and `backfill_flow` to
+  `progress_store=`. `completed_steps(manifest)` is now the property
+  `progress.completed_steps`, and `mark_step(manifest, ...)` is `progress.with_step(...)`.
+  A run key that ends in a line break is now refused. The objects are now
   `<prefix>/<run_key>.json`, by default under `loom/run-progress`. Finish unfinished retries
   before upgrading: one that is left starts from the first step, and its old object stays in
-  the bucket. The events `loom.prefect.manifest_*_failed` are `loom.etl.run_progress_*_failed`.
+  the bucket. The events `loom.prefect.manifest_*_failed` are `loom.etl.run_progress_*_failed`;
+  the load and delete ones carry `loom.etl.run_key` in place of `loom.correlation_id`.
 
 - **Config:** `development` is a deployed environment: it runs the deploy checks, refuses
   unsigned cursors, limits the `LOOM__*` overrides and logs JSON. A developer's machine

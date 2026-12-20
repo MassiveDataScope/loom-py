@@ -8,6 +8,7 @@ Entrypoints and Runtime Contracts
    :toctree: generated
 
    loom.etl.runner
+   loom.etl.deployment
    loom.etl.compiler
    loom.etl.ports
 

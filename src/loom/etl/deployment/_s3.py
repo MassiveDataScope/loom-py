@@ -30,7 +30,8 @@ class S3RunProgressStore:
 
     Example::
 
-        etl_flow(..., progress_store=S3RunProgressStore(bucket="acme-etl-state"))
+        store = S3RunProgressStore(bucket="acme-etl-state")
+        store.load("orders-2024-01-01")
     """
 
     def __init__(self, bucket: str, prefix: str = "loom/run-progress") -> None:
@@ -58,11 +59,15 @@ class S3RunProgressStore:
     def save(self, progress: RunProgress) -> None:
         """Write *progress* in place of what its run key had.
 
+        Progress that cannot be encoded leaves the stored one as it was.
+
         Raises:
             InvalidValue: When the run key has characters that are unsafe in an S3 key.
         """
-        with fsspec.open(self._uri(progress.run_key), "wb") as file:
-            cast(IO[bytes], file).write(msgspec.json.encode(progress))
+        uri = self._uri(progress.run_key)
+        encoded = msgspec.json.encode(progress)
+        with fsspec.open(uri, "wb") as file:
+            cast(IO[bytes], file).write(encoded)
 
     def delete(self, run_key: str) -> None:
         """Remove the object of *run_key*. Does nothing when there is none.
