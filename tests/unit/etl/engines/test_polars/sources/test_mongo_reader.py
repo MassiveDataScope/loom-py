@@ -32,7 +32,7 @@ from loom.etl.engines.polars.sources._mongo_batch import (
 )
 from loom.etl.engines.polars.sources._mongo_bson import normalize_bson_doc
 from loom.etl.engines.polars.sources._serialization import _serialization_stats
-from loom.etl.event import EtlEvent, EtlKey, SchemaDrift
+from loom.etl.event import ETLEvent, ETLKey, SchemaDrift
 from loom.etl.schema import resolve_schema
 from loom.etl.schema._schema import ColumnSchema, ListType, LoomDtype, StructField, StructType
 from loom.testing import make
@@ -293,7 +293,7 @@ class TestBsonTypes:
                 raise TypeError
 
         assert normalize_bson_doc({"broken": _BrokenMapping()}) == {"broken": None}
-        assert CapturedLog(caplog).exception_types(EtlEvent.BSON_MAPPING_FAILED) == [TypeError]
+        assert CapturedLog(caplog).exception_types(ETLEvent.BSON_MAPPING_FAILED) == [TypeError]
 
 
 # ---------------------------------------------------------------------------
@@ -494,7 +494,7 @@ class TestSchemaGuidedCoercion:
         self,
         caplog: pytest.LogCaptureFixture,
         read_mongo: Callable[..., pl.LazyFrame],
-        logged_columns: Callable[[EtlEvent], list[str]],
+        logged_columns: Callable[[ETLEvent], list[str]],
     ) -> None:
         docs = [
             {"label": {"short": "A1", "long": "Alpha One"}},
@@ -503,7 +503,7 @@ class TestSchemaGuidedCoercion:
         schema = (make(ColumnSchema, name="label", dtype=LoomDtype.UTF8),)
         with caplog.at_level(logging.DEBUG):
             read_mongo(docs, schema=schema).collect()
-        assert "label" in logged_columns(EtlEvent.SOURCE_STRING_FIELDS_SERIALISED)
+        assert "label" in logged_columns(ETLEvent.SOURCE_STRING_FIELDS_SERIALISED)
 
     def test_recursive_schema_materialises_nested_empty_lists(
         self, read_mongo: Callable[..., pl.LazyFrame]
@@ -679,7 +679,7 @@ class TestSchemaGuidedCoercion:
             docs, collection="archives", schema=resolve_schema(ArchiveEnvelope)
         ).collect()
         assert "attachments" not in df.columns
-        assert logged_columns(EtlEvent.SOURCE_UNDECLARED_FIELDS_SERIALISED) == ["attachments"]
+        assert logged_columns(ETLEvent.SOURCE_UNDECLARED_FIELDS_SERIALISED) == ["attachments"]
 
 
 # ---------------------------------------------------------------------------
@@ -746,8 +746,8 @@ class TestNestedHeterogeneousTypes:
         with caplog.at_level(logging.WARNING):
             read_mongo(docs)
         drifts = [
-            (fields[EtlKey.DRIFT], fields[EtlKey.COLUMNS])
-            for fields in CapturedLog(caplog).named(EtlEvent.SOURCE_SCHEMA_DRIFTED)
+            (fields[ETLKey.DRIFT], fields[ETLKey.COLUMNS])
+            for fields in CapturedLog(caplog).named(ETLEvent.SOURCE_SCHEMA_DRIFTED)
         ]
         assert drifts[:2] == [
             (SchemaDrift.TYPES_CONFLICTED, ["km"]),
@@ -798,7 +798,7 @@ class TestNestedHeterogeneousTypes:
         self,
         caplog: pytest.LogCaptureFixture,
         read_mongo: Callable[..., pl.LazyFrame],
-        logged_columns: Callable[[EtlEvent], list[str]],
+        logged_columns: Callable[[ETLEvent], list[str]],
     ) -> None:
         docs = [
             {"pricing": {"amount": 1500, "currency": "EUR", "extra_fee": 5.0}},
@@ -820,8 +820,8 @@ class TestNestedHeterogeneousTypes:
             {"amount": 1499.99, "currency": "EUR"},
             {"amount": None, "currency": "EUR"},
         ]
-        assert EtlEvent.SOURCE_CONFLICT_DEFERRED in CapturedLog(caplog).messages
-        assert logged_columns(EtlEvent.SOURCE_SUBFIELDS_DROPPED) == ["extra_fee"]
+        assert ETLEvent.SOURCE_CONFLICT_DEFERRED in CapturedLog(caplog).messages
+        assert logged_columns(ETLEvent.SOURCE_SUBFIELDS_DROPPED) == ["extra_fee"]
 
     def test_undeclared_struct_with_nested_conflict_still_serialises(
         self, read_mongo: Callable[..., pl.LazyFrame]
@@ -864,7 +864,7 @@ class TestNestedHeterogeneousTypes:
             df = read_mongo(docs, schema=schema).collect()
 
         assert df["tags"].dtype == pl.List(pl.Struct({"name": pl.String, "weight": pl.Int64}))
-        assert EtlEvent.SOURCE_CONFLICT_DEFERRED in CapturedLog(caplog).messages
+        assert ETLEvent.SOURCE_CONFLICT_DEFERRED in CapturedLog(caplog).messages
 
 
 # ---------------------------------------------------------------------------
@@ -1202,7 +1202,7 @@ class TestSafeDumpsDegradation:
         assert df["ref"][0] == '{"at": null}'
         assert _serialization_stats.failures > mark
         assert ZeroDivisionError in CapturedLog(caplog).exception_types(
-            EtlEvent.SOURCE_VALUE_UNSERIALISABLE
+            ETLEvent.SOURCE_VALUE_UNSERIALISABLE
         )
 
 
@@ -1262,8 +1262,8 @@ class TestNullTypeSafeguard:
 
         events = CapturedLog(caplog)
         assert frame["id"].to_list() == [None]
-        assert events.named(EtlEvent.SOURCE_FRAME_BUILD_FELL_BACK) == []
-        assert events.named(EtlEvent.SOURCE_ROW_FLAGGED)[0][EtlKey.ISSUES] == ["$.id: refused str"]
+        assert events.named(ETLEvent.SOURCE_FRAME_BUILD_FELL_BACK) == []
+        assert events.named(ETLEvent.SOURCE_ROW_FLAGGED)[0][ETLKey.ISSUES] == ["$.id: refused str"]
 
     def test_duration_fallback_preserves_typed_uint64_and_logs_shape(
         self, caplog: pytest.LogCaptureFixture
@@ -1278,8 +1278,8 @@ class TestNullTypeSafeguard:
 
         assert frame["id"].dtype == pl.UInt64
         assert frame["id"].to_list() == [18446744073709551615]
-        [fell_back] = CapturedLog(caplog).named(EtlEvent.SOURCE_FRAME_BUILD_FELL_BACK)
-        assert fell_back[EtlKey.SHAPE] == ["$: dict keys=['id', 'bad']", "$.id: int", "$.bad: str"]
+        [fell_back] = CapturedLog(caplog).named(ETLEvent.SOURCE_FRAME_BUILD_FELL_BACK)
+        assert fell_back[ETLKey.SHAPE] == ["$: dict keys=['id', 'bad']", "$.id: int", "$.bad: str"]
 
 
 # ---------------------------------------------------------------------------
@@ -1403,9 +1403,9 @@ class TestPhase2Improvements:
         assert [
             (r.levelno, r.exc_info is not None)
             for r in caplog.records
-            if r.msg == EtlEvent.SOURCE_CAST_SKIPPED
+            if r.msg == ETLEvent.SOURCE_CAST_SKIPPED
         ] == [(logging.DEBUG, True)]
-        assert CapturedLog(caplog).named(EtlEvent.SOURCE_CAST_SKIPPED)[0][EtlKey.COLUMNS] == [
+        assert CapturedLog(caplog).named(ETLEvent.SOURCE_CAST_SKIPPED)[0][ETLKey.COLUMNS] == [
             "score"
         ]
 

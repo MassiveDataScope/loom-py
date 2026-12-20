@@ -28,7 +28,7 @@ from loom.etl.declarative.target import (
     TargetSpec,
 )
 from loom.etl.declarative.target._file import FileSpec
-from loom.etl.event import EtlEvent, EtlKey
+from loom.etl.event import ETLEvent, ETLKey
 from loom.etl.schema import LoomDtype, SchemaNotFoundError
 from tests.helpers.loggers import CapturedLog
 from tests.unit.etl.doubles import UPDATE, UPSERT
@@ -175,8 +175,8 @@ class TestCommitLog:
         with caplog.at_level(logging.INFO):
             engine.writer.write(_BATCH.head(1).lazy(), spec, _SECOND_RUN)
 
-        [fields] = CapturedLog(caplog).named(EtlEvent.DELTA_WRITE_COMMITTED)
-        committed = (fields[EtlKey.VERSION], fields[EtlKey.ROWS], fields[EtlKey.FILES])
+        [fields] = CapturedLog(caplog).named(ETLEvent.DELTA_WRITE_COMMITTED)
+        committed = (fields[ETLKey.VERSION], fields[ETLKey.ROWS], fields[ETLKey.FILES])
         assert committed == (1, rows, 1)
 
     def test_a_merge_that_changes_nothing_logs_it_unchanged_and_no_commit(
@@ -191,8 +191,8 @@ class TestCommitLog:
             engine.writer.write(unmatched, spec, _SECOND_RUN)
 
         log = CapturedLog(caplog)
-        unchanged = [fields[EtlKey.VERSION] for fields in log.named(EtlEvent.DELTA_MERGE_UNCHANGED)]
-        assert (unchanged, log.named(EtlEvent.DELTA_WRITE_COMMITTED)) == ([0], [])
+        unchanged = [fields[ETLKey.VERSION] for fields in log.named(ETLEvent.DELTA_MERGE_UNCHANGED)]
+        assert (unchanged, log.named(ETLEvent.DELTA_WRITE_COMMITTED)) == ([0], [])
 
     def test_an_unreadable_history_warns_naming_the_write_and_keeps_its_rows(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
@@ -208,8 +208,8 @@ class TestCommitLog:
             patch.setattr(DeltaTable, "history", _unreadable)
             engine.writer.write(_BATCH.lazy(), spec, _SECOND_RUN)
 
-        [fields] = CapturedLog(caplog).named(EtlEvent.DELTA_COMMIT_UNREADABLE)
-        warned = (fields[EtlKey.MODE], fields[EtlKey.URI], len(engine.stored(_REF.ref)))
+        [fields] = CapturedLog(caplog).named(ETLEvent.DELTA_COMMIT_UNREADABLE)
+        warned = (fields[ETLKey.MODE], fields[ETLKey.URI], len(engine.stored(_REF.ref)))
         assert warned == ("append", str(table_path(tmp_path, _REF)), 2 * _BATCH.height)
 
 

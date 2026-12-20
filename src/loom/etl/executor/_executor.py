@@ -54,7 +54,7 @@ from loom.etl.compiler._plan import (
 from loom.etl.declarative.source import TempSourceSpec
 from loom.etl.declarative.target._client import ClientSpec
 from loom.etl.declarative.target._temp import TempFanInSpec, TempSpec
-from loom.etl.event import EtlEvent, EtlKey
+from loom.etl.event import ETLEvent, ETLKey
 from loom.etl.executor._agents import AgentMapper
 from loom.etl.executor._dispatcher import ParallelDispatcher, ThreadDispatcher
 from loom.etl.lineage._records import WriteContext
@@ -162,8 +162,8 @@ class ETLExecutor:
         """
         attempt = attempt or RunAttempt.first()
         _log.info(
-            EtlEvent.PIPELINE_STARTED,
-            extra={EtlKey.PIPELINE: plan.pipeline_type.__name__, EtlKey.RUN_ID: attempt.run_id},
+            ETLEvent.PIPELINE_STARTED,
+            extra={ETLKey.PIPELINE: plan.pipeline_type.__name__, ETLKey.RUN_ID: attempt.run_id},
         )
         with self._observability.span(
             Scope.PIPELINE,
@@ -198,8 +198,8 @@ class ETLExecutor:
         attempt = attempt or RunAttempt.first()
         process_run_id = str(uuid7())
         _log.info(
-            EtlEvent.PROCESS_STARTED,
-            extra={EtlKey.PROCESS: plan.name, EtlKey.RUN_ID: attempt.run_id},
+            ETLEvent.PROCESS_STARTED,
+            extra={ETLKey.PROCESS: plan.name, ETLKey.RUN_ID: attempt.run_id},
         )
         with self._observability.span(
             Scope.PROCESS,
@@ -243,8 +243,8 @@ class ETLExecutor:
         attempt = attempt or RunAttempt.first()
         step_run_id = str(uuid7())
         _log.info(
-            EtlEvent.STEP_STARTED,
-            extra={EtlKey.STEP: plan.name, EtlKey.RUN_ID: attempt.run_id},
+            ETLEvent.STEP_STARTED,
+            extra={ETLKey.STEP: plan.name, ETLKey.RUN_ID: attempt.run_id},
         )
         with self._observability.span(
             Scope.STEP,
@@ -402,14 +402,14 @@ class ETLExecutor:
         self, spec: Any, params: Any, attempt: RunAttempt, *, streaming: bool = False
     ) -> Any:
         if isinstance(spec, TempSourceSpec):
-            _log.info(EtlEvent.TEMP_SOURCE_READ_STARTED, extra={EtlKey.TEMP: spec.temp_name})
+            _log.info(ETLEvent.TEMP_SOURCE_READ_STARTED, extra={ETLKey.TEMP: spec.temp_name})
             store = self._require_temp_store(spec.temp_name)
             return store.get(
                 spec.temp_name, attempt=attempt, writers=spec.writers, scope=spec.scope
             )
         _log.info(
-            EtlEvent.SOURCE_READ_STARTED,
-            extra={EtlKey.KIND: spec.kind, **spec.location_fields},
+            ETLEvent.SOURCE_READ_STARTED,
+            extra={ETLKey.KIND: spec.kind, **spec.location_fields},
         )
         if streaming:
             if not isinstance(self._reader, StreamingSourceReader):
@@ -434,8 +434,8 @@ class ETLExecutor:
     ) -> None:
         if isinstance(spec, (TempSpec, TempFanInSpec)):
             _log.info(
-                EtlEvent.TEMP_TARGET_WRITE_STARTED,
-                extra={EtlKey.TEMP: spec.temp_name, EtlKey.SCOPE: spec.temp_scope},
+                ETLEvent.TEMP_TARGET_WRITE_STARTED,
+                extra={ETLKey.TEMP: spec.temp_name, ETLKey.SCOPE: spec.temp_scope},
             )
             self._require_temp_store(spec.temp_name).put(
                 spec.temp_name,
@@ -445,7 +445,7 @@ class ETLExecutor:
                 writer=write_ctx.step if isinstance(spec, TempFanInSpec) else None,
             )
         else:
-            _log.info(EtlEvent.TARGET_WRITE_STARTED, extra=spec.location_fields)
+            _log.info(ETLEvent.TARGET_WRITE_STARTED, extra=spec.location_fields)
             self._writer.write(result, spec, params, streaming=streaming, write_ctx=write_ctx)
 
     def _run_pipeline_node(

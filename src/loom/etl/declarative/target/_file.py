@@ -11,7 +11,7 @@ from typing import ClassVar
 from loom.etl.declarative._format import Format
 from loom.etl.declarative._located import LocatedSpec
 from loom.etl.declarative._write_options import WriteOptions
-from loom.etl.event import EtlKey
+from loom.etl.event import ETLKey
 
 
 @dataclass(frozen=True)
@@ -32,7 +32,7 @@ class FileSpec(LocatedSpec):
     """
 
     ALIAS_CONSTRUCTOR: ClassVar[str] = "IntoFile.from_alias"
-    location_key: ClassVar[EtlKey | None] = EtlKey.URI
+    location_key: ClassVar[ETLKey | None] = ETLKey.URI
 
     path: str
     format: Format

@@ -13,7 +13,7 @@ from polyfactory import Use
 
 from loom.etl.engines.polars.sources._dynamodb import _ParallelSegmentScanner
 from loom.etl.engines.polars.sources._scan_request import ScanRequest
-from loom.etl.event import EtlEvent, EtlKey
+from loom.etl.event import ETLEvent, ETLKey
 from loom.testing import SampleFactory, make
 from tests.helpers.loggers import CapturedLog
 from tests.unit.etl.engines.test_polars.sources._doubles import CONTENTION_TIMEOUT
@@ -140,8 +140,8 @@ class ScanContract:
 
         frame.collect(engine=engine)
 
-        [completed] = CapturedLog(caplog).named(EtlEvent.SOURCE_READ_COMPLETED)
-        assert completed[EtlKey.ROWS] == 4
+        [completed] = CapturedLog(caplog).named(ETLEvent.SOURCE_READ_COMPLETED)
+        assert completed[ETLKey.ROWS] == 4
 
 
 @pytest.mark.parametrize("scan", ["mongo"], indirect=True, ids=["mongo"])
@@ -157,8 +157,8 @@ class TestMongoScan(ScanContract):
 
         rows = frame.collect(engine=engine)
 
-        [completed] = CapturedLog(caplog).named(EtlEvent.SOURCE_READ_COMPLETED)
-        assert (rows.to_dicts(), scan.request_limits(), completed[EtlKey.ROWS]) == ([], (), 0)
+        [completed] = CapturedLog(caplog).named(ETLEvent.SOURCE_READ_COMPLETED)
+        assert (rows.to_dicts(), scan.request_limits(), completed[ETLKey.ROWS]) == ([], (), 0)
 
 
 @pytest.mark.parametrize("scan", ["dynamo"], indirect=True, ids=["dynamo"])

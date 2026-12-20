@@ -17,14 +17,14 @@ from loom.etl import ETLPipeline
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.lineage._config import ETLObservabilityConfig, LineageConfig
 from loom.etl.runner import ETLRunner
-from loom.etl.runner._engines import EtlEngines
+from loom.etl.runner._engines import ETLEngines
 from loom.etl.storage._config import StorageConfig, TempConfig
 from loom.testing import make
 from tests.unit.etl.doubles import RunDateIgnoredParams
 from tests.unit.etl.engine_doubles import (
     COUNTING_POLARS_ENGINE,
     REAL_POLARS_ENGINE,
-    CountingEtlEngine,
+    CountingETLEngine,
 )
 
 
@@ -32,7 +32,7 @@ class EmptyPipeline(ETLPipeline[RunDateIgnoredParams]):
     processes = []
 
 
-class TestEtlEngines:
+class TestETLEngines:
     @pytest.mark.parametrize(
         ("entries", "message"),
         [
@@ -53,7 +53,7 @@ class TestEtlEngines:
     def test_unknown_engine_names_registered_engines_exactly(
         self, entries: list[EntryPoint], message: str
     ) -> None:
-        engines = make(EtlEngines, installed=InstalledEntryPoints(entries))
+        engines = make(ETLEngines, installed=InstalledEntryPoints(entries))
 
         with pytest.raises(ConfigError) as error:
             engines.load("duckdb")
@@ -62,7 +62,7 @@ class TestEtlEngines:
 
     def test_duplicate_engine_warns_and_uses_first(self, caplog: pytest.LogCaptureFixture) -> None:
         engines = make(
-            EtlEngines,
+            ETLEngines,
             installed=InstalledEntryPoints([COUNTING_POLARS_ENGINE, REAL_POLARS_ENGINE]),
         )
 
@@ -70,17 +70,17 @@ class TestEtlEngines:
             engine = engines.load("polars")
 
         assert (type(engine).__name__, [record.msg for record in caplog.records]) == (
-            "CountingEtlEngine",
+            "CountingETLEngine",
             ["loom.plugins.entry_point_duplicated"],
         )
 
     @pytest.mark.parametrize(
         ("engine", "expected"),
         [
-            pytest.param("polars", "PolarsEtlEngine", id="polars"),
+            pytest.param("polars", "PolarsETLEngine", id="polars"),
             pytest.param(
                 "spark",
-                "SparkEtlEngine",
+                "SparkETLEngine",
                 id="spark",
                 marks=pytest.mark.skipif(
                     find_spec("pyspark") is None, reason="pyspark is not installed"
@@ -89,7 +89,7 @@ class TestEtlEngines:
         ],
     )
     def test_resolves_registered_engines(
-        self, etl_engines: EtlEngines, engine: str, expected: str
+        self, etl_engines: ETLEngines, engine: str, expected: str
     ) -> None:
         assert type(etl_engines.load(engine)).__name__ == expected
 
@@ -111,12 +111,12 @@ class TestETLRunnerEngine:
         ETLRunner.from_config(storage, observability=observability, installed=counting_installed)
 
         assert (
-            CountingEtlEngine.instances,
-            CountingEtlEngine.run_calls,
-            CountingEtlEngine.backend_calls,
-            CountingEtlEngine.lineage_calls,
-            CountingEtlEngine.client_calls,
-            CountingEtlEngine.temp_calls,
+            CountingETLEngine.instances,
+            CountingETLEngine.run_calls,
+            CountingETLEngine.backend_calls,
+            CountingETLEngine.lineage_calls,
+            CountingETLEngine.client_calls,
+            CountingETLEngine.temp_calls,
         ) == (1, 1, 1, 1, 1, 1)
 
     def test_from_config_asks_for_no_lineage_writer_nor_temp_io_it_does_not_declare(
@@ -124,7 +124,7 @@ class TestETLRunnerEngine:
     ) -> None:
         ETLRunner.from_config(make(StorageConfig), installed=counting_installed)
 
-        assert (CountingEtlEngine.lineage_calls, CountingEtlEngine.temp_calls) == (0, 0)
+        assert (CountingETLEngine.lineage_calls, CountingETLEngine.temp_calls) == (0, 0)
 
     def test_a_run_writes_its_lineage_to_the_tables_of_the_declared_database(
         self, counting_installed: InstalledEntryPoints
@@ -138,7 +138,7 @@ class TestETLRunnerEngine:
 
         runner.run(EmptyPipeline, make(RunDateIgnoredParams))
 
-        assert CountingEtlEngine.lineage_refs == [TableRef("ops.pipeline_runs")]
+        assert CountingETLEngine.lineage_refs == [TableRef("ops.pipeline_runs")]
 
     def test_from_yaml_forwards_installed(
         self, tmp_path: Path, counting_installed: InstalledEntryPoints
@@ -148,9 +148,9 @@ class TestETLRunnerEngine:
 
         ETLRunner.from_yaml(str(path), installed=counting_installed)
 
-        assert CountingEtlEngine.instances == 1
+        assert CountingETLEngine.instances == 1
 
     def test_from_dict_forwards_installed(self, counting_installed: InstalledEntryPoints) -> None:
         ETLRunner.from_dict({"engine": "polars"}, installed=counting_installed)
 
-        assert CountingEtlEngine.instances == 1
+        assert CountingETLEngine.instances == 1

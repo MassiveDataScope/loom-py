@@ -295,7 +295,7 @@ class TestExecutorInjection:
             executor.run_step(plan, _PARAMS)
 
 
-class TestEtlPillarDoesNotImportAi:
+class TestETLPillarDoesNotImportAi:
     def test_the_etl_pillar_never_imports_the_ai_pillar(self) -> None:
         script = (
             "import sys\n"

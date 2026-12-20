@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from loom.etl.storage._config import StorageConfig
 
 from loom.etl.declarative.expr._refs import TableRef
-from loom.etl.event import EtlEvent, EtlKey
+from loom.etl.event import ETLEvent, ETLKey
 from loom.etl.maintenance._errors import MaintenanceError
 from loom.etl.maintenance._ops import (
     BuiltInOp,
@@ -148,7 +148,7 @@ class MaintenanceRunner:
         if not (
             mc.schemas or mc.vacuum or mc.compact or mc.z_order_by or mc.checkpoint or mc.clean_log
         ):
-            _log.debug(EtlEvent.MAINTENANCE_NOT_CONFIGURED)
+            _log.debug(ETLEvent.MAINTENANCE_NOT_CONFIGURED)
             return MaintenanceReport()
 
         vacuum_spec = (
@@ -206,8 +206,8 @@ class MaintenanceRunner:
         except (InvalidUse, UnplacedTableError) as exc:
             if self._missing_table_policy == "skip":
                 _log.warning(
-                    EtlEvent.MAINTENANCE_TABLE_SKIPPED,
-                    extra={EtlKey.TABLE: table_ref},
+                    ETLEvent.MAINTENANCE_TABLE_SKIPPED,
+                    extra={ETLKey.TABLE: table_ref},
                     exc_info=exc,
                 )
                 return None
@@ -228,7 +228,7 @@ class MaintenanceRunner:
                 op_results[op.name] = op.execute(self._maintainer, location)
         except Exception as exc:
             error = exc
-            _log.exception(EtlEvent.MAINTENANCE_FAILED, extra={EtlKey.TABLE: spec.table_ref})
+            _log.exception(ETLEvent.MAINTENANCE_FAILED, extra={ETLKey.TABLE: spec.table_ref})
 
         return TableMaintenanceResult(
             table_ref=spec.table_ref,

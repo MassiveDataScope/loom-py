@@ -20,7 +20,7 @@ from loom.etl.declarative.expr import col
 from loom.etl.declarative.source import FromDynamoDB
 from loom.etl.engines.polars.sources._dynamodb import DynamoDBSourceReader, _ParallelSegmentScanner
 from loom.etl.engines.polars.sources._dynamodb_items import normalize_dynamo_item
-from loom.etl.event import EtlEvent, EtlKey
+from loom.etl.event import ETLEvent, ETLKey
 from loom.etl.schema._schema import ColumnSchema, LoomDtype
 from loom.testing import make
 from tests.helpers.loggers import CapturedLog
@@ -240,7 +240,7 @@ class TestPagination:
 
         reader.read(dynamodb_spec(schema=_PAGE_SCHEMA), None).collect()
 
-        [completed] = CapturedLog(caplog).named(EtlEvent.SOURCE_READ_COMPLETED)
+        [completed] = CapturedLog(caplog).named(ETLEvent.SOURCE_READ_COMPLETED)
         assert completed[LogField.DURATION_MS] >= 10
 
 
@@ -454,9 +454,9 @@ class TestParallelScanFailures:
         scanner.close()  # early stop (e.g. limit satisfied) — must not raise nor hang
 
         log = CapturedLog(caplog)
-        [failure_fields] = log.named(EtlEvent.DYNAMODB_SEGMENT_FAILED)
-        assert failure_fields[EtlKey.SEGMENT] == 0
-        assert log.exception_types(EtlEvent.DYNAMODB_SEGMENT_FAILED) == [RuntimeError]
+        [failure_fields] = log.named(ETLEvent.DYNAMODB_SEGMENT_FAILED)
+        assert failure_fields[ETLKey.SEGMENT] == 0
+        assert log.exception_types(ETLEvent.DYNAMODB_SEGMENT_FAILED) == [RuntimeError]
 
     def test_error_not_double_logged_when_raised(self, caplog: pytest.LogCaptureFixture) -> None:
         client = _FailingSegmentClient(pages_per_segment=1)
@@ -465,7 +465,7 @@ class TestParallelScanFailures:
             for _ in scanner:
                 pass
         scanner.close()
-        assert CapturedLog(caplog).named(EtlEvent.DYNAMODB_SEGMENT_FAILED) == []
+        assert CapturedLog(caplog).named(ETLEvent.DYNAMODB_SEGMENT_FAILED) == []
 
 
 # ---------------------------------------------------------------------------

@@ -29,7 +29,7 @@ from loom.etl import (
 from loom.etl.compiler import ETLCompilationError, ETLCompiler, ETLErrorCode
 from loom.etl.declarative.source import SourceKind
 from loom.etl.engines.polars._temp import PolarsTempIO
-from loom.etl.event import EtlEvent, EtlKey
+from loom.etl.event import ETLEvent, ETLKey
 from loom.etl.temp import TempStore
 from loom.etl.testing import (
     InMemoryCatalog,
@@ -239,12 +239,12 @@ class TestTempStore:
 
         folder = tmp_path / "attempts" / attempt.attempt_id / "sales"
         assert [
-            (record.message, vars(record)[EtlKey.URI])
+            (record.message, vars(record)[ETLKey.URI])
             for record in caplog.records
-            if record.message in (EtlEvent.TEMP_HIT, EtlEvent.TEMP_MISSED)
+            if record.message in (ETLEvent.TEMP_HIT, ETLEvent.TEMP_MISSED)
         ] == [
-            (EtlEvent.TEMP_HIT, f"{folder}/StoreStep.arrow"),
-            (EtlEvent.TEMP_MISSED, f"{folder}/WebStep.arrow"),
+            (ETLEvent.TEMP_HIT, f"{folder}/StoreStep.arrow"),
+            (ETLEvent.TEMP_MISSED, f"{folder}/WebStep.arrow"),
         ]
 
     def test_a_reader_bound_to_the_attempt_does_not_find_a_run_key_temp(
@@ -365,7 +365,7 @@ class TestRunnerTempCleanup:
         )
 
         assert cleaner.deleted == ["mem://t/attempts/a-1", "mem://t/run-keys/sales-2026"]
-        assert caplog.messages.count(EtlEvent.TEMP_CLEANUP_FAILED) == 2
+        assert caplog.messages.count(ETLEvent.TEMP_CLEANUP_FAILED) == 2
 
     def test_a_new_run_stops_when_it_cannot_delete_the_earlier_one(self) -> None:
         writer = InMemoryTargetWriter()
@@ -427,7 +427,7 @@ class TestRunnerTempCleanup:
                 RunKeyPipeline, RunDateIgnoredParams(run_date=date(2026, 1, 1)), include=include
             )
 
-        assert EtlEvent.PIPELINE_STARTED not in caplog.messages
+        assert ETLEvent.PIPELINE_STARTED not in caplog.messages
 
     @pytest.mark.parametrize("pipeline", [TempPipeline, RunKeyPipeline])
     @pytest.mark.parametrize("run_key", ["", ".."], ids=["empty", "parent"])
@@ -454,7 +454,7 @@ class TestRunnerTempCleanup:
             )
 
         assert (writer.written, cleaner.deleted) == ([], [])
-        assert EtlEvent.PIPELINE_STARTED not in caplog.messages
+        assert ETLEvent.PIPELINE_STARTED not in caplog.messages
 
     def test_cleanup_run_key_needs_a_temp_store(self) -> None:
         runner = ETLRunner(InMemorySourceReader({}), InMemoryTargetWriter())

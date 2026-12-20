@@ -12,7 +12,7 @@ from typing import Any
 
 from loom.core.errors import InvalidType
 from loom.etl._uri import join_uri
-from loom.etl.event import EtlEvent, EtlKey
+from loom.etl.event import ETLEvent, ETLKey
 from loom.etl.temp._fan_in import FanInColumns
 
 _log = logging.getLogger(__name__)
@@ -46,8 +46,8 @@ class SparkTempIO:
         """
         path = self._path(name, base, writer)
         frame = self._read(path)
-        event = EtlEvent.TEMP_MISSED if frame is None else EtlEvent.TEMP_HIT
-        _log.info(event, extra={EtlKey.TEMP: name, EtlKey.URI: path})
+        event = ETLEvent.TEMP_MISSED if frame is None else ETLEvent.TEMP_HIT
+        _log.info(event, extra={ETLKey.TEMP: name, ETLKey.URI: path})
         return frame
 
     def write(self, name: str, base: str, data: Any, *, writer: str | None) -> None:
@@ -70,7 +70,7 @@ class SparkTempIO:
             )
         path = self._path(name, base, writer)
         data.write.mode("overwrite").parquet(path)
-        _log.debug(EtlEvent.TEMP_WRITTEN, extra={EtlKey.TEMP: name, EtlKey.URI: path})
+        _log.debug(ETLEvent.TEMP_WRITTEN, extra={ETLKey.TEMP: name, ETLKey.URI: path})
 
     def union(self, name: str, parts: Sequence[Any]) -> Any:
         """Every row of *parts* with every column, null in the rows of a part without it.

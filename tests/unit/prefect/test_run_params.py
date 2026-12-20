@@ -118,7 +118,7 @@ class TestPrefectRunAnchor:
 
 
 @pytest.mark.usefixtures("client", "invoked")
-class TestEtlRunParams:
+class TestETLRunParams:
     @pytest.mark.usefixtures("in_run")
     def test_resolves_against_its_slot(
         self, run_etl: Callable[..., None], invoked: list[tuple[Any, Any]]

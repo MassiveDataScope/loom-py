@@ -16,33 +16,33 @@ from loom.etl import (
 from loom.etl.declarative._format import Format
 from loom.etl.declarative._located import LocatedSpec
 from loom.etl.declarative.target._client import IntoClient
-from loom.etl.event import EtlKey
+from loom.etl.event import ETLKey
 
 _LOCATIONS: dict[str, tuple[LocatedSpec, str | None, dict[str, str]]] = {
     "table-source": (
         FromTable("raw.orders")._to_spec("orders"),
         "raw.orders",
-        {EtlKey.TABLE: "raw.orders"},
+        {ETLKey.TABLE: "raw.orders"},
     ),
     "clickhouse-source": (
         FromClickHouse("raw.orders").unbounded()._to_spec("orders"),
         "raw.orders",
-        {EtlKey.TABLE: "raw.orders"},
+        {ETLKey.TABLE: "raw.orders"},
     ),
     "file-source": (
         FromFile("s3://lake/in.csv", format=Format.CSV)._to_spec("orders"),
         "s3://lake/in.csv",
-        {EtlKey.URI: "s3://lake/in.csv"},
+        {ETLKey.URI: "s3://lake/in.csv"},
     ),
     "table-target": (
         IntoTable("staging.a").replace()._to_spec(),
         "staging.a",
-        {EtlKey.TABLE: "staging.a"},
+        {ETLKey.TABLE: "staging.a"},
     ),
     "file-target": (
         IntoFile("s3://lake/out.csv", format=Format.CSV)._to_spec(),
         "s3://lake/out.csv",
-        {EtlKey.URI: "s3://lake/out.csv"},
+        {ETLKey.URI: "s3://lake/out.csv"},
     ),
     "client-target": (IntoClient()._to_spec(), "client", {}),
     "clickhouse-target": (IntoClickHouse("orders")._to_spec(), None, {}),

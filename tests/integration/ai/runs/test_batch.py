@@ -12,7 +12,7 @@ from loom.core.identity import Identity
 from .doubles import AGENT, AcmeActingEngine, MakeRuntime
 
 
-class TestAnEtlBatch:
+class TestAnETLBatch:
     async def test_each_row_runs_as_the_batch_identity_in_an_execution_of_its_own(
         self, make_runtime: MakeRuntime
     ) -> None:

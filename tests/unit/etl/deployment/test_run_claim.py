@@ -15,7 +15,7 @@ from loom.core.observability.event import LifecycleEvent, LifecycleStatus, Scope
 from loom.etl._run_attempt import RunAttempt
 from loom.etl.deployment import RunKeyBusy, RunKeyTakenOver, RunProgress
 from loom.etl.deployment._claim import RunClaim
-from loom.etl.event import EtlEvent
+from loom.etl.event import ETLEvent
 from loom.testing import make
 from tests.helpers.run_progress import InMemoryProgressStore
 
@@ -182,7 +182,7 @@ class TestHoldingTheKey:
         claim.on_event(_EXTRACTED)
         claim.on_event(_FAILED)
 
-        assert caplog.messages == [EtlEvent.RUN_PROGRESS_SAVE_FAILED]
+        assert caplog.messages == [ETLEvent.RUN_PROGRESS_SAVE_FAILED]
         assert [(s.step, s.status) for s in progress_store.stored[_KEY].steps] == [
             ("Extract", "success"),
             ("Publish", "failed"),
@@ -214,7 +214,7 @@ class TestLosingTheKey:
         assert progress_store.stored[_KEY].attempt == following.attempt
         assert progress_store.stored[_KEY].steps == ()
         assert [(r.msg, getattr(r, LogField.ATTEMPT)) for r in caplog.records] == [
-            (EtlEvent.RUN_KEY_TAKEN_OVER, 1)
+            (ETLEvent.RUN_KEY_TAKEN_OVER, 1)
         ]
 
     def test_an_attempt_whose_key_was_taken_cannot_complete_the_run(

@@ -10,12 +10,12 @@ from loom.core.errors import InvalidUse
 from loom.etl.engines.spark._reader import SparkSourceReader
 from loom.etl.engines.spark._temp import SparkTempIO
 from loom.etl.engines.spark._writer import SparkTargetWriter
-from loom.etl.event import EtlEvent, EtlKey
+from loom.etl.event import ETLEvent, ETLKey
 from loom.etl.lineage._config import LineageConfig
 from loom.etl.lineage.sinks import RecordFrameTargetWriter, TargetLineageWriter
 from loom.etl.ports.contracts import (
     ClientCommandExecutor,
-    EtlEngine,
+    ETLEngine,
     RunBackends,
     SourceReader,
     TargetWriter,
@@ -27,7 +27,7 @@ from loom.etl.temp._options import TempEncryption
 _log = logging.getLogger(__name__)
 
 
-class SparkEtlEngine(EtlEngine):
+class SparkETLEngine(ETLEngine):
     """The Spark engine of the ``loom.etl.engines`` entry point group."""
 
     def for_run(self, storage: StorageConfig, spark: Any = None) -> SparkRunBackends:
@@ -88,10 +88,10 @@ class SparkRunBackends(RunBackends):
         encryption = TempEncryption.from_storage(self.storage.temp_storage_options or {})
         if encryption.options:
             _log.warning(
-                EtlEvent.TEMP_ENCRYPTION_IGNORED,
-                extra={EtlKey.OPTION_KEYS: sorted(encryption.options)},
+                ETLEvent.TEMP_ENCRYPTION_IGNORED,
+                extra={ETLKey.OPTION_KEYS: sorted(encryption.options)},
             )
         return SparkTempIO(self.session)
 
 
-__all__ = ["SparkEtlEngine", "SparkRunBackends"]
+__all__ = ["SparkETLEngine", "SparkRunBackends"]

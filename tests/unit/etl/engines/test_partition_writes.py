@@ -10,7 +10,7 @@ import pytest
 from loom.etl import col
 from loom.etl.declarative.expr._params import params as p
 from loom.etl.declarative.target import IntoTable
-from loom.etl.event import EtlEvent, EtlKey
+from loom.etl.event import ETLEvent, ETLKey
 from loom.etl.schema import LoomDtype
 from tests.helpers.loggers import CapturedLog
 from tests.unit.etl.engines.doubles import ModelEngine, PolarsEngine
@@ -155,8 +155,8 @@ class TestPartialReplace:
             engine.frame({"k": [2024], "v": [2]}, _INTS), declared._to_spec(), _KeyParams(2024)
         )
 
-        [fields] = CapturedLog(caplog).named(EtlEvent.DELTA_WRITE_STARTED)
-        assert fields[EtlKey.MODE] == mode
+        [fields] = CapturedLog(caplog).named(ETLEvent.DELTA_WRITE_STARTED)
+        assert fields[ETLKey.MODE] == mode
 
 
 class TestPartitionedMerge:
@@ -177,7 +177,7 @@ class TestPartitionedMerge:
 
         polars_engine.writer.write(frame, spec, None)
 
-        assert CapturedLog(caplog).named(EtlEvent.MERGE_PARTITIONS_UNDECLARED)
+        assert CapturedLog(caplog).named(ETLEvent.MERGE_PARTITIONS_UNDECLARED)
 
     def test_a_partitioned_merge_counts_the_distinct_partitions_of_its_source(
         self, polars_engine: PolarsEngine, caplog: pytest.LogCaptureFixture
@@ -189,5 +189,5 @@ class TestPartitionedMerge:
 
         polars_engine.writer.write(polars_engine.frame(rows, _MERGED), spec, None)
 
-        [fields] = CapturedLog(caplog).named(EtlEvent.MERGE_PARTITIONS_FOUND)
-        assert fields[EtlKey.PARTITIONS] == 2
+        [fields] = CapturedLog(caplog).named(ETLEvent.MERGE_PARTITIONS_FOUND)
+        assert fields[ETLKey.PARTITIONS] == 2

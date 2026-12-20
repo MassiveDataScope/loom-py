@@ -6,7 +6,7 @@ import logging
 import threading
 from dataclasses import dataclass, field
 
-from loom.etl.event import EtlEvent, EtlKey
+from loom.etl.event import ETLEvent, ETLKey
 
 _log = logging.getLogger(__name__)
 
@@ -25,8 +25,8 @@ class SerializationStats:
             count = self.failures
         log = _log.warning if count <= _FAILURE_WARNINGS_LIMIT else _log.debug
         log(
-            EtlEvent.SOURCE_VALUE_UNSERIALISABLE,
-            extra={EtlKey.VALUE_TYPE: type(value).__name__},
+            ETLEvent.SOURCE_VALUE_UNSERIALISABLE,
+            extra={ETLKey.VALUE_TYPE: type(value).__name__},
             exc_info=exc,
         )
 

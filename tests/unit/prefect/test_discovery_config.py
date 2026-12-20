@@ -94,7 +94,7 @@ def _without_env(kwargs: Mapping[str, Any]) -> dict[str, Any]:
     return {**kwargs, "job_variables": job_variables}
 
 
-class TestDiscoverAndDeployEtls:
+class TestDiscoverAndDeployETLs:
     # --- US5 scenario 2: etls mapping ---------------------------------------------
 
     def test_etls_file_registers_one_deployment_per_key(

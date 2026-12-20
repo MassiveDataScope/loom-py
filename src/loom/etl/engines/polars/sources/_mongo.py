@@ -27,7 +27,7 @@ from loom.etl.engines.polars.sources._mongo_bson import normalize_bson_doc
 from loom.etl.engines.polars.sources._mongo_predicate import MongoPredicateDialect
 from loom.etl.engines.polars.sources._scan_request import ScanRequest
 from loom.etl.engines.polars.sources._serialization import _serialization_stats
-from loom.etl.event import EtlEvent, EtlKey
+from loom.etl.event import ETLEvent, ETLKey
 
 _log = logging.getLogger(__name__)
 
@@ -148,8 +148,8 @@ class MongoSourceReader:
             cursor.close()
         schema = normalize_null_dtypes(batch_processor.build_frame(docs).schema, spec.columns)
         _log.info(
-            EtlEvent.SOURCE_SCHEMA_INFERRED,
-            extra={EtlKey.TABLE: collection.name, EtlKey.ROWS: len(docs)},
+            ETLEvent.SOURCE_SCHEMA_INFERRED,
+            extra={ETLKey.TABLE: collection.name, ETLKey.ROWS: len(docs)},
         )
         return schema  # noqa: RET504
 
@@ -165,10 +165,10 @@ class MongoSourceReader:
         if budget is not None:
             cursor = cursor.limit(budget)
         _log.info(
-            EtlEvent.SOURCE_QUERY_STARTED,
+            ETLEvent.SOURCE_QUERY_STARTED,
             extra={
-                EtlKey.TABLE: collection.name,
-                EtlKey.COLUMNS: [name for name, include in projection.items() if include]
+                ETLKey.TABLE: collection.name,
+                ETLKey.COLUMNS: [name for name, include in projection.items() if include]
                 if projection
                 else None,
             },
@@ -215,11 +215,11 @@ class MongoSourceReader:
                 batches_yielded += 1
                 _log.log(
                     logging.INFO if batches_yielded == 1 else logging.DEBUG,
-                    EtlEvent.SOURCE_BATCH_READ,
+                    ETLEvent.SOURCE_BATCH_READ,
                     extra={
-                        EtlKey.TABLE: collection.name,
-                        EtlKey.BATCHES: batches_yielded,
-                        EtlKey.ROWS: rows,
+                        ETLKey.TABLE: collection.name,
+                        ETLKey.BATCHES: batches_yielded,
+                        ETLKey.ROWS: rows,
                         LogField.DURATION_MS: elapsed_ms(started),
                     },
                 )
@@ -231,21 +231,21 @@ class MongoSourceReader:
             refused_values = batch_processor.refused_values
             if serialization_failures or refused_values:
                 _log.warning(
-                    EtlEvent.SOURCE_READ_DEGRADED,
+                    ETLEvent.SOURCE_READ_DEGRADED,
                     extra={
-                        EtlKey.TABLE: collection.name,
-                        EtlKey.SERIALIZATION_FAILURES: serialization_failures,
-                        EtlKey.REFUSED_VALUES: refused_values,
+                        ETLKey.TABLE: collection.name,
+                        ETLKey.SERIALIZATION_FAILURES: serialization_failures,
+                        ETLKey.REFUSED_VALUES: refused_values,
                     },
                 )
             _log.info(
-                EtlEvent.SOURCE_READ_COMPLETED,
+                ETLEvent.SOURCE_READ_COMPLETED,
                 extra={
-                    EtlKey.TABLE: collection.name,
-                    EtlKey.ROWS: total_rows,
-                    EtlKey.BATCHES: batches_yielded,
-                    EtlKey.SERIALIZATION_FAILURES: serialization_failures,
-                    EtlKey.REFUSED_VALUES: refused_values,
+                    ETLKey.TABLE: collection.name,
+                    ETLKey.ROWS: total_rows,
+                    ETLKey.BATCHES: batches_yielded,
+                    ETLKey.SERIALIZATION_FAILURES: serialization_failures,
+                    ETLKey.REFUSED_VALUES: refused_values,
                     LogField.DURATION_MS: elapsed_ms(started),
                 },
             )

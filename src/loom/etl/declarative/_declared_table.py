@@ -11,7 +11,7 @@ from loom.core.model.introspection import ModelDeclaration
 from loom.core.routing import LogicalRef
 from loom.etl.declarative._located import LocatedSpec
 from loom.etl.declarative.expr._refs import TableRef
-from loom.etl.event import EtlKey
+from loom.etl.event import ETLKey
 from loom.etl.schema import ModelTable
 
 if TYPE_CHECKING:
@@ -60,7 +60,7 @@ class ModelBoundSpec(LocatedSpec):
             translates it to lake types and refuses what the lake cannot store.
     """
 
-    location_key: ClassVar[EtlKey | None] = EtlKey.TABLE
+    location_key: ClassVar[ETLKey | None] = ETLKey.TABLE
 
     table_ref: TableRef = field(kw_only=True)
     model: type[BaseModel] | None = field(default=None, kw_only=True)

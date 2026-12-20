@@ -18,7 +18,7 @@ from loom.etl import Format, FromFile, FromTable, IntoHistory, IntoTable, col, p
 from loom.etl.compiler import ETLCompilationError, ETLErrorCode
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.target._history import HistoryDateType
-from loom.etl.event import EtlEvent, EtlKey
+from loom.etl.event import ETLEvent, ETLKey
 from loom.etl.schema import ColumnSchema, LoomDtype
 from tests.helpers.loggers import CapturedLog
 from tests.unit.etl.compiler.probes import compile_source, compile_target
@@ -344,8 +344,8 @@ class TestModelTargetLogs:
         with caplog.at_level(logging.DEBUG, logger=_MODEL_LOGGER):
             compile_target(IntoTable(Order).upsert())
 
-        (fields,) = CapturedLog(caplog, _MODEL_LOGGER).named(EtlEvent.MODEL_RESOLVED)
-        assert (fields[EtlKey.MODEL], fields[EtlKey.TABLE]) == ("Order", "sales.order")
+        (fields,) = CapturedLog(caplog, _MODEL_LOGGER).named(ETLEvent.MODEL_RESOLVED)
+        assert (fields[ETLKey.MODEL], fields[ETLKey.TABLE]) == ("Order", "sales.order")
 
     def test_a_refused_model_logs_the_blamed_field_and_code_once(
         self, caplog: pytest.LogCaptureFixture
@@ -356,8 +356,8 @@ class TestModelTargetLogs:
         ):
             compile_target(IntoTable(Order).upsert(keys=("order_ref",)))
 
-        (logged,) = CapturedLog(caplog, _MODEL_LOGGER).named(EtlEvent.MODEL_REFUSED)
-        assert (logged[EtlKey.FIELD], logged[EtlKey.REASON]) == (
+        (logged,) = CapturedLog(caplog, _MODEL_LOGGER).named(ETLEvent.MODEL_REFUSED)
+        assert (logged[ETLKey.FIELD], logged[ETLKey.REASON]) == (
             "order_ref",
             ETLErrorCode.MODEL_COLUMN_UNKNOWN.value,
         )

@@ -30,7 +30,7 @@ from loom.etl.engines.polars.sources._mongo_batch import (
 )
 from loom.etl.engines.polars.sources._scan_request import ScanRequest
 from loom.etl.engines.polars.sources._serialization import _serialization_stats
-from loom.etl.event import EtlEvent, EtlKey
+from loom.etl.event import ETLEvent, ETLKey
 
 _log = logging.getLogger(__name__)
 
@@ -168,7 +168,7 @@ class DynamoDBSourceReader:
         spec: DynamoDBSourceSpec,
         effective_limit: int | None,
     ) -> Generator[dict[str, Any], None, None] | _ParallelSegmentScanner:
-        _log.info(EtlEvent.SOURCE_QUERY_STARTED, extra={EtlKey.TABLE: spec.table})
+        _log.info(ETLEvent.SOURCE_QUERY_STARTED, extra={ETLKey.TABLE: spec.table})
         if spec.total_segments is not None:
             return _ParallelSegmentScanner(
                 self._client, scan_kwargs, spec.total_segments, effective_limit
@@ -194,8 +194,8 @@ class DynamoDBSourceReader:
             source.close()
         schema = normalize_null_dtypes(batch_processor.build_frame(items).schema, spec.columns)
         _log.info(
-            EtlEvent.SOURCE_SCHEMA_INFERRED,
-            extra={EtlKey.TABLE: spec.table, EtlKey.ROWS: len(items)},
+            ETLEvent.SOURCE_SCHEMA_INFERRED,
+            extra={ETLKey.TABLE: spec.table, ETLKey.ROWS: len(items)},
         )
         return schema  # noqa: RET504
 
@@ -409,8 +409,8 @@ class _ParallelSegmentScanner:
             exc = future.exception()
             if exc is not None:
                 _log.warning(
-                    EtlEvent.DYNAMODB_SEGMENT_FAILED,
-                    extra={EtlKey.SEGMENT: segment},
+                    ETLEvent.DYNAMODB_SEGMENT_FAILED,
+                    extra={ETLKey.SEGMENT: segment},
                     exc_info=exc,
                 )
 
@@ -441,36 +441,36 @@ class _ScanTracker:
         self._rows += rows
         self._batches += 1
         payload: dict[str, object] = {
-            EtlKey.TABLE: self._table,
-            EtlKey.BATCHES: self._batches,
-            EtlKey.ROWS: rows,
+            ETLKey.TABLE: self._table,
+            ETLKey.BATCHES: self._batches,
+            ETLKey.ROWS: rows,
             LogField.DURATION_MS: elapsed_ms(self._started),
         }
         if self._batches == 1:
-            _log.info(EtlEvent.SOURCE_BATCH_READ, extra=payload)
+            _log.info(ETLEvent.SOURCE_BATCH_READ, extra=payload)
         else:
-            _log.debug(EtlEvent.SOURCE_BATCH_READ, extra=payload)
+            _log.debug(ETLEvent.SOURCE_BATCH_READ, extra=payload)
 
     def log_complete(self) -> None:
         serialization_failures = _serialization_stats.failures - self._failures_mark
         refused_values = self._batch_processor.refused_values
         if serialization_failures or refused_values:
             _log.warning(
-                EtlEvent.SOURCE_READ_DEGRADED,
+                ETLEvent.SOURCE_READ_DEGRADED,
                 extra={
-                    EtlKey.TABLE: self._table,
-                    EtlKey.SERIALIZATION_FAILURES: serialization_failures,
-                    EtlKey.REFUSED_VALUES: refused_values,
+                    ETLKey.TABLE: self._table,
+                    ETLKey.SERIALIZATION_FAILURES: serialization_failures,
+                    ETLKey.REFUSED_VALUES: refused_values,
                 },
             )
         _log.info(
-            EtlEvent.SOURCE_READ_COMPLETED,
+            ETLEvent.SOURCE_READ_COMPLETED,
             extra={
-                EtlKey.TABLE: self._table,
-                EtlKey.ROWS: self._rows,
-                EtlKey.BATCHES: self._batches,
-                EtlKey.SERIALIZATION_FAILURES: serialization_failures,
-                EtlKey.REFUSED_VALUES: refused_values,
+                ETLKey.TABLE: self._table,
+                ETLKey.ROWS: self._rows,
+                ETLKey.BATCHES: self._batches,
+                ETLKey.SERIALIZATION_FAILURES: serialization_failures,
+                ETLKey.REFUSED_VALUES: refused_values,
                 LogField.DURATION_MS: elapsed_ms(self._started),
             },
         )

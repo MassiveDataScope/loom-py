@@ -16,7 +16,7 @@ from loom.core.model import BaseModel, Field
 from loom.etl import ETLStep, FromTable, IntoHistory, IntoTable
 from loom.etl.compiler import ETLCompiler
 from loom.etl.declarative.expr import params as p
-from loom.etl.event import EtlEvent, EtlKey
+from loom.etl.event import ETLEvent, ETLKey
 from loom.etl.executor import ETLExecutor
 from loom.etl.lineage._records import WriteContext
 from loom.etl.schema import JsonRefusal, LoomDtype, ModelTable
@@ -284,10 +284,10 @@ class TestModelWriteObservability:
         with caplog.at_level(logging.INFO):
             engine.writer.write(_orders(engine, "o1"), IntoTable(Order).append()._to_spec(), None)
 
-        (fields,) = CapturedLog(caplog).named(EtlEvent.MODEL_SCHEMA_APPLIED)
-        assert fields[EtlKey.MODEL] == "Order"
-        assert fields[EtlKey.TABLE] == "sales.order"
-        assert fields[EtlKey.COLUMNS] == list(_ORDER.column_names)
+        (fields,) = CapturedLog(caplog).named(ETLEvent.MODEL_SCHEMA_APPLIED)
+        assert fields[ETLKey.MODEL] == "Order"
+        assert fields[ETLKey.TABLE] == "sales.order"
+        assert fields[ETLKey.COLUMNS] == list(_ORDER.column_names)
 
     @pytest.fixture
     def actions_refused(self, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:

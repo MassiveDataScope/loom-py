@@ -14,7 +14,7 @@ from loom.core.observability.event import EventKind, LifecycleEvent, Scope
 from loom.etl._run_attempt import RunAttempt
 from loom.etl.deployment._progress import RunProgress
 from loom.etl.deployment._store import RunProgressStore
-from loom.etl.event import EtlEvent, EtlKey
+from loom.etl.event import ETLEvent, ETLKey
 from loom.etl.lineage._records import RunStatus
 
 _log = logging.getLogger(__name__)
@@ -228,8 +228,8 @@ class RunClaim:
             self._save(self._progress)
         except Exception:  # noqa: BLE001
             _log.warning(
-                EtlEvent.RUN_PROGRESS_SAVE_FAILED,
-                extra={EtlKey.RUN_KEY: self._progress.run_key},
+                ETLEvent.RUN_PROGRESS_SAVE_FAILED,
+                extra={ETLKey.RUN_KEY: self._progress.run_key},
                 exc_info=True,
             )
 
@@ -238,10 +238,10 @@ class RunClaim:
             return
         self._taken_over = True
         _log.error(
-            EtlEvent.RUN_KEY_TAKEN_OVER,
+            ETLEvent.RUN_KEY_TAKEN_OVER,
             extra={
-                EtlKey.RUN_KEY: self._progress.run_key,
-                EtlKey.RUN_ID: self.attempt.run_id,
+                ETLKey.RUN_KEY: self._progress.run_key,
+                ETLKey.RUN_ID: self.attempt.run_id,
                 LogField.ATTEMPT: self.attempt.number,
             },
         )

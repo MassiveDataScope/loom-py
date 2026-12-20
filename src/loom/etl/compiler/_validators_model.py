@@ -14,7 +14,7 @@ from loom.etl.compiler._errors import ETLCompilationError, ETLErrorCode
 from loom.etl.declarative._declared_table import ModelBoundSpec
 from loom.etl.declarative.source import SourceSpec, TableSourceSpec
 from loom.etl.declarative.target import HistorifySpec, MergeSpec, TableSpec, TargetSpec
-from loom.etl.event import EtlEvent, EtlKey
+from loom.etl.event import ETLEvent, ETLKey
 from loom.etl.schema import LakeRefusal, ModelTable
 
 _log = logging.getLogger(__name__)
@@ -43,15 +43,15 @@ class ModelCheck:
             self._check()
         except ETLCompilationError as refusal:
             _log.warning(
-                EtlEvent.MODEL_REFUSED,
+                ETLEvent.MODEL_REFUSED,
                 extra={
                     **self._log_fields(),
-                    EtlKey.FIELD: refusal.field,
-                    EtlKey.REASON: refusal.code.value,
+                    ETLKey.FIELD: refusal.field,
+                    ETLKey.REASON: refusal.code.value,
                 },
             )
             raise
-        _log.debug(EtlEvent.MODEL_RESOLVED, extra=self._log_fields())
+        _log.debug(ETLEvent.MODEL_RESOLVED, extra=self._log_fields())
 
     def _check(self) -> None:
         self._check_declared_columns(self._model_table())
@@ -131,9 +131,9 @@ class ModelCheck:
 
     def _log_fields(self) -> dict[str, str]:
         return {
-            EtlKey.STEP: self._step_type.__qualname__,
-            EtlKey.MODEL: self._model.__qualname__,
-            EtlKey.TABLE: self._spec.table_ref.ref,
+            ETLKey.STEP: self._step_type.__qualname__,
+            ETLKey.MODEL: self._model.__qualname__,
+            ETLKey.TABLE: self._spec.table_ref.ref,
         }
 
 

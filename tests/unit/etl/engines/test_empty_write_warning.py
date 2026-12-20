@@ -12,12 +12,12 @@ import pytest
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.engines._write_policy import _WritePolicy
 from loom.etl.engines.polars._writer import PolarsTargetWriter
-from loom.etl.event import EtlEvent
+from loom.etl.event import ETLEvent
 from tests.helpers.loggers import CapturedLog
 from tests.helpers.version_limited_extras import require_pyspark
 from tests.unit.etl.doubles import lake
 
-_WARNING_EVENT = EtlEvent.WRITE_PRODUCED_NO_ROWS
+_WARNING_EVENT = ETLEvent.WRITE_PRODUCED_NO_ROWS
 
 
 @pytest.fixture

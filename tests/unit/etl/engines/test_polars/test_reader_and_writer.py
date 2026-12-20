@@ -27,7 +27,7 @@ from loom.etl.declarative.target._table import AppendSpec, ReplaceSpec
 from loom.etl.engines.polars import _schema as polars_schema_module
 from loom.etl.engines.polars._reader import PolarsSourceReader
 from loom.etl.engines.polars._writer import PolarsTargetWriter
-from loom.etl.event import EtlEvent
+from loom.etl.event import ETLEvent
 from loom.etl.lineage._records import WriteContext
 from loom.etl.schema import SchemaNotFoundError
 from loom.etl.schema._schema import ColumnSchema, LoomDtype, SchemaError
@@ -344,7 +344,7 @@ class TestPolarsAppend:
             writer.append(pl.DataFrame({"id": [1]}).lazy(), TableRef("raw.uc_orders"), None)
 
         warned = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
-        assert warned == [EtlEvent.UNITY_CATALOG_CREATE_UNREGISTERED]
+        assert warned == [ETLEvent.UNITY_CATALOG_CREATE_UNREGISTERED]
 
 
 def _written(table: DeltaTable) -> dict[str, Any]:

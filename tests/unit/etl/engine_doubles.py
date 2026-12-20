@@ -19,7 +19,7 @@ from loom.etl.storage._config import StorageConfig
 from loom.etl.temp import TempIO
 
 
-class CountingEtlEngine:
+class CountingETLEngine:
     """Count what a runner asks of the ETL engine port during assembly."""
 
     instances = 0
@@ -43,49 +43,49 @@ class CountingEtlEngine:
 
 
 class CountingRunBackends:
-    """Inert run backends that count each piece on :class:`CountingEtlEngine`."""
+    """Inert run backends that count each piece on :class:`CountingETLEngine`."""
 
     def io(self) -> tuple[SourceReader, TargetWriter]:
-        CountingEtlEngine.backend_calls += 1
+        CountingETLEngine.backend_calls += 1
         return cast(SourceReader, object()), cast(TargetWriter, object())
 
     def lineage_writer(self, lineage: LineageConfig) -> LineageWriter:
-        CountingEtlEngine.lineage_calls += 1
+        CountingETLEngine.lineage_calls += 1
         return RecordingLineageWriter()
 
     def client_executor(self) -> ClientCommandExecutor | None:
-        CountingEtlEngine.client_calls += 1
+        CountingETLEngine.client_calls += 1
         return cast(ClientCommandExecutor, object())
 
     def temp_io(self) -> TempIO:
-        CountingEtlEngine.temp_calls += 1
+        CountingETLEngine.temp_calls += 1
         return cast(TempIO, object())
 
 
 class RecordingLineageWriter:
-    """Record on :class:`CountingEtlEngine` the table each lineage record goes to."""
+    """Record on :class:`CountingETLEngine` the table each lineage record goes to."""
 
     def write_record(self, record: LineageRecord, table_ref: TableRef, /) -> None:
-        CountingEtlEngine.lineage_refs.append(table_ref)
+        CountingETLEngine.lineage_refs.append(table_ref)
 
 
 COUNTING_POLARS_ENGINE = EntryPoint(
     name="polars",
-    value="tests.unit.etl.engine_doubles:CountingEtlEngine",
+    value="tests.unit.etl.engine_doubles:CountingETLEngine",
     group="loom.etl.engines",
 )
 COUNTING_DOUBLE_AS_SPARK = EntryPoint(
     name="spark",
-    value="tests.unit.etl.engine_doubles:CountingEtlEngine",
+    value="tests.unit.etl.engine_doubles:CountingETLEngine",
     group="loom.etl.engines",
 )
 COUNTING_REAL_SPARK_ENGINE = EntryPoint(
     name="spark",
-    value="tests.unit.etl.spark_engine_double:CountingSparkEtlEngine",
+    value="tests.unit.etl.spark_engine_double:CountingSparkETLEngine",
     group="loom.etl.engines",
 )
 REAL_POLARS_ENGINE = EntryPoint(
     name="polars",
-    value="loom.etl.engines.polars.engine:PolarsEtlEngine",
+    value="loom.etl.engines.polars.engine:PolarsETLEngine",
     group="loom.etl.engines",
 )

@@ -145,7 +145,7 @@ class TestFlowIdentity:
             FlowIdentity.named(flow, deployment)
 
 
-class TestEtlFlow:
+class TestETLFlow:
     def test_the_prefect_flow_takes_the_flow_name_and_the_body_the_deployment_attribute(
         self, deployment_flows
     ) -> None:

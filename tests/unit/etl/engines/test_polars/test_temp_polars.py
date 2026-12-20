@@ -11,7 +11,7 @@ import pytest
 
 from loom.core.model.redaction import Dsn, RedactedMap
 from loom.etl.engines.polars._temp import PolarsTempIO
-from loom.etl.engines.polars.engine import PolarsEtlEngine
+from loom.etl.engines.polars.engine import PolarsETLEngine
 from loom.etl.storage._config import StorageConfig, TempConfig
 from loom.testing import make
 
@@ -89,7 +89,7 @@ class TestTempPolarsWriter:
                 TempConfig, root=Dsn("s3://bucket/tmp"), storage_options=RedactedMap(declared)
             ),
         )
-        backend = PolarsEtlEngine().for_run(config).temp_io()
+        backend = PolarsETLEngine().for_run(config).temp_io()
         backend.write("orders", "s3://bucket/tmp", frame, writer=None)
 
         frame.sink_ipc.assert_called_once()

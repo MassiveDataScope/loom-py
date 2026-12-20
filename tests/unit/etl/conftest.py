@@ -15,13 +15,13 @@ import yaml
 
 from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.etl import ETLParams
-from loom.etl.runner._engines import EtlEngines
+from loom.etl.runner._engines import ETLEngines
 from loom.testing import make
 from tests.helpers.deploy_checks import FailingCheckModule, write_failing_check_module
 from tests.unit.etl.engine_doubles import (
     COUNTING_DOUBLE_AS_SPARK,
     COUNTING_POLARS_ENGINE,
-    CountingEtlEngine,
+    CountingETLEngine,
 )
 
 if TYPE_CHECKING:
@@ -33,21 +33,21 @@ if TYPE_CHECKING:
 @pytest.fixture
 def counting_installed(installed: InstalledEntryPoints) -> InstalledEntryPoints:
     """An installed set whose ETL engines record construction."""
-    CountingEtlEngine.instances = 0
-    CountingEtlEngine.run_calls = 0
-    CountingEtlEngine.backend_calls = 0
-    CountingEtlEngine.lineage_calls = 0
-    CountingEtlEngine.client_calls = 0
-    CountingEtlEngine.temp_calls = 0
-    CountingEtlEngine.lineage_refs = []
-    CountingEtlEngine.table_path_uris = []
+    CountingETLEngine.instances = 0
+    CountingETLEngine.run_calls = 0
+    CountingETLEngine.backend_calls = 0
+    CountingETLEngine.lineage_calls = 0
+    CountingETLEngine.client_calls = 0
+    CountingETLEngine.temp_calls = 0
+    CountingETLEngine.lineage_refs = []
+    CountingETLEngine.table_path_uris = []
     return installed.with_entries(COUNTING_POLARS_ENGINE, COUNTING_DOUBLE_AS_SPARK)
 
 
 @pytest.fixture
-def etl_engines(installed: InstalledEntryPoints) -> EtlEngines:
+def etl_engines(installed: InstalledEntryPoints) -> ETLEngines:
     """ETL engines selected from the session's installed entry points."""
-    return make(EtlEngines, installed=installed)
+    return make(ETLEngines, installed=installed)
 
 
 @pytest.fixture(scope="session")

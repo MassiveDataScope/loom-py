@@ -14,7 +14,7 @@ from loom.etl.engines.spark._writer import SparkTargetWriter
 from loom.etl.lineage._config import LineageConfig
 from loom.etl.lineage._records import StepRunRecord
 from loom.etl.lineage.sinks import TableLineageStore
-from loom.etl.runner._engines import EtlEngines
+from loom.etl.runner._engines import ETLEngines
 from loom.etl.schema import SchemaNotFoundError
 from loom.etl.storage import MissingTablePolicy, StorageConfig
 from tests.unit.etl.doubles import lake
@@ -54,7 +54,7 @@ class TestSparkLineageStore:
         self,
         spark: SparkSession,
         tmp_path: Path,
-        etl_engines: EtlEngines,
+        etl_engines: ETLEngines,
         record: StepRunRecord,
     ) -> None:
         storage = StorageConfig(missing_table_policy=MissingTablePolicy.ERROR)
@@ -70,7 +70,7 @@ class TestSparkLineageStore:
         self,
         spark: SparkSession,
         tmp_path: Path,
-        etl_engines: EtlEngines,
+        etl_engines: ETLEngines,
         record: StepRunRecord,
     ) -> None:
         table = str(tmp_path / "runs" / "step_runs")

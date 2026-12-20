@@ -9,7 +9,7 @@ from typing import Any, NamedTuple, Self
 
 import fsspec.core
 
-from loom.etl.event import EtlEvent, EtlKey
+from loom.etl.event import ETLEvent, ETLKey
 
 _log = logging.getLogger(__name__)
 
@@ -132,7 +132,7 @@ class TempOptions(NamedTuple):
 
         dropped = sorted(set(storage_options) - consumed)
         if dropped:
-            _log.debug(EtlEvent.TEMP_OPTIONS_IGNORED, extra={EtlKey.OPTION_KEYS: dropped})
+            _log.debug(ETLEvent.TEMP_OPTIONS_IGNORED, extra={ETLKey.OPTION_KEYS: dropped})
         return cls(fsspec_opts, object_store_opts, read_opts)
 
     def open(self, uri: str) -> tuple[Any, str]:

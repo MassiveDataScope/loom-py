@@ -28,7 +28,7 @@ from tests.helpers.deploy_checks import (
     FailingCheckModule,
 )
 from tests.helpers.loggers import CapturedLog
-from tests.unit.etl.engine_doubles import CountingEtlEngine
+from tests.unit.etl.engine_doubles import CountingETLEngine
 
 _AGENTS_WITHOUT_ENGINE = {"agents": {}}
 
@@ -131,7 +131,7 @@ class TestRunnerEnvironment:
 
         ETLRunner.from_yaml(str(path), environment="local", installed=counting_installed)
 
-        assert CountingEtlEngine.table_path_uris == [overridden]
+        assert CountingETLEngine.table_path_uris == [overridden]
 
     def test_a_config_directory_layers_the_overlay_of_the_environment(
         self, tmp_path: Path, lake_storage: dict[str, object], check: FailingCheckModule

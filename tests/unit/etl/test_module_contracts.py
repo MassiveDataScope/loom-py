@@ -190,7 +190,7 @@ class TestModuleReloadContracts:
         [
             "loom.etl.declarative.target._history-IntoHistory",
             "loom.etl.runner.core-ETLRunner",
-            "loom.etl.runner._engines-EtlEngines",
+            "loom.etl.runner._engines-ETLEngines",
             "loom.etl.runner.config_loader-_load_yaml",
             "loom.etl.storage._locator-StorageLocator",
             "loom.etl.storage._file_locator-MappingFileLocator",
