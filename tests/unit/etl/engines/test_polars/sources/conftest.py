@@ -23,7 +23,7 @@ from loom.etl.declarative.source._from_mongo import FromMongo
 from loom.etl.declarative.source._specs import DynamoDBSourceSpec, MongoSourceSpec
 from loom.etl.engines.polars.sources._dynamodb import DynamoDBSourceReader, _ParallelSegmentScanner
 from loom.etl.engines.polars.sources._mongo import MongoSourceReader
-from loom.etl.event import EtlEvent, EtlKey, SchemaDrift
+from loom.etl.event import ETLEvent, ETLKey, SchemaDrift
 from loom.etl.schema._schema import ColumnSchema, FrameType, LoomDtype
 from loom.testing import make
 from tests.helpers.loggers import CapturedLog
@@ -313,10 +313,10 @@ def mongo_spec() -> Callable[..., MongoSourceSpec]:
 
 
 @pytest.fixture
-def logged_columns(caplog: pytest.LogCaptureFixture) -> Callable[[EtlEvent], list[str]]:
-    def columns(event: EtlEvent) -> list[str]:
+def logged_columns(caplog: pytest.LogCaptureFixture) -> Callable[[ETLEvent], list[str]]:
+    def columns(event: ETLEvent) -> list[str]:
         return [
-            name for fields in CapturedLog(caplog).named(event) for name in fields[EtlKey.COLUMNS]
+            name for fields in CapturedLog(caplog).named(event) for name in fields[ETLKey.COLUMNS]
         ]
 
     return columns
@@ -327,9 +327,9 @@ def drifted_columns(caplog: pytest.LogCaptureFixture) -> Callable[[SchemaDrift],
     def columns(drift: SchemaDrift) -> list[str]:
         return [
             name
-            for fields in CapturedLog(caplog).named(EtlEvent.SOURCE_SCHEMA_DRIFTED)
-            if fields[EtlKey.DRIFT] == drift
-            for name in fields[EtlKey.COLUMNS]
+            for fields in CapturedLog(caplog).named(ETLEvent.SOURCE_SCHEMA_DRIFTED)
+            if fields[ETLKey.DRIFT] == drift
+            for name in fields[ETLKey.COLUMNS]
         ]
 
     return columns

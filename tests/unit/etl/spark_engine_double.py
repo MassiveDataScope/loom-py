@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from loom.etl.engines.spark.engine import SparkEtlEngine
+from loom.etl.engines.spark.engine import SparkETLEngine
 
 
-class CountingSparkEtlEngine(SparkEtlEngine):
+class CountingSparkETLEngine(SparkETLEngine):
     """Record how often the Spark engine is constructed."""
 
     instances = 0

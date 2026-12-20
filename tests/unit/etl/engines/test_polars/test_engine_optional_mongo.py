@@ -24,14 +24,14 @@ class TestOptionalMongoProvider:
 
             sys.modules["pymongo"] = None
             from loom.core.model.redaction import Dsn
-            from loom.etl.engines.polars.engine import PolarsEtlEngine
+            from loom.etl.engines.polars.engine import PolarsETLEngine
             from loom.etl.storage._config import StorageConfig, StorageDefaults, TablePathConfig
 
             config = StorageConfig(
                 engine="polars",
                 defaults=StorageDefaults(table_path=TablePathConfig(uri=Dsn({str(tmp_path)!r}))),
             )
-            reader, writer = PolarsEtlEngine().for_run(config).io()
+            reader, writer = PolarsETLEngine().for_run(config).io()
             print(type(reader).__name__, type(writer).__name__)
             """
         )
@@ -49,7 +49,7 @@ class TestOptionalMongoProvider:
     def test_mongo_source_without_pymongo_names_the_extra(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
-        from loom.etl.engines.polars.engine import PolarsEtlEngine
+        from loom.etl.engines.polars.engine import PolarsETLEngine
 
         without_extra(monkeypatch, ["pymongo"], [MONGO_ISLAND])
         config = StorageConfig(
@@ -58,7 +58,7 @@ class TestOptionalMongoProvider:
             mongo=MongoConnection(url=Dsn("mongodb://localhost:27017"), database="app"),
         )
 
-        provider = PolarsEtlEngine()
+        provider = PolarsETLEngine()
 
         with pytest.raises(MissingExtraError, match="needs the 'mongo' extra") as raised:
             provider.for_run(config).io()

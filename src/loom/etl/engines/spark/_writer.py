@@ -34,7 +34,7 @@ from loom.etl.engines.spark._from_json import is_json_decode_failure
 from loom.etl.engines.spark._historify import SparkHistorifyOps
 from loom.etl.engines.spark._schema import SparkPhysicalSchema, SparkPhysicalTable
 from loom.etl.engines.spark.dtype import frame_type_to_spark
-from loom.etl.event import EtlEvent, EtlKey
+from loom.etl.event import ETLEvent, ETLKey
 from loom.etl.schema._schema import ColumnSchema, StructType
 from loom.etl.storage._config import MissingTablePolicy
 from loom.etl.storage._file_locator import FileLocator
@@ -154,7 +154,7 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalTable]):
             else:
                 frame.unpersist()
         except Exception:
-            _log.warning(EtlEvent.PINNED_ROWS_RELEASE_FAILED, exc_info=True)
+            _log.warning(ETLEvent.PINNED_ROWS_RELEASE_FAILED, exc_info=True)
 
     def _create(
         self,
@@ -217,8 +217,8 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalTable]):
         """
         table = prepared.table
         _log.info(
-            EtlEvent.DELTA_WRITE_STARTED,
-            extra={EtlKey.MODE: mode, EtlKey.TABLE: table.ref.ref},
+            ETLEvent.DELTA_WRITE_STARTED,
+            extra={ETLKey.MODE: mode, ETLKey.TABLE: table.ref.ref},
         )
         writer = (
             prepared.frame.write.format("delta").option("optimizeWrite", "true").mode("overwrite")

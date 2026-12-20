@@ -42,7 +42,7 @@ from loom.prefect._meta import LOOM_ETL_META_ATTR as _LOOM_ETL_META_ATTR
 from loom.prefect._meta import FlowIdentity
 from loom.prefect.event import PrefectEvent
 from loom.prefect.flow._assemble import FlowSettings
-from loom.prefect.flow._factory import EtlFlowDefinition
+from loom.prefect.flow._factory import ETLFlowDefinition
 from loom.testing import make
 from tests.helpers.run_progress import InMemoryProgressStore
 from tests.unit.prefect.doubles import AcmeSampleParams, AcmeSharedTempPipeline
@@ -331,7 +331,7 @@ class TestProcessesOfOneRun:
             )
 
 
-class TestEtlFlow:
+class TestETLFlow:
     @pytest.fixture
     def flow_obj(self, sample_config: Path) -> Any:
         return etl_flow(
@@ -619,7 +619,7 @@ class TestDatetimeFieldNormalisation:
         assert out["updated_at_from"] is None
 
 
-class TestEtlFlowDefinition:
+class TestETLFlowDefinition:
     def test_rejects_a_non_struct_params_type(self, sample_config: Path) -> None:
         class NotAStruct:
             pass
@@ -661,7 +661,7 @@ class TestEtlFlowDefinition:
             source_file=__file__,
         )
         settings = FlowSettings.from_mapping(read_yaml(str(sample_config)))
-        from_mapping = EtlFlowDefinition(
+        from_mapping = ETLFlowDefinition(
             identity=FlowIdentity.named("sample-etl"),
             pipeline=AcmeSamplePipeline,
             params_type=AcmeSampleParams,
@@ -677,7 +677,7 @@ class TestEtlFlowDefinition:
 
     def test_keeps_a_cloud_uri_config_path_verbatim(self, sample_config: Path) -> None:
         settings = FlowSettings.from_mapping(read_yaml(str(sample_config)))
-        flow_obj = EtlFlowDefinition(
+        flow_obj = ETLFlowDefinition(
             identity=FlowIdentity.named("sample-etl"),
             pipeline=AcmeSamplePipeline,
             params_type=AcmeSampleParams,
@@ -705,7 +705,7 @@ class TestEtlFlowDefinition:
     ) -> None:
         caplog.set_level(logging.WARNING)
 
-        EtlFlowDefinition(
+        ETLFlowDefinition(
             identity=FlowIdentity.named("orders-daily"),
             pipeline=AcmeSamplePipeline,
             params_type=AcmeSampleParams,

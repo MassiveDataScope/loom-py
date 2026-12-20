@@ -12,7 +12,7 @@ import pytest
 from deltalake import PostCommitHookProperties, write_deltalake
 from deltalake.exceptions import DeltaError
 
-from loom.etl.event import EtlEvent
+from loom.etl.event import ETLEvent
 from loom.etl.maintenance._ops import CompactSpec, VacuumSpec, ZOrderSpec
 from loom.etl.maintenance.backends._delta_rs import DeltaRsMaintainer
 from loom.etl.storage import PathLocation
@@ -155,7 +155,7 @@ class TestDeltaRsMaintainerLog:
 
         assert result.version == 2
         assert "00000000000000000002.checkpoint.parquet" in expiring_table.log_entries()
-        assert EtlEvent.TABLE_CHECKPOINTED in caplog.messages
+        assert ETLEvent.TABLE_CHECKPOINTED in caplog.messages
 
     def test_clean_log_deletes_the_expired_entries_a_checkpoint_covers(
         self, expiring_table: ExpiringLogTable, caplog: pytest.LogCaptureFixture
@@ -174,7 +174,7 @@ class TestDeltaRsMaintainerLog:
             "_last_checkpoint",
         ]
         assert expiring_table.rows() == 4
-        assert EtlEvent.TABLE_LOG_CLEANED in caplog.messages
+        assert ETLEvent.TABLE_LOG_CLEANED in caplog.messages
 
     def test_clean_log_keeps_the_entries_no_checkpoint_covers(
         self, expiring_table: ExpiringLogTable
@@ -219,8 +219,8 @@ class TestDeltaRsMaintainerLog:
 
         assert table.log_entries() == before
         assert result.version == 2
-        assert EtlEvent.TABLE_LOG_CLEANUP_DISABLED in caplog.messages
-        assert EtlEvent.TABLE_LOG_CLEANED not in caplog.messages
+        assert ETLEvent.TABLE_LOG_CLEANUP_DISABLED in caplog.messages
+        assert ETLEvent.TABLE_LOG_CLEANED not in caplog.messages
 
 
 class TestDeltaRsMaintainerZOrder:

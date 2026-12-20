@@ -24,7 +24,7 @@ from loom.etl.declarative.expr._params import ParamExpr
 from loom.etl.declarative.source import FileSourceSpec
 from loom.etl.declarative.target import MergeSpec, TargetSpec
 from loom.etl.declarative.target._file import FileSpec
-from loom.etl.event import EtlEvent, EtlKey
+from loom.etl.event import ETLEvent, ETLKey
 from loom.etl.pipeline._step_client import ClientStep
 from loom.etl.pipeline._step_sql import StepSQL
 
@@ -497,17 +497,17 @@ def _check_historify_delete_marker(step_type: type[Any], spec: _HistorifySpecLik
 
 def _warn_historify_no_partition_scope(step_type: type[Any], spec: _HistorifySpecLike) -> None:
     if spec.partition_scope is None:
-        _log.warning(EtlEvent.HISTORIFY_SCOPE_MISSING, extra={EtlKey.STEP: step_type.__qualname__})
+        _log.warning(ETLEvent.HISTORIFY_SCOPE_MISSING, extra={ETLKey.STEP: step_type.__qualname__})
 
 
 def _warn_historify_rerun_without_scope(step_type: type[Any], spec: _HistorifySpecLike) -> None:
     if spec.allow_temporal_rerun and spec.partition_scope is None:
-        _log.warning(EtlEvent.HISTORIFY_RERUN_UNSCOPED, extra={EtlKey.STEP: step_type.__qualname__})
+        _log.warning(ETLEvent.HISTORIFY_RERUN_UNSCOPED, extra={ETLKey.STEP: step_type.__qualname__})
 
 
 def _warn_historify_track_none(step_type: type[Any], spec: _HistorifySpecLike) -> None:
     if spec.track is None:
-        _log.warning(EtlEvent.HISTORIFY_TRACK_INFERRED, extra={EtlKey.STEP: step_type.__qualname__})
+        _log.warning(ETLEvent.HISTORIFY_TRACK_INFERRED, extra={ETLKey.STEP: step_type.__qualname__})
 
 
 __all__ = [

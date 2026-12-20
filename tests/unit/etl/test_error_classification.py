@@ -71,7 +71,7 @@ _CLASSIFIED = {
 }
 
 
-class TestEtlErrorClassification:
+class TestETLErrorClassification:
     async def _job(self, delivery: object) -> None:
         raise AssertionError("decide_unrunnable does not invoke the job")
 

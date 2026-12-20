@@ -36,7 +36,7 @@ def _driver_options(recorder: MagicMock) -> dict[str, Any]:
     return dict(recorder.call_args.kwargs)
 
 
-class TestEtlContextClients:
+class TestETLContextClients:
     def test_the_etl_target_hands_credentials_and_bounds_to_the_driver(
         self, get_client: MagicMock
     ) -> None:
@@ -177,7 +177,7 @@ class TestStreamingSinkClients:
         assert (options["connect_timeout"], options["send_receive_timeout"]) == (1, 1)
 
 
-class TestEtlDynamoDbClientBounds:
+class TestETLDynamoDbClientBounds:
     def test_the_etl_dynamodb_client_takes_the_declared_bounds(self, mocked_aws: None) -> None:
         client = AwsClients().client(
             "dynamodb", AwsClientConfig(region=OTHER_REGION, read_timeout=9)

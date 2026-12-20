@@ -11,7 +11,7 @@ import polars as pl
 
 from loom.core.errors import InvalidType
 from loom.etl._uri import is_cloud_path, join_uri
-from loom.etl.event import EtlEvent, EtlKey
+from loom.etl.event import ETLEvent, ETLKey
 from loom.etl.temp._fan_in import FanInColumns
 from loom.etl.temp._options import TempOptions
 
@@ -49,8 +49,8 @@ class PolarsTempIO:
         uri = TempAddress(name, base).file(writer)
         fs, path = self._options.open(uri)
         found = fs.exists(path)
-        event = EtlEvent.TEMP_HIT if found else EtlEvent.TEMP_MISSED
-        _log.info(event, extra={EtlKey.TEMP: name, EtlKey.URI: uri})
+        event = ETLEvent.TEMP_HIT if found else ETLEvent.TEMP_MISSED
+        _log.info(event, extra={ETLKey.TEMP: name, ETLKey.URI: uri})
         if not found:
             return None
         kwargs: dict[str, Any] = {"memory_map": not is_cloud_path(base)}
@@ -80,7 +80,7 @@ class PolarsTempIO:
         frame = self.require_lazy(data)
         final = TempAddress(name, base).file(writer)
         self._write_atomic(frame, final)
-        _log.info(EtlEvent.TEMP_WRITTEN, extra={EtlKey.TEMP: name, EtlKey.URI: final})
+        _log.info(ETLEvent.TEMP_WRITTEN, extra={ETLKey.TEMP: name, ETLKey.URI: final})
 
     @staticmethod
     def require_lazy(data: Any) -> pl.LazyFrame:

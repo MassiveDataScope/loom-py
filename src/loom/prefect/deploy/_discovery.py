@@ -25,7 +25,7 @@ from loom.core.errors import InvalidType, InvalidValue
 from loom.prefect._meta import LOOM_ETL_META_ATTR, ETLFlowMeta, FlowTrigger
 from loom.prefect.deploy import entrypoint
 from loom.prefect.deploy._schedule import build_cron_schedule
-from loom.prefect.deploy._yaml_etls import EtlDeclaration, read_declarations
+from loom.prefect.deploy._yaml_etls import ETLDeclaration, read_declarations
 
 _ONE_RUN_AT_A_TIME = ConcurrencyLimitConfig(
     limit=1, collision_strategy=ConcurrencyLimitStrategy.ENQUEUE
@@ -290,7 +290,7 @@ class _DeploymentPlan:
         )
         return self._register(sourced)
 
-    def deploy_declaration(self, declaration: EtlDeclaration, flow_obj: Any) -> str:
+    def deploy_declaration(self, declaration: ETLDeclaration, flow_obj: Any) -> str:
         """Register the deployment of the flow built from a YAML declaration."""
         plan = self._with_recorded_env(declaration.config_uri)
         with process_variables.scoped_loom_variable(ETL_CONFIG_VARIABLE, declaration.config_uri):

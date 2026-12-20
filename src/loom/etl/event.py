@@ -7,7 +7,7 @@ from enum import StrEnum
 from loom.core.log_names import LogEvent, LogKey, ValueKind
 
 
-class EtlEvent(LogEvent):
+class ETLEvent(LogEvent):
     """The events the ETL compiler, executor, engines, sources and targets log."""
 
     TEMP_MISSED = "loom.etl.temp_missed"
@@ -90,7 +90,7 @@ class EtlEvent(LogEvent):
     TABLE_LOG_CLEANUP_DISABLED = "loom.etl.table_log_cleanup_disabled"
 
 
-class EtlKey(LogKey):
+class ETLKey(LogKey):
     """The fields of an ETL record."""
 
     PIPELINE = "loom.etl.pipeline"
@@ -129,7 +129,7 @@ class EtlKey(LogKey):
 
 
 class SchemaDrift(StrEnum):
-    """How a source batch differed from its schema: the value of :attr:`EtlKey.DRIFT`."""
+    """How a source batch differed from its schema: the value of :attr:`ETLKey.DRIFT`."""
 
     FIELDS_APPEARED = "fields_appeared"
     FIELDS_ABSENT = "fields_absent"

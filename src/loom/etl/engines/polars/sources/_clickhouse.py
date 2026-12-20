@@ -25,7 +25,7 @@ from loom.etl.declarative.expr._sql_dialect import SqlPredicateDialect
 from loom.etl.declarative.source._specs import ClickHouseSourceSpec
 from loom.etl.engines.polars._clickhouse_connection import ClickHouseAccess
 from loom.etl.engines.polars._declared_read import PolarsDeclaredRead
-from loom.etl.event import EtlEvent, EtlKey
+from loom.etl.event import ETLEvent, ETLKey
 from loom.etl.ports.contracts import ClientCommandExecutor, SourceReader
 
 _log = logging.getLogger(__name__)
@@ -96,10 +96,10 @@ class ClickHouseSourceReader(SourceReader, ClientCommandExecutor):
         started = time.perf_counter()
         frame, rows = self._query_to_frame(client, query)
         _log.info(
-            EtlEvent.SOURCE_READ_COMPLETED,
+            ETLEvent.SOURCE_READ_COMPLETED,
             extra={
-                EtlKey.TABLE: spec.table_ref.ref,
-                EtlKey.ROWS: rows,
+                ETLKey.TABLE: spec.table_ref.ref,
+                ETLKey.ROWS: rows,
                 LogField.DURATION_MS: elapsed_ms(started),
             },
         )
@@ -133,11 +133,11 @@ class ClickHouseSourceReader(SourceReader, ClientCommandExecutor):
         started = time.perf_counter()
         frame, rows, batches = self._stream_query_to_frame(client, query)
         _log.info(
-            EtlEvent.SOURCE_READ_COMPLETED,
+            ETLEvent.SOURCE_READ_COMPLETED,
             extra={
-                EtlKey.TABLE: spec.table_ref.ref,
-                EtlKey.ROWS: rows,
-                EtlKey.BATCHES: batches,
+                ETLKey.TABLE: spec.table_ref.ref,
+                ETLKey.ROWS: rows,
+                ETLKey.BATCHES: batches,
                 LogField.DURATION_MS: elapsed_ms(started),
             },
         )
@@ -245,11 +245,11 @@ class ClickHouseSourceReader(SourceReader, ClientCommandExecutor):
     @staticmethod
     def _log_query_start(spec: ClickHouseSourceSpec) -> None:
         _log.debug(
-            EtlEvent.SOURCE_QUERY_STARTED,
+            ETLEvent.SOURCE_QUERY_STARTED,
             extra={
-                EtlKey.TABLE: spec.table_ref.ref,
-                EtlKey.COLUMNS: list(spec.columns) if spec.columns else None,
-                EtlKey.PREDICATES: len(spec.predicates),
+                ETLKey.TABLE: spec.table_ref.ref,
+                ETLKey.COLUMNS: list(spec.columns) if spec.columns else None,
+                ETLKey.PREDICATES: len(spec.predicates),
             },
         )
 

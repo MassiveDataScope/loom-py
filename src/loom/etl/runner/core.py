@@ -23,7 +23,7 @@ from loom.core.plugins.optional import import_optional
 from loom.core.runner import flush_runner
 from loom.etl._run_attempt import RunAttempt
 from loom.etl.compiler import ETLCompiler
-from loom.etl.event import EtlEvent, EtlKey
+from loom.etl.event import ETLEvent, ETLKey
 from loom.etl.executor import ETLExecutor, ParallelDispatcher
 from loom.etl.lineage._config import ETLObservabilityConfig
 from loom.etl.lineage._observer import LineageObserver
@@ -36,7 +36,7 @@ from loom.etl.ports.contracts import (
     TargetWriter,
 )
 from loom.etl.runner._agents import UnservedAgents
-from loom.etl.runner._engines import EtlEngines
+from loom.etl.runner._engines import ETLEngines
 from loom.etl.runner.config_loader import ETLConfig, config_dir
 from loom.etl.storage._config import (
     StorageConfig,
@@ -186,7 +186,7 @@ class ETLRunner:
         installed: InstalledEntryPoints,
     ) -> ETLRunner:
         """Wire the backends once the environment, logger and checks are settled."""
-        backends = EtlEngines(installed).load(engine).for_run(config, spark)
+        backends = ETLEngines(installed).load(engine).for_run(config, spark)
         reader, writer = backends.io()
         lineage = obs_config.lineage
         if lineage.enabled:
@@ -310,7 +310,7 @@ class ETLRunner:
         resolved_environment = Environment.resolve(environment)
         config = ETLConfig.from_yaml(path, resolvers=resolvers, environment=resolved_environment)
         context = config.context
-        _log.debug(EtlEvent.YAML_LOADED, extra={EtlKey.URI: path})
+        _log.debug(ETLEvent.YAML_LOADED, extra={ETLKey.URI: path})
         storage_config, obs_config = config.parse_sections()
         engine = storage_config.run_engine(spark)
         storage_config.validate(engine)
@@ -457,7 +457,7 @@ class ETLRunner:
         """
         compiled = plan = self._compiler.compile(pipeline)
         if include is not None:
-            _log.debug(EtlEvent.PLAN_FILTERED, extra={EtlKey.PIPELINE: pipeline.__name__})
+            _log.debug(ETLEvent.PLAN_FILTERED, extra={ETLKey.PIPELINE: pipeline.__name__})
             plan = compiled.filtered(include)
         attempt = attempt or RunAttempt.first()
         if self._temp_store is not None:

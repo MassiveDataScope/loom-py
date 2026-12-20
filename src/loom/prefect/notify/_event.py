@@ -10,7 +10,7 @@ from loom.core.config.errors import ConfigError
 from loom.core.environment import Environment
 from loom.core.log_names import LogField
 from loom.core.model import LoomFrozenStruct
-from loom.etl.event import EtlKey
+from loom.etl.event import ETLKey
 from loom.prefect._meta import FlowIdentity
 from loom.prefect._summary import get_run_summary
 from loom.prefect.event import PrefectKey
@@ -101,7 +101,7 @@ class NotifyEvent(LoomFrozenStruct, frozen=True, kw_only=True):
         """The fields a record about this notification carries: flow, state and run key."""
         fields: dict[str, str] = {PrefectKey.FLOW: self.flow_name, LogField.STATUS: self.state}
         if self.run_key:
-            fields[EtlKey.RUN_KEY] = self.run_key
+            fields[ETLKey.RUN_KEY] = self.run_key
         return fields
 
 

@@ -11,7 +11,7 @@ import logging
 
 from deltalake import DeltaTable
 
-from loom.etl.event import EtlEvent, EtlKey
+from loom.etl.event import ETLEvent, ETLKey
 from loom.etl.maintenance._ops import CompactSpec, VacuumSpec, ZOrderSpec
 from loom.etl.maintenance._protocol import LogResult, OptimizeResult, VacuumResult
 from loom.etl.storage._location import PathLocation
@@ -35,8 +35,8 @@ class DeltaRsMaintainer:
             commit_properties=location.write_options.commit_properties(),
         )
         _log.info(
-            EtlEvent.TABLE_VACUUMED,
-            extra={EtlKey.URI: location.uri, EtlKey.FILES: len(deleted)},
+            ETLEvent.TABLE_VACUUMED,
+            extra={ETLKey.URI: location.uri, ETLKey.FILES: len(deleted)},
         )
         return VacuumResult(files_deleted=deleted)
 
@@ -49,8 +49,8 @@ class DeltaRsMaintainer:
             commit_properties=options.commit_properties(),
         )
         _log.info(
-            EtlEvent.TABLE_COMPACTED,
-            extra={EtlKey.URI: location.uri, EtlKey.FILES: result["numFilesAdded"]},
+            ETLEvent.TABLE_COMPACTED,
+            extra={ETLKey.URI: location.uri, ETLKey.FILES: result["numFilesAdded"]},
         )
         return OptimizeResult(
             num_files_added=result["numFilesAdded"],
@@ -67,8 +67,8 @@ class DeltaRsMaintainer:
             commit_properties=options.commit_properties(),
         )
         _log.info(
-            EtlEvent.TABLE_Z_ORDERED,
-            extra={EtlKey.URI: location.uri, EtlKey.COLUMNS: spec.columns},
+            ETLEvent.TABLE_Z_ORDERED,
+            extra={ETLKey.URI: location.uri, ETLKey.COLUMNS: spec.columns},
         )
         return OptimizeResult(
             num_files_added=result["numFilesAdded"],
@@ -81,8 +81,8 @@ class DeltaRsMaintainer:
         table.create_checkpoint()
         version = table.version()
         _log.info(
-            EtlEvent.TABLE_CHECKPOINTED,
-            extra={EtlKey.URI: location.uri, EtlKey.VERSION: version},
+            ETLEvent.TABLE_CHECKPOINTED,
+            extra={ETLKey.URI: location.uri, ETLKey.VERSION: version},
         )
         return LogResult(version=version)
 
@@ -97,14 +97,14 @@ class DeltaRsMaintainer:
         version = table.version()
         if not _allows_expired_log_cleanup(table):
             _log.info(
-                EtlEvent.TABLE_LOG_CLEANUP_DISABLED,
-                extra={EtlKey.URI: location.uri, EtlKey.VERSION: version},
+                ETLEvent.TABLE_LOG_CLEANUP_DISABLED,
+                extra={ETLKey.URI: location.uri, ETLKey.VERSION: version},
             )
             return LogResult(version=version)
         table.cleanup_metadata()
         _log.info(
-            EtlEvent.TABLE_LOG_CLEANED,
-            extra={EtlKey.URI: location.uri, EtlKey.VERSION: version},
+            ETLEvent.TABLE_LOG_CLEANED,
+            extra={ETLKey.URI: location.uri, ETLKey.VERSION: version},
         )
         return LogResult(version=version)
 

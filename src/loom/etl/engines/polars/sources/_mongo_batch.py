@@ -21,7 +21,7 @@ from loom.etl.declarative.source._specs import DynamoDBSourceSpec, ExtraFieldsMo
 from loom.etl.engines.polars.dtype import frame_type_to_polars
 from loom.etl.engines.polars.sources._mongo_bson import _is_bson_type, deep_normalize_for_json
 from loom.etl.engines.polars.sources._serialization import _serialization_stats
-from loom.etl.event import EtlEvent, EtlKey, SchemaDrift
+from loom.etl.event import ETLEvent, ETLKey, SchemaDrift
 from loom.etl.schema._schema import LoomDtype
 
 _log = logging.getLogger(__name__)
@@ -41,7 +41,7 @@ def _json_default(obj: object) -> object:
         return obj.hex()
     if _is_bson_type(obj):
         return deep_normalize_for_json(obj)
-    _log.warning(EtlEvent.SOURCE_TYPE_STRINGIFIED, extra={EtlKey.VALUE_TYPE: type(obj).__name__})
+    _log.warning(ETLEvent.SOURCE_TYPE_STRINGIFIED, extra={ETLKey.VALUE_TYPE: type(obj).__name__})
     return str(obj)
 
 
@@ -303,7 +303,7 @@ class _CanonicalValuePlan:
         declared = {field.name for field in self.fields}
         extra = sorted(k for k in value if k not in declared)
         if extra:
-            _log.warning(EtlEvent.SOURCE_SUBFIELDS_DROPPED, extra={EtlKey.COLUMNS: extra})
+            _log.warning(ETLEvent.SOURCE_SUBFIELDS_DROPPED, extra={ETLKey.COLUMNS: extra})
         return {
             field.name: field.plan.canonical(
                 value.get(field.name), f"{path}.{field.name}" if refusals.can_note else "", refusals
@@ -390,8 +390,8 @@ class _SchemaPlan:
 
         for notes in flagged.values():
             _log.warning(
-                EtlEvent.SOURCE_ROW_FLAGGED,
-                extra={EtlKey.TABLE: table, EtlKey.ISSUES: notes},
+                ETLEvent.SOURCE_ROW_FLAGGED,
+                extra={ETLKey.TABLE: table, ETLKey.ISSUES: notes},
             )
         return refusals.count
 
@@ -418,8 +418,8 @@ def _apply_series_override(
         return s.cast(override, strict=False)
     except Exception as exc:
         _log.debug(
-            EtlEvent.SOURCE_CAST_SKIPPED,
-            extra={EtlKey.COLUMNS: [k]},
+            ETLEvent.SOURCE_CAST_SKIPPED,
+            extra={ETLKey.COLUMNS: [k]},
             exc_info=exc,
         )
         return s
@@ -491,11 +491,11 @@ def align_to_schema(
     new_cols = [c for c in df.columns if c not in schema]
     if new_cols:
         _log.warning(
-            EtlEvent.SOURCE_SCHEMA_DRIFTED,
+            ETLEvent.SOURCE_SCHEMA_DRIFTED,
             extra={
-                EtlKey.TABLE: table,
-                EtlKey.COLUMNS: sorted(new_cols),
-                EtlKey.DRIFT: SchemaDrift.FIELDS_DROPPED,
+                ETLKey.TABLE: table,
+                ETLKey.COLUMNS: sorted(new_cols),
+                ETLKey.DRIFT: SchemaDrift.FIELDS_DROPPED,
             },
         )
     return df[list(schema.keys())]
@@ -553,11 +553,11 @@ class DocumentReadSchema:
                 )
             if self.mode == ExtraFieldsMode.WARN:
                 _log.warning(
-                    EtlEvent.SOURCE_SCHEMA_DRIFTED,
+                    ETLEvent.SOURCE_SCHEMA_DRIFTED,
                     extra={
-                        EtlKey.TABLE: self.table,
-                        EtlKey.COLUMNS: extra_cols,
-                        EtlKey.DRIFT: SchemaDrift.UNDECLARED_FIELDS_DROPPED,
+                        ETLKey.TABLE: self.table,
+                        ETLKey.COLUMNS: extra_cols,
+                        ETLKey.DRIFT: SchemaDrift.UNDECLARED_FIELDS_DROPPED,
                     },
                 )
             if self.mode == ExtraFieldsMode.CAPTURE:
@@ -598,20 +598,20 @@ class _FieldDrift:
                 self._observed_fields |= new_fields
         if new_fields:
             _log.warning(
-                EtlEvent.SOURCE_SCHEMA_DRIFTED,
+                ETLEvent.SOURCE_SCHEMA_DRIFTED,
                 extra={
-                    EtlKey.TABLE: table,
-                    EtlKey.COLUMNS: sorted(new_fields),
-                    EtlKey.DRIFT: SchemaDrift.FIELDS_APPEARED,
+                    ETLKey.TABLE: table,
+                    ETLKey.COLUMNS: sorted(new_fields),
+                    ETLKey.DRIFT: SchemaDrift.FIELDS_APPEARED,
                 },
             )
         if dropped_fields:
             _log.warning(
-                EtlEvent.SOURCE_SCHEMA_DRIFTED,
+                ETLEvent.SOURCE_SCHEMA_DRIFTED,
                 extra={
-                    EtlKey.TABLE: table,
-                    EtlKey.COLUMNS: sorted(dropped_fields),
-                    EtlKey.DRIFT: SchemaDrift.FIELDS_ABSENT,
+                    ETLKey.TABLE: table,
+                    ETLKey.COLUMNS: sorted(dropped_fields),
+                    ETLKey.DRIFT: SchemaDrift.FIELDS_ABSENT,
                 },
             )
 
@@ -774,8 +774,8 @@ class MongoBatchProcessor:
                 doc[name] = _pre_serialize_value(value)
         if complex_fields and not self._str_coercion_warned:
             _log.debug(
-                EtlEvent.SOURCE_STRING_FIELDS_SERIALISED,
-                extra={EtlKey.TABLE: self._table, EtlKey.COLUMNS: sorted(complex_fields)},
+                ETLEvent.SOURCE_STRING_FIELDS_SERIALISED,
+                extra={ETLKey.TABLE: self._table, ETLKey.COLUMNS: sorted(complex_fields)},
             )
             self._str_coercion_warned = True
 
@@ -792,22 +792,22 @@ class MongoBatchProcessor:
         ):
             if drifted := to_serialize & fields:
                 _log.warning(
-                    EtlEvent.SOURCE_SCHEMA_DRIFTED,
+                    ETLEvent.SOURCE_SCHEMA_DRIFTED,
                     extra={
-                        EtlKey.TABLE: self._table,
-                        EtlKey.COLUMNS: sorted(drifted),
-                        EtlKey.DRIFT: drift,
+                        ETLKey.TABLE: self._table,
+                        ETLKey.COLUMNS: sorted(drifted),
+                        ETLKey.DRIFT: drift,
                     },
                 )
         if extras_only := (to_serialize & undeclared) - root - nested:
             _log.debug(
-                EtlEvent.SOURCE_UNDECLARED_FIELDS_SERIALISED,
-                extra={EtlKey.TABLE: self._table, EtlKey.COLUMNS: sorted(extras_only)},
+                ETLEvent.SOURCE_UNDECLARED_FIELDS_SERIALISED,
+                extra={ETLKey.TABLE: self._table, ETLKey.COLUMNS: sorted(extras_only)},
             )
         if skipped := (root | nested) & protected:
             _log.warning(
-                EtlEvent.SOURCE_CONFLICT_DEFERRED,
-                extra={EtlKey.TABLE: self._table, EtlKey.COLUMNS: sorted(skipped)},
+                ETLEvent.SOURCE_CONFLICT_DEFERRED,
+                extra={ETLKey.TABLE: self._table, ETLKey.COLUMNS: sorted(skipped)},
             )
         return to_serialize
 
@@ -822,10 +822,10 @@ class MongoBatchProcessor:
         except (pl.exceptions.ComputeError, pl.exceptions.SchemaError, TypeError):
             if batch:
                 _log.warning(
-                    EtlEvent.SOURCE_FRAME_BUILD_FELL_BACK,
+                    ETLEvent.SOURCE_FRAME_BUILD_FELL_BACK,
                     extra={
-                        EtlKey.TABLE: self._table,
-                        EtlKey.SHAPE: _summarize_nested_shapes(batch[0]),
+                        ETLKey.TABLE: self._table,
+                        ETLKey.SHAPE: _summarize_nested_shapes(batch[0]),
                     },
                 )
             return _build_frame_fallback(batch, self._planned_dtypes)

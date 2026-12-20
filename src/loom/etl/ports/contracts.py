@@ -355,7 +355,7 @@ class RunBackends(Protocol):
 
 
 @runtime_checkable
-class EtlEngine(Protocol):
+class ETLEngine(Protocol):
     """An ETL engine plugin of the ``loom.etl.engines`` entry point group."""
 
     def for_run(self, storage: StorageConfig, spark: Any = None) -> RunBackends:
@@ -380,5 +380,5 @@ __all__ = [
     "TargetWriter",
     "ClientCommandExecutor",
     "RunBackends",
-    "EtlEngine",
+    "ETLEngine",
 ]

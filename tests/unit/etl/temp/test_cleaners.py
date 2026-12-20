@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from loom.etl.event import EtlEvent, EtlKey
+from loom.etl.event import ETLEvent, ETLKey
 from loom.etl.temp import TempStore
 from loom.etl.temp._cleaners import FsspecTempCleaner
 from loom.etl.temp._options import TempOptions
@@ -43,7 +43,7 @@ class TestTempCleaner:
         store.cleanup_run_key("sales-2026")
 
         assert CapturedLog(caplog, "loom.etl.temp._store").exception_types(
-            EtlEvent.TEMP_CLEANUP_FAILED
+            ETLEvent.TEMP_CLEANUP_FAILED
         ) == [ValueError]
 
 
@@ -129,8 +129,8 @@ class TestTempStorageOptions:
 
         assert options.fsspec == {}
         assert options.object_store == {}
-        [fields] = CapturedLog(caplog).named(EtlEvent.TEMP_OPTIONS_IGNORED)
-        assert fields[EtlKey.OPTION_KEYS] == ["aws_allow_http", "aws_region"]
+        [fields] = CapturedLog(caplog).named(ETLEvent.TEMP_OPTIONS_IGNORED)
+        assert fields[ETLKey.OPTION_KEYS] == ["aws_allow_http", "aws_region"]
 
     @pytest.mark.parametrize(
         ("declared", "object_store_value", "botocore_value"),

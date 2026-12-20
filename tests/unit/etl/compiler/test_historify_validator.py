@@ -30,7 +30,7 @@ from loom.etl.declarative.target._history import (
     HistorifySpec,
 )
 from loom.etl.declarative.target._table import AppendSpec
-from loom.etl.event import EtlEvent
+from loom.etl.event import ETLEvent
 from tests.helpers.loggers import CapturedLog
 
 # ---------------------------------------------------------------------------
@@ -300,13 +300,13 @@ class TestValidateHistorifySpecWarnNoPartitionScope:
         spec = _history_spec(partition_scope=None)
         with caplog.at_level(logging.WARNING, logger="loom.etl.compiler._validators_step"):
             validate_historify_spec(object, spec)  # type: ignore[arg-type]
-        assert EtlEvent.HISTORIFY_SCOPE_MISSING in CapturedLog(caplog).messages
+        assert ETLEvent.HISTORIFY_SCOPE_MISSING in CapturedLog(caplog).messages
 
     def test_no_warning_when_partition_scope_set(self, caplog: pytest.LogCaptureFixture) -> None:
         spec = _history_spec(partition_scope=("season",))
         with caplog.at_level(logging.WARNING, logger="loom.etl.compiler._validators_step"):
             validate_historify_spec(object, spec)  # type: ignore[arg-type]
-        assert EtlEvent.HISTORIFY_SCOPE_MISSING not in CapturedLog(caplog).messages
+        assert ETLEvent.HISTORIFY_SCOPE_MISSING not in CapturedLog(caplog).messages
 
 
 # ---------------------------------------------------------------------------
@@ -319,13 +319,13 @@ class TestValidateHistorifySpecWarnRerunWithoutScope:
         spec = _history_spec(allow_temporal_rerun=True, partition_scope=None)
         with caplog.at_level(logging.WARNING, logger="loom.etl.compiler._validators_step"):
             validate_historify_spec(object, spec)  # type: ignore[arg-type]
-        assert EtlEvent.HISTORIFY_RERUN_UNSCOPED in CapturedLog(caplog).messages
+        assert ETLEvent.HISTORIFY_RERUN_UNSCOPED in CapturedLog(caplog).messages
 
     def test_no_rerun_warning_when_scope_is_set(self, caplog: pytest.LogCaptureFixture) -> None:
         spec = _history_spec(allow_temporal_rerun=True, partition_scope=("season",))
         with caplog.at_level(logging.WARNING, logger="loom.etl.compiler._validators_step"):
             validate_historify_spec(object, spec)  # type: ignore[arg-type]
-        assert EtlEvent.HISTORIFY_RERUN_UNSCOPED not in CapturedLog(caplog).messages
+        assert ETLEvent.HISTORIFY_RERUN_UNSCOPED not in CapturedLog(caplog).messages
 
 
 # ---------------------------------------------------------------------------
@@ -338,13 +338,13 @@ class TestValidateHistorifySpecWarnTrackNone:
         spec = _history_spec(track=None)
         with caplog.at_level(logging.WARNING, logger="loom.etl.compiler._validators_step"):
             validate_historify_spec(object, spec)  # type: ignore[arg-type]
-        assert EtlEvent.HISTORIFY_TRACK_INFERRED in CapturedLog(caplog).messages
+        assert ETLEvent.HISTORIFY_TRACK_INFERRED in CapturedLog(caplog).messages
 
     def test_no_track_warning_when_track_is_set(self, caplog: pytest.LogCaptureFixture) -> None:
         spec = _history_spec(track=("team_id",), partition_scope=("season",))
         with caplog.at_level(logging.WARNING, logger="loom.etl.compiler._validators_step"):
             validate_historify_spec(object, spec)  # type: ignore[arg-type]
-        assert EtlEvent.HISTORIFY_TRACK_INFERRED not in CapturedLog(caplog).messages
+        assert ETLEvent.HISTORIFY_TRACK_INFERRED not in CapturedLog(caplog).messages
 
 
 # ---------------------------------------------------------------------------

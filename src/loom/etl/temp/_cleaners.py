@@ -6,7 +6,7 @@ import logging
 from collections.abc import Mapping
 from typing import Protocol, runtime_checkable
 
-from loom.etl.event import EtlEvent, EtlKey
+from loom.etl.event import ETLEvent, ETLKey
 from loom.etl.temp._options import TempOptions
 
 _log = logging.getLogger(__name__)
@@ -32,4 +32,4 @@ class FsspecTempCleaner:
         fs, fpath = self._options.open(path)
         if fs.exists(fpath):
             fs.rm(fpath, recursive=True)
-            _log.debug(EtlEvent.TEMP_CLEANED, extra={EtlKey.URI: path})
+            _log.debug(ETLEvent.TEMP_CLEANED, extra={ETLKey.URI: path})

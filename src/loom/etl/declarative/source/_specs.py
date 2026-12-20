@@ -23,7 +23,7 @@ from loom.etl.declarative._read_options import ReadOptions
 from loom.etl.declarative._temp_scope import TempScope
 from loom.etl.declarative.expr._predicate_dialect import PredicateRefs
 from loom.etl.declarative.expr._refs import TableRef
-from loom.etl.event import EtlKey
+from loom.etl.event import ETLKey
 from loom.etl.schema._json_fit import JsonMismatch
 from loom.etl.schema._schema import ColumnSchema, FrameType
 
@@ -213,7 +213,7 @@ class FileSourceSpec(ProjectedSourceSpec):
     """
 
     ALIAS_CONSTRUCTOR: ClassVar[str] = "FromFile.from_alias"
-    location_key: ClassVar[EtlKey | None] = EtlKey.URI
+    location_key: ClassVar[ETLKey | None] = ETLKey.URI
 
     alias: str
     path: str
@@ -278,7 +278,7 @@ class ClickHouseSourceSpec(ProjectedSourceSpec):
     Consumed by the executor and ClickHouse reader.
     """
 
-    location_key: ClassVar[EtlKey | None] = EtlKey.TABLE
+    location_key: ClassVar[ETLKey | None] = ETLKey.TABLE
 
     alias: str
     table_ref: TableRef

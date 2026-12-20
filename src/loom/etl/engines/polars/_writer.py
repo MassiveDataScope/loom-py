@@ -31,7 +31,7 @@ from loom.etl.engines.polars._schema import (
     PolarsPhysicalSchema,
     PolarsPhysicalTable,
 )
-from loom.etl.event import EtlEvent, EtlKey
+from loom.etl.event import ETLEvent, ETLKey
 from loom.etl.lineage._records import WriteContext
 from loom.etl.schema._schema import ColumnSchema, StructType
 from loom.etl.storage import (
@@ -64,20 +64,20 @@ class DeltaWriteLog:
     def started(self, rows: int | None) -> None:
         """Log that a write of *rows* rows starts."""
         _log.info(
-            EtlEvent.DELTA_WRITE_STARTED,
-            extra={EtlKey.MODE: self.mode, EtlKey.URI: self.location.uri, EtlKey.ROWS: rows},
+            ETLEvent.DELTA_WRITE_STARTED,
+            extra={ETLKey.MODE: self.mode, ETLKey.URI: self.location.uri, ETLKey.ROWS: rows},
         )
 
     def committed(self, commit: DeltaCommit) -> None:
         """Log the *commit* the write made."""
         _log.info(
-            EtlEvent.DELTA_WRITE_COMMITTED,
+            ETLEvent.DELTA_WRITE_COMMITTED,
             extra={
-                EtlKey.MODE: self.mode,
-                EtlKey.URI: self.location.uri,
-                EtlKey.VERSION: commit.version,
-                EtlKey.ROWS: commit.rows,
-                EtlKey.FILES: commit.files,
+                ETLKey.MODE: self.mode,
+                ETLKey.URI: self.location.uri,
+                ETLKey.VERSION: commit.version,
+                ETLKey.ROWS: commit.rows,
+                ETLKey.FILES: commit.files,
             },
         )
 
@@ -91,8 +91,8 @@ class DeltaWriteLog:
             commit = table.load_last_commit()
         except Exception:
             _log.warning(
-                EtlEvent.DELTA_COMMIT_UNREADABLE,
-                extra={EtlKey.MODE: self.mode, EtlKey.URI: self.location.uri},
+                ETLEvent.DELTA_COMMIT_UNREADABLE,
+                extra={ETLKey.MODE: self.mode, ETLKey.URI: self.location.uri},
                 exc_info=True,
             )
             return
@@ -223,8 +223,8 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
         missing = tuple(c for c in partitions if c not in frame.columns)
         if missing and frame.is_empty():
             _log.warning(
-                EtlEvent.CREATE_SKIPPED_EMPTY,
-                extra={EtlKey.URI: location.uri, EtlKey.COLUMNS: list(missing)},
+                ETLEvent.CREATE_SKIPPED_EMPTY,
+                extra={ETLKey.URI: location.uri, ETLKey.COLUMNS: list(missing)},
             )
             return
         if missing:
@@ -234,8 +234,8 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
             )
         if location.is_unity_catalog:
             _log.warning(
-                EtlEvent.UNITY_CATALOG_CREATE_UNREGISTERED,
-                extra={EtlKey.TABLE: table.ref.ref, EtlKey.URI: location.uri},
+                ETLEvent.UNITY_CATALOG_CREATE_UNREGISTERED,
+                extra={ETLKey.TABLE: table.ref.ref, ETLKey.URI: location.uri},
             )
         create_log = DeltaWriteLog("create", location)
         create_log.started(frame.height)
@@ -377,11 +377,11 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
         metrics = merger.execute()
         if delta.version() == before:
             _log.info(
-                EtlEvent.DELTA_MERGE_UNCHANGED,
+                ETLEvent.DELTA_MERGE_UNCHANGED,
                 extra={
-                    EtlKey.MODE: spec.method,
-                    EtlKey.URI: table.location.uri,
-                    EtlKey.VERSION: before,
+                    ETLKey.MODE: spec.method,
+                    ETLKey.URI: table.location.uri,
+                    ETLKey.VERSION: before,
                 },
             )
             return

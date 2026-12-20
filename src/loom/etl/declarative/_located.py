@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import ClassVar
 
-from loom.etl.event import EtlKey
+from loom.etl.event import ETLKey
 
 
 class LocatedSpec:
@@ -15,7 +15,7 @@ class LocatedSpec:
             record names it.
     """
 
-    location_key: ClassVar[EtlKey | None] = None
+    location_key: ClassVar[ETLKey | None] = None
 
     @property
     def location(self) -> str | None:

@@ -7,18 +7,18 @@ from typing import cast
 
 from loom.core.config import ConfigError
 from loom.core.plugins.entrypoints import EntryPointNotFoundError, InstalledEntryPoints
-from loom.etl.ports.contracts import EtlEngine
+from loom.etl.ports.contracts import ETLEngine
 
 _ENGINE_ENTRY_POINT_GROUP = "loom.etl.engines"
 
 
 @dataclass(frozen=True, slots=True)
-class EtlEngines:
+class ETLEngines:
     """Load ETL engines from the entry points selected by a composition root."""
 
     installed: InstalledEntryPoints
 
-    def load(self, engine: str) -> EtlEngine:
+    def load(self, engine: str) -> ETLEngine:
         """Build the registered engine, naming the alternatives on a miss.
 
         Raises:
@@ -27,7 +27,7 @@ class EtlEngines:
         """
         try:
             provider_cls = cast(
-                type[EtlEngine],
+                type[ETLEngine],
                 self.installed.load(_ENGINE_ENTRY_POINT_GROUP, engine, on_duplicate="warn_first"),
             )
         except EntryPointNotFoundError as exc:
@@ -40,4 +40,4 @@ class EtlEngines:
         return provider_cls()
 
 
-__all__ = ["EtlEngines"]
+__all__ = ["ETLEngines"]

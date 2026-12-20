@@ -11,7 +11,7 @@ from loom.core.config import ConfigError
 from loom.prefect._flow_yaml import read_yaml
 from loom.prefect._meta import DEFAULT_STORAGE_CONFIG_PATH, FlowIdentity
 from loom.prefect.deploy._yaml_etls import (
-    EtlDeclaration,
+    ETLDeclaration,
     load_declaration,
     read_declarations,
 )
@@ -32,7 +32,7 @@ def _single(write_yaml: Callable[[str, str], Path], name: str, **keys: str) -> P
     return write_yaml(f"{name}.yaml", "\n".join(lines) + "\n")
 
 
-def _by_name(declarations: tuple[EtlDeclaration, ...]) -> dict[str, EtlDeclaration]:
+def _by_name(declarations: tuple[ETLDeclaration, ...]) -> dict[str, ETLDeclaration]:
     return {declaration.identity.label: declaration for declaration in declarations}
 
 

@@ -54,7 +54,7 @@ from loom.etl.compiler._validators_agents import (
 from loom.etl.compiler._validators_plan import CatalogTables, WrittenTemps
 from loom.etl.compiler._validators_step import StepCompilationContext, validate_step
 from loom.etl.declarative.target import AppendSpec
-from loom.etl.event import EtlEvent, EtlKey
+from loom.etl.event import ETLEvent, ETLKey
 from loom.etl.pipeline._pipeline import ETLPipeline, ETLProcess
 from loom.etl.pipeline._step import ETLStep
 from loom.etl.ports.contracts import AgentBatchRunner, TableDiscovery
@@ -127,7 +127,7 @@ class ETLCompiler:
             self._check_config_values(plan.steps, self._config_context)
         if self._validates_agents:
             validate_plan_agents(plan, self._agents)
-        _log.debug(EtlEvent.PIPELINE_COMPILED, extra={EtlKey.PIPELINE: pipeline_type.__name__})
+        _log.debug(ETLEvent.PIPELINE_COMPILED, extra={ETLKey.PIPELINE: pipeline_type.__name__})
         return plan
 
     def compile_process(self, process_type: type[ETLProcess[Any]]) -> ProcessPlan:
@@ -275,7 +275,7 @@ class ETLCompiler:
             )
         )
         _warn_append_target(step_type, target_binding.spec)
-        _log.debug(EtlEvent.STEP_COMPILED, extra={EtlKey.STEP: step_type.__name__})
+        _log.debug(ETLEvent.STEP_COMPILED, extra={ETLKey.STEP: step_type.__name__})
         return StepPlan(
             step_type=step_type,
             params_type=params_type,
@@ -288,7 +288,7 @@ class ETLCompiler:
 
     def _get_or_build_process(self, process_type: type[ETLProcess[Any]]) -> ProcessPlan:
         if process_type in self._process_cache:
-            _log.debug(EtlEvent.COMPILE_CACHE_HIT, extra={EtlKey.PROCESS: process_type.__name__})
+            _log.debug(ETLEvent.COMPILE_CACHE_HIT, extra={ETLKey.PROCESS: process_type.__name__})
             return self._process_cache[process_type]
         plan = self._build_process_plan(process_type)
         self._process_cache[process_type] = plan
@@ -296,7 +296,7 @@ class ETLCompiler:
 
     def _get_or_build_step(self, step_type: type[ETLStep[Any]]) -> StepPlan:
         if step_type in self._step_cache:
-            _log.debug(EtlEvent.COMPILE_CACHE_HIT, extra={EtlKey.STEP: step_type.__name__})
+            _log.debug(ETLEvent.COMPILE_CACHE_HIT, extra={ETLKey.STEP: step_type.__name__})
             return self._step_cache[step_type]
         plan = self._build_step_plan(step_type)
         self._step_cache[step_type] = plan
@@ -315,6 +315,6 @@ def _require_params_type(cls: type[Any], kind: str) -> type[Any]:
 def _warn_append_target(step_type: type[Any], spec: object) -> None:
     if isinstance(spec, AppendSpec):
         _log.warning(
-            EtlEvent.APPEND_TARGET_COMPILED,
-            extra={EtlKey.STEP: step_type.__name__, EtlKey.TABLE: spec.table_ref.ref},
+            ETLEvent.APPEND_TARGET_COMPILED,
+            extra={ETLKey.STEP: step_type.__name__, ETLKey.TABLE: spec.table_ref.ref},
         )

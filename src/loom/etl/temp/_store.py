@@ -46,7 +46,7 @@ from typing import Any, Protocol, runtime_checkable
 
 from loom.etl._run_attempt import RunAttempt
 from loom.etl.declarative._temp_scope import TempScope
-from loom.etl.event import EtlEvent, EtlKey
+from loom.etl.event import ETLEvent, ETLKey
 from loom.etl.temp._cleaners import FsspecTempCleaner, TempCleaner
 from loom.etl.temp._paths import TempRoot
 
@@ -244,4 +244,4 @@ class TempStore:
         try:
             self._cleaner.delete_tree(folder)
         except Exception:
-            _log.warning(EtlEvent.TEMP_CLEANUP_FAILED, extra={EtlKey.URI: folder}, exc_info=True)
+            _log.warning(ETLEvent.TEMP_CLEANUP_FAILED, extra={ETLKey.URI: folder}, exc_info=True)

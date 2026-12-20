@@ -41,7 +41,7 @@ from loom.etl.declarative.target._table import (
     UpsertSpec,
 )
 from loom.etl.declarative.target._temp import TempSpec
-from loom.etl.event import EtlEvent, EtlKey
+from loom.etl.event import ETLEvent, ETLKey
 from loom.etl.schema._schema import SchemaError, SchemaNotFoundError
 from loom.etl.storage._config import MissingTablePolicy
 from loom.testing import make
@@ -147,9 +147,9 @@ class TestHistorifyRepairReportPassthrough:
         result = writer._do_historify([1], writer.table_of(spec.table_ref), spec, None)
 
         assert result is report
-        [fields] = CapturedLog(caplog).named(EtlEvent.HISTORIFY_RERUN_REQUIRED)
-        assert fields[EtlKey.TABLE] == "wh.dim_players"
-        assert fields[EtlKey.RERUN_DATES] == ["2025-01-01"]
+        [fields] = CapturedLog(caplog).named(ETLEvent.HISTORIFY_RERUN_REQUIRED)
+        assert fields[ETLKey.TABLE] == "wh.dim_players"
+        assert fields[ETLKey.RERUN_DATES] == ["2025-01-01"]
 
 
 class _Existing:

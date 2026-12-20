@@ -11,7 +11,7 @@ import pytest
 from botocore.exceptions import ClientError
 
 from loom.core.log_names import LogField
-from loom.etl.event import EtlKey
+from loom.etl.event import ETLKey
 from loom.prefect import FlowIdentity
 from loom.prefect.event import PrefectEvent, PrefectKey
 from loom.prefect.flow._hooks import make_notification_hooks
@@ -35,7 +35,7 @@ def _publish_failures(caplog: pytest.LogCaptureFixture) -> list[dict[str, Any]]:
 _FAILURE_FIELDS = {
     PrefectKey.FLOW: "etl-x",
     LogField.STATUS: "Failed",
-    EtlKey.RUN_KEY: "orders-2026-06-03",
+    ETLKey.RUN_KEY: "orders-2026-06-03",
 }
 
 

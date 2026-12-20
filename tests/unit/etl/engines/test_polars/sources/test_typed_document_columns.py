@@ -15,7 +15,7 @@ from polars.testing import assert_frame_equal
 from loom.etl.declarative.source._from_dynamodb import FromDynamoDB
 from loom.etl.engines.polars.sources._dynamodb import DynamoDBSourceReader
 from loom.etl.engines.polars.sources._mongo_batch import MongoBatchProcessor, _SchemaPlan
-from loom.etl.event import EtlEvent, EtlKey, SchemaDrift
+from loom.etl.event import ETLEvent, ETLKey, SchemaDrift
 from loom.etl.schema._schema import (
     CategoricalType,
     ColumnSchema,
@@ -259,7 +259,7 @@ class TestTypedDocumentColumns:
         assert actual[_VALUE].to_list() == expected
         log = CapturedLog(caplog)
         self._assert_refusals(log, 1, 1)
-        assert log.named(EtlEvent.SOURCE_ROW_FLAGGED)[0][EtlKey.ISSUES] == [f"{path}: refused str"]
+        assert log.named(ETLEvent.SOURCE_ROW_FLAGGED)[0][ETLKey.ISSUES] == [f"{path}: refused str"]
 
     def test_clean_mixed_scalar_absence_and_null_are_silent(
         self, document_read: DocumentRead, caplog: pytest.LogCaptureFixture
@@ -270,15 +270,15 @@ class TestTypedDocumentColumns:
 
         assert actual[_VALUE].to_list() == [5, 5, None, None]
         log = CapturedLog(caplog)
-        assert log.named(EtlEvent.SOURCE_ROW_FLAGGED) == []
-        assert log.named(EtlEvent.SOURCE_CONFLICT_DEFERRED) == []
+        assert log.named(ETLEvent.SOURCE_ROW_FLAGGED) == []
+        assert log.named(ETLEvent.SOURCE_CONFLICT_DEFERRED) == []
         assert not any(
-            row[EtlKey.DRIFT] == SchemaDrift.TYPES_CONFLICTED
-            for row in log.named(EtlEvent.SOURCE_SCHEMA_DRIFTED)
+            row[ETLKey.DRIFT] == SchemaDrift.TYPES_CONFLICTED
+            for row in log.named(ETLEvent.SOURCE_SCHEMA_DRIFTED)
         )
-        assert log.named(EtlEvent.SOURCE_READ_DEGRADED) == []
+        assert log.named(ETLEvent.SOURCE_READ_DEGRADED) == []
         assert [
-            row[EtlKey.REFUSED_VALUES] for row in log.named(EtlEvent.SOURCE_READ_COMPLETED)
+            row[ETLKey.REFUSED_VALUES] for row in log.named(ETLEvent.SOURCE_READ_COMPLETED)
         ] == [0]
 
     def test_refused_count_includes_cells_and_rows_past_the_note_caps(
@@ -290,7 +290,7 @@ class TestTypedDocumentColumns:
 
         log = CapturedLog(caplog)
         self._assert_refusals(log, 17, 5)
-        assert log.named(EtlEvent.SOURCE_ROW_FLAGGED)[0][EtlKey.ISSUES] == [
+        assert log.named(ETLEvent.SOURCE_ROW_FLAGGED)[0][ETLKey.ISSUES] == [
             f"$.value[{index}]: refused str" for index in range(8)
         ]
 
@@ -311,8 +311,8 @@ class TestTypedDocumentColumns:
 
         log = CapturedLog(caplog)
         self._assert_refusals(log, 1, 1)
-        assert log.named(EtlEvent.SOURCE_ROW_FLAGGED)[0][EtlKey.ISSUES] == ["$.value: refused str"]
-        assert log.named(EtlEvent.SOURCE_SUBFIELDS_DROPPED)
+        assert log.named(ETLEvent.SOURCE_ROW_FLAGGED)[0][ETLKey.ISSUES] == ["$.value: refused str"]
+        assert log.named(ETLEvent.SOURCE_SUBFIELDS_DROPPED)
 
     def test_refusal_flags_take_priority_over_shape_notes(
         self, caplog: pytest.LogCaptureFixture
@@ -322,8 +322,8 @@ class TestTypedDocumentColumns:
 
         plan.canonicalize(batch, "orders", declared_schema={_VALUE: pl.Int64()})
 
-        notes = CapturedLog(caplog).named(EtlEvent.SOURCE_ROW_FLAGGED)
-        assert [row[EtlKey.ISSUES] for row in notes] == [
+        notes = CapturedLog(caplog).named(ETLEvent.SOURCE_ROW_FLAGGED)
+        assert [row[ETLKey.ISSUES] for row in notes] == [
             ["$.value: refused str"],
             *([["$.extra: undeclared complex dict"]] * 4),
         ]
@@ -353,7 +353,7 @@ class TestTypedDocumentColumns:
             lazy.collect()
             log = CapturedLog(caplog)
             self._assert_refusals(log, 1, 1)
-            assert [row[EtlKey.DRIFT] for row in log.named(EtlEvent.SOURCE_SCHEMA_DRIFTED)] == [
+            assert [row[ETLKey.DRIFT] for row in log.named(ETLEvent.SOURCE_SCHEMA_DRIFTED)] == [
                 expected
             ]
 
@@ -425,9 +425,9 @@ class TestTypedDocumentColumns:
         assert frame[_VALUE].dtype == pl.Datetime(unit, "UTC")
         assert frame[_VALUE].cast(pl.Int64).to_list() == ticks
         log = CapturedLog(caplog)
-        [fallback] = log.named(EtlEvent.SOURCE_FRAME_BUILD_FELL_BACK)
+        [fallback] = log.named(ETLEvent.SOURCE_FRAME_BUILD_FELL_BACK)
         value_type = "NoneType" if batch_size == 2 and ticks[0] is None else "int"
-        assert f"$.value: {value_type}" in fallback[EtlKey.SHAPE]
+        assert f"$.value: {value_type}" in fallback[ETLKey.SHAPE]
         self._assert_refusals(log, refused, refused)
 
     @pytest.mark.parametrize(
@@ -493,10 +493,10 @@ class TestTypedDocumentColumns:
         self._assert_refusals(CapturedLog(caplog), 2, 2)
 
     def _assert_refusals(self, log: CapturedLog, count: int, flags: int) -> None:
-        assert len(log.named(EtlEvent.SOURCE_ROW_FLAGGED)) == flags
-        assert [row[EtlKey.REFUSED_VALUES] for row in log.named(EtlEvent.SOURCE_READ_DEGRADED)] == (
+        assert len(log.named(ETLEvent.SOURCE_ROW_FLAGGED)) == flags
+        assert [row[ETLKey.REFUSED_VALUES] for row in log.named(ETLEvent.SOURCE_READ_DEGRADED)] == (
             [count] if count else []
         )
         assert [
-            row[EtlKey.REFUSED_VALUES] for row in log.named(EtlEvent.SOURCE_READ_COMPLETED)
+            row[ETLKey.REFUSED_VALUES] for row in log.named(ETLEvent.SOURCE_READ_COMPLETED)
         ] == [count]

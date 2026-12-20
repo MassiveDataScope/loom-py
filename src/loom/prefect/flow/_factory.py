@@ -15,7 +15,7 @@ from loom.etl.pipeline import ETLPipeline
 from loom.prefect._meta import DEFAULT_STORAGE_CONFIG_PATH, FlowIdentity
 from loom.prefect.event import PrefectEvent, PrefectKey
 from loom.prefect.flow._assemble import FlowSettings
-from loom.prefect.flow._body import EtlFlowBody
+from loom.prefect.flow._body import ETLFlowBody
 from loom.prefect.flow._signature import synthesise_flow_signature
 
 _log = logging.getLogger(__name__)
@@ -42,7 +42,7 @@ _EXTRA_PARAMETERS = (
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class EtlFlowDefinition:
+class ETLFlowDefinition:
     """What one ETL flow is built from, wherever its settings were read.
 
     Args:
@@ -79,7 +79,7 @@ class EtlFlowDefinition:
         """
         self._warn_of_retries_without_progress()
         settings = self.settings
-        flow_body = EtlFlowBody(
+        flow_body = ETLFlowBody(
             coordinator=DeploymentRunCoordinator(
                 identity=self.identity,
                 pipeline=self.pipeline,
@@ -159,7 +159,7 @@ def etl_flow(
     Raises:
         ValueError: When ``name`` and ``deployment`` break a rule of
             :class:`~loom.prefect.FlowIdentity`, or as
-            :meth:`EtlFlowDefinition.build`.
+            :meth:`ETLFlowDefinition.build`.
         InvalidValue: When ``progress_store`` is given and two processes or
             steps of ``pipeline`` have one name.
         ConfigError: When the YAML cannot be read, or has the former key
@@ -167,7 +167,7 @@ def etl_flow(
         KeyError: When the ``run_key_field`` of the settings, or a parameter its
             trigger inherits, is not a field of ``params_type``.
     """
-    return EtlFlowDefinition(
+    return ETLFlowDefinition(
         identity=FlowIdentity.named(name, deployment),
         pipeline=pipeline,
         params_type=params_type,
@@ -179,4 +179,4 @@ def etl_flow(
     ).build()
 
 
-__all__ = ["EtlFlowDefinition", "etl_flow"]
+__all__ = ["ETLFlowDefinition", "etl_flow"]

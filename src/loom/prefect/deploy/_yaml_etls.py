@@ -7,7 +7,7 @@ Either body may name its flow and deployment with ``flow:`` and
 ``deployment:`` instead, see the rules on :meth:`_DeclarationBody.identity`.
 Dotted paths are imported and type-checked here; what only the flow can tell,
 such as a pipeline that does not compile, surfaces in
-:meth:`EtlDeclaration.build_flow`. This module never deploys.
+:meth:`ETLDeclaration.build_flow`. This module never deploys.
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ from loom.etl.compiler import ETLCompilationError
 from loom.prefect._flow_yaml import read_yaml, resolve_config_uri
 from loom.prefect._meta import DEFAULT_STORAGE_CONFIG_PATH, FlowIdentity
 from loom.prefect.flow import FlowSettings
-from loom.prefect.flow._factory import EtlFlowDefinition
+from loom.prefect.flow._factory import ETLFlowDefinition
 
 
 class _NameOrigin(StrEnum):
@@ -44,7 +44,7 @@ class _NameOrigin(StrEnum):
 
 
 @dataclass(frozen=True)
-class EtlDeclaration:
+class ETLDeclaration:
     """One ETL declared in YAML, resolved and type-checked.
 
     Attributes:
@@ -83,7 +83,7 @@ class EtlDeclaration:
                 not a field of the params type, or the params type has a field
                 named like a parameter of the flow.
         """
-        definition = EtlFlowDefinition(
+        definition = ETLFlowDefinition(
             identity=self.identity,
             pipeline=self.pipeline,
             params_type=self.params_type,
@@ -98,7 +98,7 @@ class EtlDeclaration:
             raise ConfigError(f"{self.config_uri}: ETL {self.identity.label!r}: {exc}") from exc
 
 
-def read_declarations(config: str) -> tuple[EtlDeclaration, ...]:
+def read_declarations(config: str) -> tuple[ETLDeclaration, ...]:
     """Read and validate every ETL declared by the files ``config`` names.
 
     Args:
@@ -116,14 +116,14 @@ def read_declarations(config: str) -> tuple[EtlDeclaration, ...]:
             a parameter the params type does not declare, or two declarations
             share a flow and deployment or an attribute.
     """
-    declarations: list[EtlDeclaration] = []
+    declarations: list[ETLDeclaration] = []
     for uri in expand_config_glob(resolve_config_uri(config)):
         declarations.extend(body.resolve(body.identity()) for body in _bodies_in_file(uri))
     _check_unique(declarations)
     return tuple(declarations)
 
 
-def load_declaration(config_uri: str, attribute: str) -> EtlDeclaration:
+def load_declaration(config_uri: str, attribute: str) -> ETLDeclaration:
     """Return the declaration in ``config_uri`` whose entrypoint attribute matches.
 
     Only the matching body is imported and validated; sibling declarations in
@@ -266,7 +266,7 @@ class _DeclarationBody:
                 f"{self.uri}: ETL {self.name!r}: {key!r} must be a non-empty string, got {value!r}"
             )
 
-    def resolve(self, identity: FlowIdentity) -> EtlDeclaration:
+    def resolve(self, identity: FlowIdentity) -> ETLDeclaration:
         name, body, uri = identity.label, self.body, self.uri
         if identity.attribute.startswith("_"):
             raise ConfigError(
@@ -283,7 +283,7 @@ class _DeclarationBody:
         except (ConfigError, UnknownKey, TypeError, ValueError) as exc:
             raise ConfigError(f"{uri}: ETL {name!r}: {exc}") from exc
         self._reject_reserved_env(name, settings)
-        return EtlDeclaration(
+        return ETLDeclaration(
             identity=identity,
             config_uri=uri,
             pipeline=pipeline,
@@ -383,9 +383,9 @@ def _import_object(etl: str, dotted: str, uri: str) -> Any:
         ) from exc
 
 
-def _check_unique(declarations: list[EtlDeclaration]) -> None:
-    by_identity: dict[FlowIdentity, EtlDeclaration] = {}
-    by_attribute: dict[str, EtlDeclaration] = {}
+def _check_unique(declarations: list[ETLDeclaration]) -> None:
+    by_identity: dict[FlowIdentity, ETLDeclaration] = {}
+    by_attribute: dict[str, ETLDeclaration] = {}
     for declaration in declarations:
         label = declaration.identity.label
         same_identity = by_identity.get(declaration.identity)
@@ -405,4 +405,4 @@ def _check_unique(declarations: list[EtlDeclaration]) -> None:
         by_attribute[declaration.attribute] = declaration
 
 
-__all__ = ["EtlDeclaration", "load_declaration", "read_declarations"]
+__all__ = ["ETLDeclaration", "load_declaration", "read_declarations"]

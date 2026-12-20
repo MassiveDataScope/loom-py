@@ -4,6 +4,14 @@
 
 ## 💥 Breaking
 
+- **ETL:** the acronym is spelled `ETL` in every class name (PEP 8). Rename: `EtlEngine` to
+  `ETLEngine`, `EtlEngines` to `ETLEngines`, `PolarsEtlEngine` to `PolarsETLEngine`,
+  `SparkEtlEngine` to `SparkETLEngine`, `EtlEvent` to `ETLEvent`, `EtlKey` to `ETLKey`,
+  `EtlDeclaration` to `ETLDeclaration`, `EtlFlowDefinition` to `ETLFlowDefinition` and
+  `EtlFlowBody` to `ETLFlowBody`. The entry points of the `loom.etl.engines` group now target
+  `PolarsETLEngine` and `SparkETLEngine`.
+  The log event values (`loom.etl.pipeline_compiled`, ...) and the key values do not change.
+
 - **ETL:** `FromTable`, `FromFile`, `FromTemp`, `FromClickHouse` and `IntoTemp` no longer expose
   what they declare as properties (`table_ref`, `predicates`, `json_columns`, `path`, `format`,
   `temp_name`, `scope`, `is_fan_in`). Read those values from the compiled spec of the step
@@ -18,7 +26,7 @@
   to `temp_io()`, `StorageConfig.checkpoint_root` to `temp_root`,
   `StorageConfig.checkpoint_storage_options` to `temp_storage_options`, the `checkpoint_store=`
   keyword of `ETLRunner` and `ETLExecutor` to `temp_store=`, and `EtlEvent.CHECKPOINT_*` and
-  `EtlKey.CHECKPOINT` to `EtlEvent.TEMP_*` and `EtlKey.TEMP`. `MaintainTable(...).checkpoint()`
+  `EtlKey.CHECKPOINT` to `ETLEvent.TEMP_*` and `ETLKey.TEMP`. `MaintainTable(...).checkpoint()`
   and `CheckpointSpec` do not change, and neither do the YAML keys.
 
 - **ETL (logging):** the log events and the key of the temp store are renamed. Update the log

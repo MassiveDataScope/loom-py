@@ -22,7 +22,7 @@ from loom.etl.lineage._config import LineageConfig
 from loom.etl.lineage.sinks import RecordFrameTargetWriter, TargetLineageWriter
 from loom.etl.ports.contracts import (
     ClientCommandExecutor,
-    EtlEngine,
+    ETLEngine,
     RunBackends,
     SourceReader,
     TargetWriter,
@@ -31,7 +31,7 @@ from loom.etl.storage._config import StorageConfig, StorageEngine
 from loom.etl.storage._locator import StorageLocator
 
 
-class PolarsEtlEngine(EtlEngine):
+class PolarsETLEngine(ETLEngine):
     """The Polars engine of the ``loom.etl.engines`` entry point group.
 
     Args:
@@ -123,4 +123,4 @@ class PolarsRunBackends(RunBackends):
         return PolarsTempIO(self.storage.temp_storage_options or {})
 
 
-__all__ = ["PolarsEtlEngine", "PolarsRunBackends"]
+__all__ = ["PolarsETLEngine", "PolarsRunBackends"]

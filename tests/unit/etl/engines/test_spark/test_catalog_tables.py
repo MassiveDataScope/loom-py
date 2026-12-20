@@ -13,7 +13,7 @@ from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.source import TableSourceSpec
 from loom.etl.engines.spark._schema import SparkPhysicalTable
 from loom.etl.runner import ETLRunner
-from loom.etl.runner._engines import EtlEngines
+from loom.etl.runner._engines import ETLEngines
 from loom.etl.storage import CatalogConnection, CatalogLocation, StorageConfig
 
 _ORDERS = "default.loom_catalog_orders"
@@ -61,7 +61,7 @@ class TestSparkCatalogTable:
 
 class TestSparkSessionEngine:
     def test_a_session_reads_an_unrouted_table_by_its_name_under_a_polars_config(
-        self, spark: SparkSession, catalog_orders: str, etl_engines: EtlEngines
+        self, spark: SparkSession, catalog_orders: str, etl_engines: ETLEngines
     ) -> None:
         unity = CatalogConnection(workspace=Dsn("https://dbc.example"), token=Secret("t"))
         config = StorageConfig(catalogs={"default": unity})

@@ -41,7 +41,7 @@ from loom.etl.declarative.target import (
 from loom.etl.declarative.target._history import HistorifyRepairReport, HistorifySpec
 from loom.etl.engines._historify import HistorifyOps, scd2_transform
 from loom.etl.engines._merge import MergePlan
-from loom.etl.event import EtlEvent, EtlKey
+from loom.etl.event import ETLEvent, ETLKey
 from loom.etl.lineage._records import LineageRecord
 from loom.etl.ports.contracts import TargetWriter
 from loom.etl.schema._schema import ColumnSchema, SchemaNotFoundError, StructType
@@ -465,7 +465,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
         A write with no rows replaces nothing, which is logged.
         """
         if not rows:
-            _log.warning(EtlEvent.REPLACE_PARTITIONS_EMPTY, extra={EtlKey.TABLE: ref.ref})
+            _log.warning(ETLEvent.REPLACE_PARTITIONS_EMPTY, extra={ETLKey.TABLE: ref.ref})
             return None
         return SqlPredicateDialect.matching_rows(rows, columns)
 
@@ -625,10 +625,10 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
         del existing
         if report is not None:
             _log.warning(
-                EtlEvent.HISTORIFY_RERUN_REQUIRED,
+                ETLEvent.HISTORIFY_RERUN_REQUIRED,
                 extra={
-                    EtlKey.TABLE: table.ref.ref,
-                    EtlKey.RERUN_DATES: [str(d) for d in report.dates_requiring_rerun],
+                    ETLKey.TABLE: table.ref.ref,
+                    ETLKey.RERUN_DATES: [str(d) for d in report.dates_requiring_rerun],
                 },
             )
         self._write_history(self._align(result, table, spec), table, spec)
@@ -749,11 +749,11 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
         if model_table is None:
             return
         _log.info(
-            EtlEvent.MODEL_SCHEMA_APPLIED,
+            ETLEvent.MODEL_SCHEMA_APPLIED,
             extra={
-                EtlKey.MODEL: model_table.model.__name__,
-                EtlKey.TABLE: model_table.name,
-                EtlKey.COLUMNS: list(model_table.column_names),
+                ETLKey.MODEL: model_table.model.__name__,
+                ETLKey.TABLE: model_table.name,
+                ETLKey.COLUMNS: list(model_table.column_names),
             },
         )
 
@@ -772,12 +772,12 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
         """
         table_ref = ref.ref
         if not spec.partitions:
-            _log.warning(EtlEvent.MERGE_PARTITIONS_UNDECLARED, extra={EtlKey.TABLE: table_ref})
+            _log.warning(ETLEvent.MERGE_PARTITIONS_UNDECLARED, extra={ETLKey.TABLE: table_ref})
             return MergePlan.from_spec(spec, [], columns)
         combos = self._distinct_rows(frame, spec.partitions)
         _log.debug(
-            EtlEvent.MERGE_PARTITIONS_FOUND,
-            extra={EtlKey.TABLE: table_ref, EtlKey.PARTITIONS: len(combos)},
+            ETLEvent.MERGE_PARTITIONS_FOUND,
+            extra={ETLKey.TABLE: table_ref, ETLKey.PARTITIONS: len(combos)},
         )
         return MergePlan.from_spec(spec, combos, columns)
 
@@ -855,7 +855,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
     def _warn_when_empty(self, frame: WriteFrameT, ref: TableRef) -> None:
         """Warn that the write to *ref* carries no rows, when *frame* tells cheaply."""
         if self._row_count_if_cheap(frame) == 0:
-            _log.warning(EtlEvent.WRITE_PRODUCED_NO_ROWS, extra={EtlKey.TABLE: ref.ref})
+            _log.warning(ETLEvent.WRITE_PRODUCED_NO_ROWS, extra={ETLKey.TABLE: ref.ref})
 
     @abstractmethod
     def _materialize_for_write(self, frame: InputFrameT, streaming: bool) -> WriteFrameT:

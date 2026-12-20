@@ -14,7 +14,7 @@ from loom.etl.declarative.target import TargetSpec
 from loom.etl.declarative.target._clickhouse import ClickHouseTableSpec
 from loom.etl.declarative.target._client import ClientSpec
 from loom.etl.engines.polars._clickhouse_connection import ClickHouseAccess
-from loom.etl.event import EtlEvent, EtlKey
+from loom.etl.event import ETLEvent, ETLKey
 
 _log = logging.getLogger(__name__)
 
@@ -85,22 +85,22 @@ class ClickHouseTargetWriter:
             frame.collect(engine=engine) if isinstance(frame, pl.LazyFrame) else frame
         )
         if df.is_empty():
-            _log.warning(EtlEvent.WRITE_PRODUCED_NO_ROWS, extra={EtlKey.TABLE: spec.table})
+            _log.warning(ETLEvent.WRITE_PRODUCED_NO_ROWS, extra={ETLKey.TABLE: spec.table})
             return
 
         qualified = f"{spec.database}.{spec.table}" if spec.database else spec.table
 
         if spec.write_mode == "replace":
             self._client.command(f"TRUNCATE TABLE IF EXISTS {qualified}")
-            _log.debug(EtlEvent.CLICKHOUSE_TABLE_TRUNCATED, extra={EtlKey.TABLE: qualified})
+            _log.debug(ETLEvent.CLICKHOUSE_TABLE_TRUNCATED, extra={ETLKey.TABLE: qualified})
 
         column_names = df.columns
         data = [df[col].to_list() for col in column_names]
         _log.debug(
-            EtlEvent.CLICKHOUSE_INSERT_STARTED,
+            ETLEvent.CLICKHOUSE_INSERT_STARTED,
             extra={
-                EtlKey.ROWS: len(df),
-                EtlKey.TABLE: qualified,
+                ETLKey.ROWS: len(df),
+                ETLKey.TABLE: qualified,
             },
         )
         self._client.insert(

@@ -19,7 +19,7 @@ from loom.prefect.flow._signature import ENV_SOURCE
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class EtlFlowBody:
+class ETLFlowBody:
     """Turns one Prefect flow run into a run of its deployment."""
 
     coordinator: DeploymentRunCoordinator
@@ -49,4 +49,4 @@ class EtlFlowBody:
         set_run_summary(result.summary)
 
 
-__all__ = ["EtlFlowBody"]
+__all__ = ["ETLFlowBody"]
