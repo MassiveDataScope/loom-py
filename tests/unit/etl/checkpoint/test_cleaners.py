@@ -48,6 +48,11 @@ class TestCheckpointCleaner:
 
 
 class TestCheckpointStorageOptions:
+    def test_a_checkpoint_store_is_never_listed_from_a_cache(self) -> None:
+        fs, path = CheckpointOptions.from_storage({}).open("memory://bucket/tmp")
+
+        assert (fs.dircache.use_listings_cache, path) == (False, "/bucket/tmp")
+
     # ---------------------------------------------------------------------------
     # Storage options filter — server-side encryption survives it
     # ---------------------------------------------------------------------------

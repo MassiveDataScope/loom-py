@@ -17,42 +17,47 @@ from loom.testing import make
 
 
 class TestCheckpointPolarsWriter:
-    def test_append_aligns_to_existing_schema(self, tmp_path: Path) -> None:
+    def test_each_writer_keeps_one_file_named_after_it(self, tmp_path: Path) -> None:
         backend = PolarsCheckpointIO(storage_options={})
-        base = str(tmp_path / "checkpoints")
 
-        first = pl.DataFrame({"id": [1], "amount": [10.5]}).lazy()
-        second = pl.DataFrame({"id": ["2"], "extra": ["x"]}).lazy()
+        for writer in ("StoreStep", "WebStep", "WebStep"):
+            backend.write("orders", str(tmp_path), pl.LazyFrame({"id": [1]}), writer=writer)
 
-        backend.write("orders", base, first, append=True)
-        backend.write("orders", base, second, append=True)
+        assert [p.name for p in tmp_path.iterdir()] == ["orders"]
+        assert sorted(p.name for p in (tmp_path / "orders").iterdir()) == [
+            "StoreStep.arrow",
+            "WebStep.arrow",
+        ]
 
-        scanned = backend.probe("orders", base)
-        assert scanned is not None
-        out = scanned.collect().sort("id")
+    @pytest.mark.parametrize("codes", [[None, "x"], ["x", None]], ids=["first", "last"])
+    def test_a_column_without_values_takes_the_type_of_the_other_writer(
+        self, codes: list[str | None]
+    ) -> None:
+        parts = [pl.LazyFrame({"code": [code]}) for code in codes]
 
-        assert [p.name for p in Path(base).iterdir()] == ["orders"]
-        assert [p.suffix for p in Path(base, "orders").iterdir()] == [".arrow", ".arrow"]
-        assert out.columns == ["id", "amount"]
-        assert out.schema["id"] == pl.Int64
-        assert out.schema["amount"] == pl.Float64
-        assert out.to_dict(as_series=False) == {"id": [1, 2], "amount": [10.5, None]}
+        rows = PolarsCheckpointIO({}).union("orders", parts).collect()
+
+        assert rows["code"].to_list() == codes
 
     def test_a_single_write_is_one_file_named_after_the_intermediate(self, tmp_path: Path) -> None:
         backend = PolarsCheckpointIO(storage_options={})
 
-        backend.write("orders", str(tmp_path), pl.LazyFrame({"id": [1]}), append=False)
+        backend.write("orders", str(tmp_path), pl.LazyFrame({"id": [1]}), writer=None)
 
         assert [p.name for p in tmp_path.iterdir()] == ["orders.arrow"]
-        assert backend.probe("orders", str(tmp_path)).collect().to_dicts() == [{"id": 1}]
+        assert backend.probe("orders", str(tmp_path), writer=None).collect().to_dicts() == [
+            {"id": 1}
+        ]
 
     def test_an_overwrite_keeps_its_own_columns(self, tmp_path: Path) -> None:
         backend = PolarsCheckpointIO(storage_options={})
-        backend.write("orders", str(tmp_path), pl.LazyFrame({"id": [1]}), append=False)
+        backend.write("orders", str(tmp_path), pl.LazyFrame({"id": [1]}), writer=None)
 
-        backend.write("orders", str(tmp_path), pl.LazyFrame({"code": ["a"]}), append=False)
+        backend.write("orders", str(tmp_path), pl.LazyFrame({"code": ["a"]}), writer=None)
 
-        assert backend.probe("orders", str(tmp_path)).collect().to_dicts() == [{"code": "a"}]
+        assert backend.probe("orders", str(tmp_path), writer=None).collect().to_dicts() == [
+            {"code": "a"}
+        ]
 
     def test_write_passes_encryption_to_sink_and_rename(
         self, monkeypatch: pytest.MonkeyPatch
@@ -85,16 +90,17 @@ class TestCheckpointPolarsWriter:
             ),
         )
         backend = PolarsEtlEngine().for_run(config).checkpoint_io()
-        backend.write("orders", "s3://bucket/tmp", frame, append=False)
+        backend.write("orders", "s3://bucket/tmp", frame, writer=None)
 
         frame.sink_ipc.assert_called_once()
         assert frame.sink_ipc.call_args.kwargs["storage_options"] == declared
         assert seen_fsspec == {
+            "use_listings_cache": False,
             "s3_additional_kwargs": {
                 "ServerSideEncryption": "aws:kms",
                 "SSEKMSKeyId": "alias/loom-temp",
                 "BucketKeyEnabled": True,
-            }
+            },
         }
         mock_fs.rename.assert_called_once()
 
@@ -117,6 +123,8 @@ class TestCheckpointPolarsWriter:
         scans: list[tuple[str, dict[str, object]]] = []
         monkeypatch.setattr(pl, "scan_ipc", lambda path, **kwargs: scans.append((path, kwargs)))
 
-        PolarsCheckpointIO({"aws_server_side_encryption": "aws:kms"}).probe("orders", base)
+        PolarsCheckpointIO({"aws_server_side_encryption": "aws:kms"}).probe(
+            "orders", base, writer=None
+        )
 
         assert scans == [(f"{base}/orders.arrow", {"memory_map": memory_map})]

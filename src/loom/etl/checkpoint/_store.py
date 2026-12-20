@@ -26,12 +26,22 @@ Lifetime
     {root}/attempts/{attempt_id}/   <- ATTEMPT
     {root}/run-keys/{run_key}/      <- RUN_KEY
 
+A run that is tried again leaves the same results as one that never failed.
+Its first attempt starts without the results of earlier runs of the key, and a
+later attempt keeps them. Each fan-in step owns one part of the intermediate, so
+a step that runs again replaces its own rows and no others. A reader asks for the
+parts of the steps that run before it, and a part that is not there is an error.
+
+The folder of a run key belongs to one run at a time: two live runs of one key
+delete each other's results.
+
 :meth:`CheckpointStore.close_attempt` deletes what an ended attempt leaves behind.
 """
 
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from typing import Any, Protocol, runtime_checkable
 
 from loom.etl._run_attempt import RunAttempt
@@ -52,12 +62,24 @@ class CheckpointIO(Protocol):
     ``get`` free of backend branches.
     """
 
-    def probe(self, name: str, base: str) -> Any | None:
-        """Return the frame stored at (*name*, *base*), or ``None`` if absent."""
+    def probe(self, name: str, base: str, *, writer: str | None) -> Any | None:
+        """Return the frame *writer* left at (*name*, *base*), or ``None`` if absent."""
         ...
 
-    def write(self, name: str, base: str, data: Any, *, append: bool) -> None:
-        """Materialise *data* at (*name*, *base*)."""
+    def write(self, name: str, base: str, data: Any, *, writer: str | None) -> None:
+        """Materialise *data* at (*name*, *base*), replacing what *writer* left there.
+
+        With a *writer*, *data* is the part of that fan-in step and the parts of the
+        others stay. Without one, *data* is the whole intermediate.
+        """
+        ...
+
+    def union(self, name: str, parts: Sequence[Any]) -> Any:
+        """Every row of *parts* with every column, null in the rows of a part without it.
+
+        Raises:
+            InvalidType: When two parts give one column different types.
+        """
         ...
 
 
@@ -106,7 +128,7 @@ class CheckpointStore:
         attempt: RunAttempt,
         scope: CheckpointScope,
         data: Any,
-        append: bool = False,
+        writer: str | None = None,
     ) -> None:
         """Materialise *data* as a named intermediate.
 
@@ -115,36 +137,58 @@ class CheckpointStore:
             attempt: The attempt that writes it.
             scope: How long the result lives.
             data: ``polars.LazyFrame`` or ``pyspark.sql.DataFrame``.
-            append: When ``True``, writes a new part alongside those already
-                written for this name (fan-in). When ``False`` (default), any
-                prior content for this name is overwritten.
+            writer: Name of the fan-in step that writes *data*: it replaces the
+                part that step wrote before and keeps those of the others. When
+                ``None`` (default), any prior content for this name is overwritten.
 
         Raises:
             InvalidValue: When *scope* is ``RUN_KEY`` and *attempt* has no run key.
             InvalidType: When *data* type does not match the configured backend.
         """
-        self._backend.write(name, self._root.folder(scope, attempt), data, append=append)
+        self._backend.write(name, self._root.folder(scope, attempt), data, writer=writer)
 
-    def get(self, name: str, *, attempt: RunAttempt) -> Any:
+    def get(
+        self,
+        name: str,
+        *,
+        attempt: RunAttempt,
+        writers: tuple[str, ...] = (),
+        scope: CheckpointScope | None = None,
+    ) -> Any:
         """Load a previously materialised intermediate.
-
-        Looks in the folder of the attempt first, then in the one of its run
-        key, so a :class:`~loom.etl.FromTemp` consumer only declares the name.
 
         Args:
             name: Logical name matching :class:`~loom.etl.IntoTemp`.
             attempt: The attempt that reads it.
+            writers: The fan-in steps whose parts make the intermediate. Empty when
+                one step writes it whole.
+            scope: The scope it was written with. Without one, it is looked for in
+                the folder of the attempt and then in the one of its run key.
 
         Returns:
             A :class:`polars.LazyFrame` or a ``pyspark.sql.DataFrame``.
 
         Raises:
-            FileNotFoundError: When no intermediate exists in either folder.
+            FileNotFoundError: When the intermediate does not exist, or the
+                part of one of *writers* is missing.
+            InvalidType: When two *writers* give one column different types.
         """
-        for folder in self._root.folders(attempt).values():
-            frame = self._backend.probe(name, folder)
-            if frame is not None:
-                return frame
+        folders = self._root.folders(attempt)
+        for folder in folders.values() if scope is None else [self._root.folder(scope, attempt)]:
+            parts = {
+                writer: self._backend.probe(name, folder, writer=writer)
+                for writer in writers or (None,)
+            }
+            missing = [writer for writer, part in parts.items() if part is None]
+            if len(missing) == len(parts):
+                continue
+            if missing:
+                raise FileNotFoundError(
+                    f"Intermediate {name!r} lacks the rows of {missing}. "
+                    "Run those steps too: this run has nothing from them."
+                )
+            found = list(parts.values())
+            return found[0] if len(found) == 1 else self._backend.union(name, found)
         raise FileNotFoundError(
             f"Intermediate {name!r} not found. "
             f"Check that IntoTemp({name!r}) ran before FromTemp({name!r})."
@@ -157,6 +201,15 @@ class CheckpointStore:
             InvalidValue: When its run key or its id cannot name a folder.
         """
         self._root.folders(attempt)
+
+    def discard_earlier_runs(self, attempt: RunAttempt) -> None:
+        """Delete what earlier runs of the key left, when *attempt* is the first of its run.
+
+        A later attempt keeps the results of the run key. A folder that cannot be
+        deleted stops the run, because its results would mix with the new ones.
+        """
+        if attempt.number == 1 and attempt.run_key is not None:
+            self._cleaner.delete_tree(self._root.run_key(attempt.run_key))
 
     def close_attempt(self, attempt: RunAttempt, *, succeeded: bool) -> None:
         """Delete what *attempt* no longer needs, now that it has ended.

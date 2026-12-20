@@ -3,15 +3,15 @@
 from __future__ import annotations
 
 import logging
-import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
-import fsspec.core
 import polars as pl
 
 from loom.core.errors import InvalidType
 from loom.etl._uri import is_cloud_path, join_uri
+from loom.etl.checkpoint._fan_in import FanInColumns
 from loom.etl.checkpoint._options import CheckpointOptions
 from loom.etl.event import EtlEvent, EtlKey
 
@@ -31,40 +31,60 @@ class CheckpointAddress:
     name: str
     base: str
 
-    @property
-    def key(self) -> str:
-        """The key identifying the intermediate within one backend."""
-        return f"{self.base}/{self.name}"
-
-    @property
-    def single(self) -> str:
-        """The file of an intermediate written by one step."""
-        return join_uri(self.base, f"{self.name}.arrow")
-
-    @property
-    def parts(self) -> str:
-        """The glob matching every part of a fan-in intermediate."""
-        return join_uri(self.base, self.name, "*.arrow")
-
-    def new_part(self) -> str:
-        """A new file, named at random, for one part of a fan-in intermediate."""
-        return join_uri(self.base, self.name, f"{uuid.uuid4().hex}.arrow")
+    def file(self, writer: str | None) -> str:
+        """The file *writer* keeps its part in, or the only file when there is no writer."""
+        if writer is None:
+            return join_uri(self.base, f"{self.name}.arrow")
+        return join_uri(self.base, self.name, f"{writer}.arrow")
 
 
-class FanInFrames:
-    """The frames a Polars backend accepts, aligned per intermediate to its first write.
+class PolarsCheckpointIO:
+    """Polars Arrow IPC backend with atomic write-then-rename."""
 
-    Safe to share between threads: one first write per intermediate fixes the schema.
-    """
+    def __init__(self, storage_options: dict[str, str]) -> None:
+        self._options = CheckpointOptions.from_storage(storage_options)
 
-    def __init__(self) -> None:
-        self._schemas: dict[str, pl.Schema] = {}
+    def probe(self, name: str, base: str, *, writer: str | None) -> pl.LazyFrame | None:
+        """Return a LazyFrame scanning the file of *writer*, or None if absent."""
+        uri = CheckpointAddress(name, base).file(writer)
+        fs, path = self._options.open(uri)
+        found = fs.exists(path)
+        event = EtlEvent.CHECKPOINT_HIT if found else EtlEvent.CHECKPOINT_MISSED
+        _log.info(event, extra={EtlKey.CHECKPOINT: name, EtlKey.URI: uri})
+        if not found:
+            return None
+        kwargs: dict[str, Any] = {"memory_map": not is_cloud_path(base)}
+        read_opts = self._options.object_store_read
+        if read_opts:
+            kwargs["storage_options"] = read_opts
+        return pl.scan_ipc(uri, **kwargs)
 
-    def admit(self, key: str, data: Any, *, append: bool) -> pl.LazyFrame:
-        """Return *data* ready to write for *key*.
+    def union(self, name: str, parts: Sequence[pl.LazyFrame]) -> pl.LazyFrame:
+        """Every row of *parts* with every column, null in the rows of a part without it.
 
-        The first frame of a *key* fixes its schema.  A later appended frame is
-        cast to it: a missing column is null and an extra one is dropped.
+        A column without any value in a part has no type there and takes the one
+        of the others.
+
+        Raises:
+            InvalidType: When two parts give one column different types.
+        """
+        schemas = [
+            {column: dtype for column, dtype in part.collect_schema().items() if dtype != pl.Null}
+            for part in parts
+        ]
+        FanInColumns(name, schemas).require_agreement()
+        return pl.concat(parts, how="diagonal_relaxed")
+
+    def write(self, name: str, base: str, data: Any, *, writer: str | None) -> None:
+        """Sink *data* as Arrow IPC atomically (write-then-rename)."""
+        frame = self.require_lazy(data)
+        final = CheckpointAddress(name, base).file(writer)
+        self._write_atomic(frame, final)
+        _log.info(EtlEvent.CHECKPOINT_WRITTEN, extra={EtlKey.CHECKPOINT: name, EtlKey.URI: final})
+
+    @staticmethod
+    def require_lazy(data: Any) -> pl.LazyFrame:
+        """Return *data* as the frame type this backend stores.
 
         Raises:
             InvalidType: When *data* is not a :class:`polars.LazyFrame`.
@@ -74,50 +94,7 @@ class FanInFrames:
                 f"Polars backend expects polars.LazyFrame, got {type(data).__qualname__!r}. "
                 "Verify that CheckpointStore was constructed without a SparkSession."
             )
-        first = self._schemas.get(key)
-        if first is None:
-            schema = data.collect_schema()
-            first = self._schemas.setdefault(key, schema)
-            if first is schema:
-                return data
-        if not append:
-            return data
-        columns = data.collect_schema().names()
-        return data.select(
-            pl.col(name).cast(dtype, strict=False).alias(name)
-            if name in columns
-            else pl.lit(None).cast(dtype).alias(name)
-            for name, dtype in first.items()
-        )
-
-
-class PolarsCheckpointIO:
-    """Polars Arrow IPC backend with atomic write-then-rename."""
-
-    def __init__(self, storage_options: dict[str, str]) -> None:
-        self._options = CheckpointOptions.from_storage(storage_options)
-        self._frames = FanInFrames()
-
-    def probe(self, name: str, base: str) -> Any | None:
-        """Return LazyFrame scanning *name* under *base*, or None if absent."""
-        scan_path = self._find_arrow(name, base)
-        if scan_path is None:
-            _log.info(EtlEvent.CHECKPOINT_MISSED, extra={EtlKey.CHECKPOINT: name, EtlKey.URI: base})
-            return None
-        kwargs: dict[str, Any] = {"memory_map": not is_cloud_path(base)}
-        read_opts = self._options.object_store_read
-        if read_opts:
-            kwargs["storage_options"] = read_opts
-        _log.info(EtlEvent.CHECKPOINT_HIT, extra={EtlKey.CHECKPOINT: name, EtlKey.URI: scan_path})
-        return pl.scan_ipc(scan_path, **kwargs)
-
-    def write(self, name: str, base: str, data: Any, *, append: bool) -> None:
-        """Sink *data* as Arrow IPC atomically (write-then-rename)."""
-        address = CheckpointAddress(name, base)
-        frame = self._frames.admit(address.key, data, append=append)
-        final = address.new_part() if append else address.single
-        self._write_atomic(frame, final)
-        _log.info(EtlEvent.CHECKPOINT_WRITTEN, extra={EtlKey.CHECKPOINT: name, EtlKey.URI: final})
+        return data
 
     def _write_atomic(self, frame: pl.LazyFrame, final: str) -> None:
         """Write *frame* to a temp object, then rename it to *final*.
@@ -127,19 +104,9 @@ class PolarsCheckpointIO:
         both: otherwise the surviving object lands with the bucket default key.
         """
         tmp = f"{final}{_WRITING}"
-        fs, p = fsspec.core.url_to_fs(tmp, **self._options.fsspec)
+        fs, p = self._options.open(tmp)
         fs.makedirs(fs._parent(p), exist_ok=True)
         object_store = self._options.object_store
         kwargs: dict[str, Any] = {"storage_options": object_store} if object_store else {}
         frame.sink_ipc(tmp, **kwargs)
         fs.rename(p, p.removesuffix(_WRITING))
-
-    def _find_arrow(self, name: str, base: str) -> str | None:
-        """Return scan path for *name* under *base*, or None if absent."""
-        fs, stored_base = fsspec.core.url_to_fs(base, **self._options.fsspec)
-        address, stored = CheckpointAddress(name, base), CheckpointAddress(name, stored_base)
-        if fs.exists(stored.single):
-            return address.single
-        if fs.exists(join_uri(stored_base, name)) and fs.glob(stored.parts):
-            return address.parts
-        return None

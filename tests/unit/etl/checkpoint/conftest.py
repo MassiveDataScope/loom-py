@@ -2,29 +2,19 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from pathlib import Path
+from typing import TYPE_CHECKING
 
 import polars as pl
 import pytest
 
-from loom.etl.checkpoint import CheckpointIO
 from loom.etl.engines.polars._checkpoint import PolarsCheckpointIO
 from loom.etl.engines.spark._checkpoint import SparkCheckpointIO
 from loom.etl.testing import InMemoryCatalog
+from tests.unit.etl.checkpoint.doubles import SalesRuns, StoreBackend
 
 if TYPE_CHECKING:
     from pyspark.sql import SparkSession
-
-
-@dataclass(frozen=True)
-class StoreBackend:
-    """A backend, a frame of its engine with the id 1, and how to read the ids back."""
-
-    io: CheckpointIO
-    frame: Any
-    ids: Callable[[Any], list[int]]
 
 
 @pytest.fixture
@@ -35,16 +25,18 @@ def catalog() -> InMemoryCatalog:
 @pytest.fixture
 def polars_backend() -> StoreBackend:
     return StoreBackend(
-        PolarsCheckpointIO({}),
-        pl.LazyFrame({"id": [1]}),
-        lambda frame: frame.collect()["id"].to_list(),
+        lambda: PolarsCheckpointIO({}),
+        pl.LazyFrame,
+        lambda frame: frame.collect().to_dicts(),
     )
 
 
 @pytest.fixture
 def spark_backend(spark: SparkSession) -> StoreBackend:
     return StoreBackend(
-        SparkCheckpointIO(spark), spark.range(1, 2), lambda frame: [r.id for r in frame.collect()]
+        lambda: SparkCheckpointIO(spark),
+        spark.createDataFrame,
+        lambda frame: [row.asDict() for row in frame.collect()],
     )
 
 
@@ -52,3 +44,8 @@ def spark_backend(spark: SparkSession) -> StoreBackend:
 def backend(request: pytest.FixtureRequest) -> StoreBackend:
     chosen: StoreBackend = request.getfixturevalue(request.param)
     return chosen
+
+
+@pytest.fixture
+def runs(tmp_path: Path, backend: StoreBackend) -> SalesRuns:
+    return SalesRuns(tmp_path, backend)

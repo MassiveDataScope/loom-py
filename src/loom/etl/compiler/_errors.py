@@ -168,6 +168,15 @@ class ETLErrorCode(IssueCode):
             field="{name}",
         ),
     )
+    DUPLICATE_FAN_IN_WRITER = (
+        "DUPLICATE_FAN_IN_WRITER",
+        Template(
+            "{component}: another step with this name already writes IntoTemp({name!r}). Each "
+            "fan-in writer keeps its part under its step name; give the steps names that differ "
+            "in more than upper case.",
+            field="{name}",
+        ),
+    )
     UNKNOWN_PARAM_FIELD = (
         "UNKNOWN_PARAM_FIELD",
         Template(

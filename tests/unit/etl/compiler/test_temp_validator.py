@@ -17,7 +17,7 @@ from loom.etl import (
     IntoTemp,
 )
 from loom.etl.checkpoint import CheckpointScope
-from loom.etl.compiler import ETLCompilationError, ETLCompiler, ETLErrorCode
+from loom.etl.compiler import ETLCompilationError, ETLCompiler, ETLErrorCode, filter_plan
 from loom.etl.compiler._plan import PipelinePlan, StepPlan, TargetBinding
 from loom.etl.compiler._validators_plan import WrittenTemps
 from loom.etl.declarative.target._temp import TempFanInSpec, TempSpec
@@ -73,7 +73,9 @@ class TestValidTempFlow:
         audited = AuditedFanInSpec(temp_name="orders_temp", temp_scope=CheckpointScope.ATTEMPT)
         writer = replace(produce, target_binding=TargetBinding(audited))
 
-        WrittenTemps().add_pipeline(self._rewired(plan, writer, writer, consume))
+        WrittenTemps().add_pipeline(
+            self._rewired(plan, writer, replace(writer, step_type=ProduceStep2), consume)
+        )
 
 
 class ConsumeFirstProc(ETLProcess[RunDateETLParams]):
@@ -225,6 +227,97 @@ class TestMixedFanInScopes:
             processes = [FanInRunKeyProc, FanInProc]
 
         assert ETLCompiler().compile(RunKeyPipeline).run_key_temp_names == {"orders_temp"}
+
+
+class TestFanInWriterNames:
+    @pytest.mark.parametrize("name", ["MixedFanInStep", "mixedFanInStep"], ids=["same", "case"])
+    def test_two_writers_of_one_temp_need_different_names(self, name: str) -> None:
+        class TwinProc(ETLProcess[RunDateETLParams]):
+            steps = [type(name, (MixedFanInStep,), dict(vars(MixedFanInStep)))]
+
+        class TwinPipeline(ETLPipeline[RunDateETLParams]):
+            processes = [FanInAttemptProc, TwinProc]
+
+        with pytest.raises(ETLCompilationError, match="orders_temp") as exc_info:
+            ETLCompiler().compile(TwinPipeline)
+
+        assert exc_info.value.code is ETLErrorCode.DUPLICATE_FAN_IN_WRITER
+
+
+class FirstPartProc(ETLProcess[RunDateETLParams]):
+    steps = [FanInFirstPart, MixedFanInStep]
+
+
+class SecondPartProc(ETLProcess[RunDateETLParams]):
+    steps = [FanInSecondPart]
+
+
+class ConsumePartsProc(ETLProcess[RunDateETLParams]):
+    steps = [ConsumeParts]
+
+
+class EarlyAndLateProc(ETLProcess[RunDateETLParams]):
+    steps = [FanInFirstPart, MixedFanInStep, [FanInSecondPart, ConsumeParts], ConsumeParts]
+
+
+class TestFanInReaders:
+    @pytest.mark.parametrize(
+        "members",
+        [
+            pytest.param([EarlyAndLateProc], id="parallel-steps"),
+            pytest.param(
+                [FirstPartProc, [SecondPartProc, ConsumePartsProc], ConsumePartsProc],
+                id="parallel-processes",
+            ),
+        ],
+    )
+    def test_a_reader_sees_the_writers_that_run_before_it(self, members: list[Any]) -> None:
+        class EarlyAndLatePipeline(ETLPipeline[RunDateETLParams]):
+            processes = members
+
+        plan = ETLCompiler().compile(EarlyAndLatePipeline)
+
+        assert [step.attempt_inputs for step in plan.steps if step.attempt_inputs] == [
+            {("parts", "FanInFirstPart")},
+            {("parts", "FanInFirstPart"), ("parts", "FanInSecondPart")},
+        ]
+
+
+class RelayStep(ETLStep[RunDateETLParams]):
+    parts = FromTemp("parts")
+    target = IntoTemp("orders_temp")
+
+    def execute(self, params: RunDateETLParams, *, parts: Any) -> Any:
+        return parts
+
+
+class TestStepsLeft:
+    @pytest.mark.parametrize(
+        ("done", "left"),
+        [
+            pytest.param((), ("OrdersTempConsumeStep",), id="nothing-done"),
+            pytest.param(
+                ("FanInFirstPart", "RelayStep", "FanInSecondPart"),
+                ("FanInFirstPart", "RelayStep", "OrdersTempConsumeStep"),
+                id="only-the-writers-it-depends-on",
+            ),
+        ],
+    )
+    def test_a_later_attempt_repeats_the_writers_of_the_temps_it_lost(
+        self, done: tuple[str, ...], left: tuple[str, ...]
+    ) -> None:
+        class RelayProc(ETLProcess[RunDateETLParams]):
+            steps = [FanInFirstPart, [RelayStep, FanInSecondPart]]
+
+        class RelayPipeline(ETLPipeline[RunDateETLParams]):
+            processes = [RelayProc, OrphanConsumeProc]
+
+        plan = ETLCompiler().compile(RelayPipeline)
+
+        selected = plan.steps_left(done, ["OrphanConsumeProc"])
+
+        assert selected == left
+        assert tuple(step.name for step in filter_plan(plan, selected).steps) == left
 
 
 class ConsumeProc(ETLProcess[RunDateETLParams]):

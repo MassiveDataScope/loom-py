@@ -117,8 +117,9 @@ class ETLCompiler:
             self._compile_pipeline_item(item, pipeline_type, params_type)
             for item in pipeline_type.processes
         )
-        plan = PipelinePlan(pipeline_type=pipeline_type, params_type=params_type, nodes=nodes)
-        WrittenTemps().add_pipeline(plan)
+        plan = WrittenTemps().add_pipeline(
+            PipelinePlan(pipeline_type=pipeline_type, params_type=params_type, nodes=nodes)
+        )
         if self._catalog is not None:
             CatalogTables(self._catalog).add_pipeline(plan)
         if self._config_context is not None:

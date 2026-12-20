@@ -224,7 +224,7 @@ class TestIntoTempRejectsEagerFrames:
 
 # 4 ---------------------------------------------------------------------------
 class TestFanIn:
-    def test_two_writers_concatenate_and_align_to_the_first_schema(self) -> None:
+    def test_two_writers_concatenate_with_the_columns_of_both(self) -> None:
         runner = (
             PolarsStepRunner()
             .seed("raw.a", [(1, 10.0)], ["id", "amount"])
@@ -237,9 +237,9 @@ class TestFanIn:
         first.assert_count(1)
         assert result.temp_name == "parts"
         frame = result.to_polars().sort("id")
-        assert frame.columns == ["id", "amount"]
+        assert frame.columns == ["id", "amount", "extra"]
         assert frame.schema["amount"] == pl.Float64
-        assert frame.to_dict(as_series=False) == {"id": [1, 2], "amount": [10.0, None]}
+        assert frame.rows() == [(1, 10.0, None), (2, None, "x")]
 
 
 # 5 ---------------------------------------------------------------------------

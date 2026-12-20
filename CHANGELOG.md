@@ -22,6 +22,7 @@
   `tuple(step.name for step in plan.steps)`, and to keep only some processes read
   `process.steps` of each `plan.processes` whose `process.name` you want.
   `plan.stage_names` is new: every process and step name `include=` accepts.
+  So is `plan.steps_left(done)`, the steps a later attempt has to run.
   So are `plan.temp_names`, every temp a step writes or reads, and `plan.run_key_temp_names`,
   the ones written with `CheckpointScope.RUN_KEY`.
   `validate_step_catalog`, `validate_process_catalog`, `validate_plan_catalog` and
@@ -35,6 +36,49 @@
   A pipeline that mixes `ATTEMPT` and `RUN_KEY` for one name no longer compiles
   (`INVALID_TEMP_SCOPE_MIX`): each scope has its own folder and `FromTemp` read only one,
   so the rows of the other writers were lost without an error.
+
+- **ETL:** trying a run again leaves its temps as if it had never failed. Each step that
+  writes a fan-in temp keeps its own part, named after the step, and replaces it when it
+  runs again; before, a retry added its rows to the ones already there. A first attempt
+  (`RunAttempt.first`) with a run key deletes the temps earlier runs of the key left,
+  whatever steps it selects, and fails if it cannot; pass `failed.next_attempt()`
+  to keep it. Do not run one key twice at once, nor use it
+  for two pipelines: the runs delete each other's temps.
+  A Prefect flow continues only when its manifest has a finished step, and then runs again
+  the finished steps whose `ATTEMPT` temp a pending step reads. Without one it starts from
+  scratch, so selecting with `processes` only the steps that read a `RUN_KEY` temp no longer
+  finds it. Selecting only finished processes no longer deletes the manifest of the others.
+
+- **ETL:** `FromTemp` reads a fan-in temp from the writers that run before it in the
+  pipeline, and fails if the part of one is missing; before, it read whatever was there.
+  It looks only in the folder of the scope the temp is written with.
+  Selecting with `include` the reader and only some writers of a new run is now an error.
+  Parts written by an earlier version are not read: start a run that failed before the
+  upgrade again with `RunAttempt.first`, and in Prefect delete its manifest.
+
+- **ETL:** a fan-in temp has every column of every writer, null where a writer lacks it.
+  Before, the first writer fixed the columns: the others lost their extra ones, and values
+  that did not convert became null. A column with different types is now an error
+  (`InvalidType`); cast it in one of the steps. On Spark this includes `int` and `bigint`,
+  and two names that Spark reads as one column, such as `ID` and `id`.
+  Two writers of one temp need step names that differ in more than upper case
+  (`DUPLICATE_FAN_IN_WRITER`), so one step cannot be listed twice as a writer.
+  `CheckpointIO.write` and `CheckpointStore.put` take `writer=` in place of `append=`.
+  `CheckpointIO.probe` takes `writer=` and returns one part, `CheckpointIO.union` is new and
+  joins them, and `CheckpointStore.get` takes the `writers` to join and the `scope`.
+  The events `CHECKPOINT_HIT` and `CHECKPOINT_MISSED` are now logged once for each part,
+  with its own URI.
+
+- **ETL:** the name of a temp ignores upper case and the blanks around it: `IntoTemp("Sales")`
+  and `FromTemp("sales")` are one temp, stored as `sales`. Two temps that differed only in
+  upper case are now one, and no longer compile unless both are `is_fan_in`. Any other
+  character than ASCII letters, digits, `-`, `_` and `.` is refused, as in a run key
+  (`InvalidValue`): `sales/daily` was stored in the folder of `sales`, and `a*` also read the
+  rows of `ab`. Rename it, for example `sales/daily` to `sales_daily`.
+
+- **Prefect:** `etl_flow` with a `manifest_store` refuses a pipeline where two processes or
+  steps have one name (`InvalidValue`), also one step listed twice. The manifest knows them
+  only by name: when one finished, a retry skipped the other. Give each its own name.
 
 - **ETL:** `ETLRunner.run` takes the attempt as one object. Replace `run_id`,
   `correlation_id`, `attempt` and `last_attempt` with

@@ -5,12 +5,14 @@ Internal module — not part of the public API.
 
 from __future__ import annotations
 
+import functools
 import logging
-import threading
+from collections.abc import Sequence
 from typing import Any
 
 from loom.core.errors import InvalidType
 from loom.etl._uri import join_uri
+from loom.etl.checkpoint._fan_in import FanInColumns
 from loom.etl.event import EtlEvent, EtlKey
 
 _log = logging.getLogger(__name__)
@@ -30,34 +32,33 @@ class SparkCheckpointIO:
 
     def __init__(self, spark: Any) -> None:
         self._spark = spark
-        self._schemas: dict[str, Any] = {}
-        self._schema_lock = threading.Lock()
 
-    def probe(self, name: str, base: str) -> Any | None:
+    def probe(self, name: str, base: str, *, writer: str | None) -> Any | None:
         """Return a ``DataFrame`` reading *name* under *base*, or ``None`` if absent.
 
         Args:
             name: Logical intermediate name.
             base: Scope-level base directory path.
+            writer: The fan-in step whose part to read; ``None`` reads the whole.
 
         Returns:
             Spark DataFrame when found; ``None`` when the path does not exist.
         """
-        path = join_uri(base, name)
+        path = self._path(name, base, writer)
         frame = self._read(path)
         event = EtlEvent.CHECKPOINT_MISSED if frame is None else EtlEvent.CHECKPOINT_HIT
         _log.info(event, extra={EtlKey.CHECKPOINT: name, EtlKey.URI: path})
         return frame
 
-    def write(self, name: str, base: str, data: Any, *, append: bool) -> None:
+    def write(self, name: str, base: str, data: Any, *, writer: str | None) -> None:
         """Write *data* as a Parquet directory under *base*.
 
         Args:
             name:   Logical intermediate name.
             base:   Scope-level base directory path.
             data:   ``pyspark.sql.DataFrame`` to materialise.
-            append: When ``True``, appends to any existing Parquet data for
-                    this name (fan-in).  When ``False``, overwrites.
+            writer: The fan-in step whose part this is; it replaces only the
+                    part that step left before.  ``None`` replaces everything.
 
         Raises:
             InvalidType: When *data* is not a ``pyspark.sql.DataFrame``.
@@ -67,20 +68,41 @@ class SparkCheckpointIO:
                 f"Spark backend expects pyspark.sql.DataFrame, got {type(data).__qualname__!r}. "
                 "Verify that CheckpointStore was constructed with a SparkSession."
             )
-        path = join_uri(base, name)
-        frame = data
-        schema_key = f"{base}/{name}"
-
-        with self._schema_lock:
-            existing_schema = self._schemas.get(schema_key)
-            if existing_schema is None:
-                self._schemas[schema_key] = frame.schema
-
-        if append and existing_schema is not None:
-            frame = self._align(frame, existing_schema)
-
-        frame.write.mode("append" if append else "overwrite").parquet(path)
+        path = self._path(name, base, writer)
+        data.write.mode("overwrite").parquet(path)
         _log.debug(EtlEvent.CHECKPOINT_WRITTEN, extra={EtlKey.CHECKPOINT: name, EtlKey.URI: path})
+
+    def union(self, name: str, parts: Sequence[Any]) -> Any:
+        """Every row of *parts* with every column, null in the rows of a part without it.
+
+        Raises:
+            InvalidType: When two parts give one column different types, also ``int``
+                and ``bigint``, or Spark reads two of their columns as one, such as
+                ``ID`` and ``id``.
+        """
+        schemas = [{field.name: field.dataType for field in part.schema} for part in parts]
+        FanInColumns(name, schemas).require_agreement()
+        given = list(dict.fromkeys(column for schema in schemas for column in schema))
+        joined = InvalidType(
+            f"The writers of IntoTemp({name!r}) give the columns {given}, and Spark reads two "
+            "of them as one. Give each column one spelling in every step."
+        )
+        try:
+            rows = functools.reduce(
+                lambda rows, part: rows.unionByName(part, allowMissingColumns=True), parts
+            )
+        except Exception as exc:
+            if not self._is_analysis_error(exc):
+                raise
+            raise joined from exc
+        if len(rows.columns) < len(given):
+            raise joined
+        return rows
+
+    @staticmethod
+    def _path(name: str, base: str, writer: str | None) -> str:
+        """The folder of the part of *writer*, or of the whole intermediate."""
+        return join_uri(base, name) if writer is None else join_uri(base, name, writer)
 
     @staticmethod
     def _is_dataframe(obj: Any) -> bool:
@@ -105,21 +127,12 @@ class SparkCheckpointIO:
         try:
             return self._spark.read.parquet(path)
         except Exception as exc:
-            t = type(exc)
-            if t.__module__.startswith("pyspark") and t.__name__ == "AnalysisException":
+            if self._is_analysis_error(exc):
                 return None
             raise
 
     @staticmethod
-    def _align(frame: Any, schema: Any) -> Any:
-        """Cast/reorder *frame* to *schema* and drop extra columns."""
-        from pyspark.sql import functions as F  # noqa: PLC0415
-
-        source_cols = set(frame.columns)
-        projected: list[Any] = []
-        for field in schema.fields:
-            if field.name in source_cols:
-                projected.append(F.col(field.name).cast(field.dataType).alias(field.name))
-            else:
-                projected.append(F.lit(None).cast(field.dataType).alias(field.name))
-        return frame.select(*projected)
+    def _is_analysis_error(exc: Exception) -> bool:
+        """Whether Spark refused the plan; by name, as pyspark is an optional dependency."""
+        t = type(exc)
+        return t.__module__.startswith("pyspark") and t.__name__ == "AnalysisException"

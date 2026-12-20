@@ -62,39 +62,38 @@ class EtlFlowBody:
         )
 
         manifest = load_or_init_manifest(self.manifest_store, run_key)
-        pending = self._resolve_pending(processes, manifest)
+        done = completed_steps(manifest)
+        pending = list(self.plan.steps_left(done, processes))
 
         if not pending:
-            maybe_delete_manifest(self.manifest_store, run_key)
+            if not self.plan.steps_left(done):
+                maybe_delete_manifest(self.manifest_store, run_key)
             return
 
         observers = build_observers(flow_run_id, self.manifest_store, manifest)
         self._invoke_runner(
-            actual_config_path, params_obj, pending, run_key, observers, environment
+            actual_config_path,
+            params_obj,
+            pending,
+            self._open_attempt(run_key, manifest),
+            observers,
+            environment,
         )
         set_run_summary(self._etl_summary(pending))
         maybe_delete_manifest(self.manifest_store, run_key)
 
-    def _resolve_pending(
-        self,
-        processes: tuple[str, ...] | None,
-        manifest: RunManifest,
-    ) -> list[str]:
-        done = completed_steps(manifest)
-        return [
-            step.name
-            for process in self.plan.processes
-            if processes is None or process.name in processes
-            for step in process.steps
-            if step.name not in done
-        ]
+    @staticmethod
+    def _open_attempt(run_key: str, manifest: RunManifest) -> RunAttempt:
+        """Continue the run when some steps are done; otherwise start it from scratch."""
+        first = RunAttempt.first(run_key=run_key)
+        return first.next_attempt() if completed_steps(manifest) else first
 
     def _invoke_runner(
         self,
         config_path: str,
         params_obj: Any,
         pending: list[str],
-        run_key: str,
+        attempt: RunAttempt,
         observers: list[Any],
         environment: Environment,
     ) -> None:
@@ -108,7 +107,7 @@ class EtlFlowBody:
             self.pipeline,
             params_obj,
             include=pending,
-            attempt=RunAttempt.first(run_key=run_key),
+            attempt=attempt,
         )
 
     def _etl_summary(self, pending: list[str]) -> str:

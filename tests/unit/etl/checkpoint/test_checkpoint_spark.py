@@ -8,6 +8,7 @@ import pytest
 
 from loom.core.errors import InvalidType
 from loom.etl.engines.spark._checkpoint import SparkCheckpointIO
+from tests.unit.etl.checkpoint.doubles import StoreBackend
 
 
 class AnalysisException(Exception):
@@ -57,33 +58,57 @@ class TestSparkCheckpointIO:
         ids=["classic", "connect"],
     )
     @pytest.mark.parametrize(
-        ("append", "mode"),
-        [(False, "overwrite"), (True, "append")],
-        ids=["overwrite", "append"],
+        ("writer", "folder"),
+        [(None, "orders"), ("WebStep", "orders/WebStep")],
+        ids=["whole", "part"],
     )
     def test_write_stores_a_spark_frame_under_its_name(
-        self, module: str, append: bool, mode: str
+        self, module: str, writer: str | None, folder: str
     ) -> None:
         frame = type("DataFrame", (RecordedFrame,), {"__module__": module})()
         backend = SparkCheckpointIO(FailingSession(RuntimeError("unused")))
 
-        backend.write("orders", "/var/lib/loom/tmp", frame, append=append)
+        backend.write("orders", "/var/lib/loom/tmp", frame, writer=writer)
 
-        assert frame.written == [(mode, "/var/lib/loom/tmp/orders")]
+        assert frame.written == [("overwrite", f"/var/lib/loom/tmp/{folder}")]
 
     def test_probe_finds_nothing_at_a_missing_path(self) -> None:
         backend = SparkCheckpointIO(FailingSession(AnalysisException("missing")))
 
-        assert backend.probe("orders", "/var/lib/loom/missing") is None
+        assert backend.probe("orders", "/var/lib/loom/missing", writer=None) is None
 
     def test_probe_raises_any_other_read_error(self) -> None:
         backend = SparkCheckpointIO(FailingSession(RuntimeError("boom")))
 
         with pytest.raises(RuntimeError, match="boom"):
-            backend.probe("orders", "/var/lib/loom/missing")
+            backend.probe("orders", "/var/lib/loom/missing", writer=None)
 
     def test_write_refuses_a_frame_that_is_not_from_spark(self) -> None:
         backend = SparkCheckpointIO(FailingSession(RuntimeError("unused")))
 
         with pytest.raises(InvalidType, match="Spark backend expects pyspark"):
-            backend.write("orders", "/var/lib/loom/tmp", object(), append=False)
+            backend.write("orders", "/var/lib/loom/tmp", object(), writer=None)
+
+    @pytest.mark.spark
+    @pytest.mark.parametrize(
+        ("one", "other", "value"),
+        [("ID", "id", 2), ("I", "ı", 2), ("ID", "id", [2])],
+        ids=["case", "letter", "case-and-type"],
+    )
+    def test_union_refuses_two_columns_that_spark_reads_as_one(
+        self, spark_backend: StoreBackend, one: str, other: str, value: Any
+    ) -> None:
+        parts = [spark_backend.frame([{one: 1}]), spark_backend.frame([{other: value}])]
+
+        with pytest.raises(InvalidType, match=f"'sales'.*'{one}'.*'{other}'"):
+            spark_backend.open_io().union("sales", parts)
+
+    @pytest.mark.spark
+    def test_union_keeps_two_columns_that_spark_tells_apart(
+        self, spark_backend: StoreBackend
+    ) -> None:
+        parts = [spark_backend.frame([{"ß": 1}]), spark_backend.frame([{"ss": 2}])]
+
+        rows = spark_backend.rows(spark_backend.open_io().union("sales", parts))
+
+        assert rows == [{"ß": 1, "ss": None}, {"ß": None, "ss": 2}]

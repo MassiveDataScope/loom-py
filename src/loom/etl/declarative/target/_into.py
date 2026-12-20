@@ -30,6 +30,7 @@ from loom.core.expr.nodes import (
     ExprNode,
 )
 from loom.core.schema import SchemaMode
+from loom.etl._folder_name import TempName
 from loom.etl.declarative._checkpoint_scope import CheckpointScope
 from loom.etl.declarative._declared_table import DeclaredTable, TableDeclaration
 from loom.etl.declarative._format import Format
@@ -570,13 +571,21 @@ class IntoTemp:
     Args:
         name:   Logical name identifying this intermediate.  By default the
                 name must be unique across the pipeline — the compiler raises
-                if two steps write to the same name.
+                if two steps write to the same name.  Upper case and the blanks
+                around it are ignored: ``"Sales"`` and ``"sales"`` are one name.
         scope:  Lifetime scope.  Defaults to :attr:`~loom.etl.CheckpointScope.ATTEMPT`.
         is_fan_in: When ``True``, multiple steps may write to this name; their
                    outputs are concatenated and exposed as one logical
                    intermediate.  All writers for a given name must agree on
                    the same ``is_fan_in`` value — mixing ``True`` and
-                   ``False`` is a compile-time error.
+                   ``False`` is a compile-time error.  The reader gets every
+                   column of every writer, null where a writer lacks it; one
+                   column with different types is an error.  A step that runs
+                   again replaces its own rows.
+
+    Raises:
+        InvalidValue: When *name* has anything but ASCII letters, digits, ``-``, ``_``
+            and ``.``, or starts with ``.``: it could open another intermediate.
 
     Example::
 
@@ -596,7 +605,7 @@ class IntoTemp:
         scope: CheckpointScope = CheckpointScope.ATTEMPT,
         is_fan_in: bool = False,
     ) -> None:
-        self._name = name
+        self._name = TempName(name)
         self._scope = scope
         self._is_fan_in = is_fan_in
 
