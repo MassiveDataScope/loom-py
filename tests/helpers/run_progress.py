@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import itertools
+import threading
 from collections.abc import Callable
 
 from loom.etl.deployment import RunProgress
@@ -21,6 +22,7 @@ class InMemoryProgressStore:
         self.before_save: Callable[[], None] = lambda: None
         self.after_save: Callable[[], None] = lambda: None
         self._revisions = itertools.count(1)
+        self._swap = threading.Lock()
 
     def fail_next_save(self, error: Exception, *, written: bool = False) -> None:
         """Raise *error* from the next save, once its write took effect when *written*."""
@@ -38,11 +40,12 @@ class InMemoryProgressStore:
 
     def save(self, progress: RunProgress) -> RunProgress | None:
         self.before_save()
-        stored = self.stored.get(progress.run_key)
-        if progress.revision != (None if stored is None else stored.revision):
-            return None
-        kept = progress.with_revision(str(next(self._revisions)))
-        self.stored[progress.run_key] = kept
+        with self._swap:
+            stored = self.stored.get(progress.run_key)
+            if progress.revision != (None if stored is None else stored.revision):
+                return None
+            kept = progress.with_revision(str(next(self._revisions)))
+            self.stored[progress.run_key] = kept
         self.saved.append(kept)
         self.after_save()
         return kept

@@ -143,6 +143,17 @@ class TestHoldingTheKey:
 
         assert len(progress_store.saved) == 1
 
+    def test_a_step_that_ends_renews_the_key(self, progress_store: InMemoryProgressStore) -> None:
+        claim = RunClaim.take(progress_store, _KEY, lease=_LEASE)
+        taken = progress_store.stored[_KEY].deadline
+
+        claim.on_event(_EXTRACTED)
+
+        renewed = progress_store.stored[_KEY].deadline
+        assert taken is not None
+        assert renewed is not None
+        assert renewed > taken
+
     def test_a_save_that_fails_is_logged_and_the_next_one_carries_its_step(
         self, progress_store: InMemoryProgressStore, caplog: pytest.LogCaptureFixture
     ) -> None:
@@ -179,7 +190,6 @@ class TestLosingTheKey:
 
         with pytest.raises(RunKeyTakenOver) as lost, frozen:
             frozen.on_event(_EXTRACTED)
-            frozen.complete()
 
         assert lost.value.attempt == frozen.attempt
         assert progress_store.stored[_KEY].attempt == following.attempt
@@ -187,6 +197,19 @@ class TestLosingTheKey:
         assert [(r.msg, getattr(r, LogField.ATTEMPT)) for r in caplog.records] == [
             (EtlEvent.RUN_KEY_TAKEN_OVER, 1)
         ]
+
+    def test_an_attempt_whose_key_was_taken_cannot_complete_the_run(
+        self, progress_store: InMemoryProgressStore
+    ) -> None:
+        frozen = RunClaim.take(progress_store, _KEY, lease=_LEASE)
+        progress_store.stored[_KEY] = make(
+            RunProgress, run_key=_KEY, completed_at=None, revision="other"
+        )
+
+        with pytest.raises(RunKeyTakenOver):
+            frozen.complete()
+
+        assert progress_store.stored[_KEY].completed_at is None
 
     def test_the_error_of_a_step_is_not_hidden(self, progress_store: InMemoryProgressStore) -> None:
         claim = RunClaim.take(progress_store, _KEY, lease=_LEASE)
@@ -224,6 +247,8 @@ class TestLettingTheKeyGo:
             if error is not None:
                 raise error
 
+
+class TestErrors:
     @pytest.mark.parametrize(
         "error",
         [

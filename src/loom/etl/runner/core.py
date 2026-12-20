@@ -445,8 +445,8 @@ class ETLRunner:
                 retry passes :meth:`RunAttempt.next_attempt` of the failed one,
                 which keeps its ``RUN_KEY`` temporaries.
             finishes_run: Whether the run is done once this attempt succeeds.
-                ``False`` when *include* leaves steps for a later attempt, which
-                may read the ``RUN_KEY`` temporaries: they are kept.
+                ``False`` keeps the ``RUN_KEY`` temporaries, for a later attempt or
+                until the caller ends the run with :meth:`cleanup_run_key`.
 
         Raises:
             InvalidUse: When a selected step writes or reads a ``RUN_KEY`` temporary
@@ -485,7 +485,7 @@ class ETLRunner:
         self._executor.flush()
 
     def cleanup_run_key(self, run_key: str) -> None:
-        """Delete the ``RUN_KEY`` intermediates of a run abandoned after a failure."""
+        """Delete the ``RUN_KEY`` intermediates of a run that no attempt will continue."""
         if self._checkpoint_store is None:
             raise InvalidUse(
                 "cleanup_run_key() requires checkpoint_root (storage.temp.root) "

@@ -33,8 +33,7 @@ class RunProgress(LoomFrozenStruct, frozen=True, kw_only=True):
         run_id: The run, the same on every attempt.
         attempt_id: The last attempt that took the key.
         number: Position of that attempt in the run, from 1.
-        launch: The launcher's name for the last execution that took the key, or
-            ``None`` when it gave none.
+        launches: The launchers' names for the executions that worked on this run.
         deadline: Until when that attempt holds the key; ``None`` once it let it go.
         completed_at: When the last step of the run ended; ``None`` while one is left.
         steps: The steps that have ended. A step that is absent is pending.
@@ -48,7 +47,7 @@ class RunProgress(LoomFrozenStruct, frozen=True, kw_only=True):
     run_id: str
     attempt_id: str
     number: int
-    launch: str | None = None
+    launches: tuple[str, ...] = ()
     deadline: datetime | None
     completed_at: datetime | None = None
     steps: tuple[StepProgress, ...] = ()
@@ -69,8 +68,7 @@ class RunProgress(LoomFrozenStruct, frozen=True, kw_only=True):
         """The progress of a new attempt, which holds a key that no attempt holds.
 
         It continues the stored run, with the steps already done, when that run has
-        steps left or when it was this same *launch* that completed it. Otherwise it
-        opens a new run.
+        steps left. Otherwise it opens a new run.
 
         Args:
             stored: What the key has, or ``None``.
@@ -80,26 +78,28 @@ class RunProgress(LoomFrozenStruct, frozen=True, kw_only=True):
             launch: The launcher's name for this execution.
             resume: Whether a run with steps left is continued.
         """
-        if stored is not None and stored._is_continued_by(launch, resume=resume):
+        if stored is not None and stored.completed_at is None and resume:
             attempt, steps = stored.attempt.next_attempt(), stored.steps
+            launches = stored.launches
         else:
-            attempt, steps = RunAttempt.first(run_key=run_key), ()
+            attempt, steps, launches = RunAttempt.first(run_key=run_key), (), ()
+        if launch is not None and launch not in launches:
+            launches = (*launches, launch)
         return cls(
             run_key=run_key,
             run_id=attempt.run_id,
             attempt_id=attempt.attempt_id,
             number=attempt.number,
-            launch=launch,
+            launches=launches,
             deadline=now + lease,
             steps=steps,
             updated_at=now,
             revision=None if stored is None else stored.revision,
         )
 
-    def _is_continued_by(self, launch: str | None, *, resume: bool) -> bool:
-        if self.completed_at is None:
-            return resume
-        return launch is not None and launch == self.launch
+    def is_completed_for(self, launch: str | None) -> bool:
+        """Whether the run is completed and *launch* worked on it."""
+        return self.completed_at is not None and launch in self.launches
 
     def is_held(self, now: datetime) -> bool:
         """Whether an attempt holds the key at *now*."""
@@ -120,20 +120,17 @@ class RunProgress(LoomFrozenStruct, frozen=True, kw_only=True):
         """Names of the steps that succeeded, which the next attempt skips."""
         return frozenset(step.step for step in self.steps if step.status == RunStatus.SUCCESS)
 
-    def with_step(self, step: str, status: RunStatus, *, now: datetime, lease: timedelta) -> Self:
-        """This progress with a step that ended at *now*, and the key held for another *lease*.
+    def with_step(self, step: str, status: RunStatus, *, now: datetime) -> Self:
+        """This progress with a step that ended at *now*.
 
         Args:
             step: Step class name. Its earlier result, if any, is replaced.
             status: ``SUCCESS`` or ``FAILED``.
             now: When the step ended.
-            lease: How long the key is held from *now*.
         """
         ended = StepProgress(step=step, status=status)
         others = (known for known in self.steps if known.step != step)
-        return msgspec.structs.replace(
-            self, steps=(*others, ended), deadline=now + lease, updated_at=now
-        )
+        return msgspec.structs.replace(self, steps=(*others, ended), updated_at=now)
 
     def with_deadline(self, now: datetime, lease: timedelta) -> Self:
         """This progress with the key held for another *lease* from *now*."""
@@ -141,15 +138,11 @@ class RunProgress(LoomFrozenStruct, frozen=True, kw_only=True):
 
     def with_completion(self, now: datetime) -> Self:
         """This progress with no step of the run left."""
-        return msgspec.structs.replace(self, completed_at=self.completed_at or now, updated_at=now)
+        return msgspec.structs.replace(self, completed_at=now, updated_at=now)
 
     def with_release(self, now: datetime) -> Self:
         """This progress with the key free."""
         return msgspec.structs.replace(self, deadline=None, updated_at=now)
-
-    def without_attempt(self, earlier: Self) -> Self:
-        """The *earlier* progress, as it was before the last attempt took the key."""
-        return msgspec.structs.replace(earlier, launch=self.launch, revision=self.revision)
 
     def with_revision(self, revision: str | None) -> Self:
         """This progress as read from the stored copy that *revision* names."""

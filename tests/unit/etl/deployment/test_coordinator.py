@@ -79,24 +79,27 @@ class TestRetries:
         assert second.number == 1
         assert second.run_id != first.run_id
 
-    def test_a_launch_delivered_again_after_its_success_runs_nothing(
+    @pytest.mark.parametrize("again", ["failed", "finished"])
+    def test_a_launch_of_a_completed_run_delivered_again_runs_nothing(
         self,
         coordinator: CoordinatorFactory,
         progress_store: InMemoryProgressStore,
         spans: EventCollector,
+        again: str,
     ) -> None:
         orders = coordinator(progress_store=progress_store)
-        delivered = msgspec.structs.replace(_DAY, launch="a1b2")
+        with pytest.raises(ConnectionError):
+            orders.run(msgspec.structs.replace(_FAILING_DAY, launch="failed"))
+        finished = orders.run(msgspec.structs.replace(_DAY, launch="finished"))
+        stored = progress_store.stored[_RUN_KEY]
 
-        first = orders.run(delivered, observers=[spans])
-        completed_at = progress_store.stored[_RUN_KEY].completed_at
-        second = orders.run(delivered, observers=[spans])
+        result = orders.run(msgspec.structs.replace(_DAY, launch=again), observers=[spans])
 
-        assert second == first
-        assert progress_store.stored[_RUN_KEY].completed_at == completed_at
-        assert len(spans.of(Scope.PIPELINE, EventKind.START)) == 1
+        assert result == finished
+        assert progress_store.stored[_RUN_KEY] == stored
+        assert spans.of(Scope.PIPELINE, EventKind.START) == []
 
-    def test_the_launch_that_completes_the_run_of_a_killed_one_is_known_when_it_comes_again(
+    def test_a_run_killed_after_its_last_step_is_completed_by_the_next_launch(
         self,
         coordinator: CoordinatorFactory,
         progress_store: InMemoryProgressStore,
@@ -105,7 +108,6 @@ class TestRetries:
         progress_store.stored[_RUN_KEY] = make(
             RunProgress,
             run_key=_RUN_KEY,
-            launch="killed",
             deadline=datetime(2024, 1, 1, tzinfo=UTC),
             completed_at=None,
             steps=tuple(
@@ -113,11 +115,8 @@ class TestRetries:
                 for name in ("AcmeExtract", "AcmePublish")
             ),
         )
-        orders = coordinator(progress_store=progress_store)
-        delivered = msgspec.structs.replace(_DAY, launch="a1b2")
 
-        for _ in range(2):
-            orders.run(delivered, observers=[spans])
+        coordinator(progress_store=progress_store).run(_DAY, observers=[spans])
 
         assert progress_store.stored[_RUN_KEY].completed_at is not None
         assert spans.of(Scope.PIPELINE, EventKind.START) == []
@@ -294,11 +293,17 @@ class TestRequest:
         )
 
     def test_an_empty_selection_starts_no_run(
-        self, coordinator: CoordinatorFactory, spans: EventCollector
+        self,
+        coordinator: CoordinatorFactory,
+        progress_store: InMemoryProgressStore,
+        spans: EventCollector,
     ) -> None:
-        coordinator().run(msgspec.structs.replace(_DAY, include=()), observers=[spans])
+        orders = coordinator(progress_store=progress_store)
+
+        orders.run(msgspec.structs.replace(_DAY, include=()), observers=[spans])
 
         assert spans.of(Scope.PIPELINE, EventKind.START) == []
+        assert progress_store.stored == {}
 
     @pytest.mark.parametrize("name", ["__class__", "business_date"])
     def test_a_run_key_field_the_params_do_not_declare_is_refused(
@@ -320,7 +325,7 @@ class TestRequest:
         orders.run(_ONLY_EXTRACT, observers=[spans])
 
         assert spans.of(Scope.PIPELINE, EventKind.START) == []
-        assert orders.run(_DAY).attempt.number == 2
+        assert orders.run(_DAY).attempt.number == 3
 
     def test_parameters_the_launcher_decoded_are_used_instead_of_the_request(
         self, coordinator: CoordinatorFactory

@@ -189,7 +189,6 @@ class TestBackfillFlow:
             (_FINALIZE_PROCESS,),
             1,
         )
-        assert finalize.kwargs["finishes_run"] is True
 
     def test_start_from_skips_earlier_days(self, tmp_path: Path, runner: MagicMock) -> None:
         flow = _build_flow(tmp_path)

@@ -1696,8 +1696,8 @@ def handler(event, context):
 - A failed run raises its error and keeps its progress. The next launch of the same run
   key is the next attempt: same `run_id`, and the steps that succeeded are skipped.
 - A launch after a success is a new run, and so is every launch without a
-  `progress_store`. When the launch that completed the run is delivered again, with the
-  same `launch` value, nothing runs.
+  `progress_store`. When a launch that worked on the completed run is delivered again, with
+  the same `launch` value, nothing runs.
 - A selection that leaves steps undone does not end the run: the next launch of the run
   key runs the steps that are left, and reads the `RUN_KEY` temporaries of the earlier ones.
 - `include` names the processes or steps to run; an empty one runs none. `anchor` is the

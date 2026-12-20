@@ -38,7 +38,7 @@
   the steps that are left. `ETLRunner.run` takes `finishes_run=False` for this, and
   `CheckpointStore.close_attempt` takes `run_finished=` in place of `succeeded=`.
 
-- **ETL:** a launch delivered again after it completed its run, with the same
+- **ETL:** a launch delivered again after its run was completed, with the same
   `DeploymentRunRequest.launch`, runs nothing. In Prefect the launch is the flow run id.
 
 - **ETL:** the attempts of a run are now counted and share its `run_id`. With a progress

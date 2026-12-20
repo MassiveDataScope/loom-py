@@ -34,7 +34,7 @@ class DeploymentRunCoordinator:
     With a progress store, a launch after a failed one continues the same run: it
     keeps the ``run_id``, takes the next attempt number and skips the steps that
     succeeded. A launch after a success opens a new run, unless the request has the
-    ``launch`` of that success: then nothing runs. Two launches never work on one run
+    ``launch`` of an attempt of that run: then nothing runs. Two launches never work on one run
     key at once: the second is refused. Without a store every launch is the first
     attempt of a new run, and nothing keeps two of them apart.
 
@@ -148,36 +148,40 @@ class DeploymentRunCoordinator:
             params = resolve_run_params(request.params, self._params_type, anchor=request.anchor)
         run_key = request.run_key or self._identity.run_key(self._unit_of_work(request, params))
 
-        if self._progress_store is None:
+        selected = self._plan.steps_left((), include)
+        if self._progress_store is None or not selected:
             attempt = RunAttempt.first(run_key=run_key)
-            if self._plan.steps_left((), include):
+            if selected:
                 self._runner(observers, environment, installed).run(
                     self._pipeline, params, include=include, attempt=attempt
                 )
             return DeploymentRunResult(attempt=attempt, summary=self._summary((), include))
 
-        with RunClaim.take(
+        claim = RunClaim.take(
             self._progress_store,
             run_key,
             lease=self._lease,
             launch=request.launch,
             resume=self._resumes,
-        ) as claim:
+        )
+        if isinstance(claim, RunAttempt):
+            return DeploymentRunResult(attempt=claim, summary=self._summary((), None))
+        with claim:
             done = claim.completed_steps
             pending = self._plan.steps_left(done, include)
-            finishes_run = not self._resumes or not self._plan.steps_left(done.union(pending))
+            runner = self._runner([*observers, claim], environment, installed)
             if pending:
-                self._runner([*observers, claim], environment, installed).run(
+                runner.run(
                     self._pipeline,
                     params,
                     include=pending if done else include,
                     attempt=claim.attempt,
-                    finishes_run=finishes_run,
+                    finishes_run=False,
                 )
-            else:
-                claim.withdraw()
-            if finishes_run:
+            if not self._resumes or not self._plan.steps_left(done.union(pending)):
                 claim.complete()
+                if self._plan.run_key_temp_names:
+                    runner.cleanup_run_key(run_key)
         return DeploymentRunResult(attempt=claim.attempt, summary=self._summary(done, include))
 
     def _runner(

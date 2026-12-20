@@ -27,7 +27,7 @@ from loom.etl import (
     FromTable,
     IntoTable,
 )
-from loom.etl.deployment import RunProgress, StepProgress
+from loom.etl.deployment import RunKeyTakenOver, RunProgress, StepProgress
 from loom.etl.deployment._params import (
     normalize_datetime_fields as _normalize_datetime_fields,
 )
@@ -200,6 +200,39 @@ class TestProcessesOfOneRun:
         )
 
         assert any(path.is_file() for path in (tmp_path / "temps").rglob("*")) is kept
+
+    @pytest.mark.usefixtures("published")
+    @pytest.mark.parametrize("lost", [False, True], ids=["cannot-be-saved", "key-taken"])
+    def test_the_temps_of_the_run_key_stay_when_its_end_is_not_saved(
+        self,
+        tmp_path: Path,
+        sample_config: Path,
+        recording_progress: InMemoryProgressStore,
+        empty_progress: RunProgress,
+        lost: bool,
+    ) -> None:
+        taken = {empty_progress.run_key: empty_progress.with_revision("other")}
+        recording_progress.after_save = lambda: (
+            recording_progress.stored.update(taken)
+            if lost
+            else recording_progress.fail_next_save(OSError("bucket unavailable"))
+        )
+        flow_obj = etl_flow(
+            name="sample-etl",
+            pipeline=AcmeSharedTempPipeline.over(CheckpointScope.RUN_KEY),
+            params_type=AcmeSampleParams,
+            config_path=str(sample_config),
+            source_file=__file__,
+            progress_store=recording_progress,
+        )
+
+        with pytest.raises(RunKeyTakenOver if lost else OSError):
+            flow_obj.fn(
+                updated_at_from=datetime(2024, 1, 1, tzinfo=UTC),
+                updated_at_to=datetime(2024, 1, 2, tzinfo=UTC),
+            )
+
+        assert any(path.is_file() for path in (tmp_path / "temps").rglob("*"))
 
     @pytest.mark.parametrize(
         ("done", "completed"),

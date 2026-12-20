@@ -92,13 +92,11 @@ class RunClaim:
         store: RunProgressStore,
         claimed: RunProgress,
         *,
-        earlier: RunProgress | None,
         lease: timedelta,
     ) -> None:
         self._store = store
         self._progress = claimed
         self._attempt = claimed.attempt
-        self._earlier = earlier
         self._lease = lease
         self._taken_over = False
         self._lock = threading.Lock()
@@ -116,15 +114,19 @@ class RunClaim:
         lease: timedelta,
         launch: str | None = None,
         resume: bool = True,
-    ) -> Self:
+    ) -> Self | RunAttempt:
         """Take *run_key* for a new attempt.
 
         Args:
             store: Where the progress of the key is kept.
             run_key: The unit of work.
             lease: How long the key stays held when the attempt dies.
-            launch: As in :meth:`RunProgress.claim`.
-            resume: As in :meth:`RunProgress.claim`.
+            launch: The launcher's name for this execution.
+            resume: Whether a run with steps left is continued.
+
+        Returns:
+            The claim, or the last attempt of the run when *launch* worked on it and it
+            is completed: there is nothing to do, and the key is not taken.
 
         Raises:
             RunKeyBusy: When another attempt holds it.
@@ -134,17 +136,19 @@ class RunClaim:
             now = datetime.now(tz=UTC)
             if stored is not None and stored.is_held(now):
                 raise RunKeyBusy(run_key, stored.attempt, stored.deadline)
+            if stored is not None and stored.is_completed_for(launch):
+                return stored.attempt
             claimed = RunProgress.claim(
                 stored, run_key, now=now, lease=lease, launch=launch, resume=resume
             )
-            claim = cls(store, claimed, earlier=stored, lease=lease)
+            claim = cls(store, claimed, lease=lease)
             if claim._swap():
                 return claim
         raise RunKeyBusy(run_key)
 
     @property
     def attempt(self) -> RunAttempt:
-        """The attempt that took the key or, once withdrawn, the last one before it."""
+        """The attempt that took the key."""
         return self._attempt
 
     @property
@@ -158,33 +162,22 @@ class RunClaim:
             return
         ended = RunStatus.SUCCESS if event.kind is EventKind.END else RunStatus.FAILED
         with self._lock:
-            self._progress = self._progress.with_step(
-                event.name, ended, now=datetime.now(tz=UTC), lease=self._lease
+            now = datetime.now(tz=UTC)
+            self._progress = self._progress.with_step(event.name, ended, now=now).with_deadline(
+                now, self._lease
             )
             self._save_or_log()
 
-    def renew(self) -> None:
-        """Hold the key for another lease from now."""
-        with self._lock:
-            self._progress = self._progress.with_deadline(datetime.now(tz=UTC), self._lease)
-            self._save_or_log()
-
     def complete(self) -> None:
-        """Record that no step of the run is left. It is saved when the ``with`` ends."""
+        """Save that no step of the run is left. The key is still held.
+
+        Raises:
+            RunKeyTakenOver: When the attempt lost the key.
+        """
         with self._lock:
             self._progress = self._progress.with_completion(datetime.now(tz=UTC))
-
-    def withdraw(self) -> None:
-        """Leave the progress as it was before this attempt, which had nothing to run.
-
-        The attempt is not counted. It is saved when the ``with`` ends. A run that this
-        attempt opened stays.
-        """
-        if self._earlier is None:
-            return
-        with self._lock:
-            self._progress = self._progress.without_attempt(self._earlier)
-            self._attempt = self._earlier.attempt
+            self._save()
+        self._refuse_if_taken_over()
 
     def __enter__(self) -> Self:
         self._renewal.start()
@@ -209,12 +202,18 @@ class RunClaim:
                 self._save()
             else:
                 self._save_or_log()
-        if self._taken_over and exc is None:
+        if exc is None:
+            self._refuse_if_taken_over()
+
+    def _refuse_if_taken_over(self) -> None:
+        if self._taken_over:
             raise RunKeyTakenOver(self._progress.run_key, self._attempt)
 
     def _keep_renewing(self) -> None:
         while not self._ended.wait(self._lease.total_seconds() / _RENEWALS_PER_LEASE):
-            self.renew()
+            with self._lock:
+                self._progress = self._progress.with_deadline(datetime.now(tz=UTC), self._lease)
+                self._save_or_log()
 
     def _save_or_log(self) -> None:
         try:
