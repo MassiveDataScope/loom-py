@@ -27,7 +27,7 @@ if TYPE_CHECKING:
     from loom.core.di.container import LoomContainer
     from loom.core.discovery.base import AppComponents
     from loom.core.engine.execution_observer import ExecutionObserver
-    from loom.core.store_key import StoreKey
+    from loom.core.stores.catalog import StoreCatalog
     from loom.core.stores.profile import PoolMetricsSink, RuntimeProfile
 
 T_co = TypeVar("T_co", covariant=True)
@@ -99,9 +99,9 @@ class Recipe:
     lenient: bool = False
     after_seal: Callable[[LoomContainer], None] | None = None
 
-    def opens(self, store: StoreKey) -> bool:
-        """Whether this entry point opens *store*."""
-        return self.opened_stores is None or store in self.opened_stores
+    def stores_in(self, declared: StoreCatalog) -> StoreCatalog:
+        """The *declared* stores, those this entry point does not open marked so."""
+        return declared if self.opened_stores is None else declared.opening(self.opened_stores)
 
     def analysed(self, graph: DependencyGraph) -> GraphAnalysis:
         """*graph* analysed from the classes loom builds: use cases, jobs, then callbacks.

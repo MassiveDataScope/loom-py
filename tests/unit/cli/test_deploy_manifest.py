@@ -472,6 +472,18 @@ class TestDeployManifest:
             "raw": {"backend": "s3", "table": None, "bucket": "shop-raw"},
         }
 
+    def test_a_store_backend_given_by_a_placeholder_is_refused_even_when_it_resolves(
+        self, project: Project, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("REPORTS_BACKEND", "none")
+
+        result = self._manifest(
+            project(SetKey("stores.reports.backend", "${oc.env:REPORTS_BACKEND}"))
+        )
+
+        assert result.exit_code == 1
+        assert "stores.reports.backend must be written" in result.stderr
+
     def test_one_service_lists_the_visibility_each_queue_takes_from_its_own_service(
         self, project: Project
     ) -> None:
@@ -668,7 +680,7 @@ class TestDeployManifest:
             (
                 SetKey("stores.carts", {"backend": "dynamodb"}),
                 (),
-                "stores.carts.table must name the resource",
+                "stores.carts.table must be a name",
             ),
         ],
         ids=[

@@ -97,8 +97,10 @@ class Stores:
         store_plugins: The name of the store plugin each store's wiring was built by.
         models: The models each store serves.
         wirings: Each store's wiring, its models prepared.
+        catalog: The declared stores, those the entry point does not open marked so.
     """
 
+    catalog: StoreCatalog
     job_settings: JobSettings
     store_plugins: dict[StoreKey, str]
     models: dict[StoreKey, tuple[type[BaseModel], ...]]
@@ -124,7 +126,8 @@ class Stores:
                 ``stores.settings.cursors`` is invalid, or a
                 store is named after the default store's backend.
         """
-        ctx, discovered, catalog = project.config, recipe.discovered, project.catalog
+        ctx, discovered = project.config, recipe.discovered
+        catalog = recipe.stores_in(project.catalog)
         job_settings = JobSettings.from_config(ctx, discovered.jobs)
         stores = catalog.models_by_store(discovered.models)
         backends = {
@@ -139,7 +142,8 @@ class Stores:
         cursor_codec = recipe.build_cursor_codec(ctx)
         wirings: dict[StoreKey, StoreWiring] = {}
         for key, models in stores.items():
-            if key in catalog.specs and not recipe.opens(key):
+            spec = catalog.specs.get(key)
+            if spec is not None and not spec.opened:
                 wirings[key] = ClosedStore(key, backends[key]).wiring(models)
                 continue
             context = StorePluginContext(
@@ -154,6 +158,7 @@ class Stores:
             wiring = wirings[key] = backends[key].build(ctx, models, context)
             wiring.prepare_models(models)
         return cls(
+            catalog=catalog,
             job_settings=job_settings,
             store_plugins={key: backends[key].name for key in stores},
             models=stores,
@@ -348,7 +353,7 @@ class Composition:
             SQSQueueConfigError: When SQS serves a job it cannot route. Raised as is.
         """
         project, recipe = self.project, self.recipe
-        ctx, catalog, observability = project.config, project.catalog, project.observability
+        ctx, catalog, observability = project.config, stores.catalog, project.observability
         cache = CacheRegistration.from_context(ctx)
         IdentityContext.limit_delegation_to(
             ctx.positive_seconds("identity.max_delegation_seconds", DEFAULT_MAX_DELEGATION_SECONDS)
@@ -443,7 +448,7 @@ class Composition:
             raise BootstrapError(f"Bootstrap failed: {exc}") from exc
         if lenient:
             return
-        catalog, factories = self.project.catalog, stores.factories
+        catalog, factories = stores.catalog, stores.factories
         reads: list[ModelRead] = []
         for component in self.recipe.discovered.compilables:
             compiled = kernel.compiler.compile(component)

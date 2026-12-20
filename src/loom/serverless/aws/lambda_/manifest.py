@@ -20,7 +20,14 @@ from loom.core.config.keys import INTERPOLATION
 from loom.core.config.loader import config_strings
 from loom.core.config.resolver import fetched_name, referenced
 from loom.core.model import LoomFrozenStruct
-from loom.core.stores.catalog import BUCKET_KEY, DYNAMODB_BACKEND, S3_BACKEND, StoreSpec
+from loom.core.stores.catalog import (
+    BACKEND_KEY,
+    BUCKET_KEY,
+    DYNAMODB_BACKEND,
+    S3_BACKEND,
+    SETTINGS_KEY,
+    StoreSpec,
+)
 from loom.jobs.aws.queue import QueueConfig
 from loom.rest.selection import UncomposableDeclaration
 from loom.serverless.aws.lambda_.interfaces import HttpService
@@ -79,6 +86,20 @@ class StoreManifest(LoomFrozenStruct, frozen=True, kw_only=True):
     bucket: str | None = None
 
     @classmethod
+    def declared_in(cls, project: Project) -> dict[str, StoreManifest]:
+        """Describe every store *project* declares, by name.
+
+        Raises:
+            ConfigError: When the store catalog does not load, or the backend,
+                the table or the bucket of a store is no written name.
+        """
+        written = project.config.raw(ConfigSection.STORES)
+        for key in written if isinstance(written, Mapping) else ():
+            if key != SETTINGS_KEY:
+                cls._written_name(project.config, f"{ConfigSection.STORES}.{key}.{BACKEND_KEY}")
+        return {key: cls.from_spec(spec) for key, spec in sorted(project.catalog.specs.items())}
+
+    @classmethod
     def from_spec(cls, spec: StoreSpec) -> StoreManifest:
         """Describe *spec*: its backend, and its DynamoDB table or S3 bucket.
 
@@ -87,11 +108,35 @@ class StoreManifest(LoomFrozenStruct, frozen=True, kw_only=True):
                 value or a reference to one.
         """
         if spec.backend == DYNAMODB_BACKEND:
-            return cls(backend=spec.backend, table=_written(spec.config, f"{spec.path}.table"))
+            return cls(
+                backend=spec.backend, table=cls._written_name(spec.config, f"{spec.path}.table")
+            )
         if spec.backend == S3_BACKEND:
-            bucket = _written(spec.config, f"{spec.path}.{BUCKET_KEY}")
+            bucket = cls._written_name(spec.config, f"{spec.path}.{BUCKET_KEY}")
             return cls(backend=spec.backend, bucket=bucket)
         return cls(backend=spec.backend)
+
+    @staticmethod
+    def _written_name(config: ConfigContext, key: str) -> str:
+        """The name *key* holds, following references to other keys.
+
+        No resolver is called, so the manifest needs no AWS access.
+
+        Raises:
+            ConfigError: When the value is missing, no string, circular or a placeholder.
+        """
+        path, followed = key, {key}
+        while True:
+            value = config.raw(path)
+            if not isinstance(value, str) or not value:
+                raise ConfigError(f"{key} must be a name, and {path} holds none")
+            reference = _CONFIG_REFERENCE.fullmatch(value)
+            if reference is None:
+                return _literal(key, value)
+            path = reference[1]
+            if path in followed:
+                raise ConfigError(f"{key} refers to itself through {path}")
+            followed.add(path)
 
 
 class DeployManifest(LoomFrozenStruct, frozen=True, kw_only=True):
@@ -123,8 +168,8 @@ class DeployManifest(LoomFrozenStruct, frozen=True, kw_only=True):
                 service is declared, a service or a placeholder cannot be
                 named, a section the services read is misdeclared, an event
                 trigger names a job startup would refuse, a job's input queue is
-                a placeholder or an output queue is undeclared, the table or
-                bucket of a store cannot be named, a REST
+                a placeholder or an output queue is undeclared, the backend,
+                table or bucket of a store cannot be named, a REST
                 declaration is invalid (reported against ``app.rest``), or an HTTP route
                 selection is invalid (reported against its service).
         """
@@ -147,10 +192,7 @@ class DeployManifest(LoomFrozenStruct, frozen=True, kw_only=True):
             environment=str(project.environment),
             code_path=project.app.code_path,
             queues=queues,
-            stores={
-                key: StoreManifest.from_spec(spec)
-                for key, spec in sorted(project.catalog.specs.items())
-            },
+            stores=StoreManifest.declared_in(project),
             services={name: builder.service(name, found) for name, found in deployed.items()},
         )
 
@@ -309,26 +351,6 @@ class _ManifestBuilder:
             if path[:1] == (ConfigSection.STORES,) and path[1] in unopened:
                 continue
             yield path, text
-
-
-def _written(ctx: ConfigContext, key: str) -> str:
-    """The value of *key*, following references to other keys and calling no resolver.
-
-    Raises:
-        ConfigError: When the value is missing, no string, circular or a placeholder.
-    """
-    path, followed = key, {key}
-    while True:
-        value = ctx.raw(path)
-        if not isinstance(value, str) or not value:
-            raise ConfigError(f"{key} must name the resource, and {path} holds no name")
-        reference = _CONFIG_REFERENCE.fullmatch(value)
-        if reference is None:
-            return _literal(key, value)
-        path = reference[1]
-        if path in followed:
-            raise ConfigError(f"{key} refers to itself through {path}")
-        followed.add(path)
 
 
 def _literal(key: str, value: str) -> str:

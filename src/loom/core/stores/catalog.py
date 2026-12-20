@@ -20,8 +20,8 @@ the rest of its section, and its capabilities, the first time they are read.
 from __future__ import annotations
 
 import functools
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, Generic, TypeVar, cast
@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING, Any, Final, Generic, TypeVar, cast
 from loom.core.config import ConfigContext, ConfigError, ConfigSection
 from loom.core.config.loader import convert_section
 from loom.core.connections import ConnectionSettings
-from loom.core.errors import InvalidType, InvalidValue
+from loom.core.errors import InvalidType, InvalidValue, StoreNotOpened
 from loom.core.model import BaseModel
 from loom.core.model.introspection import ModelDeclaration
 from loom.core.plugins.entrypoints import (
@@ -137,6 +137,13 @@ of a plugin that does not describe itself."""
 NO_CAPABILITIES: Final = StoreCapabilities(can_serve_models=False, is_transactional=False)
 """A store that supports none of them: ``none``, or a connection-only kind."""
 
+NOT_OPENED: Final = StoreCapabilities(can_serve_models=True, is_transactional=True)
+"""A store the entry point does not open, whose section nobody reads.
+
+Its models stay bound and its unit of work has nothing to roll back, so the
+use cases that name it compile; using it is what fails.
+"""
+
 
 @dataclass(frozen=True)
 class StoreSpec:
@@ -149,12 +156,15 @@ class StoreSpec:
         config: The whole configuration, against which the section's
             interpolations resolve.
         installed: The entry points the store's plugin resolves from.
+        opened: Whether the entry point opens the store. The section of one it
+            does not open is never resolved.
     """
 
     key: StoreKey
     backend: str
     config: ConfigContext
     installed: InstalledEntryPoints = field(compare=False, repr=False)
+    opened: bool = True
 
     @classmethod
     def _from_config(
@@ -253,14 +263,17 @@ class StoreSpec:
     def capabilities(self) -> StoreCapabilities:
         """What the store supports, asked of its plugin on first read and kept.
 
-        A connection-only store has fixed capabilities; every other store asks
-        its plugin's required ``capabilities`` method.
+        A connection-only store and one that is not opened have fixed
+        capabilities; every other store asks its plugin's required
+        ``capabilities`` method.
 
         Raises:
             ConfigError: When the plugin does not implement ``capabilities``.
         """
         if self.backend in CONNECTION_ONLY_BACKENDS:
             return NO_CAPABILITIES
+        if not self.opened:
+            return NOT_OPENED
         backend = self.resolve_plugin()
         if not callable(getattr(backend, "capabilities", None)):
             raise ConfigError(
@@ -276,7 +289,13 @@ class StoreSpec:
 
     @functools.cached_property
     def _resolved(self) -> dict[str, Any]:
-        """The section without ``backend``, resolved on first read and kept."""
+        """The section without ``backend``, resolved on first read and kept.
+
+        Raises:
+            StoreNotOpened: When the entry point does not open the store.
+        """
+        if not self.opened:
+            raise StoreNotOpened(self.key)
         resolved = self.config.section(self.path, dict)
         resolved.pop(BACKEND_KEY, None)
         return resolved
@@ -369,6 +388,13 @@ class StoreCatalog:
                 )
             specs[key] = StoreSpec._from_config(ctx, key, installed=installed)
         return cls(specs=specs, installed=installed)
+
+    def opening(self, stores: Collection[str]) -> StoreCatalog:
+        """This catalog for an entry point that opens only *stores*."""
+        return replace(
+            self,
+            specs={key: replace(spec, opened=key in stores) for key, spec in self.specs.items()},
+        )
 
     def resolve_plugin(self, key: StoreKey, *, default: str) -> StorePlugin:
         """Build the plugin serving store *key*: the one it declares, else *default*.
@@ -534,6 +560,7 @@ __all__ = [
     "MODELS_ONLY",
     "NO_CAPABILITIES",
     "NONE_BACKEND",
+    "NOT_OPENED",
     "PLUGIN_ENTRY_POINT_GROUP",
     "S3_BACKEND",
     "SETTINGS_KEY",

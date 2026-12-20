@@ -26,6 +26,8 @@
   the `table` or `bucket` it names, and leaves out of a service the secrets and parameters of
   the stores it does not open. `backend: s3` is a new connection-only store that names a
   `bucket`. A `StorePlugin` of your own declares `session_type`, `None` when it has no session.
+  The error for a model in a connection-only store no longer mentions sinks.
+  `loom deploy manifest` refuses a store `backend` given by a placeholder: write its value.
 
 - **Jobs:** a job declares the queue it is read from as `__input_queue__` and the queues it
   sends other jobs to as `__output_queues__`, a tuple. Rename `__queue__`, which now raises
