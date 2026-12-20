@@ -124,7 +124,8 @@ class TestHistorifyDoesNotAffectTempDispatch:
 
         writer = _HistorifyWriter()
         temp = TempSpec(temp_name="x", temp_scope=TempScope.ATTEMPT)
-        with pytest.raises(InternalError, match="temp targets"):
+        handled_by_the_store = "TEMP writes are handled by TempStore in ETLExecutor"
+        with pytest.raises(InternalError, match=handled_by_the_store):
             writer.write([1], temp, None)  # type: ignore[arg-type]
 
 

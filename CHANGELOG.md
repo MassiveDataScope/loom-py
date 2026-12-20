@@ -12,7 +12,7 @@
 - **ETL:** the intermediate data a step writes for another step is called temp everywhere,
   and checkpoint names only the Delta log operation. Rename: `loom.etl.checkpoint` to
   `loom.etl.temp`, `CheckpointStore` to `TempStore`, `CheckpointScope` to `TempScope`,
-  `CheckpointIO` to `TempIO`, `CheckpointCleanupError` to `TempCleanupError`,
+  `CheckpointIO` to `TempIO`,
   `CheckpointRoot`, `CheckpointOptions`, `CheckpointEncryption` and `CheckpointAddress` to
   `TempRoot`, `TempOptions`, `TempEncryption` and `TempAddress`, `RunBackends.checkpoint_io()`
   to `temp_io()`, `StorageConfig.checkpoint_root` to `temp_root`,
@@ -22,11 +22,14 @@
   and `CheckpointSpec` do not change, and neither do the YAML keys.
 
 - **ETL (logging):** the log events and the key of the temp store are renamed. Update the log
-  queries and alerts: `loom.etl.checkpoint_missed`, `checkpoint_hit`, `checkpoint_written`,
-  `checkpoint_cleaned`, `checkpoint_options_ignored`, `checkpoint_encryption_ignored` and
-  `checkpoint_cleanup_failed` are now `loom.etl.temp_missed`, `temp_hit`, `temp_written`,
-  `temp_cleaned`, `temp_options_ignored`, `temp_encryption_ignored` and `temp_cleanup_failed`,
-  and the key `loom.etl.checkpoint` is `loom.etl.temp`. The loggers `loom.etl.checkpoint.*`
+  queries and alerts: `loom.etl.checkpoint_missed` is `loom.etl.temp_missed`,
+  `loom.etl.checkpoint_hit` is `loom.etl.temp_hit`, `loom.etl.checkpoint_written` is
+  `loom.etl.temp_written`, `loom.etl.checkpoint_cleaned` is `loom.etl.temp_cleaned`,
+  `loom.etl.checkpoint_options_ignored` is `loom.etl.temp_options_ignored`,
+  `loom.etl.checkpoint_encryption_ignored` is `loom.etl.temp_encryption_ignored`,
+  `loom.etl.checkpoint_cleanup_failed` is `loom.etl.temp_cleanup_failed`, and the key
+  `loom.etl.checkpoint` is `loom.etl.temp`. The message of the internal error a writer raises
+  for a temp target names `TempStore`. The loggers `loom.etl.checkpoint.*`
   are `loom.etl.temp.*`, `loom.etl.engines.polars._checkpoint` is `..._temp` and the same
   holds for Spark.
 
@@ -269,11 +272,11 @@
   take `attempt=`,
   `close_attempt` replaces `cleanup_run`, and `cleanup_run_key` replaces
   `cleanup_correlation`. The log event
-  `loom.etl.temp_cleanup_failed` replaces `checkpoint_run_cleanup_failed` and
+  `loom.etl.checkpoint_cleanup_failed` replaces `checkpoint_run_cleanup_failed` and
   `checkpoint_correlation_cleanup_failed`, and also `checkpoint_cleanup_skipped`:
   `FsspecTempCleaner.delete_tree` raises, and `TempStore` logs it,
   always as a warning.
-  `TempCleanupError`, which nothing raised, is removed. Only `ETLRunner.run`
+  `CheckpointCleanupError`, which nothing raised, is removed. Only `ETLRunner.run`
   deletes temps; `ETLExecutor.run_pipeline` no longer does.
 
 - **Prefect:** the run keys that loom computes from a date or datetime change, and some others.
@@ -349,15 +352,15 @@
   passes the backend of its engine; pass your own `TempIO` if you build a
   store yourself.
 
-- **ETL:** a `TempScope` pickled with an earlier version no longer loads,
+- **ETL:** a `CheckpointScope` pickled with an earlier version no longer loads,
   because the enum is defined in another module. Rebuild it as
   `TempScope.ATTEMPT` if it was `RUN`, or as `TempScope.RUN_KEY` if it was
-  `CORRELATION`. Importing it from
-  `loom.etl` or `loom.etl.temp` does not change.
+  `CORRELATION`. Import it from `loom.etl.temp`
+  (`loom.etl.checkpoint.CheckpointScope` becomes `loom.etl.temp.TempScope`).
 
 - **ETL:** the temp backends log under new names. Update any logging
-  configuration that names them: `loom.etl.temp._io._polars` is now
-  `loom.etl.engines.polars._temp`, and `loom.etl.temp._io._spark` is
+  configuration that names them: `loom.etl.checkpoint._io._polars` is now
+  `loom.etl.engines.polars._temp`, and `loom.etl.checkpoint._io._spark` is
   now `loom.etl.engines.spark._temp`.
 
 - **ETL:** `SparkStepRunner` now applies read declarations to table and file seeds.
