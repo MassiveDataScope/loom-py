@@ -82,18 +82,19 @@ class TestTakingTheKey:
 
         progress_store.before_save = overtake
 
-        with pytest.raises(RunKeyBusy, match="another launch was taking it"):
+        with pytest.raises(RunKeyBusy, match="another launch was taking it") as refused:
             RunClaim.take(progress_store, _KEY, progress_store.load(_KEY), lease=_LEASE)
 
+        assert refused.value.attempt is None
         assert progress_store.saved == []
 
-    def test_a_key_whose_lease_ended_before_the_store_answered_is_refused(
+    def test_a_key_the_store_gave_too_late_to_renew_is_refused(
         self, progress_store: InMemoryProgressStore
     ) -> None:
-        progress_store.after_save = lambda: time.sleep(0.02)
+        progress_store.after_save = lambda: time.sleep(0.15)
 
-        with pytest.raises(RunKeyBusy, match="longer than the lease"):
-            RunClaim.take(progress_store, _KEY, None, lease=timedelta(milliseconds=5))
+        with pytest.raises(RunKeyBusy, match="too long to answer"):
+            RunClaim.take(progress_store, _KEY, None, lease=timedelta(milliseconds=300))
 
 
 class TestHoldingTheKey:

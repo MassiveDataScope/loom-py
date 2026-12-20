@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import msgspec
 import pytest
@@ -11,6 +12,7 @@ import pytest
 from loom.core.config import ConfigError
 from loom.core.errors import InvalidValue, UnknownKey
 from loom.core.observability.event import EventKind, Scope
+from loom.etl import ETLPipeline
 from loom.etl.deployment import (
     DeploymentIdentity,
     DeploymentRunCoordinator,
@@ -111,11 +113,25 @@ class TestRetries:
 
         assert orders.run(request) == finished
 
+    @pytest.mark.parametrize("pipeline", [AcmeOrdersPipeline, AcmeTwinStepPipeline])
     def test_a_selection_delivered_again_says_which_steps_ran(
+        self,
+        coordinator: CoordinatorFactory,
+        progress_store: InMemoryProgressStore,
+        pipeline: type[ETLPipeline[Any]],
+    ) -> None:
+        orders = coordinator(pipeline=pipeline, progress_store=progress_store, resume=False)
+        request = msgspec.structs.replace(_DAY, include=("AcmeExtractProcess",), launch="a1b2")
+        finished = orders.run(request)
+
+        assert orders.run(request) == finished
+
+    def test_the_last_selection_of_a_run_delivered_again_counts_the_earlier_ones(
         self, coordinator: CoordinatorFactory, progress_store: InMemoryProgressStore
     ) -> None:
-        orders = coordinator(progress_store=progress_store, resume=False)
-        request = msgspec.structs.replace(_ONLY_EXTRACT, launch="a1b2")
+        orders = coordinator(progress_store=progress_store)
+        orders.run(_ONLY_EXTRACT)
+        request = msgspec.structs.replace(_DAY, include=("AcmePublish",), launch="a1b2")
         finished = orders.run(request)
 
         assert orders.run(request) == finished

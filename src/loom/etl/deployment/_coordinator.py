@@ -159,9 +159,8 @@ class DeploymentRunCoordinator:
 
         stored = self._progress_store.load(run_key)
         if stored is not None and stored.is_completed_for(request.launch):
-            return DeploymentRunResult(
-                attempt=stored.attempt, summary=self._summary(stored.completed_steps, ())
-            )
+            done = stored.completed_steps if self._resumes else frozenset[str]()
+            return DeploymentRunResult(attempt=stored.attempt, summary=self._summary(done, include))
         claim = RunClaim.take(
             self._progress_store,
             run_key,

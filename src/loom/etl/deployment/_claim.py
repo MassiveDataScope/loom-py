@@ -45,7 +45,7 @@ class RunKeyBusy(LoomError):
         if self.attempt is None or self.deadline is None:
             return (
                 f"run key {self.run_key!r} could not be taken: another launch was taking it, or "
-                "the progress store took longer than the lease to answer"
+                "the progress store took too long to answer"
             )
         return (
             f"run key {self.run_key!r} is held by attempt {self.attempt.number} of run "
@@ -121,6 +121,9 @@ class RunClaim:
     ) -> Self:
         """Take *run_key* for a new attempt.
 
+        An error of the store is raised as it is. If its write took effect all the same,
+        the key stays held until the lease ends.
+
         Args:
             store: Where the progress of the key is kept.
             run_key: The unit of work.
@@ -132,9 +135,7 @@ class RunClaim:
 
         Raises:
             RunKeyBusy: When another attempt holds the key or took it first, or when the
-                store answered after the lease had ended.
-            Exception: What the store raises. If its write took effect all the same, the
-                key stays held until the lease ends.
+                store answered too late for the first renewal to be in time.
         """
         now = datetime.now(tz=UTC)
         if stored is not None and stored.is_held(now):
@@ -145,10 +146,10 @@ class RunClaim:
         claim = cls(store, claimed, lease=lease)
         if not claim._swap(claimed):
             holder = store.load(run_key)
-            if holder is None:
+            if holder is None or not holder.is_held(datetime.now(tz=UTC)):
                 raise RunKeyBusy(run_key)
             raise RunKeyBusy(run_key, holder.attempt, holder.deadline)
-        if not claimed.is_held(datetime.now(tz=UTC)):
+        if datetime.now(tz=UTC) - now > lease / _RENEWALS_PER_LEASE:
             raise RunKeyBusy(run_key)
         return claim
 
