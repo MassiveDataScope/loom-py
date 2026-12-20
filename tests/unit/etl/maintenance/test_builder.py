@@ -54,10 +54,13 @@ class TestMaintainTable:
         with pytest.raises(InvalidValue, match="at least one column"):
             builder.z_order_by()
 
+    @pytest.mark.parametrize("columns", [[], ["date"]])
     @pytest.mark.parametrize("builder", [MaintainTable("raw.events"), MaintainSchema("raw")])
-    def test_z_order_with_a_list_raises(self, builder: MaintainTable | MaintainSchema) -> None:
+    def test_z_order_with_a_list_raises(
+        self, builder: MaintainTable | MaintainSchema, columns: list[str]
+    ) -> None:
         with pytest.raises(InvalidType, match="column names as strings"):
-            builder.z_order_by(["date"])  # type: ignore[arg-type]
+            builder.z_order_by(columns)  # type: ignore[arg-type]
 
     @pytest.mark.parametrize(
         "call",
