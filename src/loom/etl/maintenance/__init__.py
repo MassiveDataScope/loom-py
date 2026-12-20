@@ -49,7 +49,7 @@ Example::
                 .clean_log(),
             MaintainTable("staging.orders")
                 .vacuum(dry_run=False)
-                .z_order_by(["run_date", "_id"]),
+                .z_order_by("run_date", "_id"),
         ]
 
     runner = MaintenanceRunner.from_config(config)

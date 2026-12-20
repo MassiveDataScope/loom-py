@@ -38,7 +38,7 @@ class FromConfig:
 
         class FetchMessages(ETLStep[DailyParams]):
             api_token = FromConfig("respondio.api_token")
-            respondio = FromConfig("respondio", RespondioSettings)
+            respondio = FromConfig("respondio", value_type=RespondioSettings)
             target = IntoTemp("messages")
 
             def execute(
@@ -52,7 +52,7 @@ class FromConfig:
 
     __slots__ = ("_key", "_value_type")
 
-    def __init__(self, key: str, value_type: object = str) -> None:
+    def __init__(self, key: str, *, value_type: object = str) -> None:
         if not key or any(not part for part in key.split(".")):
             raise InvalidValue("FromConfig key must be a dot-separated path")
         self._key = key

@@ -30,7 +30,7 @@ class MaintenanceStep(Generic[ParamsT]):
                 MaintainSchema("raw").vacuum(retention_hours=168, dry_run=False).compact(),
                 MaintainTable("staging.orders")
                     .vacuum(dry_run=False)
-                    .z_order_by(["run_date", "_id"]),
+                    .z_order_by("run_date", "_id"),
             ]
 
     The step is executed via :class:`~loom.etl.maintenance.MaintenanceRunner`::

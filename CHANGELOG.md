@@ -9,6 +9,20 @@
   `temp_name`, `scope`, `is_fan_in`). Read those values from the compiled spec of the step
   (`StepPlan.source_bindings[...].spec`, `StepPlan.target_binding.spec`) instead. `Sources.aliases` stays.
 
+- **ETL:** optional arguments of the runner, executor, compiler, compilation error, maintenance
+  builders, `CheckpointStore` and `FromConfig` are keyword-only. `ETLRunner(reader, writer, *, observability=...,
+  dispatcher=..., checkpoint_store=..., client_executor=..., config_context=..., agents=...)` and
+  `ETLExecutor` take them by name; pass the observability as `observability=`. `ETLRunner.from_config`,
+  `from_spark` and `from_dict` take it as `observability=` too (`from_config(config, obs)` becomes
+  `from_config(config, observability=obs)`). Write `ETLCompiler(catalog=...)`,
+  `ETLCompilationError(code, component, message, field=...)`,
+  `CheckpointStore(root, backend, cleaner=...)` and `FromConfig("key", value_type=...)`.
+
+- **ETL:** the maintenance builders take their options by name and `z_order_by` takes its columns
+  as arguments. Write `.vacuum(retention_hours=168)`, `.compact(target_size=...)` and
+  `.z_order_by("date", "id", target_size=...)` in place of `.vacuum(168)`, `.compact(...)` with a
+  positional size and `.z_order_by(["date", "id"])`, on `MaintainTable` and `MaintainSchema`.
+
 - **Serverless:** every deployed service is declared in one section, `services`, in place of
   `lambda`, which is now refused with an error that says where each key goes. A service is
   `services.<name>`, with its `runtime` (`kind: lambda`, the only kind, and the settings of the

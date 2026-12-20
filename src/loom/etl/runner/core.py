@@ -65,7 +65,7 @@ class ETLRunner:
     Args:
         reader: Source reader implementation.
         writer: Target writer implementation.
-        observers: Lifecycle observers wrapped in a composite observer.
+        observability: Shared observability. Defaults to a no-op.
         dispatcher: Parallel task dispatcher.
         config_context: Config the steps' ``FromConfig`` values come from.
             :meth:`run` checks every declared key against it before any step
@@ -79,6 +79,7 @@ class ETLRunner:
         self,
         reader: SourceReader,
         writer: TargetWriter,
+        *,
         observability: Observability | None = None,
         dispatcher: ParallelDispatcher | None = None,
         checkpoint_store: CheckpointStore | None = None,
@@ -89,12 +90,12 @@ class ETLRunner:
         self._executor = ETLExecutor(
             reader,
             writer,
-            observability or Observability.noop(),
-            dispatcher,
-            checkpoint_store,
-            client_executor,
-            config_context,
-            agents,
+            observability=observability or Observability.noop(),
+            dispatcher=dispatcher,
+            checkpoint_store=checkpoint_store,
+            client_executor=client_executor,
+            config_context=config_context,
+            agents=agents,
         )
         self._compiler = ETLCompiler(config_context=config_context, agents=agents)
         self._checkpoint_store = checkpoint_store
@@ -103,8 +104,8 @@ class ETLRunner:
     def from_config(
         cls,
         config: StorageConfig,
-        obs_config: ETLObservabilityConfig | None = None,
         *,
+        observability: ETLObservabilityConfig | None = None,
         spark: SparkSession | None = None,
         dispatcher: ParallelDispatcher | None = None,
         cleaner: TempCleaner | None = None,
@@ -146,8 +147,8 @@ class ETLRunner:
         engine = config.run_engine(spark)
         config.validate(engine)
         resolved_environment = Environment.resolve(environment)
-        resolved_obs_config = obs_config or ETLObservabilityConfig()
-        observability = Observability.from_config(
+        resolved_obs_config = observability or ETLObservabilityConfig()
+        shared_observability = Observability.from_config(
             resolved_obs_config, environment=resolved_environment
         )
         if config_context is not None:
@@ -157,7 +158,7 @@ class ETLRunner:
         return cls._assemble(
             config,
             resolved_obs_config,
-            observability,
+            shared_observability,
             engine=engine,
             spark=spark,
             dispatcher=dispatcher,
@@ -213,12 +214,12 @@ class ETLRunner:
         return cls(
             reader,
             writer,
-            observability,
-            dispatcher,
-            checkpoint_store,
-            backends.client_executor(),
-            config_context,
-            agents,
+            observability=observability,
+            dispatcher=dispatcher,
+            checkpoint_store=checkpoint_store,
+            client_executor=backends.client_executor(),
+            config_context=config_context,
+            agents=agents,
         )
 
     @staticmethod
@@ -332,8 +333,8 @@ class ETLRunner:
     def from_spark(
         cls,
         spark: SparkSession,
-        obs_config: ETLObservabilityConfig | None = None,
         *,
+        observability: ETLObservabilityConfig | None = None,
         dispatcher: ParallelDispatcher | None = None,
         cleaner: TempCleaner | None = None,
         environment: Environment | str | None = None,
@@ -353,7 +354,7 @@ class ETLRunner:
         config = StorageConfig(engine="spark")
         return cls.from_config(
             config,
-            obs_config,
+            observability=observability,
             spark=spark,
             dispatcher=dispatcher,
             cleaner=cleaner,
@@ -365,8 +366,8 @@ class ETLRunner:
     def from_dict(
         cls,
         storage: dict[str, Any],
-        observability: dict[str, Any] | None = None,
         *,
+        observability: dict[str, Any] | None = None,
         spark: SparkSession | None = None,
         dispatcher: ParallelDispatcher | None = None,
         cleaner: TempCleaner | None = None,
@@ -404,7 +405,7 @@ class ETLRunner:
         )
         return cls.from_config(
             storage_config,
-            obs_config,
+            observability=obs_config,
             spark=spark,
             dispatcher=dispatcher,
             cleaner=cleaner,

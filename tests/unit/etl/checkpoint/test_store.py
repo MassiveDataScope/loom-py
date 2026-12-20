@@ -180,14 +180,16 @@ class TestCompilerTempValidation:
         assert check(ETLCompiler().compile_step(step_type))
 
     def test_compile_pipeline_with_temp_passes(self, catalog: InMemoryCatalog) -> None:
-        assert ETLCompiler(catalog).compile(TempPipeline) is not None
+        assert ETLCompiler(catalog=catalog).compile(TempPipeline) is not None
 
     @pytest.mark.parametrize("pipeline", [OrphanPipeline, SameGroupPipeline])
     def test_compile_pipeline_temp_errors(
         self, catalog: InMemoryCatalog, pipeline: type[ETLPipeline[RunDateIgnoredParams]]
     ) -> None:
+        compiler = ETLCompiler(catalog=catalog)
+
         with pytest.raises(ETLCompilationError, match="normalized") as exc_info:
-            ETLCompiler(catalog).compile(pipeline)
+            compiler.compile(pipeline)
 
         assert exc_info.value.code is ETLErrorCode.TEMP_NOT_PRODUCED
 
@@ -195,7 +197,7 @@ class TestCompilerTempValidation:
         self,
         catalog: InMemoryCatalog,
     ) -> None:
-        ETLCompiler(catalog).compile(GroupThenConsumePipeline)
+        ETLCompiler(catalog=catalog).compile(GroupThenConsumePipeline)
 
 
 class TestCheckpointStore:
@@ -335,7 +337,7 @@ class TestRunnerTempCleanup:
         runner = ETLRunner(
             InMemorySourceReader(frames),
             InMemoryTargetWriter(),
-            checkpoint_store=CheckpointStore("mem://t", InMemoryCheckpointIO(), cleaner),
+            checkpoint_store=CheckpointStore("mem://t", InMemoryCheckpointIO(), cleaner=cleaner),
         )
         attempt = RunAttempt(run_id="r-1", attempt_id="a-1", run_key=run_key)
 
@@ -353,7 +355,7 @@ class TestRunnerTempCleanup:
         runner = ETLRunner(
             InMemorySourceReader({"raw": pl.LazyFrame({"id": [1]})}),
             InMemoryTargetWriter(),
-            checkpoint_store=CheckpointStore("mem://t", InMemoryCheckpointIO(), cleaner),
+            checkpoint_store=CheckpointStore("mem://t", InMemoryCheckpointIO(), cleaner=cleaner),
         )
 
         runner.run(
@@ -370,7 +372,9 @@ class TestRunnerTempCleanup:
         runner = ETLRunner(
             InMemorySourceReader({"raw": pl.LazyFrame({"id": [1]})}),
             writer,
-            checkpoint_store=CheckpointStore("mem://t", InMemoryCheckpointIO(), FailingCleaner()),
+            checkpoint_store=CheckpointStore(
+                "mem://t", InMemoryCheckpointIO(), cleaner=FailingCleaner()
+            ),
         )
 
         with pytest.raises(PermissionError, match="access denied"):
@@ -391,7 +395,7 @@ class TestRunnerTempCleanup:
         runner = ETLRunner(
             InMemorySourceReader({}),
             InMemoryTargetWriter(),
-            checkpoint_store=CheckpointStore("mem://t", InMemoryCheckpointIO(), cleaner),
+            checkpoint_store=CheckpointStore("mem://t", InMemoryCheckpointIO(), cleaner=cleaner),
         )
 
         runner.run(
@@ -441,7 +445,7 @@ class TestRunnerTempCleanup:
         runner = ETLRunner(
             InMemorySourceReader({"raw": pl.LazyFrame({"id": [1]})}),
             writer,
-            checkpoint_store=CheckpointStore("mem://t", InMemoryCheckpointIO(), cleaner),
+            checkpoint_store=CheckpointStore("mem://t", InMemoryCheckpointIO(), cleaner=cleaner),
         )
 
         with pytest.raises(InvalidValue, match="checkpoint folder"):

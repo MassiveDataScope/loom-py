@@ -68,7 +68,7 @@ class TestRunnerBasicRun:
         self, stub_maintainer: StubMaintainer, routed_config: StorageConfig
     ) -> None:
         class Step(MaintenanceStep[None]):
-            operations = [MaintainTable("raw.events").z_order_by(["date"])]
+            operations = [MaintainTable("raw.events").z_order_by("date")]
 
         MaintenanceRunner(stub_maintainer, routed_config).run(Step)
 

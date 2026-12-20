@@ -50,8 +50,8 @@ class MaintainTable:
 
     def vacuum(
         self,
-        retention_hours: int | None = None,
         *,
+        retention_hours: int | None = None,
         dry_run: bool = True,
         full: bool = False,
     ) -> MaintainTable:
@@ -71,7 +71,7 @@ class MaintainTable:
         self._ops.append(VacuumSpec(retention_hours=retention_hours, dry_run=dry_run, full=full))
         return self
 
-    def compact(self, target_size: int | None = None) -> MaintainTable:
+    def compact(self, *, target_size: int | None = None) -> MaintainTable:
         """Schedule a bin-packing compaction step.
 
         Mutually exclusive with :meth:`z_order_by`.
@@ -81,7 +81,7 @@ class MaintainTable:
 
     def z_order_by(
         self,
-        columns: list[str],
+        *columns: str,
         target_size: int | None = None,
     ) -> MaintainTable:
         """Schedule a Z-Order clustering step.
@@ -155,8 +155,8 @@ class MaintainSchema:
 
     def vacuum(
         self,
-        retention_hours: int | None = None,
         *,
+        retention_hours: int | None = None,
         dry_run: bool = True,
         full: bool = False,
     ) -> MaintainSchema:
@@ -167,7 +167,7 @@ class MaintainSchema:
         self._ops.append(VacuumSpec(retention_hours=retention_hours, dry_run=dry_run, full=full))
         return self
 
-    def compact(self, target_size: int | None = None) -> MaintainSchema:
+    def compact(self, *, target_size: int | None = None) -> MaintainSchema:
         """Schedule a compaction step for all discovered tables.
 
         Mutually exclusive with :meth:`z_order_by`.
@@ -177,7 +177,7 @@ class MaintainSchema:
 
     def z_order_by(
         self,
-        columns: list[str],
+        *columns: str,
         target_size: int | None = None,
     ) -> MaintainSchema:
         """Schedule a Z-Order step for all discovered tables.

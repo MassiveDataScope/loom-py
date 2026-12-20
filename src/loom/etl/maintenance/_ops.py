@@ -12,7 +12,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, ClassVar, TypeAlias
 
-from loom.core.errors import InvalidValue
+from loom.core.errors import InvalidType, InvalidValue
 
 if TYPE_CHECKING:
     from loom.etl.maintenance._protocol import (
@@ -83,6 +83,16 @@ class ZOrderSpec:
     name: ClassVar[str] = "z_order"
     columns: list[str] = field(default_factory=list)
     target_size: int | None = None
+
+    def __post_init__(self) -> None:
+        """Refuse a column that is not a name.
+
+        Raises:
+            InvalidType: A column is not a string.
+        """
+        misplaced = [column for column in self.columns if not isinstance(column, str)]
+        if misplaced:
+            raise InvalidType(f"z_order_by takes column names as strings, got {misplaced!r}")
 
     def execute(self, maintainer: DeltaTableMaintainer, location: PathLocation) -> OptimizeResult:
         """Run this operation through *maintainer* on the table at *location*."""

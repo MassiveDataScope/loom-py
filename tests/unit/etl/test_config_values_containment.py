@@ -32,7 +32,7 @@ class TokenStep(ETLStep[RunDateIgnoredParams]):
 
 class ModeStep(ETLStep[RunDateIgnoredParams]):
     # msgspec names the rejected value for a Literal: the case most likely to leak.
-    mode = FromConfig("respondio.api_token", Literal["read", "write"])
+    mode = FromConfig("respondio.api_token", value_type=Literal["read", "write"])
     target = IntoTable("raw.mode").replace()
 
     def execute(self, params: RunDateIgnoredParams, *, mode: str) -> Any:  # type: ignore[override]
@@ -47,7 +47,7 @@ class _HookSettings(msgspec.Struct):
 
 
 class HookStep(ETLStep[RunDateIgnoredParams]):
-    settings = FromConfig("respondio", _HookSettings)
+    settings = FromConfig("respondio", value_type=_HookSettings)
     target = IntoTable("raw.hook").replace()
 
     def execute(self, params: RunDateIgnoredParams, *, settings: _HookSettings) -> Any:  # type: ignore[override]
@@ -107,7 +107,7 @@ class TestConfigValueContainment:
         runner = ETLRunner(
             InMemorySourceReader({}),
             writer,
-            Observability([observer]),
+            observability=Observability([observer]),
             config_context=_context(),
         )
 
@@ -139,7 +139,7 @@ class TestConfigValueContainment:
         executor = ETLExecutor(
             InMemorySourceReader({}),
             InMemoryTargetWriter(),
-            Observability([observer]),
+            observability=Observability([observer]),
             config_context=_context(),
         )
 

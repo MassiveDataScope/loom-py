@@ -88,6 +88,7 @@ class ETLCompiler:
 
     def __init__(
         self,
+        *,
         catalog: TableDiscovery | None = None,
         config_context: ConfigContext | None = None,
         agents: AgentBatchRunner | None = None,

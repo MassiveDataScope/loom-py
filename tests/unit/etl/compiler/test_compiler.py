@@ -504,7 +504,7 @@ class TestCatalogValidation:
         catalog_tables: dict[str, tuple[str, ...]],
         error: str | None,
     ) -> None:
-        compiler = ETLCompiler(InMemoryCatalog(tables=catalog_tables))
+        compiler = ETLCompiler(catalog=InMemoryCatalog(tables=catalog_tables))
         if error is None:
             compiler.compile(pipeline_type)
             return

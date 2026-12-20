@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import pytest
 
-from loom.core.errors import InvalidValue
+from loom.core.errors import InvalidType, InvalidValue
 from loom.core.model.redaction import Dsn
 from loom.etl.maintenance._builder import MaintainSchema, MaintainTable
 from loom.etl.maintenance._ops import (
@@ -16,10 +18,6 @@ from loom.etl.maintenance._ops import (
     ZOrderSpec,
 )
 from loom.etl.storage._config import StorageConfig, StorageDefaults, TablePathConfig, TableRoute
-
-# ---------------------------------------------------------------------------
-# MaintainTable
-# ---------------------------------------------------------------------------
 
 
 class TestMaintainTable:
@@ -48,16 +46,36 @@ class TestMaintainTable:
         assert spec.ops == (CompactSpec(target_size=128 * 1024 * 1024),)
 
     def test_z_order_by(self) -> None:
-        spec = MaintainTable("raw.events").z_order_by(["date", "id"])._to_spec()
+        spec = MaintainTable("raw.events").z_order_by("date", "id")._to_spec()
         assert spec.ops == (ZOrderSpec(columns=["date", "id"]),)
 
-    def test_z_order_empty_columns_raises(self) -> None:
-        table = MaintainTable("raw.events")
-        with pytest.raises(ValueError, match="at least one column"):
-            table.z_order_by([])
+    @pytest.mark.parametrize("builder", [MaintainTable("raw.events"), MaintainSchema("raw")])
+    def test_z_order_without_columns_raises(self, builder: MaintainTable | MaintainSchema) -> None:
+        with pytest.raises(InvalidValue, match="at least one column"):
+            builder.z_order_by()
+
+    @pytest.mark.parametrize("columns", [[], ["date"]])
+    @pytest.mark.parametrize("builder", [MaintainTable("raw.events"), MaintainSchema("raw")])
+    def test_z_order_with_a_list_raises(
+        self, builder: MaintainTable | MaintainSchema, columns: list[str]
+    ) -> None:
+        with pytest.raises(InvalidType, match="column names as strings"):
+            builder.z_order_by(columns)  # type: ignore[arg-type]
+
+    @pytest.mark.parametrize(
+        "call",
+        [
+            lambda table: table.vacuum(168),
+            lambda table: table.compact(128),
+            lambda table: table.z_order_by("date", 128),
+        ],
+    )
+    def test_options_are_refused_by_position(self, call: Callable[[MaintainTable], object]) -> None:
+        with pytest.raises((TypeError, InvalidType)):
+            call(MaintainTable("raw.events"))
 
     def test_compact_and_z_order_mutually_exclusive(self) -> None:
-        builder = MaintainTable("raw.events").compact().z_order_by(["date"])
+        builder = MaintainTable("raw.events").compact().z_order_by("date")
         with pytest.raises(InvalidValue, match="mutually exclusive"):
             builder._to_spec()
 
@@ -95,11 +113,6 @@ class TestMaintainTable:
 
     def test_repr(self) -> None:
         assert repr(MaintainTable("raw.events")) == "MaintainTable('raw.events')"
-
-
-# ---------------------------------------------------------------------------
-# MaintainSchema
-# ---------------------------------------------------------------------------
 
 
 class TestMaintainSchema:
@@ -184,7 +197,7 @@ class TestMaintainSchema:
                 TableRoute(name="raw.events", path=TablePathConfig(uri=Dsn("/lake/raw/events"))),
             ),
         )
-        builder = MaintainSchema("raw").compact().z_order_by(["date"])
+        builder = MaintainSchema("raw").compact().z_order_by("date")
         with pytest.raises(InvalidValue, match="mutually exclusive"):
             builder._expand(config)
 
