@@ -31,7 +31,7 @@ from loom.core.config.errors import ConfigError
 from loom.core.environment import Environment
 from loom.jobs.aws.queue import QueueConfig
 from loom.serverless.aws.lambda_.functions import LambdaConfig
-from loom.serverless.aws.lambda_.trigger_jobs import TriggerJobs
+from loom.serverless.aws.lambda_.trigger_jobs import FunctionJobs
 
 ConfigArgument = Annotated[
     list[Path] | None,
@@ -85,9 +85,8 @@ def check(
         declared = LambdaConfig.declared_in(project.config)
         queues = declared.consumed_queues(QueueConfig.declared_in(project.config))
         if declared.has_job_triggers:
-            jobs = TriggerJobs.from_jobs(project.discovered.jobs)
-            jobs.check(project.config, declared, queues)
-            for name in jobs.without_function(project.config, declared).names:
+            jobs = FunctionJobs.resolve(project.config, declared, project.discovered.jobs, queues)
+            for name in jobs.without_function.names:
                 typer.echo(f"WARNING no function of lambda.functions runs the job {name}")
     except ConfigError as exc:
         typer.echo(str(exc), err=True)

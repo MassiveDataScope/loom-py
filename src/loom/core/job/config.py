@@ -326,19 +326,28 @@ class JobSettings:
         return cls(resolved, shutdown)
 
     @staticmethod
-    def written_input_queue(ctx: ConfigContext, job_type: type[Job[Any]]) -> str:
-        """The input queue of *job_type* in *ctx* as written, resolving no placeholder.
+    def written_input_queues(
+        ctx: ConfigContext, jobs: Iterable[type[Job[Any]]]
+    ) -> dict[type[Job[Any]], str]:
+        """The input queue of each of *jobs* in *ctx* as written, resolving no placeholder.
 
         Raises:
-            ConfigError: When ``jobs.<Job>.input_queue`` is not a literal name.
+            ConfigError: When a ``jobs.<Job>.input_queue`` is not a literal name.
         """
-        key = f"{ConfigSection.JOBS}.{job_type.__name__}.input_queue"
-        written = ctx.raw(key)
-        if written is None:
-            return job_type.__input_queue__
-        if not isinstance(written, str) or INTERPOLATION in written:
-            raise ConfigError(f"{key} must be written as a queue name, not a placeholder")
-        return written
+        sections = ctx.raw(ConfigSection.JOBS)
+        queues: dict[type[Job[Any]], str] = {}
+        for job_type in jobs:
+            section = sections.get(job_type.__name__) if isinstance(sections, dict) else None
+            written = section.get("input_queue") if isinstance(section, dict) else None
+            if written is None:
+                written = job_type.__input_queue__
+            elif not isinstance(written, str) or INTERPOLATION in written:
+                raise ConfigError(
+                    f"{ConfigSection.JOBS}.{job_type.__name__}.input_queue must be written "
+                    "as a queue name, not a placeholder"
+                )
+            queues[job_type] = written
+        return queues
 
     def options_for(self, job_type: type[Job[Any]]) -> JobOptions:
         """The options of *job_type* in this application.

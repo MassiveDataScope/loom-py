@@ -1,4 +1,4 @@
-"""The jobs a trigger runs and the queues they send to, checked by ``loom check --deploy``."""
+"""The jobs a trigger runs, for a function at startup and for a deployment ahead of it."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ from loom.serverless.aws.lambda_.functions import (
 
 @dataclass(frozen=True, slots=True)
 class TriggerJobs:
-    """The jobs a function's trigger may run, by qualified name."""
+    """A set of jobs by qualified name: every discovered one, or those one function runs."""
 
     by_name: Mapping[str, type[Job[Any]]]
 
@@ -80,45 +80,62 @@ class TriggerJobs:
         queues = {queue for job in self.by_name.values() for queue in job.__output_queues__}
         return tuple(sorted(queues))
 
-    def without_function(self, ctx: ConfigContext, declared: LambdaConfig) -> TriggerJobs:
-        """The jobs no function of *declared* runs: another deployment has to read their queue.
+    def _reading_from(self, ctx: ConfigContext, trigger: JobsTrigger) -> TriggerJobs:
+        assert trigger.queue is not None
+        queues = JobSettings.written_input_queues(ctx, self.by_name.values())
+        return TriggerJobs.from_jobs(
+            job for job, queue in queues.items() if queue == trigger.queue.name
+        )
 
-        Raises:
-            ConfigError: As :meth:`run_by` does.
-        """
-        run = {
-            job
-            for name, function in declared.functions.items()
-            for job in self.run_by(ctx, name, function.trigger).by_name
-        }
-        return TriggerJobs({name: job for name, job in self.by_name.items() if name not in run})
 
-    def check(self, ctx: ConfigContext, declared: LambdaConfig, queues: Collection[str]) -> None:
-        """Check the jobs each function runs, stopping at the first refusal.
+@dataclass(frozen=True, slots=True)
+class FunctionJobs:
+    """Which discovered jobs each function of a deployment runs.
+
+    Attributes:
+        by_function: The jobs of each function, by its name; none for an HTTP function.
+        without_function: The jobs no function runs: another deployment has to
+            read their queue.
+    """
+
+    by_function: Mapping[str, TriggerJobs]
+    without_function: TriggerJobs
+
+    @classmethod
+    def resolve(
+        cls,
+        ctx: ConfigContext,
+        declared: LambdaConfig,
+        jobs: Iterable[type[Job[Any]]],
+        queues: Collection[str],
+    ) -> FunctionJobs:
+        """Give each function its jobs, stopping at the first refusal.
 
         Args:
             ctx: The configuration as written.
-            declared: The functions to check, in declaration order.
+            declared: The functions, resolved in declaration order.
+            jobs: The discovered jobs.
             queues: The keys of ``sqs.queues``.
 
         Raises:
             ConfigError: An event trigger names a job that cannot run for it,
-                or a job sends to a queue outside *queues*.
+                a job's input queue is written as a placeholder, or a job
+                sends to a queue outside *queues*.
             UncomposableDeclaration: A job does not compile.
         """
+        discovered = TriggerJobs.from_jobs(jobs)
+        by_function: dict[str, TriggerJobs] = {}
         for name, function in declared.functions.items():
             with UncomposableDeclaration.at(f"lambda.functions.{name}"):
-                for job in self.run_by(ctx, name, function.trigger).by_name.values():
-                    self._check_output_queues(name, job, queues)
-
-    def _reading_from(self, ctx: ConfigContext, trigger: JobsTrigger) -> TriggerJobs:
-        assert trigger.queue is not None
-        return TriggerJobs(
-            {
-                name: job
-                for name, job in self.by_name.items()
-                if JobSettings.written_input_queue(ctx, job) == trigger.queue.name
-            }
+                by_function[name] = discovered.run_by(ctx, name, function.trigger)
+                for job in by_function[name].by_name.values():
+                    cls._check_output_queues(name, job, queues)
+        run = {job for found in by_function.values() for job in found.by_name}
+        return cls(
+            by_function,
+            TriggerJobs.from_jobs(
+                job for name, job in discovered.by_name.items() if name not in run
+            ),
         )
 
     @staticmethod

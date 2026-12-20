@@ -430,7 +430,7 @@ class TestDeployManifest:
         queues = json.loads(result.stdout)["queues"]
         assert [queues[name]["visibility_timeout_s"] for name in ("jobs", "alerts")] == [180, 720]
 
-    def test_a_function_lists_the_queues_the_jobs_of_its_queue_send_to(
+    def test_a_function_lists_the_jobs_of_its_queue_and_where_they_send(
         self, project: Project, declare: Declare
     ) -> None:
         root = project(declare(None, None, _SENDING_JOBS_SOURCE), _RECEIPTS_QUEUE)
@@ -446,15 +446,7 @@ class TestDeployManifest:
             "public": [],
             "worker": ["alerts", "receipts"],
         }
-
-    def test_a_jobs_function_lists_every_job_that_reads_its_queue(
-        self, project: Project, declare: Declare
-    ) -> None:
-        result = self._manifest(project(declare(None, None, _SENDING_JOBS_SOURCE), _RECEIPTS_QUEUE))
-
-        assert result.exit_code == 0, result.stderr
-        worker = json.loads(result.stdout)["functions"]["worker"]
-        assert worker["jobs"] == ["ChargeOrder", "RefundOrder"]
+        assert functions["worker"]["jobs"] == ["ChargeOrder", "RefundOrder"]
 
     def test_the_check_warns_of_a_job_no_function_runs(
         self, project: Project, declare: Declare
