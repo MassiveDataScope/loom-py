@@ -17,7 +17,7 @@ from loom.etl.maintenance._step import MaintenanceStep
 from loom.etl.runner.config_loader import ETLConfig
 from loom.prefect._meta import FlowIdentity
 from loom.prefect._summary import set_run_summary
-from loom.prefect.flow._assemble import load_flow_settings
+from loom.prefect.flow._assemble import FlowSettings
 from loom.prefect.flow._common import prefect_run_anchor
 from loom.prefect.flow._params import record_run_params
 from loom.prefect.flow._signature import ENV_SOURCE, synthesise_flow_signature
@@ -59,7 +59,7 @@ def maintenance_flow(
         A ``@prefect.flow``-decorated callable with ``__loom_etl_meta__``
         attached for the deployer.
     """
-    settings = load_flow_settings(config_path)
+    settings = FlowSettings.from_yaml(config_path)
 
     def _flow_body(**kwargs: Any) -> None:
         environment = Environment.confirm(kwargs.pop("env", None), source=ENV_SOURCE)

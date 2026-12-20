@@ -16,6 +16,7 @@ from unittest.mock import MagicMock
 import msgspec
 import pytest
 
+from loom.core.config.errors import ConfigError
 from loom.core.errors import InvalidValue
 from loom.core.log_names import LogField
 from loom.etl import (
@@ -38,10 +39,10 @@ from loom.etl.testing import InMemoryTargetWriter
 from loom.prefect import etl_flow
 from loom.prefect._flow_yaml import read_yaml
 from loom.prefect._meta import LOOM_ETL_META_ATTR as _LOOM_ETL_META_ATTR
+from loom.prefect._meta import FlowIdentity
 from loom.prefect.event import PrefectEvent
-from loom.prefect.flow import flow_attribute_name
-from loom.prefect.flow._assemble import flow_settings_from_mapping
-from loom.prefect.flow._factory import build_etl_flow
+from loom.prefect.flow._assemble import FlowSettings
+from loom.prefect.flow._factory import EtlFlowDefinition
 from loom.testing import make
 from tests.helpers.run_progress import InMemoryProgressStore
 from tests.unit.prefect.doubles import AcmeSampleParams, AcmeSharedTempPipeline
@@ -72,7 +73,7 @@ def sample_config(write_yaml: Callable[[str, str], Path]) -> Path:
         "etl.yaml",
         """\
         etl: sample-etl
-        correlation_field: updated_at_from
+        run_key_field: updated_at_from
         schedule:
           cron: "0 6 * * *"
           timezone: Europe/Madrid
@@ -271,7 +272,7 @@ class TestProcessesOfOneRun:
         assert (stored.completed_at is not None) is completed
 
     @pytest.mark.usefixtures("in_run")
-    def test_the_retries_of_a_flow_run_without_a_correlation_field_share_a_run_key(
+    def test_the_retries_of_a_flow_run_without_a_run_key_field_share_a_run_key(
         self, write_yaml: Callable[[str, str], Path], invoked: list[tuple[Any, Any]]
     ) -> None:
         flow_obj = etl_flow(
@@ -290,6 +291,25 @@ class TestProcessesOfOneRun:
         flow_obj.fn(**window)
 
         assert len({run_key for _, run_key in invoked}) == 1
+
+    def test_the_run_key_parameter_is_the_run_key_of_the_run(
+        self, sample_config: Path, invoked: list[tuple[Any, Any]]
+    ) -> None:
+        flow_obj = etl_flow(
+            name="sample-etl",
+            pipeline=AcmeSamplePipeline,
+            params_type=AcmeSampleParams,
+            config_path=str(sample_config),
+            source_file=__file__,
+        )
+
+        flow_obj.fn(
+            updated_at_from=datetime(2024, 1, 1, tzinfo=UTC),
+            updated_at_to=datetime(2024, 1, 2, tzinfo=UTC),
+            run_key="orders-again",
+        )
+
+        assert [run_key for _, run_key in invoked] == ["orders-again"]
 
     def test_a_flow_with_a_progress_store_needs_a_name_for_each_step(
         self, sample_config: Path, recording_progress: InMemoryProgressStore
@@ -332,12 +352,12 @@ class TestEtlFlow:
             "updated_at_from",
             "updated_at_to",
             "env",
-            "correlation_id",
+            "run_key",
             "processes",
         ]
         assert parameters["updated_at_from"].annotation is datetime
         assert parameters["env"].default is None
-        assert parameters["correlation_id"].default is None
+        assert parameters["run_key"].default is None
         assert parameters["processes"].default is None
         assert parameters["processes"].annotation == list[str] | None
 
@@ -346,7 +366,7 @@ class TestEtlFlow:
         assert meta.name == "sample-etl"
         assert meta.config_path == str(sample_config.resolve())
         assert meta.source_file == str(Path(__file__).resolve())
-        assert meta.correlation_field == "updated_at_from"
+        assert meta.run_key_field == "updated_at_from"
         assert meta.schedule == {
             "cron": "0 6 * * *",
             "timezone": "Europe/Madrid",
@@ -544,22 +564,22 @@ class TestDatetimeFieldNormalisation:
         out = _normalize_datetime_fields({"day": date(2026, 6, 3)}, AcmeDateParams)
         assert out["day"] == date(2026, 6, 3)
 
-    def test_correlation_id_of_two_offsets_distinguishes_the_instants(self) -> None:
+    def test_unit_of_work_of_two_offsets_distinguishes_the_instants(self) -> None:
         madrid = timezone(timedelta(hours=2))
         at_madrid = {"updated_at_from": datetime(2026, 6, 3, 0, 0, tzinfo=madrid)}
         at_utc = {"updated_at_from": datetime(2026, 6, 3, 0, 0, tzinfo=UTC)}
         assert unit_of_work(at_madrid["updated_at_from"]) == "20260602t220000"
         assert unit_of_work(at_utc["updated_at_from"]) == "20260603t000000"
 
-    def test_correlation_id_keeps_a_fraction_of_a_second(self) -> None:
+    def test_unit_of_work_keeps_a_fraction_of_a_second(self) -> None:
         resolved = {"at": datetime(2026, 6, 3, microsecond=100_000, tzinfo=UTC)}
         assert unit_of_work(resolved["at"]) == "20260603t000000_100000"
 
-    def test_correlation_id_of_a_date_keeps_its_day(self) -> None:
+    def test_unit_of_work_of_a_date_keeps_its_day(self) -> None:
         resolved = {"updated_at_from": date(2026, 6, 3)}
         assert unit_of_work(resolved["updated_at_from"]) == "20260603t000000"
 
-    def test_correlation_id_of_a_naive_datetime_ignores_the_local_zone(
+    def test_unit_of_work_of_a_naive_datetime_ignores_the_local_zone(
         self,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
@@ -599,7 +619,7 @@ class TestDatetimeFieldNormalisation:
         assert out["updated_at_from"] is None
 
 
-class TestBuildEtlFlow:
+class TestEtlFlowDefinition:
     def test_rejects_a_non_struct_params_type(self, sample_config: Path) -> None:
         class NotAStruct:
             pass
@@ -613,6 +633,25 @@ class TestBuildEtlFlow:
                 source_file=__file__,
             )
 
+    @pytest.mark.parametrize("reserved", ["env", "run_key", "processes"])
+    def test_a_parameter_named_like_one_of_the_flow_is_refused(
+        self, sample_config: Path, reserved: str
+    ) -> None:
+        params_type = msgspec.defstruct("AcmeReservedParams", ["updated_at_from", reserved])
+
+        with pytest.raises(ValueError, match=f"AcmeReservedParams.*: {reserved};"):
+            etl_flow(
+                name="sample-etl",
+                pipeline=AcmeSamplePipeline,
+                params_type=params_type,
+                config_path=str(sample_config),
+                source_file=__file__,
+            )
+
+    def test_the_former_name_of_the_run_key_field_is_refused(self) -> None:
+        with pytest.raises(ConfigError, match="correlation_field is now run_key_field"):
+            FlowSettings.from_mapping({"correlation_field": "run_date"})
+
     def test_from_mapping_matches_file_metadata(self, sample_config: Path) -> None:
         from_file = etl_flow(
             name="sample-etl",
@@ -621,15 +660,15 @@ class TestBuildEtlFlow:
             config_path=str(sample_config),
             source_file=__file__,
         )
-        settings = flow_settings_from_mapping(read_yaml(str(sample_config)))
-        from_mapping = build_etl_flow(
-            name="sample-etl",
+        settings = FlowSettings.from_mapping(read_yaml(str(sample_config)))
+        from_mapping = EtlFlowDefinition(
+            identity=FlowIdentity.named("sample-etl"),
             pipeline=AcmeSamplePipeline,
             params_type=AcmeSampleParams,
             settings=settings,
             config_path=str(sample_config),
             source_file=__file__,
-        )
+        ).build()
         assert getattr(from_mapping, _LOOM_ETL_META_ATTR) == getattr(from_file, _LOOM_ETL_META_ATTR)
         assert from_mapping.name == from_file.name
         assert from_mapping.retries == from_file.retries
@@ -637,15 +676,15 @@ class TestBuildEtlFlow:
         assert inspect.signature(from_mapping) == inspect.signature(from_file)
 
     def test_keeps_a_cloud_uri_config_path_verbatim(self, sample_config: Path) -> None:
-        settings = flow_settings_from_mapping(read_yaml(str(sample_config)))
-        flow_obj = build_etl_flow(
-            name="sample-etl",
+        settings = FlowSettings.from_mapping(read_yaml(str(sample_config)))
+        flow_obj = EtlFlowDefinition(
+            identity=FlowIdentity.named("sample-etl"),
             pipeline=AcmeSamplePipeline,
             params_type=AcmeSampleParams,
             settings=settings,
             config_path="s3://b/x.yaml",
             source_file=__file__,
-        )
+        ).build()
         assert getattr(flow_obj, _LOOM_ETL_META_ATTR).config_path == "s3://b/x.yaml"
 
     @pytest.mark.parametrize(
@@ -666,23 +705,19 @@ class TestBuildEtlFlow:
     ) -> None:
         caplog.set_level(logging.WARNING)
 
-        build_etl_flow(
-            name="orders-daily",
+        EtlFlowDefinition(
+            identity=FlowIdentity.named("orders-daily"),
             pipeline=AcmeSamplePipeline,
             params_type=AcmeSampleParams,
-            settings=flow_settings_from_mapping({"retry": {"max_attempts": max_attempts}}),
+            settings=FlowSettings.from_mapping({"retry": {"max_attempts": max_attempts}}),
             config_path="s3://acme-config/orders.yaml",
             source_file=__file__,
             progress_store=recording_progress if stored else None,
-        )
+        ).build()
 
         assert [
             (r.msg, "repeats the steps" in r.__dict__[LogField.REASON]) for r in caplog.records
         ] == [(event, True) for event in logged]
-
-    def test_flow_attribute_name_replaces_hyphens(self) -> None:
-        assert flow_attribute_name("daily-orders") == "daily_orders"
-        assert flow_attribute_name("daily_orders") == "daily_orders"
 
     def test_dashed_name_keeps_prefect_flow_name_and_identifier(self, sample_config: Path) -> None:
         flow_obj = etl_flow(

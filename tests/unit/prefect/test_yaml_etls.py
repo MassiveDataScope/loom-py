@@ -15,7 +15,7 @@ from loom.prefect.deploy._yaml_etls import (
     load_declaration,
     read_declarations,
 )
-from loom.prefect.flow._assemble import load_flow_settings
+from loom.prefect.flow._assemble import FlowSettings
 from tests.fixtures.prefect.pipelines import (
     OrdersChildPipeline,
     OrdersParams,
@@ -61,7 +61,7 @@ class TestReadDeclarations:
         assert declaration.pipeline is OrdersPipeline
         assert declaration.params_type is OrdersParams
         assert declaration.storage_config_path == "/srv/orders/config.yaml"
-        assert declaration.settings == load_flow_settings(str(path))
+        assert declaration.settings == FlowSettings.from_yaml(str(path))
 
     def test_single_document_without_etl_key_uses_file_stem(self) -> None:
         (declaration,) = read_declarations(str(FIXTURES / "orders_reconcile.yaml"))

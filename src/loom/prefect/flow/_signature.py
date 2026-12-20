@@ -14,6 +14,8 @@ from typing import Any, Final, get_type_hints
 
 import msgspec
 
+from loom.core.errors import InvalidValue
+
 ENV_SOURCE: Final = "the run's env parameter"
 """How a run's ``env`` parameter is named when it disagrees with the process."""
 
@@ -57,7 +59,7 @@ def synthesise_flow_signature(
     so the run resolves it like any loom process (``LOOM_ENV``, else
     production), and set by the deployment to the environment it was
     deployed for; each factory appends its own extras
-    (``correlation_id``/``processes`` for ``etl_flow``, ``start_from`` for
+    (``run_key``/``processes`` for ``etl_flow``, ``start_from`` for
     ``backfill_flow``, none for ``maintenance_flow``).
 
     Args:
@@ -66,12 +68,24 @@ def synthesise_flow_signature(
 
     Returns:
         The synthesised ``inspect.Signature``.
+
+    Raises:
+        InvalidValue: When *params_type* has a field named like a parameter of the flow.
     """
     env = inspect.Parameter(
         "env", inspect.Parameter.KEYWORD_ONLY, default=None, annotation=str | None
     )
+    own = [env, *extra_parameters]
+    fields = signature_from_params_type(params_type)
+    reserved = {parameter.name for parameter in own}
+    taken = [field.name for field in fields if field.name in reserved]
+    if taken:
+        raise InvalidValue(
+            f"{params_type.__qualname__} has fields named like parameters of the flow: "
+            f"{', '.join(taken)}; rename them"
+        )
     return inspect.Signature(
-        parameters=[*signature_from_params_type(params_type), env, *extra_parameters],
+        parameters=[*fields, *own],
         return_annotation=None,
     )
 

@@ -8,13 +8,16 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
+import msgspec
 import pytest
 from prefect.flows import Flow
 
 from loom.core.config import ConfigError
 from loom.core.environment_variables import ENVIRONMENT_VARIABLE
+from loom.etl import ETLPipeline, ETLProcess, ETLStep
 from loom.prefect._meta import LOOM_ETL_META_ATTR, ETLFlowMeta
 from loom.prefect.deploy import discover_and_deploy_etls, entrypoint
+from tests.fixtures.prefect.pipelines import OrdersParams
 from tests.unit.prefect.doubles import AcmeFlowSourceRecorder
 
 
@@ -28,6 +31,23 @@ FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "prefect" / "etls"
 PIPELINES = "tests.fixtures.prefect.pipelines"
 ENV_VAR = "LOOM_ETL_CONFIG"
 ENTRYPOINT_MODULE = "loom.prefect.deploy.entrypoint"
+
+
+class AcmeRunKeyParams(msgspec.Struct):
+    run_key: str
+
+
+class AcmeUntargetedStep(ETLStep[OrdersParams]):
+    def execute(self, params: OrdersParams, **frames: Any) -> Any:
+        return None
+
+
+class AcmeBrokenProcess(ETLProcess[OrdersParams]):
+    steps = [AcmeUntargetedStep]
+
+
+class AcmeBrokenPipeline(ETLPipeline[OrdersParams]):
+    processes = [AcmeBrokenProcess]
 
 
 @pytest.fixture
@@ -272,6 +292,87 @@ class TestDiscoverAndDeployEtls:
         assert recorder.calls == []
         recorder.deploy.assert_not_called()
 
+    @pytest.mark.parametrize(
+        ("fault", "message"),
+        [
+            pytest.param(
+                f"params_type: {__name__}.AcmeRunKeyParams",
+                "AcmeRunKeyParams.*run_key",
+                id="reserved_field",
+            ),
+            pytest.param("run_key_field: typo", "run_key_field 'typo'", id="run_key_field"),
+            pytest.param('schedule: {cron: "x"}', "schedule.*Invalid cron", id="cron"),
+            pytest.param(
+                'schedule: "0 6 * * *"', "schedule.*must be a mapping", id="schedule_text"
+            ),
+            pytest.param(
+                f"pipeline: {__name__}.AcmeBrokenPipeline", "AcmeUntargetedStep", id="pipeline"
+            ),
+        ],
+    )
+    def test_a_flow_that_cannot_be_built_after_a_valid_one_deploys_nothing(
+        self,
+        write_yaml: Callable[[str, str], Path],
+        recorder: AcmeFlowSourceRecorder,
+        fault: str,
+        message: str,
+    ) -> None:
+        pipeline = "" if fault.startswith("pipeline:") else f"pipeline: {PIPELINES}.OrdersPipeline"
+        path = write_yaml(
+            "etls.yaml",
+            f"""\
+            etls:
+              good:
+                pipeline: {PIPELINES}.OrdersPipeline
+              bad:
+                {pipeline}
+                {fault}
+            """,
+        )
+        with pytest.raises(ConfigError, match=f"(?s)'bad'.*{message}"):
+            discover_and_deploy_etls(config=str(path))
+        assert recorder.calls == []
+        recorder.deploy.assert_not_called()
+
+    @pytest.mark.parametrize("name", ["_orders", "-orders"])
+    def test_a_name_the_worker_cannot_import_after_a_valid_one_deploys_nothing(
+        self, write_yaml: Callable[[str, str], Path], recorder: AcmeFlowSourceRecorder, name: str
+    ) -> None:
+        path = write_yaml(
+            "etls.yaml",
+            f"""\
+            etls:
+              good:
+                pipeline: {PIPELINES}.OrdersPipeline
+              {name}:
+                pipeline: {PIPELINES}.OrdersPipeline
+            """,
+        )
+        with pytest.raises(ConfigError, match=f"'{name}'.*cannot start with"):
+            discover_and_deploy_etls(config=str(path))
+        assert recorder.calls == []
+
+    @pytest.mark.parametrize("name", ["load-declaration", "annotations", "ConfigError"])
+    def test_an_etl_named_like_something_the_entrypoint_uses_is_rebuilt(
+        self,
+        write_yaml: Callable[[str, str], Path],
+        monkeypatch: pytest.MonkeyPatch,
+        name: str,
+    ) -> None:
+        path = write_yaml(
+            "etls.yaml",
+            f"""\
+            etls:
+              {name}:
+                pipeline: {PIPELINES}.OrdersPipeline
+            """,
+        )
+        monkeypatch.setenv(ENV_VAR, str(path))
+
+        flow = getattr(entrypoint, name.replace("-", "_"))
+
+        assert getattr(flow, LOOM_ETL_META_ATTR).identity.flow == name
+
     def test_a_package_exposing_a_flow_under_another_attribute_deploys_nothing(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, recorder: AcmeFlowSourceRecorder
     ) -> None:
@@ -363,7 +464,7 @@ class TestDiscoverAndDeployEtls:
             f"""\
             etl: daily-orders
             pipeline: {PIPELINES}.OrdersPipeline
-            correlation_field: run_date
+            run_key_field: run_date
             tags: [orders]
             environments:
               production:
@@ -386,7 +487,7 @@ class TestDiscoverAndDeployEtls:
         meta: ETLFlowMeta = getattr(flow_obj, LOOM_ETL_META_ATTR)
         assert meta.name == "daily-orders"
         assert meta.config_path == str(path)
-        assert meta.correlation_field == "run_date"
+        assert meta.run_key_field == "run_date"
         assert meta.tags == ("orders",)
         assert flow_obj._entrypoint == f"{ENTRYPOINT_MODULE}.daily_orders"
         assert ENV_VAR not in os.environ

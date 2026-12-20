@@ -1273,7 +1273,7 @@ on the deploy host, and an error there raises `ValueError`.
 
 A declaration file has one of two shapes. The first is a **per-ETL document**:
 the YAML `etl_flow` already reads (`schedule`, `params`, `tags`, `environments`,
-`retry`, `notifications`, `correlation_field`, `trigger`) plus the keys that replace the
+`retry`, `notifications`, `run_key_field`, `trigger`) plus the keys that replace the
 Python module:
 
 In `config/etls/daily-orders.yaml`:
@@ -1283,7 +1283,7 @@ etl: daily-orders
 pipeline: orders.pipelines.DailyOrdersPipeline
 params_type: orders.pipelines.DailyOrdersParams
 storage_config_path: /app/config.yaml
-correlation_field: run_date
+run_key_field: run_date
 schedule:
   cron: "0 6 * * *"
   timezone: Europe/Madrid
@@ -1344,12 +1344,36 @@ declares neither `etls:` nor `pipeline` is a `ConfigError` naming the file, so
 keep ETL declarations in their own directory (`config/etls/`) or in one `etls:`
 file rather than next to the storage YAML.
 
+### The run key of a Prefect run
+
+`run_key_field` names the parameter whose value identifies the unit of work: with
+`run_key_field: run_date`, the runs of one day share a run key. If the flow has a
+`progress_store`, the next run of the key resumes what a failed one left undone. To choose
+the key yourself, launch the run with the `run_key` parameter,
+which comes before the field and is used as given:
+
+```bash
+prefect deployment run 'daily-orders/daily-orders' -p run_key=daily-orders-again
+```
+
+Without either, the run key is that of the flow run. `env`, `run_key` and `processes` are
+parameters of every ETL flow, so your params type cannot have fields with those names. Nor
+can it have `env` in a maintenance flow, or `env` and `start_from` in a backfill.
+
+### One run of a deployment at a time
+
+loom registers every Prefect deployment with a concurrency limit of 1. A run that
+arrives while another works, or waits inside its process for a retry, stays queued until
+that one ends. The limit is of the deployment, not of the flow: two deployments of one flow
+run at once. It needs Prefect 3.8.5, the first version that keeps the place of a run while it waits
+for a retry.
+
 ### Several deployments of one flow
 
 By default a flow has one deployment of the same name. Several deployments
 may instead group under one flow, for instance a daily run and a replay of
 the same concept, each with its own YAML, schedule and even pipeline class.
-In Python, pass `deployment=` to `etl_flow`, `build_etl_flow` or
+In Python, pass `deployment=` to `etl_flow`, `maintenance_flow` or
 `backfill_flow`; `name` stays the flow name:
 
 ```python
@@ -1501,7 +1525,7 @@ each inherited name must be a field of the flow's params type.
 
 The block decodes into `FlowTrigger` (`from loom.prefect import FlowTrigger`,
 also in `loom.prefect.flow`). Building the flow runs
-`loom.prefect.flow.check_inherited_params` on it; a CI check can run the same
+`FlowSettings.check_trigger` on it; a CI check can run the same
 validation on a YAML file without building the flow:
 
 ```python
@@ -1510,7 +1534,7 @@ from datetime import date
 import msgspec
 import yaml
 
-from loom.prefect.flow import check_inherited_params, flow_settings_from_mapping
+from loom.prefect.flow import FlowSettings
 
 
 class MyParams(msgspec.Struct):
@@ -1519,7 +1543,7 @@ class MyParams(msgspec.Struct):
     updated_at_to: str
 
 
-settings = flow_settings_from_mapping(
+settings = FlowSettings.from_mapping(
     yaml.safe_load(
         """
         trigger:
@@ -1528,7 +1552,7 @@ settings = flow_settings_from_mapping(
         """
     )
 )
-check_inherited_params(settings.trigger, MyParams, name="orders_report")
+settings.check_trigger(MyParams, name="orders_report")
 ```
 
 In CI, load the flow's YAML file instead of the inline document and pass the
@@ -1567,9 +1591,9 @@ notifications:
 `slack` posts to an incoming webhook. `sns` publishes to the topic through
 boto3 (`prefect` extra) in the topic's region, with the default credential
 chain, so the run's role needs `sns:Publish` on the topic. The subject is
-`[<state>] <flow>`; the message carries the run details, the end of the error
-message and the Prefect link. A notifier that fails to deliver logs a warning
-and never fails the run.
+`[<state>] <flow>`; the message carries the run details, loom's summary of the
+run and the Prefect link, never the text of the error. A notifier that fails to
+deliver logs a warning and never fails the run.
 
 `${oc.env:...}` is resolved when the YAML is loaded, on the deploy host and
 again on the worker, so the variable must be set in both environments.
@@ -1587,13 +1611,17 @@ arrives; anything else is a `ValueError`.
 
 ### Validation before any deployment
 
-Every declaration is read and checked before the first deployment is
-registered, so a broken file fails the whole run instead of leaving a partial
+Every declaration is read and checked, and its flow built, before the first deployment
+is registered, so a broken file fails the whole run instead of leaving a partial
 set of deployments behind. Each error is a `ConfigError` naming the ETL and the
 offending value:
 
 - `pipeline` and `params_type` must import and have the right kind: an
   `ETLPipeline` subclass and a `msgspec.Struct` subclass respectively.
+- The params type must have no field named `env`, `run_key` or `processes`, the
+  parameters of the flow itself.
+- The pipeline must compile, `run_key_field` must name a field of the params type, and
+  the `schedule` must hold a valid cron.
 - The same ETL name (or flow and deployment) declared in two files, or twice
   across `etls:` entries, is rejected; the message names both files.
 - Names stay free-form, but each must map to a Python identifier once hyphens
@@ -1603,7 +1631,7 @@ offending value:
   (`daily-orders` and `daily_orders`) are rejected as well.
 
 Deployment metadata (name, tags, parameters, schedule, work-pool job variables,
-retry policy, correlation field, notifications) is derived exactly as
+retry policy, run key field, notifications) is derived exactly as
 `etl_flow` derives it, through the same loader.
 
 ### What the worker runs

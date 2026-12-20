@@ -2,7 +2,7 @@ etl: daily-orders
 pipeline: tests.fixtures.prefect.pipelines.OrdersPipeline
 params_type: tests.fixtures.prefect.pipelines.OrdersParams
 storage_config_path: /srv/orders/config.yaml
-correlation_field: run_date
+run_key_field: run_date
 schedule:
   cron: "0 6 * * *"
   timezone: Europe/Madrid

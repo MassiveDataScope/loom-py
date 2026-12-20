@@ -12,7 +12,6 @@ Install the optional extra to get ``prefect`` as a dependency::
 
 Public API
 ----------
-- :class:`FlowCtx` — operational context (correlation_id, run_id, run options).
 - :func:`etl_flow` — per-ETL flow factory with synthesized signature.
 - :func:`backfill_flow` / :data:`BackfillChunk` — chunked backfill flow
   factory (hour/day/month/year partitions plus a finalize pass).
@@ -22,8 +21,6 @@ Public API
   by a loom flow factory.
 - :class:`PrefectObserver` — ``LifecycleObserver`` writing loom's lifecycle
   records and the pipeline summary artifact.
-- :func:`resolve_placeholder` — date/datetime DSL used by parameter
-  defaults (``${today}``, ``${now-1h}``, ...).
 - :class:`FlowIdentity` — a deployment's flow and deployment names, and the
   entrypoint attribute, run key and tags derived from them.
 - :class:`FlowTrigger` — the per-flow YAML ``trigger`` block: run after
@@ -36,24 +33,19 @@ Architecture contract
 to loom.
 """
 
-from loom.etl.deployment._placeholders import resolve_placeholder
-from loom.prefect._ctx import FlowCtx
 from loom.prefect._meta import FlowIdentity, FlowTrigger
 from loom.prefect.deploy import deploy_flow, discover_and_deploy_etls
 from loom.prefect.flow import BackfillChunk, backfill_flow, etl_flow, maintenance_flow
-from loom.prefect.observer import PrefectObserver, PrefectTaskRunObserver
+from loom.prefect.observer import PrefectObserver
 
 __all__ = [
     "BackfillChunk",
-    "FlowCtx",
     "FlowIdentity",
     "FlowTrigger",
     "PrefectObserver",
-    "PrefectTaskRunObserver",
     "backfill_flow",
     "deploy_flow",
     "discover_and_deploy_etls",
     "etl_flow",
     "maintenance_flow",
-    "resolve_placeholder",
 ]

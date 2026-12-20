@@ -11,6 +11,7 @@ import pytest
 from botocore.exceptions import ClientError
 
 from loom.core.log_names import LogField
+from loom.etl.event import EtlKey
 from loom.prefect import FlowIdentity
 from loom.prefect.event import PrefectEvent, PrefectKey
 from loom.prefect.flow._hooks import make_notification_hooks
@@ -34,7 +35,7 @@ def _publish_failures(caplog: pytest.LogCaptureFixture) -> list[dict[str, Any]]:
 _FAILURE_FIELDS = {
     PrefectKey.FLOW: "etl-x",
     LogField.STATUS: "Failed",
-    LogField.CORRELATION_ID: "corr-1",
+    EtlKey.RUN_KEY: "orders-2026-06-03",
 }
 
 
@@ -81,7 +82,7 @@ class TestSlackNotifier:
         SlackNotifier(webhook_url="https://hooks.slack.com/X", http_post=http).notify(event)
         assert http.call_args.kwargs["json"]["text"] == (
             ":x: *etl-x* → `Failed`\n"
-            "run: `run-1`  env: `production`  correlation: `corr-1`  duration: `1m 05s`\n"
+            "run: `run-1`  env: `production`  run key: `orders-2026-06-03`  duration: `1m 05s`\n"
             "boom\n"
             "<https://prefect/runs/1|Open in Prefect>"
         )
@@ -160,7 +161,7 @@ class TestSnsNotifier:
             Message=(
                 "etl-x -> Failed\n"
                 "run: run-1\n"
-                "correlation: corr-1\n"
+                "run key: orders-2026-06-03\n"
                 "\n"
                 "boom\n"
                 "\n"
@@ -249,7 +250,7 @@ class TestSnsNotifierOnMoto:
 
 
 class TestFailureHookNotification:
-    def test_the_notification_names_the_state_and_never_the_failure_text(
+    def test_the_notification_names_the_state_and_run_key_but_never_the_failure_text(
         self, recording_notifier
     ) -> None:
         """Prefect's state message quotes the exception, so loom never forwards it."""
@@ -258,12 +259,12 @@ class TestFailureHookNotification:
             FlowIdentity.named("etl-x"), [recording_notifier]
         )
         state = SimpleNamespace(message=f"Flow run encountered an exception: ValueError: {canary}")
-        flow_run = SimpleNamespace(name="run-1", parameters={})
+        flow_run = SimpleNamespace(name="run-1", parameters={"run_key": "orders-again"})
 
         on_failure[0](None, flow_run, state)
 
         (event,) = recording_notifier.events
-        assert event.state == "Failed"
+        assert (event.state, event.run_key) == ("Failed", "orders-again")
         assert canary not in msgspec.json.encode(event).decode()
 
 

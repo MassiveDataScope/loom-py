@@ -29,7 +29,7 @@ class EtlFlowBody:
         """Run the deployment with the parameters of the flow run."""
         flow_run_id = prefect_flow_run_id()
         environment = Environment.confirm(kwargs.pop("env", None), source=ENV_SOURCE)
-        run_key = kwargs.pop("correlation_id", None)
+        run_key = kwargs.pop("run_key", None)
         processes = validate_stage_names(
             kwargs.pop("processes", None),
             frozenset(process.name for process in self.coordinator.plan.processes),

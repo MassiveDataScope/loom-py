@@ -11,15 +11,10 @@ Public surface
   month or year), then finalizes once after all chunks.
 - :data:`BackfillChunk` — chunk granularity literal accepted by
   :func:`backfill_flow`.
-- :func:`build_etl_flow`, :func:`flow_settings_from_mapping` and
-  :func:`flow_attribute_name` — the seams the deployer uses to rebuild an
-  ETL flow from an already-loaded YAML body.
-- :class:`FlowSettings` — the settings object those seams produce and
-  consume.
+- :class:`FlowSettings` — the per-flow YAML settings. Its ``from_mapping`` and
+  ``check_trigger`` check a YAML without building the flow (e.g. in CI).
 - :class:`FlowTrigger` — the per-flow YAML ``trigger`` block, as
   :attr:`FlowSettings.trigger` carries it.
-- :func:`check_inherited_params` — the check every factory runs on a
-  trigger's ``inherit_params``, callable on its own (e.g. in CI).
 
 The sub-modules here split the factory's concerns:
 
@@ -35,19 +30,15 @@ The sub-modules here split the factory's concerns:
 - ``_signature`` — synthesising the flow's parameter signature from a
   ``msgspec.Struct``.
 - ``_run_name`` — computing each run's display name (cron slot vs.
-  correlation id vs. fallback timestamp).
+  run key vs. fallback timestamp).
 - ``_hooks`` — Prefect ``on_failure`` hook (deactivate the deployment's
   schedules when the flow finally fails).
 """
 
-from loom.prefect._meta import FlowTrigger, flow_attribute_name
-from loom.prefect.flow._assemble import (
-    FlowSettings,
-    check_inherited_params,
-    flow_settings_from_mapping,
-)
+from loom.prefect._meta import FlowTrigger
+from loom.prefect.flow._assemble import FlowSettings
 from loom.prefect.flow._backfill import BackfillChunk, backfill_flow
-from loom.prefect.flow._factory import build_etl_flow, etl_flow
+from loom.prefect.flow._factory import etl_flow
 from loom.prefect.flow._maintenance import maintenance_flow
 
 __all__ = [
@@ -55,10 +46,6 @@ __all__ = [
     "FlowSettings",
     "FlowTrigger",
     "backfill_flow",
-    "build_etl_flow",
-    "check_inherited_params",
     "etl_flow",
-    "flow_attribute_name",
-    "flow_settings_from_mapping",
     "maintenance_flow",
 ]

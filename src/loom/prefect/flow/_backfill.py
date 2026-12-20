@@ -12,7 +12,7 @@ from loom.etl.deployment import DeploymentRunCoordinator, RunProgressStore
 from loom.etl.deployment._stages import validate_stage_names
 from loom.etl.pipeline import ETLPipeline
 from loom.prefect._meta import FlowIdentity
-from loom.prefect.flow._assemble import load_flow_settings
+from loom.prefect.flow._assemble import FlowSettings
 from loom.prefect.flow._backfill_body import BackfillBody, BackfillChunk
 from loom.prefect.flow._signature import synthesise_flow_signature
 
@@ -95,7 +95,7 @@ def backfill_flow(
             :class:`~loom.prefect.FlowIdentity`, and at run
             time when ``start_from`` resolves to neither a datetime nor a date.
     """
-    settings = load_flow_settings(config_path)
+    settings = FlowSettings.from_yaml(config_path)
     identity = FlowIdentity.named(name, deployment)
 
     coordinator = DeploymentRunCoordinator(

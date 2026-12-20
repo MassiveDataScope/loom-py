@@ -5,8 +5,9 @@ A declaration file has one of two shapes: a per-ETL document (the YAML
 ``etl:`` or the file stem) or an ``etls:`` mapping of name to such a body.
 Either body may name its flow and deployment with ``flow:`` and
 ``deployment:`` instead, see the rules on :meth:`_DeclarationBody.identity`.
-Dotted paths are imported and type-checked here, so every error surfaces
-before any deployment is registered. This module never deploys.
+Dotted paths are imported and type-checked here; what only the flow can tell,
+such as a pipeline that does not compile, surfaces in
+:meth:`EtlDeclaration.build_flow`. This module never deploys.
 """
 
 from __future__ import annotations
@@ -25,12 +26,13 @@ import msgspec
 from loom.core.config import ConfigError
 from loom.core.config._includes import expand_config_glob
 from loom.core.environment_variables import ETL_CONFIG_VARIABLE
-from loom.core.errors import UnknownKey
+from loom.core.errors import LoomError, UnknownKey
 from loom.etl import ETLPipeline
+from loom.etl.compiler import ETLCompilationError
 from loom.prefect._flow_yaml import read_yaml, resolve_config_uri
 from loom.prefect._meta import DEFAULT_STORAGE_CONFIG_PATH, FlowIdentity
-from loom.prefect.flow import FlowSettings, flow_settings_from_mapping
-from loom.prefect.flow._assemble import check_inherited_params
+from loom.prefect.flow import FlowSettings
+from loom.prefect.flow._factory import EtlFlowDefinition
 
 
 class _NameOrigin(StrEnum):
@@ -65,6 +67,35 @@ class EtlDeclaration:
     def attribute(self) -> str:
         """Entrypoint attribute derived from :attr:`identity`; a Python identifier."""
         return self.identity.attribute
+
+    def build_flow(self, source_file: str) -> Any:
+        """Build the Prefect flow of the declaration.
+
+        Args:
+            source_file: File of the module the worker imports the flow from.
+
+        Returns:
+            A ``@prefect.flow``-decorated callable with ``__loom_etl_meta__``
+            attached.
+
+        Raises:
+            ConfigError: When the pipeline does not compile, ``run_key_field`` is
+                not a field of the params type, or the params type has a field
+                named like a parameter of the flow.
+        """
+        definition = EtlFlowDefinition(
+            identity=self.identity,
+            pipeline=self.pipeline,
+            params_type=self.params_type,
+            settings=self.settings,
+            config_path=self.config_uri,
+            source_file=source_file,
+            storage_config_path=self.storage_config_path,
+        )
+        try:
+            return definition.build()
+        except (ETLCompilationError, LoomError, TypeError, ValueError) as exc:
+            raise ConfigError(f"{self.config_uri}: ETL {self.identity.label!r}: {exc}") from exc
 
 
 def read_declarations(config: str) -> tuple[EtlDeclaration, ...]:
@@ -237,13 +268,18 @@ class _DeclarationBody:
 
     def resolve(self, identity: FlowIdentity) -> EtlDeclaration:
         name, body, uri = identity.label, self.body, self.uri
+        if identity.attribute.startswith("_"):
+            raise ConfigError(
+                f"{uri}: ETL {name!r} maps to entrypoint attribute {identity.attribute!r}; "
+                "a name cannot start with '_' or '-'"
+            )
         if not isinstance(body, Mapping):
             raise ConfigError(f"{uri}: ETL {name!r} must be a mapping")
         pipeline = _import_pipeline(name, body.get("pipeline"), uri)
         params_type = _resolve_params_type(name, body.get("params_type"), pipeline, uri)
         try:
-            settings = flow_settings_from_mapping(body)
-            check_inherited_params(settings.trigger, params_type, name=name)
+            settings = FlowSettings.from_mapping(body)
+            settings.check_trigger(params_type, name=name)
         except (ConfigError, UnknownKey, TypeError, ValueError) as exc:
             raise ConfigError(f"{uri}: ETL {name!r}: {exc}") from exc
         self._reject_reserved_env(name, settings)
