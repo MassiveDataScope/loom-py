@@ -63,9 +63,11 @@ sqs:
 ```
 
 - `services.<name>` is one service: its `runtime` and its `trigger`, both
-  required, and its `stores`. `defaults` is a reserved name, never a service.
+  required, and its `stores`. `defaults` and `fastapi`, the `app.entry` that
+  serves the application with FastAPI, are reserved names, never a service.
 - `services.<name>.runtime.kind` is what the service runs on. `lambda`, an AWS
-  Lambda function, is the only kind.
+  Lambda function, is the only kind. A deployment tool reads the other keys of
+  `runtime` by its `kind`, and should refuse one it does not know.
 - `services.<name>.trigger.queue.name` names the queue a `jobs`
   service, or an event trigger with a `queue:` block, consumes. It must be a
   key of `sqs.queues`, and no two services may consume the same queue.

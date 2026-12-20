@@ -22,7 +22,7 @@ from typing import Annotated, Any, ClassVar, Final, Literal, Self
 import msgspec
 
 from loom.core.config import ConfigContext, ConfigError, ConfigSection
-from loom.core.config.keys import INTERPOLATION
+from loom.core.config.keys import FASTAPI_ENTRY, INTERPOLATION
 from loom.core.config.loader import convert_section
 from loom.core.identity import RESERVED_ATTRIBUTE_PREFIX
 from loom.core.model import LoomFrozenStruct
@@ -382,10 +382,16 @@ class Service(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fields
         """Decode the service *name* as written.
 
         Raises:
-            ConfigError: When its kind of runtime is not one loom serves, or a
-                key is unknown, missing or invalid.
+            ConfigError: When it takes the name that serves FastAPI, its kind of
+                runtime is not one loom serves, or a key is unknown, missing or
+                invalid.
         """
         where = f"{ConfigSection.SERVICES}.{name}"
+        if name == FASTAPI_ENTRY:
+            raise ConfigError(
+                f"{where} is reserved: app.entry {name!r} serves the application with FastAPI, "
+                "so it could not name this service"
+            )
         runtime = written.get("runtime")
         if isinstance(runtime, dict):
             RuntimeKind.check(runtime.get("kind"), f"{where}.runtime.kind")
@@ -500,8 +506,8 @@ class ServicesConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown
         """Decode ``services`` as written, ``defaults`` applied to every service.
 
         Raises:
-            ConfigError: When a service is called ``defaults``, names a kind of
-                runtime loom does not serve or a store that is undeclared,
+            ConfigError: When a service is called ``defaults`` or ``fastapi``,
+                names a kind of runtime loom does not serve or a store that is undeclared,
                 repeated or ``settings``, declares an unknown key, a value out
                 of range, a trigger key of another source, a queued trigger a
                 retry key, a placeholder in its ``job`` or ``identity``, a

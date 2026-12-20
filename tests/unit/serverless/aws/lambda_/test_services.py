@@ -405,6 +405,10 @@ class TestServiceRuntimes:
         with pytest.raises(ConfigError, match=r"services\.defaults is reserved"):
             self._declared_in({"defaults": {key: service[key]}})
 
+    def test_a_service_called_as_the_fastapi_entry_is_refused(self) -> None:
+        with pytest.raises(ConfigError, match=r"services\.fastapi is reserved"):
+            self._declared_in({"fastapi": lambda_service(_HTTP)})
+
     @pytest.mark.parametrize("key", ["container", "memory_mb", "stores"])
     def test_the_defaults_take_only_kinds_of_runtime(self, key: str) -> None:
         with pytest.raises(
