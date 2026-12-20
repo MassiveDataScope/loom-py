@@ -23,7 +23,7 @@ from loom.core.plugins.optional import import_optional
 from loom.core.runner import flush_runner
 from loom.etl._run_attempt import RunAttempt
 from loom.etl.checkpoint import CheckpointStore, FsspecTempCleaner, TempCleaner
-from loom.etl.compiler import ETLCompiler, filter_plan
+from loom.etl.compiler import ETLCompiler
 from loom.etl.event import EtlEvent, EtlKey
 from loom.etl.executor import ETLExecutor, ParallelDispatcher
 from loom.etl.lineage._config import ETLObservabilityConfig
@@ -457,7 +457,7 @@ class ETLRunner:
         compiled = plan = self._compiler.compile(pipeline)
         if include is not None:
             _log.debug(EtlEvent.PLAN_FILTERED, extra={EtlKey.PIPELINE: pipeline.__name__})
-            plan = filter_plan(compiled, include)
+            plan = compiled.filtered(include)
         attempt = attempt or RunAttempt.first()
         if self._checkpoint_store is not None:
             self._checkpoint_store.open_attempt(attempt)

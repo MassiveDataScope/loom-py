@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Sequence
 from datetime import date
 from pathlib import Path
@@ -22,7 +23,7 @@ from loom.etl import (
     FromTable,
     IntoTable,
 )
-from loom.etl.compiler import ETLCompiler, InvalidStageError, filter_plan
+from loom.etl.compiler import ETLCompiler, InvalidStageError
 from loom.etl.compiler._plan import (
     ParallelProcessGroup,
     ParallelStepGroup,
@@ -109,7 +110,7 @@ class TestFilterPlan:
         expected_process: type[ETLProcess[RunDateIgnoredParams]],
         expected_steps: tuple[str, ...],
     ) -> None:
-        filtered = filter_plan(ETLCompiler().compile(PipelineAll), include)
+        filtered = ETLCompiler().compile(PipelineAll).filtered(include)
         assert len(filtered.nodes) == 1
         proc = filtered.nodes[0]
         assert isinstance(proc, ProcessPlan)
@@ -133,7 +134,7 @@ class TestFilterPlan:
     def test_filter_keeps_a_step_group_only_while_it_has_several(
         self, include: set[str], expected: list[str | tuple[str, ...]]
     ) -> None:
-        (process,) = filter_plan(ETLCompiler().compile(PipelineParallelSteps), include).processes
+        (process,) = ETLCompiler().compile(PipelineParallelSteps).filtered(include).processes
 
         assert [
             tuple(step.name for step in node.plans)
@@ -156,7 +157,7 @@ class TestFilterPlan:
     def test_filter_keeps_a_process_group_only_while_it_has_several(
         self, include: set[str], expected: list[str | tuple[str, ...]]
     ) -> None:
-        plan = filter_plan(ETLCompiler().compile(PipelineParallelProcs), include)
+        plan = ETLCompiler().compile(PipelineParallelProcs).filtered(include)
 
         assert [
             tuple(process.name for process in node.plans)
@@ -169,12 +170,12 @@ class TestFilterPlan:
         plan = ETLCompiler().compile(PipelineAll)
         stages = frozenset({"NonExistent"})
         with pytest.raises(InvalidStageError):
-            filter_plan(plan, stages)
+            plan.filtered(stages)
 
     def test_filter_reports_every_unknown_name_in_sorted_order(self) -> None:
         plan = ETLCompiler().compile(PipelineAll)
         with pytest.raises(InvalidStageError) as exc_info:
-            filter_plan(plan, ["OrdersStagingAStep", "Phantom", "Ghost"])
+            plan.filtered(["OrdersStagingAStep", "Phantom", "Ghost"])
         assert exc_info.value.unknown == frozenset({"Ghost", "Phantom"})
         assert "names: ['Ghost', 'Phantom']" in str(exc_info.value)
 
@@ -183,15 +184,16 @@ class TestFilterPlan:
 
         with pytest.raises(
             TypeError,
-            match=r"takes an iterable of names, not a string",
+            match=re.escape(
+                "PipelinePlan.filtered() takes an iterable of names, not a string; "
+                "wrap it in a collection, e.g. include={'name'}."
+            ),
         ):
-            filter_plan(plan, "OrdersStagingAStep")
+            plan.filtered("OrdersStagingAStep")
 
     def test_filter_accepts_any_iterable_of_names(self) -> None:
         plan = ETLCompiler().compile(PipelineAll)
-        filtered = filter_plan(
-            plan, (name for name in ["OrdersStagingBStep", "OrdersStagingCStep"])
-        )
+        filtered = plan.filtered(name for name in ["OrdersStagingBStep", "OrdersStagingCStep"])
         assert [step.name for step in filtered.steps] == [
             "OrdersStagingBStep",
             "OrdersStagingCStep",
@@ -199,7 +201,7 @@ class TestFilterPlan:
 
     def test_filter_returns_a_new_plan_and_leaves_the_input_untouched(self) -> None:
         plan = ETLCompiler().compile(PipelineAll)
-        filtered = filter_plan(plan, {"OrdersStagingCStep"})
+        filtered = plan.filtered({"OrdersStagingCStep"})
         assert filtered is not plan
         assert filtered.pipeline_type is plan.pipeline_type
         assert filtered.params_type is plan.params_type
@@ -210,7 +212,7 @@ class TestFilterPlan:
         ]
 
     def test_filter_with_an_empty_include_keeps_nothing(self) -> None:
-        assert filter_plan(ETLCompiler().compile(PipelineAll), ()).nodes == ()
+        assert ETLCompiler().compile(PipelineAll).filtered(()).nodes == ()
 
 
 class TestRunnerRun:

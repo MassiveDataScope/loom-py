@@ -5,7 +5,7 @@ from __future__ import annotations
 import polars as pl
 import pytest
 
-from loom.etl.engines.polars._dtype import frame_type_to_polars
+from loom.etl.engines.polars.dtype import frame_type_to_polars
 from loom.etl.schema import (
     FrameType,
     JsonLeafUnsupported,

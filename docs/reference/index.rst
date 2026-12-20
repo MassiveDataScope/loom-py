@@ -17,6 +17,9 @@ The :doc:`streaming API <api/streaming>` is provisional, and the
 artifact format is stable. Definitions declaring ``spec_version: 1`` continue
 to validate and compile throughout 12.x.
 
+Compiled specs and plans are public to read but provisional: the class name and
+its import path stay, while fields may change in 12.x. They are not built by hand.
+
 .. toctree::
    :maxdepth: 2
 

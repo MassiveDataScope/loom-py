@@ -7,7 +7,7 @@ zero reflection at execution time.
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Collection
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
@@ -15,7 +15,8 @@ from typing import Any
 import msgspec
 
 from loom.core.config import ConfigContext
-from loom.etl.compiler._errors import ConfigValueError, ConfigValueFailure
+from loom.core.errors import InvalidType
+from loom.etl.compiler._errors import ConfigValueError, ConfigValueFailure, InvalidStageError
 from loom.etl.declarative._checkpoint_scope import CheckpointScope
 from loom.etl.declarative._declared_table import ModelBoundSpec
 from loom.etl.declarative.source import (
@@ -273,6 +274,27 @@ class ProcessPlan:
             for step in (node.plans if isinstance(node, ParallelStepGroup) else (node,))
         )
 
+    def _keeping(self, include: frozenset[str]) -> ProcessPlan | None:
+        if self.name in include:
+            return self
+        nodes: list[ProcessStepNode] = []
+        for node in self.nodes:
+            match node:
+                case StepPlan():
+                    if node.name in include:
+                        nodes.append(node)
+                case ParallelStepGroup(plans=plans):
+                    kept = tuple(step for step in plans if step.name in include)
+                    if len(kept) == 1:
+                        nodes.append(kept[0])
+                    elif kept:
+                        nodes.append(ParallelStepGroup(plans=kept))
+        if not nodes:
+            return None
+        return ProcessPlan(
+            process_type=self.process_type, params_type=self.params_type, nodes=tuple(nodes)
+        )
+
 
 @dataclass(frozen=True)
 class ParallelProcessGroup:
@@ -345,6 +367,60 @@ class PipelinePlan:
         """Names of every process and step, the ones ``include=`` takes."""
         processes = frozenset(process.name for process in self.processes)
         return processes.union(step.name for step in self.steps)
+
+    def filtered(self, include: Iterable[str]) -> PipelinePlan:
+        """Return a new plan keeping only the steps and processes named in *include*.
+
+        This is the selection :meth:`~loom.etl.runner.ETLRunner.run` applies for
+        ``include=``. A process name keeps the whole process; a step name keeps
+        that step inside its process. A process left with no step is dropped, and
+        a parallel group left with one member becomes that member. Execution
+        order and the remaining parallel groups are preserved.
+
+        Args:
+            include: Class names of steps or processes to keep. A bare string is
+                refused rather than read as its characters.
+
+        Returns:
+            A new :class:`PipelinePlan`; this plan is not modified.
+
+        Raises:
+            InvalidType: When *include* is a ``str``.
+            InvalidStageError: When a name in *include* is neither a step nor a
+                process of this plan.
+
+        Example::
+
+            from loom.etl.compiler import ETLCompiler
+
+            plan = ETLCompiler().compile(MyPipeline).filtered({"LoadStep"})
+            [step.name for step in plan.steps]
+        """
+        if isinstance(include, str):
+            raise InvalidType(
+                "PipelinePlan.filtered() takes an iterable of names, not a string; "
+                "wrap it in a collection, e.g. include={'name'}."
+            )
+        names = frozenset(include)
+        unknown = names - self.stage_names
+        if unknown:
+            raise InvalidStageError(unknown)
+        nodes: list[PipelineProcessNode] = []
+        for node in self.nodes:
+            match node:
+                case ProcessPlan():
+                    if (process := node._keeping(names)) is not None:
+                        nodes.append(process)
+                case ParallelProcessGroup(plans=plans):
+                    candidates = (plan._keeping(names) for plan in plans)
+                    kept = tuple(process for process in candidates if process is not None)
+                    if len(kept) == 1:
+                        nodes.append(kept[0])
+                    elif kept:
+                        nodes.append(ParallelProcessGroup(plans=kept))
+        return PipelinePlan(
+            pipeline_type=self.pipeline_type, params_type=self.params_type, nodes=tuple(nodes)
+        )
 
     @property
     def repeated_stage_names(self) -> frozenset[str]:

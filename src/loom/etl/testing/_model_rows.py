@@ -13,7 +13,7 @@ import polars as pl
 from loom.core.errors import InvalidValue
 from loom.core.model.convert import to_column_value, to_struct
 from loom.core.model.introspection import ModelKeys
-from loom.etl.engines.polars._dtype import frame_type_to_polars
+from loom.etl.engines.polars.dtype import frame_type_to_polars
 from loom.etl.schema import ColumnSchema, LoomDtype, ModelTable
 
 

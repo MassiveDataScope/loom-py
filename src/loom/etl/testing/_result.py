@@ -11,7 +11,7 @@ from loom.core.errors import InvalidUse
 from loom.etl.declarative.target import TargetSpec
 from loom.etl.declarative.target._table import UpsertSpec
 from loom.etl.declarative.target._temp import TempFanInSpec, TempSpec
-from loom.etl.engines.polars._writer import _require_boolean_flag_column
+from loom.etl.engines.polars._delete_flag import DeleteFlag
 from loom.etl.schema._schema import LoomDtype
 from loom.etl.testing._model_rows import ModelRows, RowDifference
 
@@ -103,7 +103,7 @@ class StepResult:
             raise InvalidUse(
                 "deletes needs a step whose target is IntoTable(...).upsert(delete_flag=...)."
             )
-        _require_boolean_flag_column(self._frame.schema, flag)
+        DeleteFlag(flag).require_boolean_in(self._frame.schema)
         return int(self._frame.select(pl.col(flag).fill_null(False).sum()).item())
 
     @property
@@ -133,7 +133,7 @@ class StepResult:
         Raises:
             AssertionError: When a column is missing or has a different dtype.
         """
-        from loom.etl.engines.polars._dtype import frame_type_to_polars
+        from loom.etl.engines.polars.dtype import frame_type_to_polars
 
         for col_name, loom_dtype in expected.items():
             actual = self._frame.schema.get(col_name)

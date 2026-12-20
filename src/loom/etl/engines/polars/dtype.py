@@ -97,3 +97,6 @@ def _loom_primitive_to_polars(lt: LoomDtype) -> pl.DataType:
             "to define complex column types."
         )
     return _LOOM_TO_POLARS[lt]()
+
+
+__all__ = ["frame_type_to_polars"]

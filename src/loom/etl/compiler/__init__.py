@@ -6,8 +6,8 @@ from loom.etl.compiler._errors import (
     ConfigValueFailure,
     ETLCompilationError,
     ETLErrorCode,
+    InvalidStageError,
 )
-from loom.etl.compiler._filter import InvalidStageError, filter_plan
 from loom.etl.compiler._plan import (
     AgentBinding,
     ConfigValueBinding,
@@ -45,7 +45,6 @@ __all__ = [
     "ParallelStepGroup",
     "ParallelProcessGroup",
     "StepCompilationContext",
-    "filter_plan",
     "validate_execute_signature",
     "validate_param_exprs",
     "validate_params_compat",

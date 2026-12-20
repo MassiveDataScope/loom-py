@@ -30,10 +30,10 @@ from loom.etl.declarative.target._history import HistorifySpec
 from loom.etl.engines._format_registry import resolve_format_handler, write_options_or_default
 from loom.etl.engines._merge import SOURCE_ALIAS, TARGET_ALIAS
 from loom.etl.engines._write_policy import _PreparedWrite, _WritePolicy
-from loom.etl.engines.spark._dtype import frame_type_to_spark
 from loom.etl.engines.spark._from_json import is_json_decode_failure
 from loom.etl.engines.spark._historify import SparkHistorifyOps
 from loom.etl.engines.spark._schema import SparkPhysicalSchema, SparkPhysicalTable
+from loom.etl.engines.spark.dtype import frame_type_to_spark
 from loom.etl.event import EtlEvent, EtlKey
 from loom.etl.schema._schema import ColumnSchema, StructType
 from loom.etl.storage._config import MissingTablePolicy

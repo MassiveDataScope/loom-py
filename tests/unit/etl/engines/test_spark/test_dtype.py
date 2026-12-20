@@ -8,7 +8,7 @@ pytest.importorskip("pyspark")
 
 from pyspark.sql import types as T  # noqa: E402
 
-from loom.etl.engines.spark._dtype import frame_type_to_spark  # noqa: E402
+from loom.etl.engines.spark.dtype import frame_type_to_spark  # noqa: E402
 from loom.etl.schema._schema import (  # noqa: E402
     ArrayType,
     DatetimeType,

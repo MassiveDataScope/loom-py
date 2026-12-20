@@ -537,12 +537,12 @@ anything runs.
 
 To know in advance what a selection runs, for example to check in CI that a
 deployment's `include` still names real stages, apply the same filter to the
-compiled plan with `filter_plan`:
+compiled plan with `PipelinePlan.filtered`:
 
 ```python
-from loom.etl.compiler import ETLCompiler, filter_plan
+from loom.etl.compiler import ETLCompiler
 
-plan = filter_plan(ETLCompiler().compile(DailyPipeline), ["DailyProcess", "CleanOrders"])
+plan = ETLCompiler().compile(DailyPipeline).filtered(["DailyProcess", "CleanOrders"])
 steps = [step.name for step in plan.steps]
 ```
 

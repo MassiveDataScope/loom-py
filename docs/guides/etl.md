@@ -612,6 +612,10 @@ runner = ETLRunner.from_spark(spark)
 
 This wires Spark reader/writer/catalog automatically.
 
+To get the engine dtype of a loom frame type, call
+`loom.etl.engines.polars.dtype.frame_type_to_polars` or
+`loom.etl.engines.spark.dtype.frame_type_to_spark`.
+
 ## Table maintenance
 
 A `MaintenanceStep` declares vacuum, compaction, Z-Order and log upkeep per

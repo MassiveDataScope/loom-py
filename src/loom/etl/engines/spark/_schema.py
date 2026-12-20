@@ -14,8 +14,8 @@ from pyspark.sql import types as T
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.target import SchemaMode
 from loom.etl.engines._schema_aligner import SchemaAlignmentPolicy
-from loom.etl.engines.spark._dtype import frame_type_to_spark
 from loom.etl.engines.spark._schema_aligner import SparkModelSchemaAligner, SparkSchemaAligner
+from loom.etl.engines.spark.dtype import frame_type_to_spark
 from loom.etl.schema._schema import SchemaNotFoundError, StructType
 from loom.etl.storage import CatalogLocation, PathLocation, TableLocation
 

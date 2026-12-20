@@ -14,17 +14,15 @@
     A ``FromConfig`` value a step cannot receive, with its
     ``ConfigValueFailure``. The executor raises it when the step runs; at
     compile time its message is the reason of an ``ETLCompilationError``.
-
-Where a message shows a list of names (``['a', 'b']``), the call site passes
-that list already formatted, so the text stays as it was.
 """
 
 from __future__ import annotations
 
 from enum import StrEnum, unique
-from typing import Final
+from typing import Any, Final
 
 from loom.core.config import ConfigError
+from loom.core.errors import InvalidUse, InvalidValue
 from loom.core.errors.codes import CompileIssue, IssueCode, Template
 from loom.etl.declarative.source._from_config import type_label
 
@@ -355,7 +353,7 @@ class ETLErrorCode(IssueCode):
     )
 
 
-class ETLCompilationError(Exception):
+class ETLCompilationError(InvalidUse):
     """Raised when an ETL class fails structural validation.
 
     Attributes:
@@ -414,3 +412,24 @@ class ConfigValueError(ConfigError):
         super().__init__(f"Config key {key!r} {reason}")
         self.key = key
         self.failure = failure
+
+
+class InvalidStageError(InvalidValue):
+    """Raised when a selection names a step or process absent from the compiled plan.
+
+    Args:
+        unknown: The selected names that match no step or process.
+
+    Attributes:
+        unknown: The selected names that match no step or process.
+    """
+
+    def __init__(self, unknown: frozenset[str]) -> None:
+        self.unknown = frozenset(unknown)
+        super().__init__(
+            f"Unknown step or process names: {sorted(self.unknown)!r}. "
+            "Check that the names match the class names of your ETLStep or ETLProcess subclasses."
+        )
+
+    def __reduce__(self) -> tuple[type[InvalidStageError], tuple[frozenset[str]], dict[str, Any]]:
+        return type(self), (self.unknown,), self.__dict__

@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 
+from loom.core.errors import InvalidUse
 from loom.etl import (
     ETLPipeline,
     ETLProcess,
@@ -17,7 +18,7 @@ from loom.etl import (
     IntoTemp,
 )
 from loom.etl.checkpoint import CheckpointScope
-from loom.etl.compiler import ETLCompilationError, ETLCompiler, ETLErrorCode, filter_plan
+from loom.etl.compiler import ETLCompilationError, ETLCompiler, ETLErrorCode
 from loom.etl.compiler._plan import PipelinePlan, StepPlan, TargetBinding
 from loom.etl.compiler._validators_plan import WrittenTemps
 from loom.etl.declarative.target._temp import TempFanInSpec, TempSpec
@@ -110,6 +111,7 @@ class TestOrphanTempReference:
             compiler.compile(OrphanConsumePipeline)
 
         assert exc_info.value.code is ETLErrorCode.TEMP_NOT_PRODUCED
+        assert isinstance(exc_info.value, InvalidUse)
 
 
 class ProduceStep2(ETLStep[RunDateETLParams]):
@@ -317,7 +319,7 @@ class TestStepsLeft:
         selected = plan.steps_left(done, ["OrphanConsumeProc"])
 
         assert selected == left
-        assert tuple(step.name for step in filter_plan(plan, selected).steps) == left
+        assert tuple(step.name for step in plan.filtered(selected).steps) == left
 
 
 class ConsumeProc(ETLProcess[RunDateETLParams]):

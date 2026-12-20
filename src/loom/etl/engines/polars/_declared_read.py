@@ -10,10 +10,10 @@ import polars as pl
 from loom.etl.declarative.source import FileSourceSpec, JsonColumnSpec, TableSourceSpec
 from loom.etl.schema._schema import ColumnSchema
 
-from ._dtype import frame_type_to_polars
 from ._frame import FrameT
 from ._json_decoder import JsonDecoder
 from ._predicate import PolarsPredicateDialect
+from .dtype import frame_type_to_polars
 
 
 @dataclass(frozen=True, slots=True)

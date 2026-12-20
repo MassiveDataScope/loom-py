@@ -73,3 +73,6 @@ def frame_type_to_spark(lt: FrameType) -> T.DataType:
     if isinstance(lt, DurationType):
         return T.LongType()
     raise InvalidType(f"No Spark mapping for FrameType {type(lt).__name__!r}")
+
+
+__all__ = ["frame_type_to_spark"]

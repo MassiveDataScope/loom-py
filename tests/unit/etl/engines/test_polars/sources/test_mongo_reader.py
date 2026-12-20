@@ -20,7 +20,7 @@ from bson.decimal128 import Decimal128
 
 from loom.etl.declarative.expr import col
 from loom.etl.declarative.source._specs import ExtraFieldsMode, MongoSourceSpec
-from loom.etl.engines.polars._dtype import frame_type_to_polars
+from loom.etl.engines.polars.dtype import frame_type_to_polars
 from loom.etl.engines.polars.sources._mongo import MongoSourceReader
 from loom.etl.engines.polars.sources._mongo_batch import (
     DocumentReadSchema,
