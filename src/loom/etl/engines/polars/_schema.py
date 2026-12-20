@@ -48,7 +48,9 @@ class PolarsPhysicalSchema:
     def of_model(cls, struct: StructType) -> PolarsPhysicalSchema:
         """The physical schema of a model's *struct*: its fields in order, JSON text decoded."""
         polars_struct = cast(pl.Struct, frame_type_to_polars(struct))
-        return cls(schema=pl.Schema(polars_struct.to_schema()), aligner=PolarsModelSchemaAligner())
+        return cls(
+            schema=pl.Schema(polars_struct.to_schema()), aligner=PolarsModelSchemaAligner(struct)
+        )
 
     def has_column(self, name: str) -> bool:
         """Whether this schema has a column named *name*."""

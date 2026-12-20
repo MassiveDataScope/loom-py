@@ -1,4 +1,4 @@
-"""Unit tests for FrameType ↔ PySpark DataType conversions."""
+"""Unit tests for the PySpark dtype of a frame type."""
 
 from __future__ import annotations
 
@@ -8,11 +8,7 @@ pytest.importorskip("pyspark")
 
 from pyspark.sql import types as T  # noqa: E402
 
-from loom.etl.engines.spark._dtype import (  # noqa: E402
-    frame_type_to_spark,
-    loom_to_spark,
-    spark_to_frame_type,
-)
+from loom.etl.engines.spark._dtype import frame_type_to_spark  # noqa: E402
 from loom.etl.schema._schema import (  # noqa: E402
     ArrayType,
     DatetimeType,
@@ -24,19 +20,20 @@ from loom.etl.schema._schema import (  # noqa: E402
     StructField,
     StructType,
 )
+from tests.unit.etl.engines.stored_spark_types import spark_to_frame_type  # noqa: E402
 from tests.unit.etl.models import LAKE_FRAME_TYPES  # noqa: E402
 
 
-class TestLoomToSpark:
+class TestPrimitivesToSpark:
     def test_int64_maps_to_long(self) -> None:
-        assert loom_to_spark(LoomDtype.INT64) == T.LongType()
+        assert frame_type_to_spark(LoomDtype.INT64) == T.LongType()
 
     def test_utf8_maps_to_string(self) -> None:
-        assert loom_to_spark(LoomDtype.UTF8) == T.StringType()
+        assert frame_type_to_spark(LoomDtype.UTF8) == T.StringType()
 
     def test_scalar_primitives_have_mapping(self) -> None:
         # Only scalar dtypes have a direct Spark equivalent; composite types
-        # (LIST, ARRAY, STRUCT, CATEGORICAL, ENUM) are handled by frame_type_to_spark.
+        # (LIST, ARRAY, STRUCT, CATEGORICAL, ENUM) need a rich frame type.
         scalar = {
             LoomDtype.INT8,
             LoomDtype.INT16,
@@ -58,15 +55,7 @@ class TestLoomToSpark:
             LoomDtype.NULL,
         }
         for dtype in scalar:
-            loom_to_spark(dtype)  # must not raise
-
-
-class TestSparkToFrameType:
-    def test_long_maps_to_int64(self) -> None:
-        assert spark_to_frame_type(T.LongType()) is LoomDtype.INT64
-
-    def test_unknown_type_maps_to_null(self) -> None:
-        assert spark_to_frame_type(T.NullType()) is LoomDtype.NULL
+            frame_type_to_spark(dtype)  # must not raise
 
 
 class TestFrameTypeToSpark:

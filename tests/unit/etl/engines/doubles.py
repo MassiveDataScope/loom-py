@@ -15,13 +15,14 @@ from loom.etl import ETLParams, FromTable, TableRef
 from loom.etl.declarative.target import MergeSpec, SchemaMode
 from loom.etl.declarative.target._history import HistorifySpec
 from loom.etl.engines._write_policy import _PreparedWrite, _WritePolicy
-from loom.etl.engines.polars._dtype import loom_to_polars, polars_to_frame_type
+from loom.etl.engines.polars._dtype import frame_type_to_polars
 from loom.etl.engines.polars._reader import PolarsSourceReader
 from loom.etl.engines.polars._writer import PolarsTargetWriter
 from loom.etl.ports.contracts import SourceReader, TargetWriter
 from loom.etl.schema import FrameType, LoomDtype, StructType
 from loom.etl.storage._config import AuditConfig, MissingTablePolicy
 from tests.unit.etl.doubles import lake
+from tests.unit.etl.engines.stored_polars_types import polars_to_frame_type
 
 
 @dataclass
@@ -226,7 +227,7 @@ class PolarsEngine:
         """A lazy frame of *columns*, typed by *schema* when given."""
         if schema is None:
             return pl.LazyFrame(columns)
-        return pl.LazyFrame(columns, {name: loom_to_polars(schema[name]) for name in columns})
+        return pl.LazyFrame(columns, {name: frame_type_to_polars(schema[name]) for name in columns})
 
     def seed(
         self,
@@ -286,9 +287,9 @@ class SparkEngine:
             return self._spark.createDataFrame(rows, list(columns))
         from pyspark.sql import types as T
 
-        from loom.etl.engines.spark._dtype import loom_to_spark
+        from loom.etl.engines.spark._dtype import frame_type_to_spark
 
-        fields = [T.StructField(name, loom_to_spark(schema[name])) for name in columns]
+        fields = [T.StructField(name, frame_type_to_spark(schema[name])) for name in columns]
         return self._spark.createDataFrame(rows, T.StructType(fields))
 
     def seed(
@@ -323,7 +324,7 @@ class SparkEngine:
 
     def stored_types(self, ref: str) -> dict[str, FrameType]:
         """The lake type of each column of table *ref*."""
-        from loom.etl.engines.spark._dtype import spark_to_frame_type
+        from tests.unit.etl.engines.stored_spark_types import spark_to_frame_type
 
         return {f.name: spark_to_frame_type(f.dataType) for f in self._stored(ref).schema.fields}
 
