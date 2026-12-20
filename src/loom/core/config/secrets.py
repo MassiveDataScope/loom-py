@@ -135,7 +135,8 @@ class SecretCatalog:
         A copy would carry where a secret is kept to a key no grant covers.
 
         Raises:
-            ConfigError: Naming the value and the key it copies.
+            ConfigError: Naming the value and the key it copies, or as
+                :func:`referenced_keys` when a placeholder names the section.
         """
         for at, text in config_strings(document):
             for copied in referenced_keys(text, at):

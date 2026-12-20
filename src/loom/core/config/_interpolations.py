@@ -70,6 +70,10 @@ def referenced_keys(text: str, at: tuple[str, ...]) -> Iterator[tuple[str, ...]]
     Args:
         text: The string as written.
         at: The path of *text*, which a relative key starts from.
+
+    Raises:
+        ConfigError: When a placeholder names the section a key copies from,
+            which no reading as written can know.
     """
     if INTERPOLATION not in text:
         return
@@ -90,7 +94,12 @@ def referenced_keys(text: str, at: tuple[str, ...]) -> Iterator[tuple[str, ...]]
             continue
         parts = split_key(key)
         dots = next((index for index, part in enumerate(parts) if part), len(parts))
-        yield (*at[:-dots], *parts[dots:]) if dots else tuple(parts)
+        path = (*at[:-dots], *parts[dots:]) if dots else tuple(parts)
+        if path and INTERPOLATION in path[0]:
+            raise ConfigError(
+                f"{'.'.join(at)} names the section it copies with a placeholder: write it"
+            )
+        yield path
 
 
 def _key_argument(element: Any) -> str:

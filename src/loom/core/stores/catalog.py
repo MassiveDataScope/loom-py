@@ -28,7 +28,6 @@ from typing import TYPE_CHECKING, Any, Final, Generic, TypeVar, cast
 
 from loom.core.config import ConfigContext, ConfigError, ConfigSection
 from loom.core.config._interpolations import referenced_keys
-from loom.core.config.keys import INTERPOLATION
 from loom.core.config.loader import config_strings, convert_section
 from loom.core.connections import ConnectionSettings
 from loom.core.errors import InvalidType, InvalidValue, StoreNotOpened
@@ -400,15 +399,11 @@ class StoreCatalog:
         A copy would read the secrets of a store that a service leaves closed.
 
         Raises:
-            ConfigError: Naming the value and the key it copies, or when a
-                placeholder names the section, which could be a store.
+            ConfigError: Naming the value and the key it copies, or as
+                :func:`referenced_keys` when a placeholder names the section.
         """
         for at, text in config_strings(ctx.document()):
             for copied in referenced_keys(text, at):
-                if any(INTERPOLATION in section for section in copied[:1]):
-                    raise ConfigError(
-                        f"{'.'.join(at)} names the section it copies with a placeholder: write it"
-                    )
                 if copied[:1] != (ConfigSection.STORES,) or copied[1:2] == (SETTINGS_KEY,):
                     continue
                 if copied[:2] != at[:2]:

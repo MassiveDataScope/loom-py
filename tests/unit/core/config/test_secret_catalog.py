@@ -83,6 +83,16 @@ class TestNoCopy:
         with pytest.raises(ConfigError, match=r"secrets\.copy\.ssm copies"):
             catalog_of(secrets)
 
+    def test_a_value_selecting_a_key_named_by_a_placeholder_is_refused(
+        self, catalog_of: CatalogOf
+    ) -> None:
+        sections = {"target": "secrets.payment_api_key.ssm", "copy": "${oc.select:${target}}"}
+
+        with pytest.raises(
+            ConfigError, match="copy names the section it copies with a placeholder"
+        ):
+            catalog_of(_PAYMENT_KEY, **sections)
+
     def test_a_value_reading_a_secret_by_its_name_is_no_copy(self, catalog_of: CatalogOf) -> None:
         catalog = catalog_of(_PAYMENT_KEY, payments={"api_key": "${secret:payment_api_key}"})
 

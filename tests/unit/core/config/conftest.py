@@ -206,6 +206,15 @@ def shop_root(yaml_tree: YamlTree, secret_island: FakeAwsIsland) -> DictConfig:
 
 
 @pytest.fixture
+def crowded_root() -> DictConfig:
+    """The shop's secrets beside enough values that deciding a grant takes a while."""
+    from omegaconf import OmegaConf
+
+    crowded = {**SHOP_SECRETS, "catalog": {f"item_{index}": index for index in range(200_000)}}
+    return OmegaConf.create(crowded)
+
+
+@pytest.fixture
 def shop_config(yaml_tree: YamlTree, secret_island: FakeAwsIsland) -> ShopConfig:
     """Load the shop's secrets, merged with the edits of the test, with loom's resolvers."""
     del secret_island
