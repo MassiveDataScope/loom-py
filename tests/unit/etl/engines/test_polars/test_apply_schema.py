@@ -125,11 +125,11 @@ class TestApplySchemaStructuralCasts:
         frame = pl.DataFrame(
             {"id": [1], "payload": values}, schema={"id": pl.Int64, "payload": frame_dtype}
         )
-        schema = pl.Schema({"id": pl.Int64, "payload": table_dtype})
+        schema = PolarsPhysicalSchema(pl.Schema({"id": pl.Int64, "payload": table_dtype}))
         lazy_frame = frame.lazy()
 
         with pytest.raises(SchemaError, match=r"'payload'.*SchemaMode\.OVERWRITE"):
-            PolarsPhysicalSchema(schema).align(lazy_frame, mode)
+            schema.align(lazy_frame, mode)
 
     def test_overwrite_writes_a_struct_over_a_string_column(self) -> None:
         frame = pl.DataFrame({"payload": [{"x": 1.0}]}).lazy()
