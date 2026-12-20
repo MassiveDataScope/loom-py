@@ -54,7 +54,7 @@
   `correlation_id` is `run_key`, and so is the field of `NotifyEvent`: notifications say
   `run key`, and their log records carry `loom.etl.run_key` in place of the correlation id.
   Deploy the flows again after you rename them. A params type with a field of its own named
-  `run_key` no longer builds a flow: rename the field.
+  `run_key` no longer builds an `etl_flow`: rename the field.
 
 - **Prefect:** a deployment runs once at a time. Every deployment gets a
   concurrency limit of 1 when you register it (an existing one, when you deploy it again),

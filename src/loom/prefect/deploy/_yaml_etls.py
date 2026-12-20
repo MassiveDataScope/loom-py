@@ -268,6 +268,11 @@ class _DeclarationBody:
 
     def resolve(self, identity: FlowIdentity) -> EtlDeclaration:
         name, body, uri = identity.label, self.body, self.uri
+        if identity.attribute.startswith("_"):
+            raise ConfigError(
+                f"{uri}: ETL {name!r} maps to entrypoint attribute {identity.attribute!r}; "
+                "a name cannot start with '_' or '-'"
+            )
         if not isinstance(body, Mapping):
             raise ConfigError(f"{uri}: ETL {name!r} must be a mapping")
         pipeline = _import_pipeline(name, body.get("pipeline"), uri)

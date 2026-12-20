@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
+
+from loom.core.errors import InvalidType
 
 
 def build_cron_schedule(schedule: dict[str, Any] | None) -> Any | None:
@@ -16,8 +19,16 @@ def build_cron_schedule(schedule: dict[str, Any] | None) -> Any | None:
         A ``DeploymentScheduleCreate`` ready to pass as
         ``schedules=[...]`` to ``deploy(...)``, or ``None`` when the
         block disables scheduling.
+
+    Raises:
+        InvalidType: When the block is not a mapping.
+        ValueError: When the cron or another value of the block is not valid.
     """
-    if schedule is None or not schedule.get("enabled", True):
+    if schedule is None:
+        return None
+    if not isinstance(schedule, Mapping):
+        raise InvalidType("it must be a mapping with a 'cron' key")
+    if not schedule.get("enabled", True):
         return None
     cron = schedule.get("cron")
     if cron is None:

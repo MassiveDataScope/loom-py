@@ -303,6 +303,9 @@ class TestDiscoverAndDeployEtls:
             pytest.param("run_key_field: typo", "run_key_field 'typo'", id="run_key_field"),
             pytest.param('schedule: {cron: "x"}', "schedule.*Invalid cron", id="cron"),
             pytest.param(
+                'schedule: "0 6 * * *"', "schedule.*must be a mapping", id="schedule_text"
+            ),
+            pytest.param(
                 f"pipeline: {__name__}.AcmeBrokenPipeline", "AcmeUntargetedStep", id="pipeline"
             ),
         ],
@@ -330,6 +333,45 @@ class TestDiscoverAndDeployEtls:
             discover_and_deploy_etls(config=str(path))
         assert recorder.calls == []
         recorder.deploy.assert_not_called()
+
+    @pytest.mark.parametrize("name", ["_orders", "-orders"])
+    def test_a_name_the_worker_cannot_import_after_a_valid_one_deploys_nothing(
+        self, write_yaml: Callable[[str, str], Path], recorder: AcmeFlowSourceRecorder, name: str
+    ) -> None:
+        path = write_yaml(
+            "etls.yaml",
+            f"""\
+            etls:
+              good:
+                pipeline: {PIPELINES}.OrdersPipeline
+              {name}:
+                pipeline: {PIPELINES}.OrdersPipeline
+            """,
+        )
+        with pytest.raises(ConfigError, match=f"'{name}'.*cannot start with"):
+            discover_and_deploy_etls(config=str(path))
+        assert recorder.calls == []
+
+    @pytest.mark.parametrize("name", ["load-declaration", "annotations", "ConfigError"])
+    def test_an_etl_named_like_something_the_entrypoint_uses_is_rebuilt(
+        self,
+        write_yaml: Callable[[str, str], Path],
+        monkeypatch: pytest.MonkeyPatch,
+        name: str,
+    ) -> None:
+        path = write_yaml(
+            "etls.yaml",
+            f"""\
+            etls:
+              {name}:
+                pipeline: {PIPELINES}.OrdersPipeline
+            """,
+        )
+        monkeypatch.setenv(ENV_VAR, str(path))
+
+        flow = getattr(entrypoint, name.replace("-", "_"))
+
+        assert getattr(flow, LOOM_ETL_META_ATTR).identity.flow == name
 
     def test_a_package_exposing_a_flow_under_another_attribute_deploys_nothing(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, recorder: AcmeFlowSourceRecorder
