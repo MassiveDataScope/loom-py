@@ -42,15 +42,14 @@ class TestFromTable:
         expected_ref: str,
         is_same_instance: bool,
     ) -> None:
-        src = FromTable(ref)
-        assert src.table_ref.ref == expected_ref
+        spec = FromTable(ref)._to_spec("orders")
+        assert spec.table_ref.ref == expected_ref
         if is_same_instance:
-            assert src.table_ref is ref
+            assert spec.table_ref is ref
 
     def test_default_state(self) -> None:
         src = FromTable("raw.orders")
         spec = src._to_spec("orders")
-        assert src.predicates == ()
         assert spec.predicates == ()
         assert spec.columns == ()
 
@@ -129,21 +128,12 @@ class TestFromFile:
             ("s3://raw/data.csv", Format.CSV),
         ],
     )
-    def test_basic_fields(self, path: str, format: Format) -> None:
-        src = FromFile(path, format=format)
-        assert src.path == path
-        assert src.format is format
-
-    def test_to_spec_file_kind(self) -> None:
-        spec = FromFile("s3://raw/data.csv", format=Format.CSV)._to_spec("data")
+    def test_to_spec_file_kind(self, path: str, format: Format) -> None:
+        spec = FromFile(path, format=format)._to_spec("data")
         assert spec.alias == "data"
         assert spec.kind is SourceKind.FILE
-        assert spec.format is Format.CSV
-        assert spec.path == "s3://raw/data.csv"
-
-    def test_to_spec_is_alias_false_by_default(self) -> None:
-        spec = FromFile("s3://raw/data.csv", format=Format.CSV)._to_spec("data")
-        assert spec.is_alias is False
+        assert spec.format is format
+        assert spec.path == path
 
     @pytest.mark.parametrize(
         "builder,expected_columns",
@@ -209,8 +199,8 @@ class TestFromFileAlias:
 
 class TestFromTemp:
     def test_to_spec_temp_kind(self) -> None:
-        spec = FromTemp("normalized")._to_spec("normalized")
-        assert spec.alias == "normalized"
+        spec = FromTemp("normalized")._to_spec("orders")
+        assert spec.alias == "orders"
         assert spec.kind is SourceKind.TEMP
         assert spec.temp_name == "normalized"
 

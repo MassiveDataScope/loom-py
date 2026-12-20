@@ -298,12 +298,6 @@ class TestIntoTemp:
         assert spec.temp_name == "normalized"
         assert spec.temp_scope is CheckpointScope.RUN_KEY
 
-    def test_exposes_properties(self) -> None:
-        target = IntoTemp("parts", scope=CheckpointScope.ATTEMPT, is_fan_in=True)
-        assert target.temp_name == "parts"
-        assert target.scope is CheckpointScope.ATTEMPT
-        assert target.is_fan_in is True
-
     def test_repr_includes_name_scope_and_fan_in(self) -> None:
         repr_value = repr(IntoTemp("parts", scope=CheckpointScope.ATTEMPT, is_fan_in=True))
         assert "IntoTemp('parts'" in repr_value

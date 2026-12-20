@@ -14,10 +14,6 @@ class EmptyIgnoredParams(ETLParams):  # type: ignore[misc]
     pass
 
 
-def _compiler() -> ETLCompiler:
-    return ETLCompiler()
-
-
 class OrdersValidUpsert(ETLStep[EmptyIgnoredParams]):
     target = IntoTable("test.orders").upsert(keys=("order_id",))
 
@@ -103,7 +99,7 @@ class TestCompileUpsertSpecs:
     def test_a_valid_upsert_passes_its_declared_spec_through(
         self, step_type: type[ETLStep[EmptyIgnoredParams]]
     ) -> None:
-        spec = _compiler().compile_step(step_type).target_binding.spec
+        spec = ETLCompiler().compile_step(step_type).target_binding.spec
 
         assert spec == step_type.target._to_spec()
 
@@ -129,7 +125,7 @@ class TestCompileUpsertSpecs:
         error: str,
         code: ETLErrorCode,
     ) -> None:
-        compiler = _compiler()
+        compiler = ETLCompiler()
         with pytest.raises(ETLCompilationError, match=error) as exc_info:
             compiler.compile_step(step_type)
 
@@ -137,6 +133,6 @@ class TestCompileUpsertSpecs:
 
     def test_a_bad_signature_is_reported_before_a_merge_rule(self) -> None:
         with pytest.raises(ETLCompilationError) as exc_info:
-            _compiler().compile_step(_NoParamsAndNoKeys)
+            ETLCompiler().compile_step(_NoParamsAndNoKeys)
 
         assert exc_info.value.code is ETLErrorCode.INVALID_PARAMS_TYPE

@@ -47,7 +47,7 @@ class TestFromTableWithSchema:
         from loom.etl.declarative.expr._refs import col
 
         enriched = FromTable("raw.orders").where(col("year") == 2024).with_schema(SCHEMA)
-        assert len(enriched.predicates) == 1
+        assert len(enriched._to_spec("orders").predicates) == 1
         assert enriched._to_spec("orders").schema == SCHEMA
 
 

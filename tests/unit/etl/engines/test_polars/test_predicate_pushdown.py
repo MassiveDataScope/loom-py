@@ -20,7 +20,8 @@ from tests.unit.etl.doubles import RunDateETLParams, lake
 
 _PARAMS = make(RunDateETLParams, run_date=date(2024, 3, 15))
 _DIALECT = PolarsPredicateDialect(_PARAMS)
-_SOURCE = FromTable("raw.facts")
+_FACTS = TableRef("raw.facts")
+_SOURCE = FromTable(_FACTS)
 
 
 class TestPolarsPredicateDialect:
@@ -94,7 +95,7 @@ class TestReaderPredicatePushdown:
         self, tmp_path: Path, seed_table: Callable[[str | TableRef, pl.DataFrame], Path]
     ) -> None:
         data = pl.DataFrame({"year": [2023, 2024, 2024], "v": [1, 2, 3]})
-        seed_table(_SOURCE.table_ref, data)
+        seed_table(_FACTS, data)
         reader = PolarsSourceReader(lake(tmp_path))
         result = reader.read(_SOURCE.where(col("year") == 2024)._to_spec("data"), _PARAMS).collect()
         assert result["year"].to_list() == [2024, 2024]
@@ -104,7 +105,7 @@ class TestReaderPredicatePushdown:
         self, tmp_path: Path, seed_table: Callable[[str | TableRef, pl.DataFrame], Path]
     ) -> None:
         data = pl.DataFrame({"year": [2023, 2024, 2025], "v": [10, 20, 30]})
-        seed_table(_SOURCE.table_ref, data)
+        seed_table(_FACTS, data)
         reader = PolarsSourceReader(lake(tmp_path))
         result = reader.read(
             _SOURCE.where(col("year") == p.run_date.year)._to_spec("data"), _PARAMS
@@ -115,7 +116,7 @@ class TestReaderPredicatePushdown:
         self, tmp_path: Path, seed_table: Callable[[str | TableRef, pl.DataFrame], Path]
     ) -> None:
         data = pl.DataFrame({"year": [2024, 2024, 2023], "month": [1, 3, 3], "v": [1, 2, 3]})
-        seed_table(_SOURCE.table_ref, data)
+        seed_table(_FACTS, data)
         reader = PolarsSourceReader(lake(tmp_path))
         pred = (col("year") == p.run_date.year) & (col("month") == p.run_date.month)
         result = reader.read(_SOURCE.where(pred)._to_spec("data"), _PARAMS).collect()
@@ -125,7 +126,7 @@ class TestReaderPredicatePushdown:
         self, tmp_path: Path, seed_table: Callable[[str | TableRef, pl.DataFrame], Path]
     ) -> None:
         data = pl.DataFrame({"year": [2023, 2024], "v": [1, 2]})
-        seed_table(_SOURCE.table_ref, data)
+        seed_table(_FACTS, data)
         reader = PolarsSourceReader(lake(tmp_path))
         spec = _SOURCE._to_spec("data")
         result = reader.read(spec, _PARAMS).collect()

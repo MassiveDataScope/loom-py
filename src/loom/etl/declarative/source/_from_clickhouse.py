@@ -41,16 +41,6 @@ class FromClickHouse:
         self._distinct: bool = False
         self._allow_full_scan: bool = False
 
-    @property
-    def table_ref(self) -> TableRef:
-        """The ClickHouse table/view reference."""
-        return self._ref
-
-    @property
-    def predicates(self) -> tuple[Any, ...]:
-        """Declared filter predicates."""
-        return self._predicates
-
     def with_schema(self, schema: SchemaContract) -> FromClickHouse:
         """Return a new source with a Loom schema contract attached."""
         return self._clone(_schema=resolve_schema(schema))

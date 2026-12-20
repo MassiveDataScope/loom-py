@@ -609,21 +609,6 @@ class IntoTemp:
         self._scope = scope
         self._is_fan_in = is_fan_in
 
-    @property
-    def temp_name(self) -> str:
-        """Logical name of this intermediate."""
-        return self._name
-
-    @property
-    def scope(self) -> CheckpointScope:
-        """Lifetime scope."""
-        return self._scope
-
-    @property
-    def is_fan_in(self) -> bool:
-        """Whether multiple steps may write to this name."""
-        return self._is_fan_in
-
     def _to_spec(self) -> Any:
         if self._is_fan_in:
             return TempFanInSpec(temp_name=self._name, temp_scope=self._scope)

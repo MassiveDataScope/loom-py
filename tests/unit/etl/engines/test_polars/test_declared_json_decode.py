@@ -14,6 +14,7 @@ from loom.etl import Format, FromFile, FromTable
 from loom.etl.engines.polars._declared_read import PolarsDeclaredRead
 from loom.etl.engines.polars._reader import PolarsSourceReader
 from loom.testing import make
+from tests.unit.etl.compiler.probes import compile_source
 from tests.unit.etl.doubles import lake
 from tests.unit.etl.engines.doubles import table_path
 
@@ -42,7 +43,13 @@ def _raw() -> pl.DataFrame:
     )
 
 
-_EVENTS = FromTable("raw.events").parse_json("payload", AcmePayload).parse_json("tags", list[str])
+_EVENTS = (
+    compile_source(
+        FromTable("raw.events").parse_json("payload", AcmePayload).parse_json("tags", list[str])
+    )
+    .source_bindings[0]
+    .spec
+)
 
 
 class TestDeclaredJsonDecode:
@@ -66,8 +73,14 @@ class TestDeclaredJsonDecode:
         assert_frame_equal(lazy.collect(), eager)
 
     def test_decodes_the_columns_a_from_file_declares(self) -> None:
-        source = FromFile("s3://bucket/events.json", format=Format.JSON).parse_json(
-            "payload", AcmePayload
+        source = (
+            compile_source(
+                FromFile("s3://bucket/events.json", format=Format.JSON).parse_json(
+                    "payload", AcmePayload
+                )
+            )
+            .source_bindings[0]
+            .spec
         )
         decoded = PolarsDeclaredRead(json_columns=source.json_columns).apply(
             _raw().select("payload")
@@ -77,7 +90,11 @@ class TestDeclaredJsonDecode:
 
     def test_fills_a_camel_case_sub_entity_by_its_encode_names(self) -> None:
         frame = pl.DataFrame({"customer": [json.dumps({"givenName": "Ada", "orderCount": 3})]})
-        source = FromTable("raw.orders").parse_json("customer", Customer)
+        source = (
+            compile_source(FromTable("raw.orders").parse_json("customer", Customer))
+            .source_bindings[0]
+            .spec
+        )
 
         decoded = PolarsDeclaredRead(json_columns=source.json_columns).apply(frame)
 
@@ -86,7 +103,7 @@ class TestDeclaredJsonDecode:
     def test_the_reader_decodes_the_columns_its_source_declares(self, tmp_path: Path) -> None:
         write_deltalake(str(table_path(tmp_path, _EVENTS.table_ref)), _raw(), mode="overwrite")
 
-        read = PolarsSourceReader(lake(tmp_path)).read(_EVENTS._to_spec("events"), None).collect()
+        read = PolarsSourceReader(lake(tmp_path)).read(_EVENTS, None).collect()
 
         assert_frame_equal(
             read, make(PolarsDeclaredRead, json_columns=_EVENTS.json_columns).apply(_raw())

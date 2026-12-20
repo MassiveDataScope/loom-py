@@ -136,8 +136,6 @@ class TestTempSpecConstruction:
     )
     def test_into_temp_scope_contract(self, scope: CheckpointScope) -> None:
         target = IntoTemp("orders", scope=scope)
-        assert target.temp_name == "orders"
-        assert target.scope is scope
         spec = target._to_spec()
         assert spec.temp_name == "orders"
         assert spec.temp_scope is scope
@@ -150,17 +148,9 @@ class TestTempSpecConstruction:
         with pytest.raises(InvalidValue, match="cannot name a checkpoint folder"):
             declare(name)
 
-    @pytest.mark.parametrize("declare", [IntoTemp, FromTemp])
-    def test_a_name_ignores_upper_case_and_the_blanks_around_it(
-        self, declare: Callable[[str], Any]
-    ) -> None:
-        assert declare(" Sales ").temp_name == "sales"
-
-    def test_from_temp_to_spec_kind_is_temp(self) -> None:
-        spec = FromTemp("orders")._to_spec("data")
-        assert spec.kind is SourceKind.TEMP
-        assert spec.temp_name == "orders"
-        assert spec.alias == "data"
+    def test_a_name_ignores_upper_case_and_the_blanks_around_it(self) -> None:
+        assert IntoTemp(" Sales ")._to_spec().temp_name == "sales"
+        assert FromTemp(" Sales ")._to_spec("sales").temp_name == "sales"
 
 
 class TestCompilerTempValidation:
