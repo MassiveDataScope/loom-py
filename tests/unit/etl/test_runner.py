@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Sequence
 from datetime import date
 from pathlib import Path
@@ -183,7 +184,10 @@ class TestFilterPlan:
 
         with pytest.raises(
             TypeError,
-            match=r"takes an iterable of names, not a string",
+            match=re.escape(
+                "PipelinePlan.filtered() takes an iterable of names, not a string; "
+                "wrap it in a collection, e.g. include={'name'}."
+            ),
         ):
             plan.filtered("OrdersStagingAStep")
 

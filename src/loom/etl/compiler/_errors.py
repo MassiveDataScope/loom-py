@@ -14,9 +14,6 @@
     A ``FromConfig`` value a step cannot receive, with its
     ``ConfigValueFailure``. The executor raises it when the step runs; at
     compile time its message is the reason of an ``ETLCompilationError``.
-
-Where a message shows a list of names (``['a', 'b']``), the call site passes
-that list already formatted, so the text stays as it was.
 """
 
 from __future__ import annotations

@@ -41,7 +41,9 @@
   `frame_type_to_spark` from `loom.etl.engines.spark.dtype`.
 
 - **ETL:** `filter_plan(plan, include)` is removed from `loom.etl.compiler`. Write
-  `plan.filtered(include)`, a method of `PipelinePlan` with the same result and errors.
+  `plan.filtered(include)`, a method of `PipelinePlan`. A bare string is still refused with
+  `InvalidType`, now naming `PipelinePlan.filtered()`. `InvalidStageError` moved from
+  `loom.etl.compiler._filter` to `loom.etl.compiler._errors`, so its pickles from 11.x do not load.
 
 - **ETL:** `ETLCompilationError` is an `InvalidUse` (so a `LoomError` and a `RuntimeError`), not a
   plain `Exception`. An `except` on its own class works as before; a handler for `InvalidUse`,

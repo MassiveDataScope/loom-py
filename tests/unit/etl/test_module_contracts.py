@@ -135,6 +135,7 @@ class TestModuleReloadContracts:
         assert loom.etl.runner.__all__ == ["ETLRunner"]
         assert find_spec("loom.etl.runner.errors") is None
         assert loom.etl.InvalidStageError is loom.etl.compiler.InvalidStageError
+        assert not hasattr(loom.etl.compiler, "filter_plan")
 
     def test_reload_source_and_target_modules_with_real_builder_calls(
         self, reload_module: Callable[[str], ModuleType]
