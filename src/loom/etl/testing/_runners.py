@@ -12,7 +12,6 @@ import polars as pl
 from loom.core.config import ConfigContext
 from loom.core.errors import InvalidUse, InvalidValue
 from loom.etl._run_attempt import RunAttempt
-from loom.etl.checkpoint import CheckpointScope, CheckpointStore
 from loom.etl.compiler import ETLCompiler
 from loom.etl.declarative.expr._sql_dialect import SqlPredicateDialect
 from loom.etl.declarative.source import FileSourceSpec, SourceSpec, TableSourceSpec
@@ -26,10 +25,11 @@ from loom.etl.engines.polars.dtype import frame_type_to_polars
 from loom.etl.executor import ETLExecutor
 from loom.etl.ports.contracts import SourceReader, TargetWriter
 from loom.etl.schema._schema import ColumnSchema, FrameType, SchemaError
-from loom.etl.testing._checkpoint import InMemoryCheckpointIO
+from loom.etl.temp import TempScope, TempStore
 from loom.etl.testing._delta import _DeltaRoot
 from loom.etl.testing._model_rows import ModelRows
 from loom.etl.testing._result import StepResult
+from loom.etl.testing._temp import InMemoryTempIO
 
 if TYPE_CHECKING:
     from loom.etl.testing._scenario import ETLScenario
@@ -157,7 +157,7 @@ class PolarsStepRunner:
     and declared schemas and ``parse_json`` columns are applied.
 
     Temps (``FromTemp``/``IntoTemp``) live in memory in a real
-    :class:`~loom.etl.checkpoint.CheckpointStore`, keyed by ``temp_name``, and
+    :class:`~loom.etl.temp.TempStore`, keyed by ``temp_name``, and
     persist across :meth:`run` calls of the same runner, which keeps one run
     context for its whole life.
 
@@ -189,8 +189,8 @@ class PolarsStepRunner:
 
     def __init__(self, *scenarios: ETLScenario, delta_root: str | Path | None = None) -> None:
         self._tables: dict[str, pl.LazyFrame] = {}
-        self._temp_backend = InMemoryCheckpointIO()
-        self._temps = CheckpointStore(_TEMP_ROOT, backend=self._temp_backend)
+        self._temp_backend = InMemoryTempIO()
+        self._temps = TempStore(_TEMP_ROOT, backend=self._temp_backend)
         self._attempt = RunAttempt.first(run_key="step-runner")
         self._writer = _CapturingWriter()
         self._config_context: ConfigContext | None = None
@@ -312,7 +312,7 @@ class PolarsStepRunner:
         self._temps.put(
             name,
             attempt=self._attempt,
-            scope=CheckpointScope.ATTEMPT,
+            scope=TempScope.ATTEMPT,
             data=SeedTypes(schema).temp_frame(data, columns),
         )
         return self
@@ -356,7 +356,7 @@ class PolarsStepRunner:
         ETLExecutor(
             reader,
             self._writer,
-            checkpoint_store=self._temps,
+            temp_store=self._temps,
             config_context=self._config_context,
         ).run_step(plan, params, self._attempt)
         if self._writer.frame is not None:

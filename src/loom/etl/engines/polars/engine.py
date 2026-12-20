@@ -7,8 +7,8 @@ from typing import Any, cast
 
 from loom.connections.aws import AwsClients
 from loom.connections.mongo import mongo_island
-from loom.etl.engines.polars._checkpoint import PolarsCheckpointIO
 from loom.etl.engines.polars._reader import PolarsSourceReader
+from loom.etl.engines.polars._temp import PolarsTempIO
 from loom.etl.engines.polars._writer import PolarsTargetWriter
 from loom.etl.engines.polars._writer_registry import WriterRegistry
 from loom.etl.engines.polars.sources._clickhouse import ClickHouseSourceReader
@@ -118,9 +118,9 @@ class PolarsRunBackends(RunBackends):
             return ClickHouseClientExecutor(connection=self.storage.clickhouse)
         return None
 
-    def checkpoint_io(self) -> PolarsCheckpointIO:
-        """Build the checkpoint I/O over the temp storage options."""
-        return PolarsCheckpointIO(self.storage.checkpoint_storage_options or {})
+    def temp_io(self) -> PolarsTempIO:
+        """Build the temp I/O over the temp storage options."""
+        return PolarsTempIO(self.storage.temp_storage_options or {})
 
 
 __all__ = ["PolarsEtlEngine", "PolarsRunBackends"]

@@ -221,7 +221,7 @@ storage:
   tmp_root: /var/lib/loom/lake/_tmp
 
   temp:
-    root: s3://my-lake/_checkpoints
+    root: s3://my-lake/_temp
     storage_options:
       aws_server_side_encryption: aws:kms
       aws_sse_kms_key_id: alias/loom-temp
@@ -242,7 +242,7 @@ observability:
 Choose exactly one destination. The alternative is `database: ops`.
 
 Server-side encryption declared in `storage.temp.storage_options` is honoured by
-the Polars engine only; with `engine: spark` the checkpoint write goes through
+the Polars engine only; with `engine: spark` the temp write goes through
 Hadoop's S3A, which takes it from `fs.s3a.server-side-encryption-*` on the
 session instead.
 

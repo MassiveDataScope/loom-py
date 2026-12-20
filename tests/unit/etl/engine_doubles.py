@@ -5,7 +5,6 @@ from __future__ import annotations
 from importlib.metadata import EntryPoint
 from typing import Any, cast
 
-from loom.etl.checkpoint import CheckpointIO
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.lineage._config import LineageConfig
 from loom.etl.lineage._records import LineageRecord
@@ -17,6 +16,7 @@ from loom.etl.ports.contracts import (
     TargetWriter,
 )
 from loom.etl.storage._config import StorageConfig
+from loom.etl.temp import TempIO
 
 
 class CountingEtlEngine:
@@ -27,7 +27,7 @@ class CountingEtlEngine:
     backend_calls = 0
     lineage_calls = 0
     client_calls = 0
-    checkpoint_calls = 0
+    temp_calls = 0
     lineage_refs: list[TableRef] = []
     table_path_uris: list[str] = []
 
@@ -57,9 +57,9 @@ class CountingRunBackends:
         CountingEtlEngine.client_calls += 1
         return cast(ClientCommandExecutor, object())
 
-    def checkpoint_io(self) -> CheckpointIO:
-        CountingEtlEngine.checkpoint_calls += 1
-        return cast(CheckpointIO, object())
+    def temp_io(self) -> TempIO:
+        CountingEtlEngine.temp_calls += 1
+        return cast(TempIO, object())
 
 
 class RecordingLineageWriter:

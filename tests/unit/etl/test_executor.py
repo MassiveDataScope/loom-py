@@ -10,7 +10,6 @@ import pytest
 
 from loom.core.observability.observability import Observability
 from loom.etl import ETLPipeline, ETLProcess, ETLStep, FromTable, IntoTable, RunAttempt
-from loom.etl.checkpoint import CheckpointStore
 from loom.etl.compiler import ETLCompiler
 from loom.etl.declarative.target import TableSpec
 from loom.etl.executor import ETLExecutor, ThreadDispatcher
@@ -20,6 +19,7 @@ from loom.etl.lineage._records import (
 from loom.etl.lineage._records import (
     RunStatus as LineageRunStatus,
 )
+from loom.etl.temp import TempStore
 from loom.etl.testing import InMemorySourceReader, InMemoryTargetWriter, RecordingRunObserver
 from tests.unit.etl.doubles import OrdersStagingAStep, RunDateIgnoredParams
 
@@ -102,7 +102,7 @@ def executor_factory() -> ExecutorFactory:
         frames: dict[str, Any] | None = None,
         observer: RecordingRunObserver | None = None,
         dispatcher: Any = None,
-        checkpoint_store: CheckpointStore | None = None,
+        temp_store: TempStore | None = None,
     ) -> tuple[ETLExecutor, InMemoryTargetWriter, RecordingRunObserver]:
         writer = InMemoryTargetWriter()
         run_observer = observer or RecordingRunObserver()
@@ -112,7 +112,7 @@ def executor_factory() -> ExecutorFactory:
             writer,
             observability=Observability([run_observer]),
             dispatcher=dispatcher,
-            checkpoint_store=checkpoint_store,
+            temp_store=temp_store,
         )
         return executor, writer, run_observer
 

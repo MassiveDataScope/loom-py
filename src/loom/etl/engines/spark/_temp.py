@@ -1,4 +1,4 @@
-"""Spark Parquet backend for CheckpointStore.
+"""Spark Parquet backend for TempStore.
 
 Internal module — not part of the public API.
 """
@@ -12,14 +12,14 @@ from typing import Any
 
 from loom.core.errors import InvalidType
 from loom.etl._uri import join_uri
-from loom.etl.checkpoint._fan_in import FanInColumns
 from loom.etl.event import EtlEvent, EtlKey
+from loom.etl.temp._fan_in import FanInColumns
 
 _log = logging.getLogger(__name__)
 
 
-class SparkCheckpointIO:
-    """PySpark Parquet backend for :class:`~loom.etl.checkpoint.CheckpointStore`.
+class SparkTempIO:
+    """PySpark Parquet backend for :class:`~loom.etl.temp.TempStore`.
 
     Writes Spark DataFrames as Parquet directories via ``df.write.parquet()``
     and reads them back via ``spark.read.parquet()``.  Cuts the lineage DAG;
@@ -46,8 +46,8 @@ class SparkCheckpointIO:
         """
         path = self._path(name, base, writer)
         frame = self._read(path)
-        event = EtlEvent.CHECKPOINT_MISSED if frame is None else EtlEvent.CHECKPOINT_HIT
-        _log.info(event, extra={EtlKey.CHECKPOINT: name, EtlKey.URI: path})
+        event = EtlEvent.TEMP_MISSED if frame is None else EtlEvent.TEMP_HIT
+        _log.info(event, extra={EtlKey.TEMP: name, EtlKey.URI: path})
         return frame
 
     def write(self, name: str, base: str, data: Any, *, writer: str | None) -> None:
@@ -66,11 +66,11 @@ class SparkCheckpointIO:
         if not self._is_dataframe(data):
             raise InvalidType(
                 f"Spark backend expects pyspark.sql.DataFrame, got {type(data).__qualname__!r}. "
-                "Verify that CheckpointStore was constructed with a SparkSession."
+                "Verify that TempStore was constructed with a SparkSession."
             )
         path = self._path(name, base, writer)
         data.write.mode("overwrite").parquet(path)
-        _log.debug(EtlEvent.CHECKPOINT_WRITTEN, extra={EtlKey.CHECKPOINT: name, EtlKey.URI: path})
+        _log.debug(EtlEvent.TEMP_WRITTEN, extra={EtlKey.TEMP: name, EtlKey.URI: path})
 
     def union(self, name: str, parts: Sequence[Any]) -> Any:
         """Every row of *parts* with every column, null in the rows of a part without it.

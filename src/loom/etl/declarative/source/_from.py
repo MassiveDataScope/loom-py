@@ -455,7 +455,7 @@ class FromTemp:
     reference at compile time.
 
     The physical format is resolved automatically by
-    :class:`~loom.etl.checkpoint.CheckpointStore` — Polars steps receive a
+    :class:`~loom.etl.temp.TempStore` — Polars steps receive a
     lazy :class:`polars.LazyFrame` (Arrow IPC), Spark steps receive a
     ``pyspark.sql.DataFrame`` (Parquet).
 

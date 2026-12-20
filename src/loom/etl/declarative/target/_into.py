@@ -31,9 +31,9 @@ from loom.core.expr.nodes import (
 )
 from loom.core.schema import SchemaMode
 from loom.etl._folder_name import TempName
-from loom.etl.declarative._checkpoint_scope import CheckpointScope
 from loom.etl.declarative._declared_table import DeclaredTable, TableDeclaration
 from loom.etl.declarative._format import Format
+from loom.etl.declarative._temp_scope import TempScope
 from loom.etl.declarative._utils import _clone_slots
 from loom.etl.declarative._write_options import WriteOptions
 from loom.etl.declarative.expr._params import ParamExpr
@@ -558,7 +558,7 @@ class IntoTemp:
     """Declare an intermediate result that bypasses Delta and lives in tmp storage.
 
     The physical format is chosen automatically by
-    :class:`~loom.etl.checkpoint.CheckpointStore` based on the DataFrame
+    :class:`~loom.etl.temp.TempStore` based on the DataFrame
     type returned by ``execute()``:
 
     * **Polars** — Arrow IPC via ``sink_ipc()`` (streaming write, no collect)
@@ -573,7 +573,7 @@ class IntoTemp:
                 name must be unique across the pipeline — the compiler raises
                 if two steps write to the same name.  Upper case and the blanks
                 around it are ignored: ``"Sales"`` and ``"sales"`` are one name.
-        scope:  Lifetime scope.  Defaults to :attr:`~loom.etl.CheckpointScope.ATTEMPT`.
+        scope:  Lifetime scope.  Defaults to :attr:`~loom.etl.TempScope.ATTEMPT`.
         is_fan_in: When ``True``, multiple steps may write to this name; their
                    outputs are concatenated and exposed as one logical
                    intermediate.  All writers for a given name must agree on
@@ -602,7 +602,7 @@ class IntoTemp:
         self,
         name: str,
         *,
-        scope: CheckpointScope = CheckpointScope.ATTEMPT,
+        scope: TempScope = TempScope.ATTEMPT,
         is_fan_in: bool = False,
     ) -> None:
         self._name = TempName(name)

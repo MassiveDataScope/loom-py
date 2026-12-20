@@ -1,4 +1,4 @@
-"""Polars Arrow IPC backend for CheckpointStore."""
+"""Polars Arrow IPC backend for TempStore."""
 
 from __future__ import annotations
 
@@ -11,16 +11,16 @@ import polars as pl
 
 from loom.core.errors import InvalidType
 from loom.etl._uri import is_cloud_path, join_uri
-from loom.etl.checkpoint._fan_in import FanInColumns
-from loom.etl.checkpoint._options import CheckpointOptions
 from loom.etl.event import EtlEvent, EtlKey
+from loom.etl.temp._fan_in import FanInColumns
+from loom.etl.temp._options import TempOptions
 
 _log = logging.getLogger(__name__)
 _WRITING = ".writing"
 
 
 @dataclass(frozen=True, slots=True)
-class CheckpointAddress:
+class TempAddress:
     """Where the intermediate *name* lives under the scope folder *base*, as Arrow files.
 
     Args:
@@ -38,19 +38,19 @@ class CheckpointAddress:
         return join_uri(self.base, self.name, f"{writer}.arrow")
 
 
-class PolarsCheckpointIO:
+class PolarsTempIO:
     """Polars Arrow IPC backend with atomic write-then-rename."""
 
     def __init__(self, storage_options: dict[str, str]) -> None:
-        self._options = CheckpointOptions.from_storage(storage_options)
+        self._options = TempOptions.from_storage(storage_options)
 
     def probe(self, name: str, base: str, *, writer: str | None) -> pl.LazyFrame | None:
         """Return a LazyFrame scanning the file of *writer*, or None if absent."""
-        uri = CheckpointAddress(name, base).file(writer)
+        uri = TempAddress(name, base).file(writer)
         fs, path = self._options.open(uri)
         found = fs.exists(path)
-        event = EtlEvent.CHECKPOINT_HIT if found else EtlEvent.CHECKPOINT_MISSED
-        _log.info(event, extra={EtlKey.CHECKPOINT: name, EtlKey.URI: uri})
+        event = EtlEvent.TEMP_HIT if found else EtlEvent.TEMP_MISSED
+        _log.info(event, extra={EtlKey.TEMP: name, EtlKey.URI: uri})
         if not found:
             return None
         kwargs: dict[str, Any] = {"memory_map": not is_cloud_path(base)}
@@ -78,9 +78,9 @@ class PolarsCheckpointIO:
     def write(self, name: str, base: str, data: Any, *, writer: str | None) -> None:
         """Sink *data* as Arrow IPC atomically (write-then-rename)."""
         frame = self.require_lazy(data)
-        final = CheckpointAddress(name, base).file(writer)
+        final = TempAddress(name, base).file(writer)
         self._write_atomic(frame, final)
-        _log.info(EtlEvent.CHECKPOINT_WRITTEN, extra={EtlKey.CHECKPOINT: name, EtlKey.URI: final})
+        _log.info(EtlEvent.TEMP_WRITTEN, extra={EtlKey.TEMP: name, EtlKey.URI: final})
 
     @staticmethod
     def require_lazy(data: Any) -> pl.LazyFrame:
@@ -92,7 +92,7 @@ class PolarsCheckpointIO:
         if not isinstance(data, pl.LazyFrame):
             raise InvalidType(
                 f"Polars backend expects polars.LazyFrame, got {type(data).__qualname__!r}. "
-                "Verify that CheckpointStore was constructed without a SparkSession."
+                "Verify that TempStore was constructed without a SparkSession."
             )
         return data
 

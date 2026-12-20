@@ -81,13 +81,6 @@ event loom.etl.append_target_compiled
 event loom.etl.bson_mapping_failed
 event loom.etl.bson_mapping_unknown
 event loom.etl.bson_type_unknown
-event loom.etl.checkpoint_cleaned
-event loom.etl.checkpoint_cleanup_failed
-event loom.etl.checkpoint_encryption_ignored
-event loom.etl.checkpoint_hit
-event loom.etl.checkpoint_missed
-event loom.etl.checkpoint_options_ignored
-event loom.etl.checkpoint_written
 event loom.etl.clickhouse_insert_started
 event loom.etl.clickhouse_table_truncated
 event loom.etl.compile_cache_hit
@@ -143,8 +136,15 @@ event loom.etl.table_log_cleanup_disabled
 event loom.etl.table_vacuumed
 event loom.etl.table_z_ordered
 event loom.etl.target_write_started
+event loom.etl.temp_cleaned
+event loom.etl.temp_cleanup_failed
+event loom.etl.temp_encryption_ignored
+event loom.etl.temp_hit
+event loom.etl.temp_missed
+event loom.etl.temp_options_ignored
 event loom.etl.temp_source_read_started
 event loom.etl.temp_target_write_started
+event loom.etl.temp_written
 event loom.etl.unity_catalog_create_unregistered
 event loom.etl.write_produced_no_rows
 event loom.etl.yaml_loaded
@@ -293,7 +293,6 @@ key loom.dynamodb.table string
 key loom.elevation.scopes array
 key loom.error.code string
 key loom.etl.batches number
-key loom.etl.checkpoint string
 key loom.etl.columns array
 key loom.etl.drift string
 key loom.etl.field string
@@ -319,6 +318,7 @@ key loom.etl.serialization_failures number
 key loom.etl.shape array
 key loom.etl.step string
 key loom.etl.table string
+key loom.etl.temp string
 key loom.etl.uri string
 key loom.etl.value_type string
 key loom.etl.version number

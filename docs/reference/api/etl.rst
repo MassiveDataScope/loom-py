@@ -29,7 +29,7 @@ Execution Infrastructure
    :toctree: generated
 
    loom.etl.storage
-   loom.etl.checkpoint
+   loom.etl.temp
    loom.etl.lineage
    loom.etl.maintenance
 

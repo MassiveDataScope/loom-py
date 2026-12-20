@@ -53,14 +53,14 @@ class TestStorageConfig:
         config = StorageConfig(defaults=_default_path("s3://my-lake"))
         config.validate()
 
-    def test_validate_rejects_local_checkpoint_root(self, tmp_path: Path) -> None:
-        local_path = tmp_path / "loom-checkpoints"
+    def test_validate_rejects_local_temp_root(self, tmp_path: Path) -> None:
+        local_path = tmp_path / "loom-temps"
         config = StorageConfig(temp=TempConfig(root=Dsn(str(local_path))))
         with pytest.raises(ConfigError, match="cloud URI"):
             config.validate()
 
     @pytest.mark.parametrize("root", ["s3://", "gs://", "abfss://", "file:///tmp/loom"])
-    def test_validate_rejects_invalid_checkpoint_cloud_uri(self, root: str) -> None:
+    def test_validate_rejects_invalid_temp_cloud_uri(self, root: str) -> None:
         config = StorageConfig(temp=TempConfig(root=Dsn(root)))
         with pytest.raises(ConfigError, match="cloud URI"):
             config.validate()
@@ -74,7 +74,7 @@ class TestStorageConfig:
             pytest.param("s3:// ", id="blank-authority"),
         ],
     )
-    def test_validate_rejects_a_checkpoint_root_with_invalid_whitespace(self, root: str) -> None:
+    def test_validate_rejects_a_temp_root_with_invalid_whitespace(self, root: str) -> None:
         config = make(StorageConfig, temp=make(TempConfig, root=Dsn(root)))
 
         with pytest.raises(ConfigError) as error:
@@ -82,11 +82,11 @@ class TestStorageConfig:
 
         assert str(error.value) == (
             "storage.temp.root must be a cloud URI (s3://, gs://, abfss://, ...). "
-            "Local checkpoint roots are not supported."
+            "Local temp roots are not supported."
         )
 
-    def test_validate_accepts_r2_checkpoint_root(self) -> None:
-        config = StorageConfig(temp=TempConfig(root=Dsn("r2://my-bucket/checkpoints")))
+    def test_validate_accepts_r2_temp_root(self) -> None:
+        config = StorageConfig(temp=TempConfig(root=Dsn("r2://my-bucket/temps")))
         config.validate()
 
     def test_validate_rejects_duplicate_table_names(self) -> None:
@@ -246,7 +246,7 @@ class TestConvertStorageConfig:
         raw = {
             "engine": "polars",
             "temp": {
-                "root": "s3://my-checkpoints",
+                "root": "s3://my-temps",
                 "storage_options": {"endpoint_url": "http://localhost:19190"},
             },
             "defaults": {
@@ -264,7 +264,7 @@ class TestConvertStorageConfig:
         config = convert_storage_config(raw)
         assert isinstance(config, StorageConfig)
         assert config.engine == StorageEngine.POLARS.value
-        assert config.temp.root == "s3://my-checkpoints"
+        assert config.temp.root == "s3://my-temps"
         assert config.defaults.table_path is not None
         assert config.defaults.table_path.target_file_size == 134217728
         assert len(config.tables) == 2

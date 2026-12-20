@@ -6,9 +6,9 @@ backend implementations (Spark, Polars, stubs).
 Dependency direction
 --------------------
 ``contracts.py`` depends at runtime only on ETL domain types (``TableRef``,
-``SourceSpec``, ``TargetSpec``). The storage, lineage and checkpoint types its
+``SourceSpec``, ``TargetSpec``). The storage, lineage and temp types its
 signatures name are imported for type checking only, although importing the
-domain types already loads ``loom.etl.checkpoint`` (through
+domain types already loads ``loom.etl.temp`` (through
 ``loom.etl.declarative.target``). It does not import compiler or runner modules.
 """
 
@@ -26,11 +26,11 @@ from loom.etl.declarative.target import TargetSpec
 from loom.etl.schema._schema import ColumnSchema
 
 if TYPE_CHECKING:
-    from loom.etl.checkpoint import CheckpointIO
     from loom.etl.lineage._config import LineageConfig
     from loom.etl.lineage._records import WriteContext
     from loom.etl.lineage.sinks import LineageWriter
     from loom.etl.storage._config import StorageConfig
+    from loom.etl.temp import TempIO
 
 
 @runtime_checkable
@@ -349,8 +349,8 @@ class RunBackends(Protocol):
         """
         ...
 
-    def checkpoint_io(self) -> CheckpointIO:
-        """Build the physical I/O of the run's checkpoints."""
+    def temp_io(self) -> TempIO:
+        """Build the physical I/O of the run's temps."""
         ...
 
 

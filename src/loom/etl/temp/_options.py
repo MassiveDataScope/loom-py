@@ -1,4 +1,4 @@
-"""Translation of declared checkpoint storage options into engine forms."""
+"""Translation of declared temp storage options into engine forms."""
 
 from __future__ import annotations
 
@@ -25,8 +25,8 @@ _TRUTHY = frozenset({"1", "true", "yes", "on"})
 
 
 @dataclass(frozen=True, slots=True)
-class CheckpointEncryption:
-    """The server-side encryption declared for the checkpoints.
+class TempEncryption:
+    """The server-side encryption declared for the temps.
 
     Args:
         options: The declared options, lowercase-keyed; empty when none is declared.
@@ -65,8 +65,8 @@ class CheckpointEncryption:
         }
 
 
-class CheckpointOptions(NamedTuple):
-    """The declared options in every form the checkpoint I/O needs.
+class TempOptions(NamedTuple):
+    """The declared options in every form the temp I/O needs.
 
     Attributes:
         fsspec: Options for ``fsspec`` — the cleaner, the existence probe and the
@@ -84,7 +84,7 @@ class CheckpointOptions(NamedTuple):
 
     @classmethod
     def from_storage(cls, storage_options: Mapping[str, str]) -> Self:
-        """Translate a delta-rs style mapping into the forms the checkpoint I/O takes.
+        """Translate a delta-rs style mapping into the forms the temp I/O takes.
 
         Only the options both engines understand survive: an S3-compatible endpoint
         with its credentials, and the server-side encryption parameters.  Explicit
@@ -124,7 +124,7 @@ class CheckpointOptions(NamedTuple):
 
         read_opts = dict(object_store_opts)
 
-        encryption = CheckpointEncryption.from_storage(storage_options)
+        encryption = TempEncryption.from_storage(storage_options)
         if encryption.options:
             fsspec_opts["s3_additional_kwargs"] = encryption.botocore_kwargs()
             object_store_opts |= encryption.options
@@ -132,7 +132,7 @@ class CheckpointOptions(NamedTuple):
 
         dropped = sorted(set(storage_options) - consumed)
         if dropped:
-            _log.debug(EtlEvent.CHECKPOINT_OPTIONS_IGNORED, extra={EtlKey.OPTION_KEYS: dropped})
+            _log.debug(EtlEvent.TEMP_OPTIONS_IGNORED, extra={EtlKey.OPTION_KEYS: dropped})
         return cls(fsspec_opts, object_store_opts, read_opts)
 
     def open(self, uri: str) -> tuple[Any, str]:

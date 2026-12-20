@@ -7,7 +7,6 @@ from dataclasses import replace
 import pytest
 
 from loom.etl import col
-from loom.etl.checkpoint import CheckpointScope
 from loom.etl.declarative._format import Format
 from loom.etl.declarative.expr._params import params
 from loom.etl.declarative.expr._refs import TableRef
@@ -21,6 +20,7 @@ from loom.etl.declarative.target._table import (
     ReplaceWhereSpec,
 )
 from loom.etl.declarative.target._temp import TempFanInSpec, TempSpec
+from loom.etl.temp import TempScope
 from tests.unit.etl.doubles import UPDATE, UPSERT
 
 _REF = TableRef("staging.out")
@@ -70,8 +70,8 @@ class TestTableVariants:
             UPSERT,
             UPDATE,
             FileSpec(path="s3://bucket/out.csv", format=Format.CSV),
-            TempSpec(temp_name="normalized", temp_scope=CheckpointScope.ATTEMPT),
-            TempFanInSpec(temp_name="parts", temp_scope=CheckpointScope.ATTEMPT),
+            TempSpec(temp_name="normalized", temp_scope=TempScope.ATTEMPT),
+            TempFanInSpec(temp_name="parts", temp_scope=TempScope.ATTEMPT),
         ],
     )
     def test_all_variants_are_target_spec(self, spec: object) -> None:
@@ -204,15 +204,15 @@ class TestFileSpec:
 
 class TestTempVariants:
     def test_temp_spec(self) -> None:
-        spec = TempSpec(temp_name="norm", temp_scope=CheckpointScope.ATTEMPT)
+        spec = TempSpec(temp_name="norm", temp_scope=TempScope.ATTEMPT)
         assert spec.temp_name == "norm"
-        assert spec.temp_scope is CheckpointScope.ATTEMPT
+        assert spec.temp_scope is TempScope.ATTEMPT
 
     def test_temp_fan_in_spec(self) -> None:
-        spec = TempFanInSpec(temp_name="parts", temp_scope=CheckpointScope.ATTEMPT)
+        spec = TempFanInSpec(temp_name="parts", temp_scope=TempScope.ATTEMPT)
         assert spec.temp_name == "parts"
 
     def test_temp_and_fan_in_are_distinct_types(self) -> None:
-        assert type(TempSpec(temp_name="x", temp_scope=CheckpointScope.ATTEMPT)) is not type(
-            TempFanInSpec(temp_name="x", temp_scope=CheckpointScope.ATTEMPT)
+        assert type(TempSpec(temp_name="x", temp_scope=TempScope.ATTEMPT)) is not type(
+            TempFanInSpec(temp_name="x", temp_scope=TempScope.ATTEMPT)
         )

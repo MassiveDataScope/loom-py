@@ -52,7 +52,7 @@ class SparkSourceReader(SourceReader):
 
         raise InvalidType(
             f"SparkSourceReader does not support source kind {spec.kind!r}. "
-            "TEMP sources are handled by CheckpointStore."
+            "TEMP sources are handled by TempStore."
         )
 
     def execute_sql(self, frames: dict[str, Any], query: str) -> DataFrame:

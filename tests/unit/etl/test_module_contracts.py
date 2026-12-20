@@ -59,7 +59,7 @@ class TestModuleReloadContracts:
             "loom.etl.runner-ETLRunner",
             "loom.etl.schema-ColumnSchema",
             "loom.etl.storage-StorageConfig",
-            "loom.etl.checkpoint-CheckpointStore",
+            "loom.etl.temp-TempStore",
             "loom.etl.testing-PolarsStepRunner",
             "loom.etl.compiler-InvalidStageError",
             "loom.etl.compiler-PipelinePlan",
@@ -289,7 +289,7 @@ class TestStableRuntimeContracts:
     def test_temp_scope_enum_values_are_stable(
         self, reload_module: Callable[[str], ModuleType]
     ) -> None:
-        scope = reload_module("loom.etl.declarative._checkpoint_scope").CheckpointScope
+        scope = reload_module("loom.etl.declarative._temp_scope").TempScope
 
         assert scope.ATTEMPT.value == "attempt"
         assert scope.RUN_KEY.value == "run_key"

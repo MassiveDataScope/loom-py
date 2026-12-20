@@ -16,7 +16,7 @@ import polars as pl
 import pytest
 from prefect.events import DeploymentEventTrigger
 
-from loom.etl.checkpoint._paths import CheckpointRoot
+from loom.etl.temp._paths import TempRoot
 from loom.prefect import FlowIdentity as RootFlowIdentity
 from loom.prefect import deploy_flow, maintenance_flow
 from loom.prefect._meta import LOOM_ETL_META_ATTR, ETLFlowMeta, FlowIdentity
@@ -117,10 +117,10 @@ class TestFlowIdentity:
             pytest.param(("a" * 300, "1"), ("a" * 300, "2"), id="long"),
         ],
     )
-    def test_two_units_of_work_never_share_a_checkpoint_folder(
+    def test_two_units_of_work_never_share_a_temp_folder(
         self, one: tuple[str, str], other: tuple[str, str]
     ) -> None:
-        root = CheckpointRoot("s3://bucket/tmp")
+        root = TempRoot("s3://bucket/tmp")
         keys = [FlowIdentity.named(flow).run_key(value) for flow, value in (one, other)]
 
         assert len({root.run_key(key) for key in keys}) == 2

@@ -162,7 +162,7 @@ class StorageDefaults(LoomFrozenStruct, frozen=True, forbid_unknown_fields=True)
 
 
 class TempConfig(LoomFrozenStruct, frozen=True, forbid_unknown_fields=True):
-    """Checkpoint / temporary storage settings."""
+    """Temporary storage settings."""
 
     root: Dsn | None = None
     storage_options: RedactedMap = msgspec.field(default_factory=RedactedMap.empty)
@@ -171,7 +171,7 @@ class TempConfig(LoomFrozenStruct, frozen=True, forbid_unknown_fields=True):
         if self.root is not None and not _is_cloud_uri(self.root.reveal()):
             raise ConfigError(
                 "storage.temp.root must be a cloud URI (s3://, gs://, abfss://, ...). "
-                "Local checkpoint roots are not supported."
+                "Local temp roots are not supported."
             )
 
 
@@ -367,7 +367,7 @@ class MaintenanceConfig(LoomFrozenStruct, frozen=True, forbid_unknown_fields=Tru
         z_order_by: Columns to Z-Order by.  Empty tuple skips Z-Order.
             Mutually exclusive with ``compact``.
         checkpoint: When ``True``, write a Delta log checkpoint of each table
-            after the other ops; unrelated to :attr:`StorageConfig.checkpoint_root`,
+            after the other ops; unrelated to :attr:`StorageConfig.temp_root`,
             where ETL runs keep their intermediate results.
         clean_log: When ``True``, delete the log entries older than the
             table's ``delta.logRetentionDuration`` (30 days by default) last.
@@ -391,7 +391,7 @@ class StorageConfig(LoomFrozenStruct, frozen=True, forbid_unknown_fields=True):
         missing_table_policy: First-run policy for missing destination tables.
         catalogs: Catalog connection map.
         defaults: Default path settings.
-        temp: Checkpoint / temporary storage settings.
+        temp: Temporary storage settings.
         tables: Per-logical-table routes.
         files: Per-logical-file routes.
         profiles: Named partial path settings referenced by ``profile:`` in YAML.
@@ -466,13 +466,13 @@ class StorageConfig(LoomFrozenStruct, frozen=True, forbid_unknown_fields=True):
         return StorageEngine(self.engine)
 
     @property
-    def checkpoint_root(self) -> str:
-        """Checkpoint root URI."""
+    def temp_root(self) -> str:
+        """Temp root URI."""
         return "" if self.temp.root is None else self.temp.root.reveal()
 
     @property
-    def checkpoint_storage_options(self) -> _DriverOptions:
-        """Checkpoint storage options."""
+    def temp_storage_options(self) -> _DriverOptions:
+        """Temp storage options."""
         return cast(_DriverOptions, reveal_for_driver(self.temp.storage_options))
 
     def to_file_locator(self) -> MappingFileLocator | None:

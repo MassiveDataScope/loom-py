@@ -16,11 +16,11 @@ from typing import TYPE_CHECKING, ClassVar
 
 from loom.core.errors import InvalidValue
 from loom.core.expr.nodes import ExprNode
-from loom.etl.declarative._checkpoint_scope import CheckpointScope
 from loom.etl.declarative._declared_table import ModelBoundSpec
 from loom.etl.declarative._format import Format
 from loom.etl.declarative._located import LocatedSpec
 from loom.etl.declarative._read_options import ReadOptions
+from loom.etl.declarative._temp_scope import TempScope
 from loom.etl.declarative.expr._predicate_dialect import PredicateRefs
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.event import EtlKey
@@ -244,7 +244,7 @@ class TempSourceSpec:
 
     Produced by :meth:`~loom.etl.declarative.source.FromTemp._to_spec`.
     Consumed by the executor to retrieve data from
-    :class:`~loom.etl.checkpoint.CheckpointStore`.
+    :class:`~loom.etl.temp.TempStore`.
 
     Args:
         alias:     Name matching the ``execute()`` parameter.
@@ -257,7 +257,7 @@ class TempSourceSpec:
     alias: str
     temp_name: str
     writers: tuple[str, ...] = ()
-    scope: CheckpointScope | None = None
+    scope: TempScope | None = None
 
     @property
     def kind(self) -> SourceKind:

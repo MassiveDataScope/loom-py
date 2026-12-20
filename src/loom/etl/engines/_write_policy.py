@@ -193,7 +193,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
         if isinstance(spec, (TempSpec, TempFanInSpec)):
             raise InternalError(
                 f"{type(self).__name__} does not support temp targets; "
-                "TEMP writes are handled by CheckpointStore in ETLExecutor."
+                "TEMP writes are handled by TempStore in ETLExecutor."
             )
         if isinstance(spec, ClientSpec):
             raise InternalError(

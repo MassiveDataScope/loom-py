@@ -17,7 +17,7 @@ from loom.core.config import ConfigError  # noqa: E402
 from loom.core.connections import ClickHouseConnection  # noqa: E402
 from loom.core.errors import InvalidUse  # noqa: E402
 from loom.core.model.redaction import Dsn, RedactedMap, Secret  # noqa: E402
-from loom.etl.engines.spark._checkpoint import SparkCheckpointIO  # noqa: E402
+from loom.etl.engines.spark._temp import SparkTempIO  # noqa: E402
 from loom.etl.engines.spark.engine import SparkEtlEngine  # noqa: E402
 from loom.etl.event import EtlEvent, EtlKey  # noqa: E402
 from loom.etl.lineage._config import LineageConfig  # noqa: E402
@@ -260,15 +260,15 @@ class TestEtlEngineClientExecutor:
         assert etl_engines.load("spark").for_run(config, spark).client_executor() is None
 
 
-class TestEtlEngineCheckpointIO:
+class TestEtlEngineTempIO:
     def test_the_spark_engine_builds_the_spark_backend(self, etl_engines: EtlEngines) -> None:
         from unittest.mock import MagicMock
 
         config = StorageConfig(engine="spark")
 
-        result = etl_engines.load("spark").for_run(config, MagicMock()).checkpoint_io()
+        result = etl_engines.load("spark").for_run(config, MagicMock()).temp_io()
 
-        assert isinstance(result, SparkCheckpointIO)
+        assert isinstance(result, SparkTempIO)
 
     def test_the_spark_engine_warns_encryption_is_lost(
         self, caplog: pytest.LogCaptureFixture, etl_engines: EtlEngines
@@ -278,13 +278,13 @@ class TestEtlEngineCheckpointIO:
         config = StorageConfig(
             engine="spark",
             temp=TempConfig(
-                root=Dsn("s3://bucket/checkpoints"),
+                root=Dsn("s3://bucket/temps"),
                 storage_options=RedactedMap({"aws_server_side_encryption": "aws:kms"}),
             ),
         )
 
         with caplog.at_level(logging.WARNING, logger="loom.etl.engines.spark.engine"):
-            etl_engines.load("spark").for_run(config, MagicMock()).checkpoint_io()
+            etl_engines.load("spark").for_run(config, MagicMock()).temp_io()
 
-        [fields] = CapturedLog(caplog).named(EtlEvent.CHECKPOINT_ENCRYPTION_IGNORED)
+        [fields] = CapturedLog(caplog).named(EtlEvent.TEMP_ENCRYPTION_IGNORED)
         assert fields[EtlKey.OPTION_KEYS] == ["aws_server_side_encryption"]

@@ -17,11 +17,11 @@ from loom.etl import (
     IntoTable,
     IntoTemp,
 )
-from loom.etl.checkpoint import CheckpointScope
 from loom.etl.compiler import ETLCompilationError, ETLCompiler, ETLErrorCode
 from loom.etl.compiler._plan import PipelinePlan, StepPlan, TargetBinding
 from loom.etl.compiler._validators_plan import WrittenTemps
 from loom.etl.declarative.target._temp import TempFanInSpec, TempSpec
+from loom.etl.temp import TempScope
 from tests.unit.etl.doubles import RunDateETLParams
 
 
@@ -60,7 +60,7 @@ class TestValidTempFlow:
 
         plan = ETLCompiler().compile(ValidPipeline)
         produce, consume = plan.steps
-        audited = AuditedTempSpec(temp_name="orders_temp", temp_scope=CheckpointScope.ATTEMPT)
+        audited = AuditedTempSpec(temp_name="orders_temp", temp_scope=TempScope.ATTEMPT)
         writer = replace(produce, target_binding=TargetBinding(audited))
 
         WrittenTemps().add_pipeline(self._rewired(plan, writer, consume))
@@ -71,7 +71,7 @@ class TestValidTempFlow:
 
         plan = ETLCompiler().compile(ValidPipeline)
         produce, consume = plan.steps
-        audited = AuditedFanInSpec(temp_name="orders_temp", temp_scope=CheckpointScope.ATTEMPT)
+        audited = AuditedFanInSpec(temp_name="orders_temp", temp_scope=TempScope.ATTEMPT)
         writer = replace(produce, target_binding=TargetBinding(audited))
 
         WrittenTemps().add_pipeline(
@@ -196,7 +196,7 @@ class TestMixedFanInModes:
 
 class FanInRunKeyStep(MixedFanInStep):
     orders = FromTable("raw.orders")
-    target = IntoTemp("orders_temp", is_fan_in=True, scope=CheckpointScope.RUN_KEY)
+    target = IntoTemp("orders_temp", is_fan_in=True, scope=TempScope.RUN_KEY)
 
 
 class FanInAttemptProc(ETLProcess[RunDateETLParams]):

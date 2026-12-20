@@ -1,4 +1,4 @@
-"""The engines a checkpoint store is tested over."""
+"""The engines a temp store is tested over."""
 
 from __future__ import annotations
 
@@ -8,10 +8,10 @@ from typing import TYPE_CHECKING
 import polars as pl
 import pytest
 
-from loom.etl.engines.polars._checkpoint import PolarsCheckpointIO
-from loom.etl.engines.spark._checkpoint import SparkCheckpointIO
+from loom.etl.engines.polars._temp import PolarsTempIO
+from loom.etl.engines.spark._temp import SparkTempIO
 from loom.etl.testing import InMemoryCatalog
-from tests.unit.etl.checkpoint.doubles import SalesRuns, StoreBackend
+from tests.unit.etl.temp.doubles import SalesRuns, StoreBackend
 
 if TYPE_CHECKING:
     from pyspark.sql import SparkSession
@@ -25,7 +25,7 @@ def catalog() -> InMemoryCatalog:
 @pytest.fixture
 def polars_backend() -> StoreBackend:
     return StoreBackend(
-        lambda: PolarsCheckpointIO({}),
+        lambda: PolarsTempIO({}),
         pl.LazyFrame,
         lambda frame: frame.collect().to_dicts(),
     )
@@ -34,7 +34,7 @@ def polars_backend() -> StoreBackend:
 @pytest.fixture
 def spark_backend(spark: SparkSession) -> StoreBackend:
     return StoreBackend(
-        lambda: SparkCheckpointIO(spark),
+        lambda: SparkTempIO(spark),
         spark.createDataFrame,
         lambda frame: [row.asDict() for row in frame.collect()],
     )

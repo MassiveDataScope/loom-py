@@ -40,7 +40,6 @@ from loom.core.observability.observability import Observability
 from loom.core.runner import SupportsFlush
 from loom.core.uuid7 import uuid7
 from loom.etl._run_attempt import RunAttempt
-from loom.etl.checkpoint import CheckpointStore
 from loom.etl.compiler._plan import (
     AgentBinding,
     ConfigValueBinding,
@@ -69,6 +68,7 @@ from loom.etl.ports.contracts import (
     StreamingSourceReader,
     TargetWriter,
 )
+from loom.etl.temp import TempStore
 
 _log = logging.getLogger(__name__)
 
@@ -114,7 +114,7 @@ class ETLExecutor:
         *,
         observability: Observability | None = None,
         dispatcher: ParallelDispatcher | None = None,
-        checkpoint_store: CheckpointStore | None = None,
+        temp_store: TempStore | None = None,
         client_executor: ClientCommandExecutor | None = None,
         config_context: ConfigContext | None = None,
         agents: AgentBatchRunner | None = None,
@@ -123,7 +123,7 @@ class ETLExecutor:
         self._writer = writer
         self._observability = observability or Observability.noop()
         self._dispatcher: ParallelDispatcher = dispatcher or ThreadDispatcher()
-        self._checkpoint_store: CheckpointStore | None = checkpoint_store
+        self._temp_store: TempStore | None = temp_store
         self._client_executor: ClientCommandExecutor | None = client_executor
         self._config_context: ConfigContext | None = config_context
         self._agents: AgentBatchRunner | None = agents
@@ -369,14 +369,14 @@ class ETLExecutor:
             "to ETLRunner / ETLExecutor."
         )
 
-    def _require_checkpoint_store(self, name: str) -> CheckpointStore:
-        """Return the checkpoint store, or raise if unconfigured."""
-        if self._checkpoint_store is None:
+    def _require_temp_store(self, name: str) -> TempStore:
+        """Return the temp store, or raise if unconfigured."""
+        if self._temp_store is None:
             raise InvalidUse(
-                f"Step uses checkpoint intermediate {name!r} but no checkpoint store is "
-                "configured. Set 'checkpoint:' in your storage config."
+                f"Step uses temp intermediate {name!r} but no temp store is "
+                "configured. Set 'storage.temp' in your storage config."
             )
-        return self._checkpoint_store
+        return self._temp_store
 
     def _require_sql_executor(self, step: Any) -> SQLExecutor:
         """Return reader as SQLExecutor, or raise a clear configuration error."""
@@ -402,8 +402,8 @@ class ETLExecutor:
         self, spec: Any, params: Any, attempt: RunAttempt, *, streaming: bool = False
     ) -> Any:
         if isinstance(spec, TempSourceSpec):
-            _log.info(EtlEvent.TEMP_SOURCE_READ_STARTED, extra={EtlKey.CHECKPOINT: spec.temp_name})
-            store = self._require_checkpoint_store(spec.temp_name)
+            _log.info(EtlEvent.TEMP_SOURCE_READ_STARTED, extra={EtlKey.TEMP: spec.temp_name})
+            store = self._require_temp_store(spec.temp_name)
             return store.get(
                 spec.temp_name, attempt=attempt, writers=spec.writers, scope=spec.scope
             )
@@ -435,9 +435,9 @@ class ETLExecutor:
         if isinstance(spec, (TempSpec, TempFanInSpec)):
             _log.info(
                 EtlEvent.TEMP_TARGET_WRITE_STARTED,
-                extra={EtlKey.CHECKPOINT: spec.temp_name, EtlKey.SCOPE: spec.temp_scope},
+                extra={EtlKey.TEMP: spec.temp_name, EtlKey.SCOPE: spec.temp_scope},
             )
-            self._require_checkpoint_store(spec.temp_name).put(
+            self._require_temp_store(spec.temp_name).put(
                 spec.temp_name,
                 attempt=attempt,
                 scope=spec.temp_scope,

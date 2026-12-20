@@ -120,11 +120,12 @@ class TestHistorifyMissingTablePolicy:
 
 class TestHistorifyDoesNotAffectTempDispatch:
     def test_a_temp_spec_raises_internal_error(self) -> None:
-        from loom.etl.checkpoint import CheckpointScope
+        from loom.etl.temp import TempScope
 
         writer = _HistorifyWriter()
-        temp = TempSpec(temp_name="x", temp_scope=CheckpointScope.ATTEMPT)
-        with pytest.raises(InternalError, match="temp targets"):
+        temp = TempSpec(temp_name="x", temp_scope=TempScope.ATTEMPT)
+        handled_by_the_store = "TEMP writes are handled by TempStore in ETLExecutor"
+        with pytest.raises(InternalError, match=handled_by_the_store):
             writer.write([1], temp, None)  # type: ignore[arg-type]
 
 

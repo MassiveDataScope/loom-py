@@ -46,11 +46,6 @@ the public API and may change without notice.
 
 from loom.core.observability.config import OtelConfig
 from loom.etl._run_attempt import RunAttempt
-from loom.etl.checkpoint import (
-    CheckpointScope,
-    CheckpointStore,
-    FsspecTempCleaner,
-)
 from loom.etl.compiler import ConfigValueError, InvalidStageError
 from loom.etl.declarative import (
     CsvReadOptions,
@@ -157,6 +152,11 @@ from loom.etl.storage import (
     TablePathConfig,
     TableRoute,
 )
+from loom.etl.temp import (
+    FsspecTempCleaner,
+    TempScope,
+    TempStore,
+)
 
 __all__ = [
     "ETLParams",
@@ -199,8 +199,8 @@ __all__ = [
     "UpsertDeleteFlagError",
     "UnsupportedUpsertDeleteFlagError",
     "FsspecTempCleaner",
-    "CheckpointScope",
-    "CheckpointStore",
+    "TempScope",
+    "TempStore",
     "Format",
     "ReadOptions",
     "CsvReadOptions",

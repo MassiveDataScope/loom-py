@@ -1,4 +1,4 @@
-"""Unit tests for cloud checkpoint cleaners."""
+"""Unit tests for cloud temp cleaners."""
 
 from __future__ import annotations
 
@@ -7,15 +7,15 @@ from typing import Any
 
 import pytest
 
-from loom.etl.checkpoint import CheckpointStore
-from loom.etl.checkpoint._cleaners import FsspecTempCleaner
-from loom.etl.checkpoint._options import CheckpointOptions
 from loom.etl.event import EtlEvent, EtlKey
-from loom.etl.testing._checkpoint import InMemoryCheckpointIO
+from loom.etl.temp import TempStore
+from loom.etl.temp._cleaners import FsspecTempCleaner
+from loom.etl.temp._options import TempOptions
+from loom.etl.testing._temp import InMemoryTempIO
 from tests.helpers.loggers import CapturedLog
 
 
-class TestCheckpointCleaner:
+class TestTempCleaner:
     def test_delete_tree_removes_an_existing_tree_and_keeps_the_sibling(self, memfs: Any) -> None:
         memfs.pipe("bucket/tmp/part-0.arrow", b"0")
         memfs.pipe("bucket/tmp/sub/part-1.arrow", b"1")
@@ -38,18 +38,18 @@ class TestCheckpointCleaner:
     def test_a_failed_deletion_is_logged_once_by_the_store(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
-        store = CheckpointStore("nosuchproto://bucket", InMemoryCheckpointIO())
+        store = TempStore("nosuchproto://bucket", InMemoryTempIO())
 
         store.cleanup_run_key("sales-2026")
 
-        assert CapturedLog(caplog, "loom.etl.checkpoint._store").exception_types(
-            EtlEvent.CHECKPOINT_CLEANUP_FAILED
+        assert CapturedLog(caplog, "loom.etl.temp._store").exception_types(
+            EtlEvent.TEMP_CLEANUP_FAILED
         ) == [ValueError]
 
 
-class TestCheckpointStorageOptions:
-    def test_a_checkpoint_store_is_never_listed_from_a_cache(self) -> None:
-        fs, path = CheckpointOptions.from_storage({}).open("memory://bucket/tmp")
+class TestTempStorageOptions:
+    def test_a_temp_store_is_never_listed_from_a_cache(self) -> None:
+        fs, path = TempOptions.from_storage({}).open("memory://bucket/tmp")
 
         assert (fs.dircache.use_listings_cache, path) == (False, "/bucket/tmp")
 
@@ -58,7 +58,7 @@ class TestCheckpointStorageOptions:
     # ---------------------------------------------------------------------------
 
     def test_storage_options_keep_encryption_without_endpoint(self) -> None:
-        options = CheckpointOptions.from_storage(
+        options = TempOptions.from_storage(
             {
                 "aws_server_side_encryption": "aws:kms",
                 "aws_sse_kms_key_id": "alias/loom-temp",
@@ -80,7 +80,7 @@ class TestCheckpointStorageOptions:
         }
 
     def test_storage_options_keep_encryption_with_endpoint(self) -> None:
-        options = CheckpointOptions.from_storage(
+        options = TempOptions.from_storage(
             {
                 "endpoint_url": "http://minio:9000",
                 "access_key_id": "ak",
@@ -108,7 +108,7 @@ class TestCheckpointStorageOptions:
         }
 
     def test_storage_options_accept_uppercase_encryption_keys(self) -> None:
-        options = CheckpointOptions.from_storage(
+        options = TempOptions.from_storage(
             {
                 "AWS_SERVER_SIDE_ENCRYPTION": "aws:kms",
                 "AWS_SSE_KMS_KEY_ID": "alias/loom-temp",
@@ -121,15 +121,15 @@ class TestCheckpointStorageOptions:
         }
 
     def test_storage_options_drop_unsupported_keys(self, caplog: pytest.LogCaptureFixture) -> None:
-        log_ctx = caplog.at_level(logging.DEBUG, logger="loom.etl.checkpoint._options")
+        log_ctx = caplog.at_level(logging.DEBUG, logger="loom.etl.temp._options")
         with log_ctx:
-            options = CheckpointOptions.from_storage(
+            options = TempOptions.from_storage(
                 {"aws_region": "eu-west-1", "aws_allow_http": "true"}
             )
 
         assert options.fsspec == {}
         assert options.object_store == {}
-        [fields] = CapturedLog(caplog).named(EtlEvent.CHECKPOINT_OPTIONS_IGNORED)
+        [fields] = CapturedLog(caplog).named(EtlEvent.TEMP_OPTIONS_IGNORED)
         assert fields[EtlKey.OPTION_KEYS] == ["aws_allow_http", "aws_region"]
 
     @pytest.mark.parametrize(
@@ -140,7 +140,7 @@ class TestCheckpointStorageOptions:
         self, declared: str, object_store_value: str, botocore_value: bool
     ) -> None:
         """Both halves of the atomic write must read the same flag."""
-        options = CheckpointOptions.from_storage({"aws_sse_bucket_key_enabled": declared})
+        options = TempOptions.from_storage({"aws_sse_bucket_key_enabled": declared})
 
         assert options.object_store["aws_sse_bucket_key_enabled"] == object_store_value
         assert options.fsspec["s3_additional_kwargs"]["BucketKeyEnabled"] is botocore_value

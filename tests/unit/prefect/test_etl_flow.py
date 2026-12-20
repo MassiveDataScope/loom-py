@@ -20,13 +20,13 @@ from loom.core.config.errors import ConfigError
 from loom.core.errors import InvalidValue
 from loom.core.log_names import LogField
 from loom.etl import (
-    CheckpointScope,
     ETLParams,
     ETLPipeline,
     ETLProcess,
     ETLStep,
     FromTable,
     IntoTable,
+    TempScope,
 )
 from loom.etl.deployment import RunKeyTakenOver, RunProgress, StepProgress
 from loom.etl.deployment._params import (
@@ -106,9 +106,9 @@ class AcmeOptionalDatetimeParams(ETLParams, frozen=True):  # type: ignore[misc]
 
 
 class TestProcessesOfOneRun:
-    @pytest.mark.parametrize("scope", CheckpointScope)
+    @pytest.mark.parametrize("scope", TempScope)
     def test_a_process_reads_the_temp_an_earlier_process_wrote(
-        self, sample_config: Path, published: InMemoryTargetWriter, scope: CheckpointScope
+        self, sample_config: Path, published: InMemoryTargetWriter, scope: TempScope
     ) -> None:
         flow_obj = etl_flow(
             name="sample-etl",
@@ -156,7 +156,7 @@ class TestProcessesOfOneRun:
         )
         flow_obj = etl_flow(
             name="sample-etl",
-            pipeline=AcmeSharedTempPipeline.over(CheckpointScope(scope)),
+            pipeline=AcmeSharedTempPipeline.over(TempScope(scope)),
             params_type=AcmeSampleParams,
             config_path=str(sample_config),
             source_file=__file__,
@@ -187,7 +187,7 @@ class TestProcessesOfOneRun:
     ) -> None:
         flow_obj = etl_flow(
             name="sample-etl",
-            pipeline=AcmeSharedTempPipeline.over(CheckpointScope.RUN_KEY),
+            pipeline=AcmeSharedTempPipeline.over(TempScope.RUN_KEY),
             params_type=AcmeSampleParams,
             config_path=str(sample_config),
             source_file=__file__,
@@ -220,7 +220,7 @@ class TestProcessesOfOneRun:
         )
         flow_obj = etl_flow(
             name="sample-etl",
-            pipeline=AcmeSharedTempPipeline.over(CheckpointScope.RUN_KEY),
+            pipeline=AcmeSharedTempPipeline.over(TempScope.RUN_KEY),
             params_type=AcmeSampleParams,
             config_path=str(sample_config),
             source_file=__file__,
@@ -255,7 +255,7 @@ class TestProcessesOfOneRun:
         )
         flow_obj = etl_flow(
             name="sample-etl",
-            pipeline=AcmeSharedTempPipeline.over(CheckpointScope.RUN_KEY),
+            pipeline=AcmeSharedTempPipeline.over(TempScope.RUN_KEY),
             params_type=AcmeSampleParams,
             config_path=str(sample_config),
             source_file=__file__,

@@ -339,7 +339,7 @@ class TestRunnerFromConfig:
         assert runner._compiler._catalog is None
 
     @pytest.mark.parametrize(
-        "checkpoint_enabled,has_checkpoint_store",
+        "temp_enabled,has_temp_store",
         [
             (False, False),
             (True, True),
@@ -348,21 +348,21 @@ class TestRunnerFromConfig:
     def test_from_config_polars_path_builds_polars_backends(
         self,
         tmp_path: Path,
-        checkpoint_enabled: bool,
-        has_checkpoint_store: bool,
+        temp_enabled: bool,
+        has_temp_store: bool,
     ) -> None:
         from loom.etl.engines.polars._reader import PolarsSourceReader
         from loom.etl.engines.polars._writer import PolarsTargetWriter
 
         config = StorageConfig(
             defaults=StorageDefaults(table_path=TablePathConfig(uri=Dsn(str(tmp_path)))),
-            temp=TempConfig(root=Dsn("s3://bucket/checkpoints") if checkpoint_enabled else None),
+            temp=TempConfig(root=Dsn("s3://bucket/temps") if temp_enabled else None),
         )
         runner = ETLRunner.from_config(config)
 
         assert isinstance(runner._executor._reader, PolarsSourceReader)
         assert isinstance(runner._executor._writer, PolarsTargetWriter)
-        assert (runner._checkpoint_store is not None) is has_checkpoint_store
+        assert (runner._temp_store is not None) is has_temp_store
 
     def test_from_config_with_clickhouse_url_wires_client_executor(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -532,10 +532,10 @@ class TestRunnerCleaner:
 
         config = StorageConfig(
             defaults=StorageDefaults(table_path=TablePathConfig(uri=Dsn(str(tmp_path)))),
-            temp=TempConfig(root=Dsn("s3://bucket/checkpoints")),
+            temp=TempConfig(root=Dsn("s3://bucket/temps")),
         )
         runner = ETLRunner.from_config(config, cleaner=SpyCleaner())
 
-        assert runner._checkpoint_store is not None
-        runner._checkpoint_store.cleanup_run_key("run-xyz")
+        assert runner._temp_store is not None
+        runner._temp_store.cleanup_run_key("run-xyz")
         assert any("run-xyz" in path for path in deleted)

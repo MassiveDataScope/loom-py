@@ -1,12 +1,12 @@
-"""Checkpoint lifetime scope declaration."""
+"""Temp lifetime scope declaration."""
 
 from __future__ import annotations
 
 from enum import StrEnum
 
 
-class CheckpointScope(StrEnum):
-    """Lifetime scope of a checkpoint (intermediate) result.
+class TempScope(StrEnum):
+    """Lifetime scope of a temp (intermediate) result.
 
     Declared on :class:`~loom.etl.IntoTemp`. Each scope is named after the
     identifier of :class:`~loom.etl.RunAttempt` its results live with.
@@ -23,7 +23,7 @@ class CheckpointScope(StrEnum):
 
     Example::
 
-        target = IntoTemp("normalized_orders", scope=CheckpointScope.RUN_KEY)
+        target = IntoTemp("normalized_orders", scope=TempScope.RUN_KEY)
     """
 
     ATTEMPT = "attempt"
@@ -32,4 +32,4 @@ class CheckpointScope(StrEnum):
     @property
     def outlives_failure(self) -> bool:
         """Whether the next attempt still finds the result, which takes a run key."""
-        return self is CheckpointScope.RUN_KEY
+        return self is TempScope.RUN_KEY

@@ -10,7 +10,6 @@ import pytest
 from loom.core.errors import InvalidType
 from loom.core.routing import LogicalRef
 from loom.etl import col
-from loom.etl.checkpoint import CheckpointScope
 from loom.etl.declarative._format import Format
 from loom.etl.declarative.expr._params import params
 from loom.etl.declarative.expr._refs import TableRef
@@ -32,6 +31,7 @@ from loom.etl.declarative.target._table import (
     UpsertSpec,
 )
 from loom.etl.declarative.target._temp import TempFanInSpec, TempSpec
+from loom.etl.temp import TempScope
 
 _ORDERS = TableRef("staging.orders")
 
@@ -293,12 +293,12 @@ class TestIntoTemp:
         ],
     )
     def test_to_spec_selects_variant(self, is_fan_in: bool, expected_type: type[Any]) -> None:
-        spec = IntoTemp("normalized", scope=CheckpointScope.RUN_KEY, is_fan_in=is_fan_in)._to_spec()
+        spec = IntoTemp("normalized", scope=TempScope.RUN_KEY, is_fan_in=is_fan_in)._to_spec()
         assert isinstance(spec, expected_type)
         assert spec.temp_name == "normalized"
-        assert spec.temp_scope is CheckpointScope.RUN_KEY
+        assert spec.temp_scope is TempScope.RUN_KEY
 
     def test_repr_includes_name_scope_and_fan_in(self) -> None:
-        repr_value = repr(IntoTemp("parts", scope=CheckpointScope.ATTEMPT, is_fan_in=True))
+        repr_value = repr(IntoTemp("parts", scope=TempScope.ATTEMPT, is_fan_in=True))
         assert "IntoTemp('parts'" in repr_value
         assert "is_fan_in=True" in repr_value

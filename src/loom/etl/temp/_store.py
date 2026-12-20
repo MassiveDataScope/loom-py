@@ -1,6 +1,6 @@
-"""Checkpoint store for ETL pipeline intermediates.
+"""Temp store for ETL pipeline intermediates.
 
-:class:`CheckpointStore` handles the physical read/write of intermediate
+:class:`TempStore` handles the physical read/write of intermediate
 results materialised by :class:`~loom.etl.IntoTemp` targets and consumed by
 :class:`~loom.etl.FromTemp` sources.
 
@@ -20,8 +20,8 @@ parameter:
 
 Lifetime
 --------
-:class:`~loom.etl.CheckpointScope` names how long a result lives, and
-``CheckpointRoot`` maps each scope to its folder::
+:class:`~loom.etl.TempScope` names how long a result lives, and
+``TempRoot`` maps each scope to its folder::
 
     {root}/attempts/{attempt_id}/   <- ATTEMPT
     {root}/run-keys/{run_key}/      <- RUN_KEY
@@ -35,7 +35,7 @@ parts of the steps that run before it, and a part that is not there is an error.
 The folder of a run key belongs to one run at a time: two live runs of one key
 delete each other's results.
 
-:meth:`CheckpointStore.close_attempt` deletes what an ended attempt leaves behind.
+:meth:`TempStore.close_attempt` deletes what an ended attempt leaves behind.
 """
 
 from __future__ import annotations
@@ -45,20 +45,20 @@ from collections.abc import Sequence
 from typing import Any, Protocol, runtime_checkable
 
 from loom.etl._run_attempt import RunAttempt
-from loom.etl.checkpoint._cleaners import FsspecTempCleaner, TempCleaner
-from loom.etl.checkpoint._paths import CheckpointRoot
-from loom.etl.declarative._checkpoint_scope import CheckpointScope
+from loom.etl.declarative._temp_scope import TempScope
 from loom.etl.event import EtlEvent, EtlKey
+from loom.etl.temp._cleaners import FsspecTempCleaner, TempCleaner
+from loom.etl.temp._paths import TempRoot
 
 _log = logging.getLogger(__name__)
 
 
 @runtime_checkable
-class CheckpointIO(Protocol):
+class TempIO(Protocol):
     """Physical I/O contract for one DataFrame backend.
 
-    Each engine implements it for its own frame.  ``CheckpointStore`` holds a
-    single ``CheckpointIO`` chosen at construction time, keeping ``put`` /
+    Each engine implements it for its own frame.  ``TempStore`` holds a
+    single ``TempIO`` chosen at construction time, keeping ``put`` /
     ``get`` free of backend branches.
     """
 
@@ -83,7 +83,7 @@ class CheckpointIO(Protocol):
         ...
 
 
-class CheckpointStore:
+class TempStore:
     """Physical store for intermediate ETL results.
 
     The backend (Polars or Spark) is injected at construction time via the
@@ -92,21 +92,21 @@ class CheckpointStore:
 
     Args:
         root: Root cloud URI where intermediates are stored.
-        backend: Physical I/O backend, the checkpoint I/O of the run's engine.
+        backend: Physical I/O backend, the temp I/O of the run's engine.
             Without storage options it writes through the ambient credential
             chain and under the bucket default encryption key.  Declare
             ``storage.temp.storage_options`` in the config to write with an
             explicit endpoint, explicit credentials or a chosen CMK.
-        cleaner: Cleaner implementation used to delete checkpoint trees.
+        cleaner: Cleaner implementation used to delete temp trees.
 
     Example::
 
-        store = CheckpointStore(
-            root="s3://my-bucket/loom-checkpoints",
-            backend=run_backends.checkpoint_io(),
+        store = TempStore(
+            root="s3://my-bucket/loom-temps",
+            backend=run_backends.temp_io(),
         )
         attempt = RunAttempt.first()
-        store.put("orders", attempt=attempt, scope=CheckpointScope.ATTEMPT, data=frame)
+        store.put("orders", attempt=attempt, scope=TempScope.ATTEMPT, data=frame)
         frame = store.get("orders", attempt=attempt)
         store.close_attempt(attempt, run_finished=True)
     """
@@ -114,11 +114,11 @@ class CheckpointStore:
     def __init__(
         self,
         root: str,
-        backend: CheckpointIO,
+        backend: TempIO,
         *,
         cleaner: TempCleaner | None = None,
     ) -> None:
-        self._root = CheckpointRoot(root)
+        self._root = TempRoot(root)
         self._cleaner = cleaner if cleaner is not None else FsspecTempCleaner()
         self._backend = backend
 
@@ -127,7 +127,7 @@ class CheckpointStore:
         name: str,
         *,
         attempt: RunAttempt,
-        scope: CheckpointScope,
+        scope: TempScope,
         data: Any,
         writer: str | None = None,
     ) -> None:
@@ -154,7 +154,7 @@ class CheckpointStore:
         *,
         attempt: RunAttempt,
         writers: tuple[str, ...] = (),
-        scope: CheckpointScope | None = None,
+        scope: TempScope | None = None,
     ) -> Any:
         """Load a previously materialised intermediate.
 
@@ -244,6 +244,4 @@ class CheckpointStore:
         try:
             self._cleaner.delete_tree(folder)
         except Exception:
-            _log.warning(
-                EtlEvent.CHECKPOINT_CLEANUP_FAILED, extra={EtlKey.URI: folder}, exc_info=True
-            )
+            _log.warning(EtlEvent.TEMP_CLEANUP_FAILED, extra={EtlKey.URI: folder}, exc_info=True)

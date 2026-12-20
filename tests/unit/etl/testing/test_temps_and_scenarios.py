@@ -9,7 +9,6 @@ import polars as pl
 import pytest
 
 from loom.etl import (
-    CheckpointScope,
     ETLParams,
     ETLStep,
     FromTable,
@@ -17,6 +16,7 @@ from loom.etl import (
     IntoTable,
     IntoTemp,
     Sources,
+    TempScope,
     UpsertDeleteFlagError,
     col,
 )
@@ -73,7 +73,7 @@ class PartB(ETLStep[MinAmountParams]):
 
 class KeepAcrossRetries(ETLStep[MinAmountParams]):
     sources = Sources(raw=FromTable("raw.orders"))
-    target = IntoTemp("kept", scope=CheckpointScope.RUN_KEY)
+    target = IntoTemp("kept", scope=TempScope.RUN_KEY)
 
     def execute(self, params: MinAmountParams, *, raw: Any) -> Any:  # type: ignore[override]
         return raw
