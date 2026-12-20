@@ -668,7 +668,7 @@ layers = [
     "pipeline",
     "storage",
     "declarative",
-    "schema | event | _uri | _run_attempt",
+    "schema | event | _uri | _run_attempt | _folder_name",
 ]
 unmatched_ignored_imports_alerting = "error"
 ignored_imports = [
