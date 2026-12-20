@@ -17,6 +17,7 @@ from loom.core.errors import InvalidValue
 from loom.core.log_names import LogField
 from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.etl._run_attempt import RunAttempt
+from loom.etl.deployment import RunProgress, RunProgressObserver, RunProgressStore
 from loom.etl.pipeline import ETLPipeline
 from loom.etl.runner import ETLRunner
 from loom.prefect._meta import FlowIdentity
@@ -25,13 +26,8 @@ from loom.prefect._summary import set_run_summary
 from loom.prefect.event import PrefectEvent, PrefectKey
 from loom.prefect.flow._common import prefect_flow_run_id, prefect_run_anchor
 from loom.prefect.flow._params import record_run_params, resolve_run_params
-from loom.prefect.flow._runtime import (
-    build_observers,
-    load_or_init_manifest,
-    maybe_delete_manifest,
-)
+from loom.prefect.flow._runtime import build_observers
 from loom.prefect.flow._signature import ENV_SOURCE, coerce_to_utc
-from loom.prefect.manifest import ManifestStore
 
 _log = logging.getLogger(__name__)
 
@@ -103,7 +99,7 @@ class BackfillBody:
     window_start_field: str
     window_end_field: str
     storage_config_path: str
-    manifest_store: ManifestStore | None
+    progress_store: RunProgressStore
 
     def run(self, **kwargs: Any) -> None:
         """Execute the chunk windows followed by the finalize pass."""
@@ -188,11 +184,11 @@ class BackfillBody:
     ) -> None:
         """Run one backfill slice (a chunk or the finalize pass) as an isolated unit.
 
-        Each slice loads its own manifest under ``run_key`` — for
-        observability only — so manifests never leak across chunks.
+        Each slice loads its own progress under ``run_key`` — for
+        observability only — so progress never leaks across chunks.
         """
-        manifest = load_or_init_manifest(self.manifest_store, run_key)
-        observers = build_observers(flow_run_id, self.manifest_store, manifest)
+        progress = self.progress_store.load(run_key) or RunProgress.not_started(run_key)
+        observers = build_observers(flow_run_id, RunProgressObserver(self.progress_store, progress))
         runner = ETLRunner.from_yaml(
             config_path,
             extra_observers=observers,
@@ -205,7 +201,7 @@ class BackfillBody:
             include=include,
             attempt=RunAttempt.first(run_key=run_key),
         )
-        maybe_delete_manifest(self.manifest_store, run_key)
+        self.progress_store.delete(run_key)
 
 
 def _chunk_windows(

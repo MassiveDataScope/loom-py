@@ -9,13 +9,13 @@ from typing import Any
 import msgspec
 
 from loom.etl.compiler import ETLCompiler
+from loom.etl.deployment import NoRunProgressStore, RunProgressStore
 from loom.etl.pipeline import ETLPipeline
 from loom.prefect._meta import FlowIdentity
 from loom.prefect.flow._assemble import load_flow_settings
 from loom.prefect.flow._backfill_body import BackfillBody, BackfillChunk
 from loom.prefect.flow._signature import synthesise_flow_signature
 from loom.prefect.flow._stages import validate_stage_names
-from loom.prefect.manifest import ManifestStore
 
 
 def backfill_flow(
@@ -31,7 +31,7 @@ def backfill_flow(
     window_end_field: str,
     chunk: BackfillChunk = "day",
     storage_config_path: str = "/app/config.yaml",
-    manifest_store: ManifestStore | None = None,
+    progress_store: RunProgressStore | None = None,
     deployment: str | None = None,
 ) -> Any:
     """Build a Prefect flow that backfills a pipeline one chunk at a time.
@@ -69,14 +69,14 @@ def backfill_flow(
             see :data:`~loom.prefect.BackfillChunk`.
         storage_config_path: Path to the loom storage YAML read at runtime.
             Overridable via ``LOOM_STORAGE_CONFIG_PATH``.
-        manifest_store: Optional manifest backend, for observability only.
-            Each chunk gets its own correlation id so manifests never leak
+        progress_store: Optional store of the run progress, for observability only.
+            Each chunk gets its own run key so its progress never leaks
             across chunks. Completed steps are NOT skipped on re-runs — the
             only resume mechanism is ``start_from``, at chunk granularity.
         deployment: Prefect deployment name, for a backfill grouped under the
             flow ``name`` next to its daily deployment. ``None`` names it
-            ``name``. Chunk correlation ids start with the identity's key, so
-            a backfill never shares a manifest with another deployment.
+            ``name``. Chunk run keys start with the identity's key, so
+            a backfill never shares its progress with another deployment.
 
     Returns:
         A ``@prefect.flow``-decorated callable with ``__loom_etl_meta__``
@@ -113,7 +113,7 @@ def backfill_flow(
         window_start_field=window_start_field,
         window_end_field=window_end_field,
         storage_config_path=storage_config_path,
-        manifest_store=manifest_store,
+        progress_store=NoRunProgressStore() if progress_store is None else progress_store,
     )
     signature = synthesise_flow_signature(
         params_type,

@@ -116,6 +116,9 @@ event loom.etl.pipeline_started
 event loom.etl.plan_filtered
 event loom.etl.process_started
 event loom.etl.replace_partitions_empty
+event loom.etl.run_progress_delete_failed
+event loom.etl.run_progress_load_failed
+event loom.etl.run_progress_save_failed
 event loom.etl.source_batch_read
 event loom.etl.source_cast_skipped
 event loom.etl.source_conflict_deferred
@@ -184,9 +187,6 @@ event loom.observability.observer_failed
 event loom.plugins.entry_point_duplicated
 event loom.prefect.backfill_chunk_started
 event loom.prefect.backfill_finalize_started
-event loom.prefect.manifest_delete_failed
-event loom.prefect.manifest_load_failed
-event loom.prefect.manifest_save_failed
 event loom.prefect.notification_failed
 event loom.prefect.parameters_record_failed
 event loom.prefect.schedules_pause_failed
@@ -312,6 +312,7 @@ key loom.etl.refused_values number
 key loom.etl.rerun_dates array
 key loom.etl.rows number
 key loom.etl.run_id string
+key loom.etl.run_key string
 key loom.etl.scope string
 key loom.etl.segment number
 key loom.etl.serialization_failures number

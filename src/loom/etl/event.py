@@ -76,6 +76,10 @@ class EtlEvent(LogEvent):
     CLICKHOUSE_TABLE_TRUNCATED = "loom.etl.clickhouse_table_truncated"
     CLICKHOUSE_INSERT_STARTED = "loom.etl.clickhouse_insert_started"
 
+    RUN_PROGRESS_LOAD_FAILED = "loom.etl.run_progress_load_failed"
+    RUN_PROGRESS_SAVE_FAILED = "loom.etl.run_progress_save_failed"
+    RUN_PROGRESS_DELETE_FAILED = "loom.etl.run_progress_delete_failed"
+
     MAINTENANCE_NOT_CONFIGURED = "loom.etl.maintenance_not_configured"
     MAINTENANCE_TABLE_SKIPPED = "loom.etl.maintenance_table_skipped"
     MAINTENANCE_FAILED = "loom.etl.maintenance_failed"
@@ -94,6 +98,7 @@ class EtlKey(LogKey):
     PROCESS = "loom.etl.process"
     STEP = "loom.etl.step"
     RUN_ID = "loom.etl.run_id"
+    RUN_KEY = "loom.etl.run_key"
     CHECKPOINT = "loom.etl.checkpoint"
     SCOPE = "loom.etl.scope"
     OPTION_KEYS = "loom.etl.option_keys", ValueKind.ARRAY

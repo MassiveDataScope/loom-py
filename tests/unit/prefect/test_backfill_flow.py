@@ -67,7 +67,6 @@ def runner(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     runner = MagicMock()
     monkeypatch.setattr(_backfill_body.ETLRunner, "from_yaml", lambda *a, **k: runner)
     monkeypatch.setattr(_backfill_body, "prefect_flow_run_id", lambda: None)
-    monkeypatch.setattr(_backfill_body, "maybe_delete_manifest", lambda *a, **k: None)
     return runner
 
 
@@ -189,9 +188,7 @@ class TestBackfillFlow:
         assert len(day_calls) == 2
         assert all(c.kwargs["include"] == [_CHUNK_PROCESS] for c in day_calls)
 
-    def test_daily_runs_use_day_scoped_correlation_ids(
-        self, tmp_path: Path, runner: MagicMock
-    ) -> None:
+    def test_daily_runs_use_day_scoped_run_keys(self, tmp_path: Path, runner: MagicMock) -> None:
         flow = _build_flow(tmp_path)
         flow.fn(
             updated_at_from=datetime(2024, 1, 1, tzinfo=UTC),
@@ -271,9 +268,7 @@ class TestBackfillFlow:
             (datetime(2024, 1, 1, tzinfo=UTC), datetime(2025, 1, 1, tzinfo=UTC)),
         ]
 
-    def test_year_runs_use_year_scoped_correlation_ids(
-        self, tmp_path: Path, runner: MagicMock
-    ) -> None:
+    def test_year_runs_use_year_scoped_run_keys(self, tmp_path: Path, runner: MagicMock) -> None:
         flow = _build_flow(tmp_path, chunk="year")
         flow.fn(
             updated_at_from=datetime(2023, 1, 1, tzinfo=UTC),

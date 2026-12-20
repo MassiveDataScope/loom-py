@@ -40,7 +40,7 @@ def maintenance_flow(
     Maintenance flows do not support retries at the Prefect level (vacuum and
     compaction are idempotent but long-running; retries should be triggered
     manually by the operator if needed).  They also do not use a
-    ``ManifestStore`` — each run starts fresh.
+    ``RunProgressStore`` — each run starts fresh.
 
     Args:
         name: Logical flow name shown in the Prefect UI.

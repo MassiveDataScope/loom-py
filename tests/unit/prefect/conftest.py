@@ -22,14 +22,15 @@ from prefect.settings import PREFECT_LOGGING_TO_API_ENABLED, temporary_settings
 
 from loom.core.plugins import entrypoints as entrypoints_module
 from loom.etl import CheckpointStore, ETLRunner
+from loom.etl.deployment import RunProgress
 from loom.etl.engines.polars._checkpoint import PolarsCheckpointIO
 from loom.etl.testing import InMemorySourceReader, InMemoryTargetWriter
 from loom.prefect import backfill_flow, deploy_flow, etl_flow
 from loom.prefect.flow import _backfill_body, _body, _maintenance, _params
-from loom.prefect.manifest import RunManifest
 from loom.prefect.notify import NotifyEvent
 from loom.testing import make
 from tests.helpers.aws import OTHER_REGION, moto_client
+from tests.helpers.run_progress import RecordingProgressStore
 from tests.unit.prefect.doubles import (
     PREFECT_SLOT,
     RUN_ID,
@@ -111,15 +112,15 @@ def environment_reads(monkeypatch: pytest.MonkeyPatch) -> list[EntryPoints]:
 
 
 @pytest.fixture
-def recording_manifest():
-    """Record the keys passed through the manifest-store port."""
-    return _RecordingManifestStore()
+def recording_progress() -> RecordingProgressStore:
+    """Record the keys passed through the progress-store port."""
+    return RecordingProgressStore()
 
 
 @pytest.fixture
-def empty_manifest() -> RunManifest:
+def empty_progress() -> RunProgress:
     """A run that has not finished any step yet."""
-    return make(RunManifest, steps=())
+    return make(RunProgress, steps=())
 
 
 @pytest.fixture
@@ -214,28 +215,6 @@ _YAML = textwrap.dedent(
 _STAGING = AcmeWindowStagingProcess.__name__
 
 
-class _RecordingManifestStore:
-    """Records the correlation id of every manifest a run loads or deletes, and every one saved."""
-
-    def __init__(self) -> None:
-        self.loaded: list[str] = []
-        self.deleted: list[str] = []
-        self.saved: list[RunManifest] = []
-        self.stored: RunManifest | None = None
-        self.before_save: Callable[[], None] = lambda: None
-
-    def load(self, correlation_id: str) -> RunManifest | None:
-        self.loaded.append(correlation_id)
-        return self.stored
-
-    def save(self, manifest: RunManifest) -> None:
-        self.before_save()
-        self.saved.append(manifest)
-
-    def delete(self, correlation_id: str) -> None:
-        self.deleted.append(correlation_id)
-
-
 class _RecordingNotifier:
     """Records every event a flow hook sends."""
 
@@ -250,7 +229,7 @@ class _RecordingNotifier:
 def deployment_flows(write_yaml, deployment_storage):
     """Build ETL deployments with local storage and an optional trigger or notification."""
 
-    def build(deployment=None, manifest_store=None, extra_yaml=""):
+    def build(deployment=None, progress_store=None, extra_yaml=""):
         return etl_flow(
             name="orders-ledger",
             deployment=deployment,
@@ -259,15 +238,15 @@ def deployment_flows(write_yaml, deployment_storage):
             config_path=str(write_yaml("orders.yaml", _YAML + extra_yaml)),
             storage_config_path=str(deployment_storage),
             source_file=_SOURCE_FILE,
-            manifest_store=manifest_store,
+            progress_store=progress_store,
         )
 
     return build
 
 
 @pytest.fixture
-def deployment_backfills(write_yaml, deployment_storage, recording_manifest):
-    """Build a backfill whose slice manifest keys can be inspected."""
+def deployment_backfills(write_yaml, deployment_storage, recording_progress):
+    """Build a backfill whose slice run keys can be inspected."""
 
     def build(deployment=None):
         return backfill_flow(
@@ -277,7 +256,7 @@ def deployment_backfills(write_yaml, deployment_storage, recording_manifest):
             params_type=AcmeSampleParams,
             config_path=str(write_yaml("backfill.yaml", _YAML)),
             storage_config_path=str(deployment_storage),
-            manifest_store=recording_manifest,
+            progress_store=recording_progress,
             source_file=_SOURCE_FILE,
             per_chunk_processes=[_STAGING],
             finalize_processes=[_STAGING],

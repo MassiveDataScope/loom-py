@@ -131,12 +131,12 @@ class FlowIdentity(LoomFrozenStruct, frozen=True, kw_only=True):
 
         The flow name when the deployment shares it, otherwise
         ``<flow>__<deployment>``, so two deployments of one flow never share
-        a manifest. A grouped key holds only letters, digits, hyphens and the
+        their run progress. A grouped key holds only letters, digits, hyphens and the
         ``__`` separator; a classic key is the flow name as given.
 
         Trap: a classic name containing ``__`` is not refused, so classic
         ``orders-ledger__daily`` and grouped ``orders-ledger``/``daily`` share this
-        key and the attribute, and with them the manifests. YAML declarations
+        key and the attribute, and with them the run progress. YAML declarations
         refuse the pair by attribute; ``flows_package=`` and ``deploy_flow``
         do not. Keep ``_`` out of classic names to rule it out.
         """
