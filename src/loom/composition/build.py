@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING, TypeVar, overload
 
 from loom.composition.project import Project
+from loom.composition.recipe import ServiceRuntime
 from loom.core.config import ConfigResolver
 from loom.core.environment import Environment
 
@@ -56,6 +57,8 @@ def create_app(
         runtime: The transport, and how it wants the application composed;
             ``app.entry`` picks it when omitted: ``fastapi``, ``lambda`` or the
             name of a service under ``services``.
+            A :class:`~loom.composition.ServiceRuntime` names the service the
+            configuration loads for, whose secrets alone open.
         config_dir: Directory with ``base.yaml`` and the per-environment overlays;
             with no *config_paths* and no *config_dir*, ``LOOM_CONFIG_DIR`` or ``./config``.
         environment: Environment of the application; overrides ``LOOM_ENV``.
@@ -84,5 +87,6 @@ def create_app(
         resolvers=resolvers,
         caller="create_app",
         installed=installed,
+        service=runtime.service if isinstance(runtime, ServiceRuntime) else None,
     )
     return project.serve(runtime if runtime is not None else project.entry_runtime())

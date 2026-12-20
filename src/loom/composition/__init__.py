@@ -21,11 +21,12 @@ from loom.composition.errors import (
 )
 from loom.composition.host import ApplicationHost, LoopHost
 from loom.composition.project import Project
-from loom.composition.recipe import Recipe, Runtime
+from loom.composition.recipe import Recipe, Runtime, ServiceRuntime
 from loom.core.config.application import AppConfig
 
 __all__ = [
     "Runtime",
+    "ServiceRuntime",
     "AiWiring",
     "AppConfig",
     "Application",

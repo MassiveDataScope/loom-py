@@ -297,8 +297,8 @@ be delivered again while it still runs.
 The deployment sets `LOOM_ENV` to `environment` and `LOOM__APP__ENTRY` to
 the service's key.
 
-The manifest reads the configuration as written and calls no resolver; only
-the key references of a `secrets` entry, such as `${env}`, are followed.
+The manifest reads the configuration as written and calls no resolver; a
+`secrets` entry holds no placeholder, so where it is kept is listed as written.
 A literal `secret_path` path or URI is masked in `event.auth`. The reference
 lists carry only names from `secrets` entries and from `${secrets:...}` and
 `${ssm:...}` placeholders.

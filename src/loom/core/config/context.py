@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any, TypeVar, cast
 
@@ -18,6 +19,7 @@ from loom.core.config.retired import (
     retired_lambda_section,
     retired_persistence_keys,
 )
+from loom.core.config.secrets import SecretCatalog, SecretGrant, SecretScope
 from loom.core.errors import InvalidType
 from loom.core.model.types import PositiveSeconds
 
@@ -25,7 +27,6 @@ if TYPE_CHECKING:
     from omegaconf import DictConfig
 
     from loom.core.config.resolver import ConfigResolver
-    from loom.core.config.secrets import SecretGrant
     from loom.core.environment import Environment
 
 T = TypeVar("T")
@@ -45,6 +46,12 @@ class ConfigContext:
     - :meth:`from_dict` — build from a plain Python mapping (tests, code-defined config).
     - Direct ``ConfigContext(DictConfig)`` — when a DictConfig is already available.
 
+    The secrets of the configuration open under the grant fixed the first time
+    loom meets its root: the service given to :meth:`for_application`, else the
+    one ``app.entry`` names as written, else every secret (see
+    :class:`~loom.core.config.secrets.SecretScope`). It never changes;
+    :meth:`serving` gives a copy for another service.
+
     Args:
         config: Resolved OmegaConf DictConfig.
         binder: Optional :class:`StructBinder`. Defaults to a non-strict binder.
@@ -58,11 +65,12 @@ class ConfigContext:
         dep   = ctx.resolve(MyDep.from_config("services.dep", label="prod"))
     """
 
-    __slots__ = ("_binder", "_config")
+    __slots__ = ("_binder", "_config", "_secrets")
 
     def __init__(self, config: DictConfig, *, binder: StructBinder | None = None) -> None:
         self._config = config
         self._binder = binder or StructBinder()
+        self._secrets = SecretScope.of(config)
 
     @classmethod
     def from_yaml(
@@ -105,6 +113,7 @@ class ConfigContext:
         resolvers: Sequence[ConfigResolver] = (),
         keyed_collections: Sequence[str] = (),
         environment: Environment | str | None = None,
+        service: str | None = None,
     ) -> ConfigContext:
         """Load an application's configuration files, then apply the ``LOOM__*`` variables.
 
@@ -115,6 +124,9 @@ class ConfigContext:
             environment: Environment deciding which keys an override may set,
                 resolved like :meth:`~loom.core.environment.Environment.resolve`
                 when ``None``.
+            service: The service the process serves, by its name under
+                ``services``, whose secrets alone open; the one ``app.entry``
+                names when ``None``.
 
         Raises:
             ConfigError: When a file cannot be loaded, an override is refused
@@ -124,8 +136,10 @@ class ConfigContext:
         """
         from loom.core.config.overrides import ApplicationOverrides
 
-        config = load_config(*paths, resolvers=resolvers, keyed_collections=keyed_collections)
-        context = cls(ApplicationOverrides.from_process(environment).apply(config))
+        loaded = load_config(*paths, resolvers=resolvers, keyed_collections=keyed_collections)
+        config = ApplicationOverrides.from_process(environment).apply(loaded)
+        SecretScope.serving(config, service)
+        context = cls(config)
         context.reject_retired_sections()
         return context
 
@@ -218,20 +232,37 @@ class ConfigContext:
         if problems:
             raise ConfigError("; ".join(problems))
 
-    def grant_secrets(self, grant: SecretGrant | None) -> None:
-        """Open the secrets of this configuration under *grant* from now on.
+    @property
+    def secrets(self) -> SecretCatalog:
+        """The secrets ``secrets`` declares, read once as written.
 
-        A ``${secret:<name>}`` that *grant* does not admit resolves to a
-        :class:`~loom.core.model.redaction.ClosedSecret`, and nothing is fetched.
-        ``None`` drops the grant given before, so the service ``app.entry``
-        names decides again (see :class:`~loom.core.config.secrets.SecretGrant`).
+        Raises:
+            ConfigError: When ``secrets`` is invalid, or a value copies from it
+                (see :meth:`~loom.core.config.secrets.SecretCatalog.from_document`).
         """
-        if grant is None:
-            from loom.core.config.secrets import SecretGrant
+        return self._secrets.catalog
 
-            SecretGrant.withdraw(self._config)
-            return
-        grant.install(self._config)
+    def serving(self, service: str | None) -> ConfigContext:
+        """This configuration as *service* opens its secrets.
+
+        Itself when it already opens those; otherwise a copy, with its own
+        root, fixed on them. Either way, this configuration's grant is kept.
+
+        Args:
+            service: The service, by its name under ``services``; the one
+                ``app.entry`` names when ``None``.
+
+        Raises:
+            ConfigError: When ``secrets`` is invalid or does not declare a
+                secret *service* lists.
+        """
+        grant = SecretGrant.serving(self.document(), service)
+        self.secrets.require_declared(grant)
+        if grant == self._secrets.grant:
+            return self
+        copied = copy.deepcopy(self._config)
+        SecretScope.fix(copied, grant)
+        return ConfigContext(copied, binder=self._binder)
 
     def section_optional(self, key: str | ConfigSection, target: type[T]) -> T | None:
         """Extract *key* as *target* when present, otherwise return ``None``.

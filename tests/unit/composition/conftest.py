@@ -17,7 +17,7 @@ import pytest
 import pytest_asyncio
 import yaml
 
-from loom.composition import AppConfig, Application, Project, Recipe
+from loom.composition import AppConfig, Application, Project, Recipe, Runtime, create_app
 from loom.core.config import ConfigContext
 from loom.core.model import BaseModel, ColumnField
 from loom.core.plugins.entrypoints import InstalledEntryPoints
@@ -66,6 +66,10 @@ __all__ = ["event_loops"]
 
 class PaymentsProject(Protocol):
     def __call__(self, **services: list[str]) -> Project: ...
+
+
+class PaymentsApp(Protocol):
+    def __call__(self, runtime: Runtime[object]) -> object: ...
 
 
 class ConfigFile:
@@ -627,3 +631,21 @@ def payments_project(catalogue_config: str, installed: InstalledEntryPoints) -> 
         return Project.load(catalogue_config, environment="test", installed=installed)
 
     return load
+
+
+@pytest.fixture
+def payments_app(catalogue_config: str, installed: InstalledEntryPoints) -> PaymentsApp:
+    """``create_app`` on the catalogue application, whose ``app.name`` only ``worker`` opens."""
+    path = Path(catalogue_config)
+    document = yaml.safe_load(path.read_text(encoding="utf-8"))
+    document["secrets"] = {"payment_api_key": {"value": "local-key"}}
+    document["app"]["name"] = "${secret:payment_api_key}"
+    document["services"]["worker"]["secrets"] = ["payment_api_key"]
+    path.write_text(yaml.safe_dump(document), encoding="utf-8")
+
+    def create(runtime: Runtime[object]) -> object:
+        return create_app(
+            catalogue_config, runtime=runtime, environment="test", installed=installed
+        )
+
+    return create

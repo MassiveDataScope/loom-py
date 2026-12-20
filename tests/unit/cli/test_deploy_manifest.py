@@ -208,7 +208,7 @@ class TestDeployManifest:
                         "routes": [{"method": "POST", "path": "/admin/purge", "public": False}],
                         "auth": admin_auth,
                     },
-                    "secrets": ["/shop/admin-key"],
+                    "secrets": ["/shop/admin-key", "/shop/jwt"],
                     "ssm_parameters": ["/shop/admin-audience"],
                 },
                 "alerts": {
@@ -1065,7 +1065,9 @@ class TestDeployVerify:
         composed: tuple[str, ...],
     ) -> None:
         (tmp_path / "src" / package / "catalog.py").write_text(_CATALOG_SOURCE, encoding="utf-8")
-        catalog = SetKey("services.catalog", _trigger("http", interfaces=["ItemInterface"]))
+        catalog = SetKey(
+            "services.catalog", _trigger("http", ["jwt"], interfaces=["ItemInterface"])
+        )
         config = project(edit, catalog)
 
         result = self._verify(config, *options)

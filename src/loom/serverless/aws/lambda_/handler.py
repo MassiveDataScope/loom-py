@@ -121,6 +121,11 @@ class LambdaRuntime:
         self._bind: _Bind | None = None
         self._handler: LambdaHandler | None = None
 
+    @property
+    def service(self) -> str | None:
+        """The service pinned in code; ``None`` for the one ``app.entry`` names."""
+        return self._service
+
     def recipe(self, project: Project) -> Recipe:
         """Compose what the service's trigger serves, with the Lambda pool profile.
 
@@ -155,12 +160,8 @@ class LambdaRuntime:
             recipe, self._bind = self._compose_jobs(project, name, trigger)
         if name is None:
             return recipe
-        service = declared.named_service(name)
-        return dataclasses.replace(
-            recipe,
-            opened_stores=frozenset(service.stores),
-            granted_secrets=frozenset(service.secrets),
-        )
+        stores = frozenset(declared.named_service(name).stores)
+        return dataclasses.replace(recipe, opened_stores=stores)
 
     def mount(self, application: Application) -> LambdaHandler:
         """Open *application* once, at Init, and return the warm invocation handler.

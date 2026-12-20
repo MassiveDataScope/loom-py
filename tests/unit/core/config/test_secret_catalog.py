@@ -7,11 +7,11 @@ from typing import Any
 import pytest
 
 from loom.core.config import ConfigContext, ConfigError
-from loom.core.config.secrets import SecretCatalog, SecretOrigin
+from loom.core.config.secrets import SecretCatalog, SecretGrant, SecretOrigin, SecretSource
 
 
 def _catalog(secrets: dict[str, Any], **sections: Any) -> SecretCatalog:
-    return SecretCatalog.from_config(ConfigContext.from_dict({"secrets": secrets, **sections}))
+    return ConfigContext.from_dict({"secrets": secrets, **sections}).secrets
 
 
 _PAYMENT_KEY = {"payment_api_key": {"ssm": "/shop/storefront/payment-api-key"}}
@@ -42,9 +42,11 @@ class TestSecretEntries:
             ),
             ({"vault": "/a"}, "secrets.key"),
             ({"ssm": " "}, "secrets.key.ssm must not be empty"),
-            ({"ssm": "${ssm:/a}"}, "secrets.key.ssm must name the secret, not resolve it"),
+            ({"ssm": "${ssm:/a}"}, "secrets.key.ssm must be written as it is"),
+            ({"ssm": "/shop/${env}/key"}, "secrets.key.ssm must be written as it is"),
+            ({"value": "${secret:other}"}, "secrets.key.value must be written as it is"),
         ],
-        ids=["no-origin", "two-origins", "unknown-origin", "blank", "resolver"],
+        ids=["no-origin", "two-origins", "unknown-origin", "blank", "resolver", "key", "value"],
     )
     def test_an_entry_that_names_no_single_place_is_refused(
         self, entry: dict[str, str], message: str
@@ -52,10 +54,15 @@ class TestSecretEntries:
         with pytest.raises(ConfigError, match=message):
             _catalog({"key": entry})
 
-    def test_a_key_reference_in_a_place_resolves_when_the_source_is_read(self) -> None:
-        catalog = _catalog({"key": {"ssm": "/shop/${env}/key"}}, env="production")
+    def test_a_variable_in_a_place_is_kept_as_written(self) -> None:
+        catalog = _catalog({"key": {"ssm": "/shop/%LOOM_ENV%/key"}})
 
-        assert catalog.source("key").locator == "/shop/production/key"
+        assert catalog.source("key").locator == "/shop/%LOOM_ENV%/key"
+
+    def test_a_secret_kept_as_a_value_never_shows_in_its_repr(self) -> None:
+        source = SecretSource.from_written("key", {"value": "local-secret"})
+
+        assert "local-secret" not in f"{source!r} {source!s}"
 
 
 class TestNoCopy:
@@ -91,4 +98,4 @@ class TestGrant:
         catalog = _catalog(_PAYMENT_KEY)
 
         with pytest.raises(ConfigError, match="secrets declares no secret 'mail_token'"):
-            catalog.grant(["payment_api_key", "mail_token"])
+            catalog.require_declared(SecretGrant(frozenset({"payment_api_key", "mail_token"})))

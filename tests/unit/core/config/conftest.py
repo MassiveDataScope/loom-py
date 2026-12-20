@@ -7,10 +7,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
 import pytest
-from omegaconf import OmegaConf
+from omegaconf import DictConfig, OmegaConf
 
 from loom.connections.resolvers import with_built_in_resolvers
 from loom.core.config import ConfigContext
+from loom.core.config.loader import load_config
 from loom.core.environment import Environment
 from loom.core.stores.profile import SERVER_PROFILE
 from loom.stores.dynamodb.plugin import DynamoDBStorePlugin
@@ -190,6 +191,13 @@ def secret_island(mocked_aws: None, monkeypatch: pytest.MonkeyPatch) -> FakeAwsI
     )
     island = FakeAwsIsland(make_client=lambda service, _config: moto_client(service))
     return island.install(monkeypatch)
+
+
+@pytest.fixture
+def shop_root(yaml_tree: YamlTree, secret_island: FakeAwsIsland) -> DictConfig:
+    """The shop's secrets loaded with loom's resolvers, no configuration context built on them."""
+    del secret_island
+    return load_config(yaml_tree.document(SHOP_SECRETS), resolvers=with_built_in_resolvers())
 
 
 @pytest.fixture

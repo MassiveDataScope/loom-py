@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import functools
 import logging
 from collections.abc import Callable, Collection, Mapping, Sequence
@@ -12,6 +13,7 @@ from typing import TYPE_CHECKING, Final, TextIO, TypeVar
 from loom.composition.application import Application
 from loom.composition.event import CompositionEvent, CompositionKey
 from loom.composition.phases import Composition, PhaseClock
+from loom.composition.recipe import ServiceRuntime
 from loom.connections.resolvers import with_built_in_resolvers
 from loom.core.authz.policy import AUTHZ_ENTRY_POINT_GROUP, AuthzPolicy
 from loom.core.checks import CheckRun, CheckScope, DeployReport
@@ -153,6 +155,7 @@ class Project:
         resolvers: Sequence[ConfigResolver] = (),
         caller: str = "Project.load",
         installed: InstalledEntryPoints | None = None,
+        service: str | None = None,
     ) -> Project:
         """Load the configuration, environment and code an application composes from.
 
@@ -171,6 +174,9 @@ class Project:
                 omitted. Add entries with ``InstalledEntryPoints.read().with_entries(...)``.
                 An ``InstalledEntryPoints(...)`` built by hand is the whole set: loom's own
                 store plugins and check sets are entry points too and are not added.
+            service: The service the process serves, by its name under
+                ``services``: only its secrets open, from the first section
+                read on. The one ``app.entry`` names when omitted.
 
         Returns:
             The loaded project.
@@ -182,6 +188,7 @@ class Project:
             *select_config_sources(config_paths, config_dir, caller=caller),
             environment=environment,
             resolvers=with_built_in_resolvers(resolvers),
+            service=service,
         )
         declaration = _Declaration.decode(loaded, code_path=code_path)
         if installed is None:
@@ -262,7 +269,7 @@ class Project:
         if installed is None:
             installed = InstalledEntryPoints.read()
         StoreCatalog.from_config(ctx, installed=installed).require_installed()
-        SecretCatalog.from_config(ctx)
+        SecretCatalog.from_document(ctx.document())
         return cls(
             config=ctx,
             environment=loaded.environment,
@@ -388,7 +395,7 @@ class Project:
         Raises:
             ConfigError: When ``secrets`` is invalid, or a value copies from it.
         """
-        return SecretCatalog.from_config(self.config)
+        return self.config.secrets
 
     def compose(
         self,
@@ -397,9 +404,13 @@ class Project:
         """Compose the application *runtime* asks for, without mounting a transport.
 
         Opens nothing: building a backend creates its engine or client, not a
-        connection. Until the recipe is made, the configuration opens the
-        secrets of the service ``app.entry`` names; from then on, those the
-        recipe grants. :meth:`Application.check` and :meth:`Application.running`
+        connection. The application of a
+        :class:`~loom.composition.ServiceRuntime` opens the secrets of the
+        service it serves: on this project's configuration when it opens those
+        already, else on a copy of the project whose configuration is fixed on
+        them, so this project's grant never changes. Another runtime composes
+        on this project's configuration.
+        :meth:`Application.check` and :meth:`Application.running`
         are what reach the outside. Logs one ``loom.composition.application_composed`` info
         event with the milliseconds of each phase.
 
@@ -411,7 +422,8 @@ class Project:
 
         Raises:
             ConfigError: When a package in ``app.packages`` cannot be scanned,
-                ``secrets`` is invalid or names no secret the recipe grants,
+                ``secrets`` is invalid or does not declare a secret the
+                runtime's service lists,
                 a model belongs to a store the catalog does not serve, or the
                 store section is invalid, or a job transport cannot be built, or two
                 resources share a ``kind:name`` or a readiness key.
@@ -424,14 +436,13 @@ class Project:
             ReservedBindingError: When an installer binds a framework-owned key.
         """
         clock = PhaseClock()
-        clock.lap("scan", self.discovered)
-        self.secrets.withdraw_grant()
-        recipe = runtime.recipe(self)
-        self.secrets.grant(recipe.granted_secrets)
+        served = self._serving(runtime.service) if isinstance(runtime, ServiceRuntime) else self
+        clock.lap("scan", served.discovered)
+        recipe = runtime.recipe(served)
         if not recipe.lenient:
-            self.check_run.enforce(recipe.check_scope)
+            served.check_run.enforce(recipe.check_scope)
         clock.lap("plan", recipe)
-        application = Composition(project=self, recipe=recipe, clock=clock).application()
+        application = Composition(project=served, recipe=recipe, clock=clock).application()
         _log.info(
             CompositionEvent.APPLICATION_COMPOSED,
             extra={
@@ -441,6 +452,19 @@ class Project:
             },
         )
         return application
+
+    def _serving(self, service: str | None) -> Project:
+        """This project with the configuration *service* opens its secrets in; one scan for both.
+
+        Raises:
+            ConfigError: As :meth:`ConfigContext.serving`.
+        """
+        config = self.config.serving(service)
+        if config is self.config:
+            return self
+        served = dataclasses.replace(self, config=config)
+        vars(served)["discovered"] = self.discovered
+        return served
 
     def entry_runtime(self) -> Runtime[object]:
         """Build the runtime named by the application entry."""

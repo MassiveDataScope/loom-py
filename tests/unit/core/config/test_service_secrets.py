@@ -7,11 +7,12 @@ import pickle
 
 import msgspec
 import pytest
+from omegaconf import DictConfig, OmegaConf
 
-from loom.core.config import ConfigError
+from loom.core.config import ConfigContext, ConfigError
 from loom.core.config.convert import dump_config
 from loom.core.config.event import ConfigEvent
-from loom.core.config.secrets import SecretGrant
+from loom.core.config.secrets import SecretScope
 from loom.core.errors import SecretNotGranted
 from loom.core.model import LoomFrozenStruct
 from loom.core.model.redaction import Dsn, Secret
@@ -35,16 +36,15 @@ class PaymentKeys(msgspec.Struct, kw_only=True):
     keys: list[str]
 
 
-_GRANTED_TO_ORDERS = SecretGrant(frozenset())
-_GRANTED_TO_STOREFRONT = SecretGrant(frozenset({"payment_api_key", "payment_url"}))
+_SERVING_ORDERS = {"name": "shop", "entry": "orders"}
+_SERVING_STOREFRONT = {"name": "shop", "entry": "storefront"}
 
 
 class TestGrantedSecret:
     def test_a_granted_secret_is_fetched_from_where_it_is_kept(
         self, shop_config: ShopConfig
     ) -> None:
-        config = shop_config()
-        config.grant_secrets(_GRANTED_TO_STOREFRONT)
+        config = shop_config(app=_SERVING_STOREFRONT)
 
         payments = config.section("payments", PaymentsConfig)
 
@@ -56,8 +56,7 @@ class TestGrantedSecret:
     def test_a_granted_secret_is_fetched_once_for_every_read(
         self, shop_config: ShopConfig, caplog: pytest.LogCaptureFixture
     ) -> None:
-        config = shop_config()
-        config.grant_secrets(_GRANTED_TO_STOREFRONT)
+        config = shop_config(app=_SERVING_STOREFRONT)
 
         with caplog.at_level(logging.INFO, logger="loom.core.config.ssm"):
             config.section("payments", PaymentsConfig)
@@ -76,16 +75,14 @@ class TestClosedSecret:
     def test_a_service_reads_a_section_holding_a_secret_it_does_not_list(
         self, shop_config: ShopConfig
     ) -> None:
-        config = shop_config()
-        config.grant_secrets(_GRANTED_TO_ORDERS)
+        config = shop_config(app=_SERVING_ORDERS)
 
         assert config.section("payments", PaymentsConfig).timeout_s == 5
 
     def test_nothing_is_fetched_for_a_secret_the_service_does_not_list(
         self, shop_config: ShopConfig, secret_island: FakeAwsIsland
     ) -> None:
-        config = shop_config()
-        config.grant_secrets(_GRANTED_TO_ORDERS)
+        config = shop_config(app=_SERVING_ORDERS)
 
         config.section("payments", PaymentsConfig)
 
@@ -94,8 +91,7 @@ class TestClosedSecret:
     def test_revealing_a_secret_the_service_does_not_list_names_it(
         self, shop_config: ShopConfig
     ) -> None:
-        config = shop_config()
-        config.grant_secrets(_GRANTED_TO_ORDERS)
+        config = shop_config(app=_SERVING_ORDERS)
         payments = config.section("payments", PaymentsConfig)
 
         with pytest.raises(SecretNotGranted, match="add 'payment_api_key' to the secrets"):
@@ -104,24 +100,21 @@ class TestClosedSecret:
     def test_an_address_held_in_a_closed_secret_refuses_every_part(
         self, shop_config: ShopConfig
     ) -> None:
-        config = shop_config()
-        config.grant_secrets(_GRANTED_TO_ORDERS)
+        config = shop_config(app=_SERVING_ORDERS)
         url = config.section("payments", PaymentsConfig).url
 
         with pytest.raises(SecretNotGranted, match="'payment_url'"):
             _ = url.scheme
 
     def test_a_closed_secret_is_masked_in_a_dump(self, shop_config: ShopConfig) -> None:
-        config = shop_config()
-        config.grant_secrets(_GRANTED_TO_ORDERS)
+        config = shop_config(app=_SERVING_ORDERS)
 
         dumped = dump_config(config.section("payments", PaymentsConfig))
 
         assert dumped == {"api_key": "***", "url": "***", "timeout_s": 5}
 
     def test_a_closed_secret_read_into_text_names_the_key(self, shop_config: ShopConfig) -> None:
-        config = shop_config()
-        config.grant_secrets(_GRANTED_TO_ORDERS)
+        config = shop_config(app=_SERVING_ORDERS)
 
         expected = "payments.api_key holds secret 'payment_api_key'"
         with pytest.raises(SecretNotGranted, match=expected):
@@ -130,8 +123,9 @@ class TestClosedSecret:
     def test_a_closed_secret_inside_a_list_of_text_names_its_index(
         self, shop_config: ShopConfig
     ) -> None:
-        config = shop_config(rotation={"keys": ["old-key", "${secret:payment_api_key}"]})
-        config.grant_secrets(_GRANTED_TO_ORDERS)
+        config = shop_config(
+            app=_SERVING_ORDERS, rotation={"keys": ["old-key", "${secret:payment_api_key}"]}
+        )
 
         with pytest.raises(SecretNotGranted, match=r"rotation\.keys\[1\] holds secret"):
             config.section("rotation", PaymentKeys)
@@ -139,8 +133,10 @@ class TestClosedSecret:
     def test_a_closed_secret_written_inside_a_longer_text_fails_the_read(
         self, shop_config: ShopConfig
     ) -> None:
-        config = shop_config(links={"pay": "https://pay.example/?key=${secret:payment_api_key}"})
-        config.grant_secrets(_GRANTED_TO_ORDERS)
+        config = shop_config(
+            app=_SERVING_ORDERS,
+            links={"pay": "https://pay.example/?key=${secret:payment_api_key}"},
+        )
 
         with pytest.raises(ConfigError, match="'payment_api_key' is not granted"):
             config.section("links", dict)
@@ -155,24 +151,7 @@ class TestWhoOpensASecret:
     def test_the_service_app_entry_names_opens_only_its_secrets(
         self, shop_config: ShopConfig
     ) -> None:
-        config = shop_config(app={"name": "shop", "entry": "orders"})
-        payments = config.section("payments", PaymentsConfig)
-
-        with pytest.raises(SecretNotGranted):
-            payments.api_key.reveal()
-
-    def test_a_grant_given_replaces_the_one_app_entry_names(self, shop_config: ShopConfig) -> None:
-        config = shop_config(app={"name": "shop", "entry": "orders"})
-        config.grant_secrets(_GRANTED_TO_STOREFRONT)
-
-        assert config.section("payments", PaymentsConfig).api_key.reveal() == "fetched-key"
-
-    def test_withdrawing_the_grant_given_returns_to_the_one_app_entry_names(
-        self, shop_config: ShopConfig
-    ) -> None:
-        config = shop_config(app={"name": "shop", "entry": "orders"})
-        config.grant_secrets(_GRANTED_TO_STOREFRONT)
-        config.grant_secrets(None)
+        config = shop_config(app=_SERVING_ORDERS)
         payments = config.section("payments", PaymentsConfig)
 
         with pytest.raises(SecretNotGranted):
@@ -185,6 +164,70 @@ class TestWhoOpensASecret:
 
         with pytest.raises(ConfigError, match="secrets declares no secret 'missing'"):
             config.section("mail", dict)
+
+
+class TestFixedGrant:
+    def test_clearing_the_resolver_cache_keeps_a_closed_secret_closed(
+        self, shop_root: DictConfig
+    ) -> None:
+        SecretScope.serving(shop_root, "orders")
+        config = ConfigContext(shop_root)
+        OmegaConf.clear_cache(shop_root)
+        payments = config.section("payments", PaymentsConfig)
+
+        with pytest.raises(SecretNotGranted):
+            payments.api_key.reveal()
+
+    def test_a_configuration_serving_another_service_opens_its_secrets(
+        self, shop_config: ShopConfig
+    ) -> None:
+        config = shop_config(app=_SERVING_ORDERS).serving("storefront")
+
+        assert config.section("payments", PaymentsConfig).api_key.reveal() == "fetched-key"
+
+    def test_serving_another_service_keeps_the_grant_of_the_configuration(
+        self, shop_config: ShopConfig
+    ) -> None:
+        config = shop_config(app=_SERVING_ORDERS)
+        config.serving("storefront")
+        payments = config.section("payments", PaymentsConfig)
+
+        with pytest.raises(SecretNotGranted):
+            payments.api_key.reveal()
+
+    def test_serving_a_service_listing_an_undeclared_secret_is_refused(
+        self, shop_config: ShopConfig
+    ) -> None:
+        config = shop_config(services={"orders": {"secrets": ["missing"]}})
+
+        with pytest.raises(ConfigError, match="secrets declares no secret 'missing'"):
+            config.serving("orders")
+
+
+class TestLiteralSource:
+    def test_a_source_pointing_at_another_key_is_refused(self, shop_config: ShopConfig) -> None:
+        config = shop_config(
+            secrets={"alias_key": {"ssm": "${alias}"}, "payment_api_key": {"ssm": "/shop/key"}},
+            alias="${secret:payment_api_key}",
+            mail={"token": "${secret:alias_key}"},
+        )
+
+        with pytest.raises(ConfigError, match=r"secrets\.alias_key\.ssm must be written as it is"):
+            config.section("mail", dict)
+
+    def test_a_secret_the_service_does_not_list_resolves_nothing(
+        self, shop_config: ShopConfig, secret_island: FakeAwsIsland
+    ) -> None:
+        config = shop_config(
+            app=_SERVING_ORDERS,
+            secrets={"unguarded": {"ssm": "${path}"}},
+            path="${ssm:/unguarded}",
+            mail={"token": "${secret:unguarded}"},
+        )
+
+        config.section("mail.token", Secret[str])
+
+        assert secret_island.built == []
 
 
 class TestSecretNotGranted:

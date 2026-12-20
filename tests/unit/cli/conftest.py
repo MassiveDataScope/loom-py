@@ -241,7 +241,7 @@ def _config(package: str) -> dict[str, Any]:
             "public": _trigger("http", ["jwt"], interfaces=["OrdersInterface", "health"]),
             "admin": _trigger(
                 "http",
-                ["admin_key", "admin_audience"],
+                ["jwt", "admin_key", "admin_audience"],
                 interfaces=["AdminInterface"],
                 auth=admin_auth,
             ),

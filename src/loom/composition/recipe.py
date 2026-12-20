@@ -5,7 +5,7 @@ from __future__ import annotations
 import warnings
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Protocol, TypeVar
+from typing import TYPE_CHECKING, Protocol, TypeVar, runtime_checkable
 
 from loom.connections.aws import AwsClients
 from loom.core.bootstrap import BootstrapError
@@ -64,10 +64,6 @@ class Recipe:
             every one. The repositories and sessions of the others stay bound, but
             their sections are never resolved and using one raises
             :class:`~loom.core.errors.StoreNotOpened`.
-        granted_secrets: The secrets, by name under ``secrets``, this entry point
-            opens, or ``None`` for every one. Another resolves closed: nothing
-            is fetched and revealing it raises
-            :class:`~loom.core.errors.SecretNotGranted`.
         aws: The application's AWS clients: the one object the stores, the job
             transports and the container's ``AwsClients`` binding share. The
             key is reserved, so no installer or override can replace it; a
@@ -98,7 +94,6 @@ class Recipe:
     pool_metrics: PoolMetricsSink | None = None
     connection_only: bool = False
     opened_stores: frozenset[str] | None = None
-    granted_secrets: frozenset[str] | None = None
     aws: AwsClients = field(default_factory=AwsClients)
     overrides: tuple[Callable[[LoomContainer], None], ...] = ()
     lenient: bool = False
@@ -173,4 +168,23 @@ class Runtime(Protocol[T_co]):
 
     def mount(self, application: Application) -> T_co:
         """Mount the transport on *application*."""
+        ...
+
+
+@runtime_checkable
+class ServiceRuntime(Protocol):
+    """A runtime that names the service it serves before the configuration is read.
+
+    :func:`~loom.composition.create_app` loads the configuration for that
+    service, so even the ``app`` and ``observability`` sections open only the
+    secrets it lists, and :meth:`~loom.composition.Project.compose` composes
+    the application on a configuration that opens them.
+    """
+
+    @property
+    def service(self) -> str | None:
+        """The service served, by its name under ``services``.
+
+        ``None`` for the one ``app.entry`` names.
+        """
         ...

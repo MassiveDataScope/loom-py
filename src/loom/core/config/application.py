@@ -104,6 +104,7 @@ class LoadedConfig:
         environment: Environment | str | None = None,
         resolvers: Sequence[ConfigResolver] = (),
         keyed_collections: Sequence[str] = (),
+        service: str | None = None,
     ) -> LoadedConfig:
         """Load *sources* merged left to right, a later one winning, overrides applied last.
 
@@ -118,6 +119,9 @@ class LoadedConfig:
             resolvers: Resolvers for ``${name:key}`` placeholders, registered as
                 given; loom's entry points pass the built-in ones.
             keyed_collections: Dotted paths of the collections merged by key.
+            service: The service the process serves, whose secrets alone open;
+                the one ``app.entry`` names when ``None`` (see
+                :meth:`~loom.core.config.ConfigContext.for_application`).
 
         Raises:
             ConfigError: When a source is missing, a directory has no
@@ -135,6 +139,7 @@ class LoadedConfig:
                 resolvers=resolvers,
                 keyed_collections=keyed_collections,
                 environment=resolved,
+                service=service,
             ),
             environment=resolved,
             config_root=Path(files[0]).resolve().parent,

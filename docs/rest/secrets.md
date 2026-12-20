@@ -49,19 +49,23 @@ Each entry of `secrets` writes exactly one key:
 | `secretsmanager` | A Secrets Manager secret, by its name or short ARN. |
 | `value` | The text itself, for `local.yaml` and tests. `loom check --deploy` refuses it in a deployed environment (`loom.secrets.E004`). |
 
-The name may hold key references, such as `/shop/${env}/payment-api-key`, and a
-dotted JSON tail, as `${ssm:...}` and `${secrets:...}` take it: `/shop/db.host`
-fetches `/shop/db` and reads its `host`. It never holds a resolver: write the
-name, not a placeholder that fetches it. No `config.overridable` entry may open
-`secrets` or `services.*.secrets`.
+Each key is written as it is: it holds no `${...}` placeholder, neither a key
+reference nor a resolver, and is never resolved. Write the whole name in the
+file of each environment, such as `/shop/production/payment-api-key` in
+`production.yaml`, or a `%VAR%` variable, as `${ssm:...}` and `${secrets:...}`
+take it: `/shop/%LOOM_ENV%/payment-api-key`. A dotted JSON tail works too:
+`/shop/db.host` fetches `/shop/db` and reads its `host`. No `config.overridable`
+entry may open `secrets` or `services.*.secrets`.
 
 ## Who opens a secret
 
-- A service, the one `app.entry` names (as a deployment sets it with
-  `LOOM__APP__ENTRY`) or the one `LambdaRuntime(service=...)` serves, opens the
-  secrets it lists. Each is fetched the first time it is read, once per
-  configuration, by the same SSM and Secrets Manager clients the `${ssm:...}`
-  and `${secrets:...}` resolvers use.
+- A service, the one `LambdaRuntime(service=...)` serves or else the one
+  `app.entry` names (as a deployment sets it with `LOOM__APP__ENTRY`), opens the
+  secrets it lists. The service is fixed when the configuration loads, before
+  any section is read, and never changes, so `app` and `observability` are
+  read under it too. Each secret is fetched the first time it is read, once
+  per configuration, by the same SSM and Secrets Manager clients the
+  `${ssm:...}` and `${secrets:...}` resolvers use.
 - A secret the service does not list is never fetched. In a `Secret[...]` or
   `Dsn` field it stays closed: the section reads, so `orders` can load
   `payments` for `timeout_s`, and only `reveal()`, or any part of a `Dsn`, fails
@@ -70,6 +74,10 @@ name, not a placeholder that fetches it. No `config.overridable` entry may open
   `str` ends up in logs.
 - A process that serves no service (the `loom` commands, a FastAPI entry point,
   tests) opens every secret.
+- Composing another service from the same project, as `loom deploy verify`
+  does, gives its application a copy of the configuration that opens that
+  service's secrets; the project and every application composed before keep
+  their own.
 
 Starting a service that lists a secret `secrets` does not declare fails.
 
@@ -105,11 +113,10 @@ placeholder.
 - A `${secret:<name>}` is the whole value of its key. Written inside a longer
   text, a secret the service does not list fails the read of its section with a
   `ConfigError` naming it, since the text cannot be built without it.
-- Before the service is known, the configuration opens the secrets of the
-  service `app.entry` names. A service pinned only in code, with
-  `LambdaRuntime(service=...)`, under an `app.entry` that names no service,
-  reads the `app` and `observability` sections with every secret open: the
-  deployment's role still refuses the ones it does not list.
+- `create_app` learns a service pinned in code from the runtime: a
+  `LambdaRuntime(service=...)`, or any runtime with a `service` property (see
+  `loom.composition.ServiceRuntime`). `Project.load(service=...)` takes it
+  directly.
 - `${secret:<name>}` fetches through loom's own SSM and Secrets Manager
   resolvers, configured from `aws:`; an `ssm` or `secrets` resolver passed to
   `create_app` does not change it.

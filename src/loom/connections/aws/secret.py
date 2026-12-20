@@ -16,20 +16,21 @@ from typing import Any
 
 from loom.connections.aws.secrets import SecretsManagerResolver
 from loom.connections.aws.ssm import SsmResolver
-from loom.core.config.context import ConfigContext
 from loom.core.config.errors import ConfigError
-from loom.core.config.secrets import SECRET_RESOLVER, SecretGrant, SecretOrigin, SecretSource
+from loom.core.config.secrets import SECRET_RESOLVER, SecretOrigin, SecretScope
 from loom.core.model.redaction import ClosedSecret
 
 
 class SecretResolver:
     """Resolve a secret by its name under ``secrets``, when the process opens it.
 
-    A secret the configuration's :class:`~loom.core.config.secrets.SecretGrant`
-    admits is fetched by the SSM or Secrets Manager resolver given, with their
-    client and their cache; a ``value`` is returned as written. One it does
-    not admit resolves to a :class:`~loom.core.model.redaction.ClosedSecret`,
-    and nothing is fetched.
+    A secret the grant of the configuration's
+    :class:`~loom.core.config.secrets.SecretScope` admits is fetched, from
+    where ``secrets`` writes it is kept, by the SSM or Secrets Manager resolver
+    given, with their client and their cache; a ``value`` is returned as
+    written. One it does not admit resolves to a
+    :class:`~loom.core.model.redaction.ClosedSecret` before anything is read or
+    fetched.
 
     Args:
         ssm: Fetches the secrets kept as SSM parameters.
@@ -56,8 +57,8 @@ class SecretResolver:
 
         Args:
             key: The secret's name under ``secrets``.
-            _root_: The configuration being resolved, which declares the secret
-                and holds the grant.
+            _root_: The configuration being resolved, whose scope declares the
+                secret and holds the grant.
 
         Returns:
             The secret's value, or a closed secret when the process does not open it.
@@ -68,9 +69,10 @@ class SecretResolver:
         """
         if _root_ is None:
             raise ConfigError(f"${{{SECRET_RESOLVER}:{key}}} resolves only inside a configuration")
-        source = SecretSource.declared_in(ConfigContext(_root_), key)
-        if not SecretGrant.of(_root_).admits(key):
+        scope = SecretScope.of(_root_)
+        if not scope.grant.admits(key):
             return ClosedSecret(key)
+        source = scope.catalog.source(key)
         fetcher = self._fetchers.get(source.origin)
         if fetcher is None:
             return source.locator

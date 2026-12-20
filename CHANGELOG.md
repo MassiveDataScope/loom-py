@@ -110,7 +110,11 @@
   is never fetched: in a `Secret` or `Dsn` field it stays closed and `reveal()` raises
   `SecretNotGranted`, so a section that mixes it with other keys still reads; in a field of
   another type the section read raises `SecretNotGranted`, naming the key. A process that
-  serves no service opens every secret. The deploy manifest lists in each service the secrets
+  serves no service opens every secret. The service is fixed when the configuration loads:
+  `create_app` takes it from a runtime with a `service` property (`ServiceRuntime`, such as
+  `LambdaRuntime(service=...)`), and `Project.load(service=...)` directly; composing another
+  service gives its application a copy of the configuration. Where a secret is kept is written
+  as it is, with no `${...}` placeholder: write the whole name per environment, or `%VAR%`. The deploy manifest lists in each service the secrets
   and parameters of the secrets it lists, the stores it opens and its own section, and refuses
   a `${secrets:...}` or `${ssm:...}` placeholder anywhere else, which it used to give to every
   service: move it under `secrets` and list it in the services that read it. A store keeps its
