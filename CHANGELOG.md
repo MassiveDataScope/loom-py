@@ -4,6 +4,11 @@
 
 ## 💥 Breaking
 
+- **ETL:** `FromTable`, `FromFile`, `FromTemp`, `FromClickHouse` and `IntoTemp` no longer expose
+  what they declare as properties (`table_ref`, `predicates`, `json_columns`, `path`, `format`,
+  `temp_name`, `scope`, `is_fan_in`). Read those values from the compiled spec of the step
+  (`StepPlan.source_bindings[...].spec`, `StepPlan.target_binding.spec`) instead. `Sources.aliases` stays.
+
 - **Serverless:** every deployed service is declared in one section, `services`, in place of
   `lambda`, which is now refused with an error that says where each key goes. A service is
   `services.<name>`, with its `runtime` (`kind: lambda`, the only kind, and the settings of the

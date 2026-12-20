@@ -95,21 +95,6 @@ class FromTable:
         self._columns: tuple[str, ...] = ()
         self._json_columns: tuple[JsonColumnSpec, ...] = ()
 
-    @property
-    def table_ref(self) -> TableRef:
-        """The logical table reference."""
-        return self._ref
-
-    @property
-    def predicates(self) -> tuple[ExprNode, ...]:
-        """Declared filter predicates."""
-        return self._predicates
-
-    @property
-    def json_columns(self) -> tuple[JsonColumnSpec, ...]:
-        """JSON columns declared with :meth:`parse_json`, in declaration order."""
-        return self._json_columns
-
     def with_schema(self, schema: SchemaContract) -> FromTable:
         """Return a new ``FromTable`` with a user-declared source schema.
 
@@ -333,21 +318,6 @@ class FromFile:
         instance._is_alias = True
         return instance
 
-    @property
-    def path(self) -> str:
-        """File path template."""
-        return self._path
-
-    @property
-    def json_columns(self) -> tuple[JsonColumnSpec, ...]:
-        """JSON columns declared with :meth:`parse_json`, in declaration order."""
-        return self._json_columns
-
-    @property
-    def format(self) -> Format:
-        """I/O format."""
-        return self._format
-
     def with_schema(self, schema: SchemaContract) -> FromFile:
         """Return a new ``FromFile`` with a user-declared source schema.
 
@@ -479,7 +449,7 @@ class FromFile:
 class FromTemp:
     """Declare an intermediate result as an ETL source.
 
-    The *name* must match the :attr:`~loom.etl.IntoTemp.temp_name` of an
+    The *name* must match the name of an
     :class:`~loom.etl.IntoTemp` target that appears **before** this step in
     the pipeline execution order.  The compiler validates this forward-
     reference at compile time.
@@ -503,11 +473,6 @@ class FromTemp:
 
     def __init__(self, name: str) -> None:
         self._name = TempName(name)
-
-    @property
-    def temp_name(self) -> str:
-        """Logical name of the intermediate to consume."""
-        return self._name
 
     def _to_spec(self, alias: str) -> TempSourceSpec:
         return TempSourceSpec(
