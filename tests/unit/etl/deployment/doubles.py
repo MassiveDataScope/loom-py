@@ -1,10 +1,11 @@
-"""A pipeline whose last step fails when it is told to."""
+"""A pipeline whose last step fails when it is told to, and an S3 that is always busy."""
 
 from __future__ import annotations
 
 from datetime import date
 from typing import Any
 
+from loom.core.connections.aws import AwsClientConfig
 from loom.etl import ETLParams, ETLPipeline, ETLProcess, ETLStep, FromTable, IntoTable
 
 
@@ -65,3 +66,22 @@ class AcmeTwinStepPipeline(ETLPipeline[AcmeOrdersParams]):
     """Two processes with one step name."""
 
     processes = [AcmeExtractProcess, AcmeExtractAgainProcess]
+
+
+class _WriteConflict(Exception):
+    """What S3 answers to a conditional write while another one of the object is under way."""
+
+    response = {"Error": {"Code": "ConditionalRequestConflict"}}
+
+
+class BusyS3:
+    """``AwsClientSource`` whose S3 always has another write of the same object under way."""
+
+    def client(self, service: str, config: AwsClientConfig) -> Any:
+        return self
+
+    def close(self) -> None:
+        return None
+
+    def put_object(self, **_: Any) -> Any:
+        raise _WriteConflict

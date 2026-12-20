@@ -30,7 +30,7 @@ from loom.prefect.flow import _backfill_body, _body, _maintenance, _params
 from loom.prefect.notify import NotifyEvent
 from loom.testing import make
 from tests.helpers.aws import OTHER_REGION, moto_client
-from tests.helpers.run_progress import RecordingProgressStore
+from tests.helpers.run_progress import InMemoryProgressStore
 from tests.unit.prefect.doubles import (
     PREFECT_SLOT,
     RUN_ID,
@@ -112,15 +112,21 @@ def environment_reads(monkeypatch: pytest.MonkeyPatch) -> list[EntryPoints]:
 
 
 @pytest.fixture
-def recording_progress() -> RecordingProgressStore:
-    """Record the keys passed through the progress-store port."""
-    return RecordingProgressStore()
+def recording_progress() -> InMemoryProgressStore:
+    """A progress store that records how the flow uses it."""
+    return InMemoryProgressStore()
 
 
 @pytest.fixture
 def empty_progress() -> RunProgress:
-    """A run that has not finished any step yet."""
-    return make(RunProgress, steps=())
+    """The run of ``sample-etl`` for 2024-01-01, free and with no step finished yet."""
+    return make(
+        RunProgress,
+        run_key="sample-etl-20240101t000000",
+        deadline=None,
+        completed_at=None,
+        steps=(),
+    )
 
 
 @pytest.fixture

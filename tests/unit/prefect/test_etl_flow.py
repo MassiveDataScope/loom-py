@@ -43,7 +43,7 @@ from loom.prefect.flow import flow_attribute_name
 from loom.prefect.flow._assemble import flow_settings_from_mapping
 from loom.prefect.flow._factory import build_etl_flow
 from loom.testing import make
-from tests.helpers.run_progress import RecordingProgressStore
+from tests.helpers.run_progress import InMemoryProgressStore
 from tests.unit.prefect.doubles import AcmeSampleParams, AcmeSharedTempPipeline
 
 _BOTH = ("AcmeCollectStep", "AcmePublishStep")
@@ -142,14 +142,14 @@ class TestProcessesOfOneRun:
         self,
         sample_config: Path,
         from_yaml: MagicMock,
-        recording_progress: RecordingProgressStore,
+        recording_progress: InMemoryProgressStore,
         empty_progress: RunProgress,
         scope: str,
         done: tuple[str, ...],
         processes: list[str] | None,
         expected: tuple[str, ...] | None,
     ) -> None:
-        recording_progress.stored = msgspec.structs.replace(
+        recording_progress.stored[empty_progress.run_key] = msgspec.structs.replace(
             empty_progress,
             steps=tuple(make(StepProgress, step=name, status=RunStatus.SUCCESS) for name in done),
         )
@@ -170,21 +170,52 @@ class TestProcessesOfOneRun:
 
         assert from_yaml.return_value.run.call_args.kwargs["include"] == expected
 
+    @pytest.mark.usefixtures("published")
     @pytest.mark.parametrize(
-        ("done", "deleted"),
-        [(_BOTH[:1], []), (_BOTH, ["sample-etl-20240101t000000"])],
+        ("processes", "kept"),
+        [(["AcmeCollectProcess"], True), (None, False)],
+        ids=["steps-left", "all-done"],
+    )
+    def test_the_temps_of_the_run_key_stay_while_a_later_run_may_read_them(
+        self,
+        tmp_path: Path,
+        sample_config: Path,
+        recording_progress: InMemoryProgressStore,
+        processes: list[str] | None,
+        kept: bool,
+    ) -> None:
+        flow_obj = etl_flow(
+            name="sample-etl",
+            pipeline=AcmeSharedTempPipeline.over(CheckpointScope.RUN_KEY),
+            params_type=AcmeSampleParams,
+            config_path=str(sample_config),
+            source_file=__file__,
+            progress_store=recording_progress,
+        )
+
+        flow_obj.fn(
+            updated_at_from=datetime(2024, 1, 1, tzinfo=UTC),
+            updated_at_to=datetime(2024, 1, 2, tzinfo=UTC),
+            processes=processes,
+        )
+
+        assert any(path.is_file() for path in (tmp_path / "temps").rglob("*")) is kept
+
+    @pytest.mark.parametrize(
+        ("done", "completed"),
+        [(_BOTH[:1], False), (_BOTH, True)],
         ids=["some-left", "all-done"],
     )
-    def test_a_run_with_nothing_to_do_deletes_only_a_finished_progress(
+    def test_a_run_with_nothing_to_do_completes_only_when_no_step_is_left(
         self,
         sample_config: Path,
         from_yaml: MagicMock,
-        recording_progress: RecordingProgressStore,
+        recording_progress: InMemoryProgressStore,
         empty_progress: RunProgress,
         done: tuple[str, ...],
-        deleted: list[str],
+        completed: bool,
     ) -> None:
-        recording_progress.stored = msgspec.structs.replace(
+        recording_progress.stored[empty_progress.run_key] = msgspec.structs.replace(
             empty_progress,
             steps=tuple(make(StepProgress, step=name, status=RunStatus.SUCCESS) for name in done),
         )
@@ -203,7 +234,8 @@ class TestProcessesOfOneRun:
             processes=["AcmeCollectProcess"],
         )
 
-        assert recording_progress.deleted == deleted
+        stored = recording_progress.stored[empty_progress.run_key]
+        assert (stored.completed_at is not None) is completed
 
     @pytest.mark.usefixtures("in_run")
     def test_the_retries_of_a_flow_run_without_a_correlation_field_share_a_run_key(
@@ -227,7 +259,7 @@ class TestProcessesOfOneRun:
         assert len({run_key for _, run_key in invoked}) == 1
 
     def test_a_flow_with_a_progress_store_needs_a_name_for_each_step(
-        self, sample_config: Path, recording_progress: RecordingProgressStore
+        self, sample_config: Path, recording_progress: InMemoryProgressStore
     ) -> None:
         class TwinProcess(ETLProcess[AcmeSampleParams]):
             steps = [type("AcmeSampleStep", (AcmeSampleStep,), dict(vars(AcmeSampleStep)))]
@@ -593,7 +625,7 @@ class TestBuildEtlFlow:
     )
     def test_retries_without_a_progress_store_are_warned_about(
         self,
-        recording_progress: RecordingProgressStore,
+        recording_progress: InMemoryProgressStore,
         caplog: pytest.LogCaptureFixture,
         max_attempts: int,
         stored: bool,

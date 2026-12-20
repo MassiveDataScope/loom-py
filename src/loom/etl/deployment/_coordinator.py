@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Collection, Sequence
+from datetime import timedelta
 from typing import Any, Final
 from uuid import uuid4
 
@@ -13,11 +14,11 @@ from loom.core.environment_variables import STORAGE_CONFIG_VARIABLE
 from loom.core.errors import InvalidValue, UnknownKey
 from loom.core.observability.protocol import LifecycleObserver
 from loom.core.plugins.entrypoints import InstalledEntryPoints
+from loom.etl._run_attempt import RunAttempt
 from loom.etl.compiler import ETLCompiler, PipelinePlan
+from loom.etl.deployment._claim import RunClaim
 from loom.etl.deployment._identity import DeploymentIdentity
-from loom.etl.deployment._observer import RunProgressObserver
 from loom.etl.deployment._params import resolve_run_params, unit_of_work
-from loom.etl.deployment._progress import RunProgress
 from loom.etl.deployment._request import DeploymentRunRequest, DeploymentRunResult
 from loom.etl.deployment._stages import validate_stage_names
 from loom.etl.deployment._store import RunProgressStore
@@ -32,8 +33,10 @@ class DeploymentRunCoordinator:
 
     With a progress store, a launch after a failed one continues the same run: it
     keeps the ``run_id``, takes the next attempt number and skips the steps that
-    succeeded. A launch after a success opens a new run. Without a store every
-    launch is the first attempt of a new run.
+    succeeded. A launch after a success opens a new run, unless the request has the
+    ``launch`` of that success: then nothing runs. Two launches never work on one run
+    key at once: the second is refused. Without a store every launch is the first
+    attempt of a new run, and nothing keeps two of them apart.
 
     Args:
         identity: The deployment's names, which its run keys start with.
@@ -44,12 +47,15 @@ class DeploymentRunCoordinator:
         storage_config_path: Storage YAML of the runner; ``LOOM_STORAGE_CONFIG_PATH``
             overrides it.
         progress_store: Where the progress of each run key is kept.
-        resume: Whether a launch continues a failed one. ``False`` always opens a
-            new run and only saves its progress.
+        resume: Whether a launch continues a run with steps left. ``False`` starts
+            from the first step, and the run ends with the steps it selects.
+        lease: How long a run key stays held after its attempt is killed. It is
+            renewed while the attempt runs. The clocks of the hosts must differ by
+            less than a third of it.
 
     Raises:
         InvalidValue: When the deployment resumes and two processes or steps of
-            *pipeline* have one name.
+            *pipeline* have one name, or *lease* is not positive.
         UnknownKey: When *params_type* has no field *run_key_field*.
 
     Example::
@@ -75,6 +81,7 @@ class DeploymentRunCoordinator:
         storage_config_path: str,
         progress_store: RunProgressStore | None = None,
         resume: bool = True,
+        lease: timedelta = timedelta(seconds=60),
     ) -> None:
         declared = {field.name for field in msgspec.structs.fields(params_type)}
         if run_key_field is not None and run_key_field not in declared:
@@ -82,6 +89,8 @@ class DeploymentRunCoordinator:
                 f"run_key_field {run_key_field!r} is not a field of {params_type.__name__}; "
                 f"its fields are {sorted(declared)}"
             )
+        if lease <= timedelta(0):
+            raise InvalidValue(f"lease must be positive, got {lease}")
         self._plan = ETLCompiler().compile(pipeline)
         self._resumes = resume and progress_store is not None
         if self._resumes and self._plan.repeated_stage_names:
@@ -96,6 +105,7 @@ class DeploymentRunCoordinator:
         self._run_key_field = run_key_field
         self._storage_config_path = storage_config_path
         self._progress_store = progress_store
+        self._lease = lease
 
     @property
     def plan(self) -> PipelinePlan:
@@ -113,7 +123,8 @@ class DeploymentRunCoordinator:
         """Run the pending steps of the request's unit of work as one attempt.
 
         An error of the run is raised as it is, and the progress stays for the next
-        launch. With no step pending, nothing runs.
+        launch. A selection that leaves steps of the run undone keeps the progress and
+        the ``RUN_KEY`` temporaries too. With no step pending, nothing runs.
 
         Args:
             request: What the launcher asks for.
@@ -128,6 +139,8 @@ class DeploymentRunCoordinator:
             ConfigError: When the request is for another environment.
             InvalidValue: When the request names a process or step the pipeline
                 does not have, or a parameter is not a valid placeholder.
+            RunKeyBusy: When another attempt holds the run key. No step has run.
+            RunKeyTakenOver: When a later attempt took the key while this one ran.
         """
         environment = Environment.confirm(request.environment, source=_ENVIRONMENT_SOURCE)
         include = validate_stage_names(request.include, self._plan.stage_names, field="include")
@@ -135,52 +148,55 @@ class DeploymentRunCoordinator:
             params = resolve_run_params(request.params, self._params_type, anchor=request.anchor)
         run_key = request.run_key or self._identity.run_key(self._unit_of_work(request, params))
 
-        earlier = self._progress_to_resume(run_key)
-        done = frozenset[str]() if earlier is None else earlier.completed_steps
-        pending = self._plan.steps_left(done, include)
-        progress = (
-            RunProgress.not_started(run_key) if earlier is None else earlier.with_next_attempt()
-        )
-        summary = self._summary(done, include)
-        if not pending:
-            if earlier is not None and not self._plan.steps_left(done):
-                self._forget_progress(run_key)
-            last = progress if earlier is None else earlier
-            return DeploymentRunResult(attempt=last.attempt, summary=summary)
+        if self._progress_store is None:
+            attempt = RunAttempt.first(run_key=run_key)
+            if self._plan.steps_left((), include):
+                self._runner(observers, environment, installed).run(
+                    self._pipeline, params, include=include, attempt=attempt
+                )
+            return DeploymentRunResult(attempt=attempt, summary=self._summary((), include))
 
-        runner = ETLRunner.from_yaml(
+        with RunClaim.take(
+            self._progress_store,
+            run_key,
+            lease=self._lease,
+            launch=request.launch,
+            resume=self._resumes,
+        ) as claim:
+            done = claim.completed_steps
+            pending = self._plan.steps_left(done, include)
+            finishes_run = not self._resumes or not self._plan.steps_left(done.union(pending))
+            if pending:
+                self._runner([*observers, claim], environment, installed).run(
+                    self._pipeline,
+                    params,
+                    include=pending if done else include,
+                    attempt=claim.attempt,
+                    finishes_run=finishes_run,
+                )
+            else:
+                claim.withdraw()
+            if finishes_run:
+                claim.complete()
+        return DeploymentRunResult(attempt=claim.attempt, summary=self._summary(done, include))
+
+    def _runner(
+        self,
+        observers: Sequence[LifecycleObserver],
+        environment: Environment,
+        installed: InstalledEntryPoints | None,
+    ) -> ETLRunner:
+        return ETLRunner.from_yaml(
             process_variables.loom_variable(STORAGE_CONFIG_VARIABLE) or self._storage_config_path,
-            extra_observers=[*observers, *self._progress_observers(progress)],
+            extra_observers=observers,
             environment=environment,
             installed=installed,
         )
-        runner.run(
-            self._pipeline,
-            params,
-            include=pending if done else include,
-            attempt=progress.attempt,
-        )
-        self._forget_progress(run_key)
-        return DeploymentRunResult(attempt=progress.attempt, summary=summary)
 
     def _unit_of_work(self, request: DeploymentRunRequest, params: msgspec.Struct) -> str:
         if self._run_key_field is not None:
             return unit_of_work(getattr(params, self._run_key_field))
         return request.launch or uuid4().hex
-
-    def _progress_to_resume(self, run_key: str) -> RunProgress | None:
-        if self._progress_store is None or not self._resumes:
-            return None
-        return self._progress_store.load(run_key)
-
-    def _progress_observers(self, progress: RunProgress) -> tuple[LifecycleObserver, ...]:
-        if self._progress_store is None:
-            return ()
-        return (RunProgressObserver(self._progress_store, progress),)
-
-    def _forget_progress(self, run_key: str) -> None:
-        if self._progress_store is not None:
-            self._progress_store.delete(run_key)
 
     def _summary(self, earlier: Collection[str], include: Collection[str] | None) -> str:
         """The steps done once this launch succeeds: the earlier ones and the selected ones."""

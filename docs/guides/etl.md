@@ -1685,7 +1685,8 @@ coordinator = DeploymentRunCoordinator(
 
 
 def handler(event, context):
-    result = coordinator.run(DeploymentRunRequest(params=event["params"]))
+    request = DeploymentRunRequest(params=event["params"], launch=context.aws_request_id)
+    result = coordinator.run(request)
     return {"run_id": result.attempt.run_id, "attempt": result.attempt.number}
 ```
 
@@ -1695,11 +1696,54 @@ def handler(event, context):
 - A failed run raises its error and keeps its progress. The next launch of the same run
   key is the next attempt: same `run_id`, and the steps that succeeded are skipped.
 - A launch after a success is a new run, and so is every launch without a
-  `progress_store`.
+  `progress_store`. When the launch that completed the run is delivered again, with the
+  same `launch` value, nothing runs.
+- A selection that leaves steps undone does not end the run: the next launch of the run
+  key runs the steps that are left, and reads the `RUN_KEY` temporaries of the earlier ones.
 - `include` names the processes or steps to run; an empty one runs none. `anchor` is the
   instant the placeholders count from.
 - With retries and no `progress_store`, each retry repeats the steps that succeeded.
-- Do not run one key twice at once: the two runs delete each other's temporaries.
+
+### One attempt at a time
+
+With a `progress_store`, an attempt holds its run key while it runs. A second launch of that
+key raises `RunKeyBusy` and runs nothing. Let the launcher try it again.
+
+- An attempt that fails frees the key at once. One that is killed frees it when its hold runs
+  out, at most 60 seconds later; change it with `lease=`. Wait at least that long between
+  retries. The clocks of the hosts must differ by less than a third of the lease.
+- An attempt that is frozen for longer than the lease can lose its key to the next one. It then
+  ends with `RunKeyTakenOver` and logs `loom.etl.run_key_taken_over`, but the steps it was
+  running still finish: their tables may be written twice.
+- Progress that cannot be read stops the launch before any step. Delete the object to start the
+  run from its first step.
+- Nothing keeps these apart: launches without a `progress_store`, `ETLRunner` used directly, and
+  two run keys or two deployments that write one table.
+
+### The bucket of `S3RunProgressStore`
+
+It needs the `aws` extra and an S3 that supports conditional writes. The role needs
+`s3:GetObject` and `s3:PutObject` on the prefix, and `s3:ListBucket` on the bucket. Pass
+`config=AwsClientConfig(region=..., url=...)` for another region or endpoint.
+
+loom keeps the object of a finished run and never deletes one. Let an S3 lifecycle rule expire
+them:
+
+```json
+{
+  "Rules": [
+    {
+      "ID": "expire-loom-run-progress",
+      "Filter": {"Prefix": "loom/run-progress/"},
+      "Status": "Enabled",
+      "Expiration": {"Days": 7}
+    }
+  ]
+}
+```
+
+With 7 days, a failed run that nobody launches again in that time starts from its first step,
+and a launch delivered again after that time runs as a new one.
 
 ## End-to-end example
 

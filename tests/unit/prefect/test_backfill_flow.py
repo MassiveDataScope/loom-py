@@ -11,11 +11,12 @@ import pytest
 from prefect import Flow
 
 from loom.etl import ETLPipeline, ETLProcess, ETLRunner, ETLStep, FromTable, IntoTable
-from loom.etl.deployment import RunProgress, RunProgressStore
+from loom.etl.deployment import RunProgress, RunProgressStore, StepProgress
 from loom.etl.lineage._records import RunStatus
 from loom.prefect import BackfillChunk, backfill_flow
 from loom.prefect.flow import _backfill_body
-from tests.helpers.run_progress import RecordingProgressStore
+from loom.testing import make
+from tests.helpers.run_progress import InMemoryProgressStore
 from tests.unit.prefect.doubles import AcmeSampleParams, AcmeWindowStagingProcess
 
 _CHUNK_PROCESS = "AcmeWindowStagingProcess"
@@ -167,10 +168,14 @@ class TestBackfillFlow:
         assert runner.run.call_args_list == []
 
     def test_a_slice_that_failed_before_starts_from_its_first_step(
-        self, tmp_path: Path, runner: MagicMock, recording_progress: RecordingProgressStore
+        self, tmp_path: Path, runner: MagicMock, recording_progress: InMemoryProgressStore
     ) -> None:
-        recording_progress.stored = RunProgress.not_started("backfill-finalize").with_step(
-            "AcmeRefreshStep", RunStatus.SUCCESS
+        recording_progress.stored["backfill-finalize"] = make(
+            RunProgress,
+            run_key="backfill-finalize",
+            deadline=None,
+            completed_at=None,
+            steps=(make(StepProgress, step="AcmeRefreshStep", status=RunStatus.SUCCESS),),
         )
         flow = _build_flow(tmp_path, progress_store=recording_progress)
 
@@ -184,6 +189,7 @@ class TestBackfillFlow:
             (_FINALIZE_PROCESS,),
             1,
         )
+        assert finalize.kwargs["finishes_run"] is True
 
     def test_start_from_skips_earlier_days(self, tmp_path: Path, runner: MagicMock) -> None:
         flow = _build_flow(tmp_path)

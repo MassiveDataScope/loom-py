@@ -108,7 +108,7 @@ class CheckpointStore:
         attempt = RunAttempt.first()
         store.put("orders", attempt=attempt, scope=CheckpointScope.ATTEMPT, data=frame)
         frame = store.get("orders", attempt=attempt)
-        store.close_attempt(attempt, succeeded=True)
+        store.close_attempt(attempt, run_finished=True)
     """
 
     def __init__(
@@ -211,11 +211,12 @@ class CheckpointStore:
         if attempt.number == 1 and attempt.run_key is not None:
             self._cleaner.delete_tree(self._root.run_key(attempt.run_key))
 
-    def close_attempt(self, attempt: RunAttempt, *, succeeded: bool) -> None:
+    def close_attempt(self, attempt: RunAttempt, *, run_finished: bool) -> None:
         """Delete what *attempt* no longer needs, now that it has ended.
 
         The results of the attempt always go. Those of its run key go only when
-        it succeeded: after a failure, the next attempt reuses them.
+        the run has finished: a later attempt reuses them after a failure, or when
+        this one left steps undone.
 
         A folder that cannot be deleted is logged and never raised, so cleanup
         does not hide the outcome of the attempt.
@@ -225,7 +226,7 @@ class CheckpointStore:
                 :meth:`open_attempt` refuses before the attempt runs.
         """
         for scope, folder in self._root.folders(attempt).items():
-            if succeeded or not scope.outlives_failure:
+            if run_finished or not scope.outlives_failure:
                 self._delete(folder)
 
     def cleanup_run_key(self, run_key: str) -> None:

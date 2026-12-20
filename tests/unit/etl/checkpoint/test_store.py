@@ -223,13 +223,13 @@ class TestCheckpointStore:
         store.put("own", attempt=failed, scope=CheckpointScope.ATTEMPT, data=frame)
         store.put("shared", attempt=failed, scope=CheckpointScope.RUN_KEY, data=frame)
 
-        store.close_attempt(failed, succeeded=False)
+        store.close_attempt(failed, run_finished=False)
 
         with pytest.raises(FileNotFoundError):
             store.get("own", attempt=failed)
         assert backend.rows(store.get("shared", attempt=retry)) == [{"id": 1}]
 
-        store.close_attempt(retry, succeeded=True)
+        store.close_attempt(retry, run_finished=True)
 
         with pytest.raises(FileNotFoundError):
             store.get("shared", attempt=retry)

@@ -66,6 +66,7 @@ import loom.connections.clickhouse.loader
 import loom.core.connections.mongo
 import loom.core.connections.mongo.config
 import loom.connections.mongo.loader
+import loom.etl.deployment
 
 sdks = {sdks!r}
 print(json.dumps(sorted(

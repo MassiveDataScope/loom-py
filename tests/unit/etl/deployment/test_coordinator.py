@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 
 import msgspec
 import pytest
@@ -11,16 +12,29 @@ from loom.core.config import ConfigError
 from loom.core.errors import InvalidValue, UnknownKey
 from loom.core.observability.event import EventKind, Scope
 from loom.etl.deployment import (
+    DeploymentIdentity,
     DeploymentRunCoordinator,
     DeploymentRunRequest,
-    S3RunProgressStore,
+    RunKeyBusy,
+    RunProgress,
+    StepProgress,
 )
+from loom.etl.deployment._claim import RunClaim
+from loom.etl.lineage._records import RunStatus
+from loom.testing import make
 from tests.helpers.lifecycle import EventCollector
+from tests.helpers.run_progress import InMemoryProgressStore
 from tests.unit.etl.deployment.conftest import CoordinatorFactory
-from tests.unit.etl.deployment.doubles import AcmeOrdersParams, AcmeTwinStepPipeline
+from tests.unit.etl.deployment.doubles import (
+    AcmeOrdersParams,
+    AcmeOrdersPipeline,
+    AcmeTwinStepPipeline,
+)
 
 _DAY = DeploymentRunRequest(params={"day": date(2024, 1, 1)})
 _FAILING_DAY = DeploymentRunRequest(params={"day": date(2024, 1, 1), "fails": True})
+_ONLY_EXTRACT = msgspec.structs.replace(_DAY, include=("AcmeExtract",))
+_RUN_KEY = "orders-20240101t000000"
 
 
 class TestRetries:
@@ -56,7 +70,7 @@ class TestRetries:
         )
 
     def test_a_launch_after_a_success_is_a_new_run(
-        self, coordinator: CoordinatorFactory, progress_store: S3RunProgressStore
+        self, coordinator: CoordinatorFactory, progress_store: InMemoryProgressStore
     ) -> None:
         orders = coordinator(progress_store=progress_store)
 
@@ -65,11 +79,54 @@ class TestRetries:
         assert second.number == 1
         assert second.run_id != first.run_id
 
+    def test_a_launch_delivered_again_after_its_success_runs_nothing(
+        self,
+        coordinator: CoordinatorFactory,
+        progress_store: InMemoryProgressStore,
+        spans: EventCollector,
+    ) -> None:
+        orders = coordinator(progress_store=progress_store)
+        delivered = msgspec.structs.replace(_DAY, launch="a1b2")
+
+        first = orders.run(delivered, observers=[spans])
+        completed_at = progress_store.stored[_RUN_KEY].completed_at
+        second = orders.run(delivered, observers=[spans])
+
+        assert second == first
+        assert progress_store.stored[_RUN_KEY].completed_at == completed_at
+        assert len(spans.of(Scope.PIPELINE, EventKind.START)) == 1
+
+    def test_the_launch_that_completes_the_run_of_a_killed_one_is_known_when_it_comes_again(
+        self,
+        coordinator: CoordinatorFactory,
+        progress_store: InMemoryProgressStore,
+        spans: EventCollector,
+    ) -> None:
+        progress_store.stored[_RUN_KEY] = make(
+            RunProgress,
+            run_key=_RUN_KEY,
+            launch="killed",
+            deadline=datetime(2024, 1, 1, tzinfo=UTC),
+            completed_at=None,
+            steps=tuple(
+                make(StepProgress, step=name, status=RunStatus.SUCCESS)
+                for name in ("AcmeExtract", "AcmePublish")
+            ),
+        )
+        orders = coordinator(progress_store=progress_store)
+        delivered = msgspec.structs.replace(_DAY, launch="a1b2")
+
+        for _ in range(2):
+            orders.run(delivered, observers=[spans])
+
+        assert progress_store.stored[_RUN_KEY].completed_at is not None
+        assert spans.of(Scope.PIPELINE, EventKind.START) == []
+
     @pytest.mark.parametrize("stored", [False, True], ids=["no-store", "does-not-resume"])
     def test_a_deployment_that_does_not_resume_starts_from_its_first_step(
         self,
         coordinator: CoordinatorFactory,
-        progress_store: S3RunProgressStore,
+        progress_store: InMemoryProgressStore,
         spans: EventCollector,
         stored: bool,
     ) -> None:
@@ -84,6 +141,77 @@ class TestRetries:
             "AcmeExtract",
             "AcmePublish",
         ]
+
+
+class TestOneAttemptAtATime:
+    def test_a_launch_is_refused_while_another_has_the_run_key(
+        self,
+        coordinator: CoordinatorFactory,
+        progress_store: InMemoryProgressStore,
+        spans: EventCollector,
+    ) -> None:
+        RunClaim.take(progress_store, _RUN_KEY, lease=timedelta(seconds=60))
+        orders = coordinator(progress_store=progress_store)
+
+        with pytest.raises(RunKeyBusy):
+            orders.run(_DAY, observers=[spans])
+
+        assert spans.of(Scope.PIPELINE, EventKind.START) == []
+
+    def test_a_lease_that_never_holds_is_refused(self, storage_config: Path) -> None:
+        identity = DeploymentIdentity.named("orders")
+
+        with pytest.raises(InvalidValue, match="lease must be positive"):
+            DeploymentRunCoordinator(
+                identity=identity,
+                pipeline=AcmeOrdersPipeline,
+                params_type=AcmeOrdersParams,
+                run_key_field="day",
+                storage_config_path=str(storage_config),
+                lease=timedelta(0),
+            )
+
+
+class TestSelections:
+    def test_a_selection_that_leaves_steps_is_continued_by_the_next_launch(
+        self,
+        coordinator: CoordinatorFactory,
+        progress_store: InMemoryProgressStore,
+        spans: EventCollector,
+    ) -> None:
+        orders = coordinator(progress_store=progress_store)
+
+        first, second = (orders.run(each, observers=[spans]) for each in (_ONLY_EXTRACT, _DAY))
+
+        assert (second.attempt.run_id, second.attempt.number) == (first.attempt.run_id, 2)
+        assert [event.name for event in spans.of(Scope.STEP, EventKind.START)] == [
+            "AcmeExtract",
+            "AcmePublish",
+        ]
+
+    @pytest.mark.parametrize(
+        ("includes", "resume", "completed"),
+        [
+            pytest.param([("AcmeExtract",)], True, False, id="steps-left"),
+            pytest.param([("AcmeExtract",), ("AcmePublish",)], True, True, id="none-left"),
+            pytest.param([("AcmeExtract",)], False, True, id="does-not-resume"),
+        ],
+    )
+    def test_a_run_is_complete_when_no_launch_will_continue_it(
+        self,
+        coordinator: CoordinatorFactory,
+        progress_store: InMemoryProgressStore,
+        includes: list[tuple[str, ...]],
+        resume: bool,
+        completed: bool,
+    ) -> None:
+        orders = coordinator(progress_store=progress_store, resume=resume)
+
+        results = [orders.run(msgspec.structs.replace(_DAY, include=each)) for each in includes]
+
+        stored = progress_store.stored[_RUN_KEY]
+        assert (stored.completed_at is not None) is completed
+        assert (stored.deadline, stored.attempt) == (None, results[-1].attempt)
 
 
 class TestRequest:
@@ -132,7 +260,7 @@ class TestRequest:
     def test_a_resumed_run_takes_the_name_of_a_step(
         self,
         coordinator: CoordinatorFactory,
-        progress_store: S3RunProgressStore,
+        progress_store: InMemoryProgressStore,
         spans: EventCollector,
     ) -> None:
         orders = coordinator(progress_store=progress_store)
@@ -182,14 +310,14 @@ class TestRequest:
     def test_a_selection_already_done_runs_nothing_and_keeps_the_run(
         self,
         coordinator: CoordinatorFactory,
-        progress_store: S3RunProgressStore,
+        progress_store: InMemoryProgressStore,
         spans: EventCollector,
     ) -> None:
         orders = coordinator(progress_store=progress_store)
         with pytest.raises(ConnectionError):
             orders.run(_FAILING_DAY)
 
-        orders.run(msgspec.structs.replace(_DAY, include=("AcmeExtract",)), observers=[spans])
+        orders.run(_ONLY_EXTRACT, observers=[spans])
 
         assert spans.of(Scope.PIPELINE, EventKind.START) == []
         assert orders.run(_DAY).attempt.number == 2
@@ -225,5 +353,8 @@ class TestRequest:
         error: type[Exception],
         message: str,
     ) -> None:
+        orders = coordinator()
+        request = msgspec.structs.replace(_DAY, **changes)
+
         with pytest.raises(error, match=message):
-            coordinator().run(msgspec.structs.replace(_DAY, **changes))
+            orders.run(request)

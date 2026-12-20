@@ -116,8 +116,7 @@ event loom.etl.pipeline_started
 event loom.etl.plan_filtered
 event loom.etl.process_started
 event loom.etl.replace_partitions_empty
-event loom.etl.run_progress_delete_failed
-event loom.etl.run_progress_load_failed
+event loom.etl.run_key_taken_over
 event loom.etl.run_progress_save_failed
 event loom.etl.source_batch_read
 event loom.etl.source_cast_skipped

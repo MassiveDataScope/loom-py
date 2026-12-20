@@ -8,58 +8,46 @@ from typing import Any
 import polars as pl
 import pytest
 from deltalake import write_deltalake
-from fsspec.implementations.memory import MemoryFileSystem
-from fsspec.registry import _registry
 
+from loom.core.connections.aws import AwsClientConfig
 from loom.etl import ETLPipeline
 from loom.etl.deployment import (
     DeploymentIdentity,
     DeploymentRunCoordinator,
     DeploymentRunRequest,
-    RunProgress,
+    RunProgressStore,
     S3RunProgressStore,
 )
-from loom.testing import make
+from tests.helpers.aws import REGION, moto_client
 from tests.helpers.lifecycle import EventCollector
-from tests.helpers.run_progress import RecordingProgressStore
+from tests.helpers.run_progress import InMemoryProgressStore
 from tests.unit.etl.deployment.doubles import AcmeOrdersParams, AcmeOrdersPipeline
 
 
-class S3InMemory(MemoryFileSystem):
-    """Serves ``s3://`` paths from memory."""
-
-    protocol = "s3"
-    store: dict[str, object] = {}
-    pseudo_dirs = [""]
-
-    @classmethod
-    def _strip_protocol(cls, path: str) -> str:
-        return "/" + path.removeprefix("s3://").strip("/")
+@pytest.fixture
+def progress_bucket(mocked_aws: None) -> Any:
+    """The S3 client of a test whose bucket ``acme-state`` exists."""
+    client = moto_client("s3")
+    client.create_bucket(Bucket="acme-state")
+    return client
 
 
 @pytest.fixture
-def s3(monkeypatch: pytest.MonkeyPatch) -> S3InMemory:
-    """The filesystem every ``s3://`` path of the test resolves to."""
-    monkeypatch.setattr(S3InMemory, "store", {})
-    monkeypatch.setattr(S3InMemory, "pseudo_dirs", [""])
-    monkeypatch.setitem(_registry, "s3", S3InMemory)
-    return S3InMemory(skip_instance_cache=True)
+def s3_store(progress_bucket: Any) -> S3RunProgressStore:
+    return S3RunProgressStore(bucket="acme-state", config=AwsClientConfig(region=REGION))
+
+
+@pytest.fixture(params=["memory", "s3"])
+def any_store(request: pytest.FixtureRequest) -> RunProgressStore:
+    """Each store there is, for the rules all of them keep."""
+    if request.param == "memory":
+        return InMemoryProgressStore()
+    return request.getfixturevalue("s3_store")
 
 
 @pytest.fixture
-def progress_store(s3: S3InMemory) -> S3RunProgressStore:
-    return S3RunProgressStore(bucket="acme-state")
-
-
-@pytest.fixture
-def recording_progress() -> RecordingProgressStore:
-    return RecordingProgressStore()
-
-
-@pytest.fixture
-def empty_progress() -> RunProgress:
-    """A run that has not finished any step yet."""
-    return make(RunProgress, run_key="orders-2024-01-01", steps=())
+def progress_store() -> InMemoryProgressStore:
+    return InMemoryProgressStore()
 
 
 @pytest.fixture
@@ -97,7 +85,7 @@ class CoordinatorFactory:
         *,
         pipeline: type[ETLPipeline[Any]] = AcmeOrdersPipeline,
         run_key_field: str | None = "day",
-        progress_store: S3RunProgressStore | None = None,
+        progress_store: RunProgressStore | None = None,
         resume: bool = True,
     ) -> DeploymentRunCoordinator:
         return DeploymentRunCoordinator(
@@ -125,7 +113,7 @@ def spans() -> EventCollector:
 
 @pytest.fixture
 def failed_twice(
-    coordinator: CoordinatorFactory, progress_store: S3RunProgressStore, spans: EventCollector
+    coordinator: CoordinatorFactory, progress_store: InMemoryProgressStore, spans: EventCollector
 ) -> DeploymentRunCoordinator:
     """A deployment whose run of 2024-01-01 failed twice in its last step."""
     orders = coordinator(progress_store=progress_store)

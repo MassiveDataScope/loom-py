@@ -6,15 +6,15 @@ Public API:
 - :class:`DeploymentRunRequest` and :class:`DeploymentRunResult`: what a launcher asks for
   and what it gets back.
 - :class:`DeploymentIdentity`: the names of a deployment and its run keys.
-- :class:`RunProgress` and :class:`StepProgress`: what is done of the run of one run key.
+- :class:`RunProgress` and :class:`StepProgress`: who works on one run key and what is done.
 - :class:`RunProgressStore`: where that progress is kept between attempts.
 - :class:`S3RunProgressStore`: the store on S3.
-- :class:`RunProgressObserver`: saves the progress as the run advances.
+- :class:`RunKeyBusy` and :class:`RunKeyTakenOver`: another attempt has the run key.
 """
 
+from loom.etl.deployment._claim import RunKeyBusy, RunKeyTakenOver
 from loom.etl.deployment._coordinator import DeploymentRunCoordinator
 from loom.etl.deployment._identity import DeploymentIdentity
-from loom.etl.deployment._observer import RunProgressObserver
 from loom.etl.deployment._progress import RunProgress, StepProgress
 from loom.etl.deployment._request import DeploymentRunRequest, DeploymentRunResult
 from loom.etl.deployment._s3 import S3RunProgressStore
@@ -25,8 +25,9 @@ __all__ = [
     "DeploymentRunCoordinator",
     "DeploymentRunRequest",
     "DeploymentRunResult",
+    "RunKeyBusy",
+    "RunKeyTakenOver",
     "RunProgress",
-    "RunProgressObserver",
     "RunProgressStore",
     "S3RunProgressStore",
     "StepProgress",

@@ -19,8 +19,9 @@ class DeploymentRunRequest(LoomFrozenStruct, frozen=True, kw_only=True, forbid_u
         run_key: The unit of work, used as given. ``None`` takes it from the
             run key field of the deployment.
         launch: Name the launcher gives this execution, such as a Prefect flow
-            run id, the same when it tries the execution again. It is the unit of
-            work of a deployment without a run key field.
+            run id, the same when it tries or delivers the execution again: one that
+            already completed its run then runs nothing. It is the unit of work of a
+            deployment without a run key field.
         include: Names of the processes and steps to run; ``None`` for all, and
             an empty tuple for none.
         anchor: Instant the placeholders count from; ``None`` for now.
@@ -41,8 +42,8 @@ class DeploymentRunResult:
     """How a launch ended.
 
     Attributes:
-        attempt: The attempt that ran. When no step was pending, the last one, or
-            a first one that did not run when there was none.
+        attempt: The attempt that ran. When no step was pending, the last one
+            before it, or a first one that did not run when there was none.
         summary: One line that says which steps of each process are done.
     """
 
