@@ -11,10 +11,13 @@ manifest relies on; an omegaconf upgrade that moves the parser fails there.
 from __future__ import annotations
 
 from collections.abc import Collection, Iterator
-from typing import Any
+from typing import Any, Final
 
 from loom.core.config.errors import ConfigError
 from loom.core.config.keys import INTERPOLATION
+
+_KEY_RESOLVERS: Final = frozenset({"oc.select", "oc.deprecated", "oc.dict.values"})
+"""OmegaConf's own resolvers that return the value of the key they are given."""
 
 
 def referenced(text: str, names: Collection[str]) -> dict[str, list[str]]:
@@ -56,6 +59,51 @@ def referenced(text: str, names: Collection[str]) -> dict[str, list[str]]:
     return found
 
 
+def referenced_keys(text: str, at: tuple[str, ...]) -> Iterator[tuple[str, ...]]:
+    """The path of every configuration key *text* copies its value from.
+
+    ``${a.b}``, the relative ``${.b}`` and the resolvers that take a key, as
+    ``${oc.select:a.b}``, are read. Nothing is resolved, so the part of a key
+    that a nested placeholder names stays as written, and a resolver whose own
+    name is a placeholder is not read.
+
+    Args:
+        text: The string as written.
+        at: The path of *text*, which a relative key starts from.
+    """
+    if INTERPOLATION not in text:
+        return
+    from omegaconf._utils import split_key
+    from omegaconf.grammar.gen.OmegaConfGrammarParser import OmegaConfGrammarParser as Grammar
+    from omegaconf.grammar_parser import parse
+
+    for node in _parse_nodes(parse(text, parser_rule="configValue")):
+        if isinstance(node, Grammar.InterpolationNodeContext):
+            written: Any = node
+            key = written.getText().removeprefix(INTERPOLATION).removesuffix("}").strip()
+        elif isinstance(node, Grammar.InterpolationResolverContext):
+            call: Any = node
+            if call.resolverName().getText() not in _KEY_RESOLVERS or call.sequence() is None:
+                continue
+            key = _key_argument(call.sequence().element()[0])
+        else:
+            continue
+        parts = split_key(key)
+        dots = next((index for index, part in enumerate(parts) if part), len(parts))
+        yield (*at[:-dots], *parts[dots:]) if dots else tuple(parts)
+
+
+def _key_argument(element: Any) -> str:
+    """The key a resolver receives as *element*, as written when it nests a placeholder."""
+    from omegaconf.grammar.gen.OmegaConfGrammarParser import OmegaConfGrammarParser as Grammar
+    from omegaconf.grammar_visitor import GrammarVisitor
+
+    if any(isinstance(node, Grammar.InterpolationContext) for node in _parse_nodes(element)):
+        return str(element.getText()).strip("'\"")
+    literal = GrammarVisitor(lambda _key, _memo: None, lambda **_kwargs: None, None)
+    return str(literal.visitElement(element))
+
+
 def _parse_nodes(tree: Any) -> Iterator[Any]:
     """*tree* and every node under it, parents first; nothing for ``None``."""
     if tree is None:
@@ -65,4 +113,4 @@ def _parse_nodes(tree: Any) -> Iterator[Any]:
         yield from _parse_nodes(tree.getChild(index))
 
 
-__all__ = ["referenced"]
+__all__ = ["referenced", "referenced_keys"]

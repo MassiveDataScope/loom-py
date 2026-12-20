@@ -75,8 +75,10 @@ sqs:
   default) or `internet`: from where the service is meant to be reached. It only
   tells the deployment; every route and its authentication stay as declared. It
   is not the `public` of a route, which means served without credentials.
-- `services.<name>.stores` lists the keys of `stores` the service uses, so the
-  deployment can give it access to them; none when omitted. An undeclared key,
+- `services.<name>.stores` lists the keys of `stores` the service opens, and the
+  deployment gives it access to them; none when omitted. The sections of the
+  others are never resolved, and a use case or job that uses one fails with
+  `StoreNotOpened`. An undeclared key,
   a repeated one and `settings` are refused.
 - `services.<name>.runtime` may declare, beside its `kind`, what the
   deployment gives the Lambda function: `memory_mb` (128 to 10240), `timeout_s` (1
@@ -146,6 +148,9 @@ be delivered again while it still runs.
       "max_receive_count": 3,
       "dead_letter_retention_s": 1209600
     }
+  },
+  "stores": {
+    "default": {"backend": "sqlalchemy", "table": null, "bucket": null}
   },
   "services": {
     "alerts": {
@@ -261,6 +266,7 @@ be delivered again while it still runs.
 | `environment` | The environment the manifest was built for (`--env` or `LOOM_ENV`). |
 | `code_path` | `app.code_path` (`src` by default), relative to the configuration. |
 | `queues` | `sqs.queues`, each as `{url, abandoned}` (`dead_letter` by default) plus `visibility_timeout_s`, `message_retention_s`, `max_receive_count` and `dead_letter_retention_s`, `sqs.queue_defaults` applied, `null` when undeclared: the queues the application may send jobs to. A `dead_letter` queue needs a dead-letter queue, whose `RedrivePolicy` a consuming service reads at Init; `max_receive_count` and `dead_letter_retention_s` are what the deployment gives that policy and that queue. |
+| `stores` (top level) | Each store of the configuration: its `backend`, the `table` of a `dynamodb` one and the `bucket` of an `s3` one, else `null`. Either may be a reference to another key, such as `${shop.cart.table}`, but not a placeholder loom would have to resolve. No URL or credential is listed. |
 | `runtime.kind` | The `kind` of the service's `runtime`. |
 | `runtime.handler` | `services.defaults.lambda.handler`, or `entry.app`: the same for every service. |
 | `runtime.memory_mb`, `timeout_s`, `architecture`, `ephemeral_storage_mb`, `log_retention_days` | The service's `runtime` keys, `services.defaults.lambda` applied; `null` when neither declares one. |
@@ -270,10 +276,10 @@ be delivered again while it still runs.
 | `event.auth` (http) | The trigger's `auth`, or else `app.rest.auth`. Only non-null values under secret-named keys such as `secret` and `secret_path` are masked as `***`. All other entries are published as written. An explicit `{}` stays empty. |
 | `event` (jobs, queued) | `queue` (the block's `name`) and the event source mapping settings of the trigger's `queue:` block. `report_batch_item_failures` is always `true`: the mapping must enable `ReportBatchItemFailures`. `dead_letter_required` is `true` for a `dead_letter` queue and `false` for a `discard` queue. `app.packages` must list the package that holds the job. An event trigger adds its `job` and `identity`; an sns one `raw_message_delivery: false`, which its subscription must keep. |
 | `event` (direct) | The `job`, the system `identity` it runs as (required) and `on_failure`: the asynchronous invocation's `maximum_retry_attempts` and `maximum_event_age_s`, defaults applied. Its presence means the deployment must configure an on-failure destination, where a failed event goes. |
-| `stores` | The service's `stores`, sorted. loom does not compare it with the `__store__` of the models the service uses: a store left out is not reported, and one listed need not be used. |
+| `stores` | The service's `stores`, sorted: the only ones it opens. loom does not compare it with the `__store__` of the models the service uses: a store left out fails the use case or job that uses it, not the manifest, and one listed need not be used. |
 | `jobs` | The jobs the service runs: for a `jobs` service, every discovered job whose input queue is the one it consumes; for an event trigger, its `job`; none for an HTTP service. A job moved to another queue only at dispatch, with `queue=`, is not listed under the service that reads that queue, nor are its output queues. The manifest does not see the entry point either: a service whose code passes `LambdaRuntime(jobs=[...])` may run fewer jobs than listed, so its grants may be wider than it needs. `loom check --deploy` warns of a discovered job that no service runs. |
 | `output_queues` | The `__output_queues__` of those `jobs`, joined. Each must be a key of `sqs.queues`. The service's own queue is left out unless a job names it: consuming it already needs permission to send to it. An HTTP service lists none, because a use case has nowhere to declare them: grant what its use cases send to by hand. loom does not compare the declaration with what the code sends. |
-| `secrets`, `ssm_parameters` | The secret and parameter names the service resolves: those of every `${secrets:...}` and `${ssm:...}` placeholder of the configuration, except the other services' sections. A dotted JSON tail is dropped, so `/shop/jwt.path` lists the secret `/shop/jwt`. `%VAR%` tokens stay as written. A service running jobs lists those of `app.rest.auth` too: it resolves the whole `app` section. |
+| `secrets`, `ssm_parameters` | The secret and parameter names the service resolves: those of every `${secrets:...}` and `${ssm:...}` placeholder of the configuration, except the other services' sections and the stores the service does not open. A dotted JSON tail is dropped, so `/shop/jwt.path` lists the secret `/shop/jwt`. `%VAR%` tokens stay as written. A service running jobs lists those of `app.rest.auth` too: it resolves the whole `app` section. |
 
 The deployment sets `LOOM_ENV` to `environment` and `LOOM__APP__ENTRY` to
 the service's key.
@@ -324,7 +330,8 @@ construct that takes one manifest entry:
   declared job as the declared identity, so restrict `lambda:InvokeFunction`
   and the queue policy, and pin an identity-bearing service in code with
   `LambdaRuntime(service=...)`;
-- access to each of the service's `stores`, of which loom gives the name only;
+- access to each of the service's `stores`, whose `backend`, `table` and `bucket`
+  the top-level `stores` give;
 - an IAM role that reads only the listed secrets and parameters and sends
   only to the service's `output_queues`, besides what consuming its own queue needs.
 

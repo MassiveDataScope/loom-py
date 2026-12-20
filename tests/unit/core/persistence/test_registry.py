@@ -63,7 +63,7 @@ class TestResolvePlugin:
 
         assert str(excinfo.value) == (
             "stores.audit.backend: Unknown store plugin 'audit'. "
-            "No store plugins are registered. Connection-only stores: clickhouse."
+            "No store plugins are registered. Connection-only stores: clickhouse, s3."
         )
 
     def test_a_catalog_refuses_a_spec_resolving_from_other_entry_points(self) -> None:
@@ -101,6 +101,70 @@ class TestResolvePlugin:
         backend = catalog.resolve_plugin(DEFAULT_STORE, default="none")
 
         assert isinstance(backend, NullStorePlugin)
+
+
+class TestValuesCopiedFromAStore:
+    @staticmethod
+    def _config(url: str, **sections: Any) -> ConfigContext:
+        return ConfigContext.from_dict(
+            {
+                "stores": {
+                    "audit": {"backend": "fake", "host": "db", "url": "x"},
+                    "reports": {"backend": "fake", "url": url},
+                    "settings": {"rollback_timeout": 5},
+                },
+                **sections,
+            }
+        )
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "${stores.audit.url}",
+            "${..audit.url}",
+            "${oc.select:stores.audit.url}",
+            "${oc.deprecated:stores.audit.url}",
+        ],
+    )
+    def test_a_store_copying_another_is_refused(self, url: str) -> None:
+        with pytest.raises(ConfigError, match=r"stores\.reports\.url copies stores\.audit\.url"):
+            catalog_of(self._config(url), FAKE)
+
+    @pytest.mark.parametrize("url", ["${oc.select:${selector}}", "${${section}.audit.url}"])
+    def test_a_copied_section_named_by_a_placeholder_is_refused(self, url: str) -> None:
+        config = self._config(url, selector="stores.audit.url", section="stores")
+
+        with pytest.raises(ConfigError, match=r"stores\.reports\.url names the section"):
+            catalog_of(config, FAKE)
+
+    def test_a_copied_backend_is_refused_before_it_is_read(self) -> None:
+        stores = {
+            "audit": {"backend": "fake", "url": "${oc.env:AUDIT_URL_NOBODY_SETS}"},
+            "reports": {"backend": "${stores.audit.url}"},
+        }
+
+        with pytest.raises(ConfigError, match=r"stores\.reports\.backend copies"):
+            catalog_of(ConfigContext.from_dict({"stores": stores}), FAKE)
+
+    def test_a_section_copying_a_store_is_refused(self) -> None:
+        config = self._config("x", cache={"url": "${stores.audit.url}"})
+
+        with pytest.raises(ConfigError, match=r"cache\.url copies stores\.audit\.url"):
+            catalog_of(config, FAKE)
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "${.backend}://db",
+            "${stores.settings.rollback_timeout}",
+            "${shared.url}",
+            "${oc.dict.keys:stores.audit}",
+        ],
+    )
+    def test_its_own_section_the_shared_settings_and_other_sections_are_read(
+        self, url: str
+    ) -> None:
+        assert "reports" in catalog_of(self._config(url, shared={"url": "x"}), FAKE).specs
 
 
 class _UntouchedContainer:

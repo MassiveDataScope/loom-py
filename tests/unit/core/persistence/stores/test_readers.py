@@ -66,6 +66,23 @@ class _ClickRecord(BaseModel):
 _CLICKHOUSE = {"backend": "clickhouse", "url": "clickhouse://ch:8123/analytics"}
 
 
+class TestS3Store:
+    def test_an_s3_store_is_a_connection_only_kind_that_names_its_bucket(self) -> None:
+        spec = _catalog({"raw": {"backend": "s3", "bucket": "shop-raw"}}).specs[StoreKey("raw")]
+
+        assert (spec.backend, spec.capabilities.can_serve_models) == ("s3", False)
+        assert spec.section() == {"bucket": "shop-raw"}
+
+    @pytest.mark.parametrize(
+        "section",
+        [{}, {"bucket": "shop-raw", "prefix": "2026/"}],
+        ids=["no-bucket", "another-key"],
+    )
+    def test_an_s3_store_takes_its_bucket_and_nothing_else(self, section: dict[str, Any]) -> None:
+        with pytest.raises(ConfigError, match=r"stores\.raw is an s3 store, which takes 'bucket'"):
+            _catalog({"raw": {"backend": "s3", **section}})
+
+
 class TestClickHouseStoreReaders:
     def test_a_clickhouse_store_is_a_connection_only_kind_of_the_catalog(self) -> None:
         spec = _catalog({"events": _CLICKHOUSE}).specs[StoreKey("events")]
@@ -81,7 +98,7 @@ class TestClickHouseStoreReaders:
 
         message = str(error.value)
         assert "Unknown store plugin 'kafka'. Registered store plugins:" in message
-        assert "Connection-only stores: clickhouse." in message
+        assert "Connection-only stores: clickhouse, s3." in message
 
     def test_a_model_of_a_named_clickhouse_store_fails_at_composition(self) -> None:
         catalog = _catalog({"default": {"backend": "none"}, "events": _CLICKHOUSE})

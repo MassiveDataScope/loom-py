@@ -28,7 +28,7 @@ from tests.unit.http.doubles import CountingResolver, HookRuntime, ProjectLoader
 RuntimeFactory = Callable[[], Runtime[object]]
 
 _TRIGGER = {"source": "http", "interfaces": ["ConfigPingInterface"]}
-_LAMBDA = {"services": {"api": lambda_service(_TRIGGER)}}
+_LAMBDA = {"services": {"api": lambda_service(_TRIGGER, stores=["default"])}}
 _NAMED_LAMBDA: RuntimeFactory = partial(LambdaRuntime, service="api")
 _JWT = {
     "secret": "selector conflict: a 32-byte HS256 secret!",

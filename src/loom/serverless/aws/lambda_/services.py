@@ -371,8 +371,9 @@ class ServiceDefaults(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknow
 class Service(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fields=True):
     """One service: where it runs, what invokes it and the stores it uses.
 
-    ``stores`` tells the deployment what to give the service access to. loom
-    does not compare it with the ``__store__`` of the models it uses.
+    ``stores`` are the only ones the service opens, and tell the deployment
+    what to give it access to. A store left out fails the use case or job
+    that uses it, with :class:`~loom.core.errors.StoreNotOpened`.
     """
 
     runtime: LambdaServiceRuntime

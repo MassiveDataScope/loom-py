@@ -92,6 +92,8 @@ class StorePlugin(Protocol):
 
     name: ClassVar[str]
     repository_type: ClassVar[type[Any] | None]
+    session_type: ClassVar[type[Any] | None]
+    """What a use case injects to reach the store's session; ``None`` when it has none."""
 
     def capabilities(self, spec: StoreSpec) -> StoreCapabilities:
         """Describe the configured store without building its resources.

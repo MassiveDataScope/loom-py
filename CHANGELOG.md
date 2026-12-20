@@ -19,6 +19,17 @@
   `ServicesConfig`, `LambdaFunction` is `Service`, `FunctionJobs` is `ServiceJobs`,
   `FunctionManifest` is `ServiceManifest` and `HttpFunction` is `HttpService`.
 
+- **Serverless:** a service opens only the `stores` it lists. The sections of the others are not
+  resolved, so it needs neither their secrets nor a route to them, and a use case or job that
+  uses one fails with `StoreNotOpened`. List every store a service uses: one without `stores`
+  opens none. The deploy manifest describes each store under `stores`, with its `backend` and
+  the `table` or `bucket` it names, and leaves out of a service the secrets and parameters of
+  the stores it does not open. `backend: s3` is a new connection-only store that names a
+  `bucket`. A `StorePlugin` of your own declares `session_type`, `None` when it has no session.
+  The error for a model in a connection-only store no longer mentions sinks.
+  `loom deploy manifest` refuses a store `backend` given by a placeholder: write its value.
+  No value may be copied from a store with `${stores.<name>...}`: use that store by its name.
+
 - **Jobs:** a job declares the queue it is read from as `__input_queue__` and the queues it
   sends other jobs to as `__output_queues__`, a tuple. Rename `__queue__`, which now raises
   `TypeError` when the class is defined, and `jobs.<Job>.queue`, which is now

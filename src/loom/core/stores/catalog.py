@@ -3,10 +3,11 @@
 Each ``stores.<name>`` section declares one store: its ``backend``, one of the
 names registered in the ``loom.stores.plugins`` entry-point group, and
 the connection that the plugin reads. A connection-only store
-(:data:`CONNECTION_ONLY_BACKENDS`, ``clickhouse``) is no store plugin:
-it serves no model and no repository, never joins a unit of work, and only
-hands its connection to the streaming and ETL sinks that name it. A model
-declares ``__store__``; without it, it belongs to :data:`DEFAULT_STORE`.
+(:data:`CONNECTION_ONLY_BACKENDS`, ``clickhouse`` and ``s3``) is no store plugin:
+it serves no model and no repository and never joins a unit of work. A
+``clickhouse`` one hands its connection to the streaming and ETL sinks that
+name it; an ``s3`` one names the bucket a service uses. A model declares
+``__store__``; without it, it belongs to :data:`DEFAULT_STORE`.
 
 ``stores.settings`` is no store: it holds the settings every store shares, one
 member of :class:`StoreSetting` per key. A store takes no ``settings`` of its own.
@@ -19,16 +20,18 @@ the rest of its section, and its capabilities, the first time they are read.
 from __future__ import annotations
 
 import functools
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, Generic, TypeVar, cast
 
 from loom.core.config import ConfigContext, ConfigError, ConfigSection
-from loom.core.config.loader import convert_section
+from loom.core.config._interpolations import referenced_keys
+from loom.core.config.keys import INTERPOLATION
+from loom.core.config.loader import config_strings, convert_section
 from loom.core.connections import ConnectionSettings
-from loom.core.errors import InvalidType, InvalidValue
+from loom.core.errors import InvalidType, InvalidValue, StoreNotOpened
 from loom.core.model import BaseModel
 from loom.core.model.introspection import ModelDeclaration
 from loom.core.plugins.entrypoints import (
@@ -60,10 +63,19 @@ SQLALCHEMY_BACKEND: Final = "sqlalchemy"
 CLICKHOUSE_BACKEND: Final = "clickhouse"
 """The connection-only kind of a ClickHouse store."""
 
+DYNAMODB_BACKEND: Final = "dynamodb"
+"""The plugin whose stores hold one DynamoDB table."""
+
+S3_BACKEND: Final = "s3"
+"""The connection-only kind of an S3 bucket."""
+
+BUCKET_KEY: Final = "bucket"
+"""The one key of an ``s3`` store besides its backend."""
+
 NONE_BACKEND: Final = "none"
 """The plugin that persists nothing."""
 
-CONNECTION_ONLY_BACKENDS: Final = frozenset({CLICKHOUSE_BACKEND})
+CONNECTION_ONLY_BACKENDS: Final = frozenset({CLICKHOUSE_BACKEND, S3_BACKEND})
 """Store kinds that only hold a connection: no model, no repository, no unit of work."""
 
 
@@ -127,6 +139,13 @@ of a plugin that does not describe itself."""
 NO_CAPABILITIES: Final = StoreCapabilities(can_serve_models=False, is_transactional=False)
 """A store that supports none of them: ``none``, or a connection-only kind."""
 
+NOT_OPENED: Final = StoreCapabilities(can_serve_models=True, is_transactional=True)
+"""A store the entry point does not open, whose section nobody reads.
+
+Its models stay bound and its unit of work has nothing to roll back, so the
+use cases that name it compile; using it is what fails.
+"""
+
 
 @dataclass(frozen=True)
 class StoreSpec:
@@ -139,12 +158,15 @@ class StoreSpec:
         config: The whole configuration, against which the section's
             interpolations resolve.
         installed: The entry points the store's plugin resolves from.
+        opened: Whether the entry point opens the store. The section of one it
+            does not open is never resolved.
     """
 
     key: StoreKey
     backend: str
     config: ConfigContext
     installed: InstalledEntryPoints = field(compare=False, repr=False)
+    opened: bool = True
 
     @classmethod
     def _from_config(
@@ -153,8 +175,9 @@ class StoreSpec:
         """Build the spec of store *key*, whose plugin is in *installed* or connection-only.
 
         Raises:
-            ConfigError: When the plugin is missing or not registered, or the
-                default store is connection-only.
+            ConfigError: When the plugin is missing or not registered, the
+                default store is connection-only, or an ``s3`` store declares
+                no bucket or another key.
         """
         path = _path(key)
         if ctx.has(f"{path}.{SETTINGS_KEY}"):
@@ -177,6 +200,10 @@ class StoreSpec:
             raise ConfigError(
                 f"{path}.{BACKEND_KEY} is {backend!r}, a connection-only store that "
                 "serves no model; declare the application's store plugin there"
+            )
+        if backend == S3_BACKEND and set(ctx.raw(path)) != {BACKEND_KEY, BUCKET_KEY}:
+            raise ConfigError(
+                f"{path} is an {S3_BACKEND} store, which takes {BUCKET_KEY!r} and nothing else"
             )
         return cls(key=key, backend=backend, config=ctx, installed=installed)
 
@@ -238,14 +265,17 @@ class StoreSpec:
     def capabilities(self) -> StoreCapabilities:
         """What the store supports, asked of its plugin on first read and kept.
 
-        A connection-only store has fixed capabilities; every other store asks
-        its plugin's required ``capabilities`` method.
+        A connection-only store and one that is not opened have fixed
+        capabilities; every other store asks its plugin's required
+        ``capabilities`` method.
 
         Raises:
             ConfigError: When the plugin does not implement ``capabilities``.
         """
         if self.backend in CONNECTION_ONLY_BACKENDS:
             return NO_CAPABILITIES
+        if not self.opened:
+            return NOT_OPENED
         backend = self.resolve_plugin()
         if not callable(getattr(backend, "capabilities", None)):
             raise ConfigError(
@@ -261,7 +291,13 @@ class StoreSpec:
 
     @functools.cached_property
     def _resolved(self) -> dict[str, Any]:
-        """The section without ``backend``, resolved on first read and kept."""
+        """The section without ``backend``, resolved on first read and kept.
+
+        Raises:
+            StoreNotOpened: When the entry point does not open the store.
+        """
+        if not self.opened:
+            raise StoreNotOpened(self.key)
         resolved = self.config.section(self.path, dict)
         resolved.pop(BACKEND_KEY, None)
         return resolved
@@ -334,9 +370,11 @@ class StoreCatalog:
                 no ``backend``, or one that is neither a registered store plugin
                 nor a connection-only kind, :data:`DEFAULT_STORE` is
                 connection-only, ``stores.settings`` holds a key that is no store
-                setting, or a store declares its own ``settings``.
+                setting, a store declares its own ``settings``, or a value is
+                copied from a store.
         """
         ctx.reject_retired_sections()
+        cls._refuse_copies(ctx)
         written = ctx.raw(ConfigSection.STORES)
         if written is None:
             return cls(specs={}, installed=installed)
@@ -354,6 +392,37 @@ class StoreCatalog:
                 )
             specs[key] = StoreSpec._from_config(ctx, key, installed=installed)
         return cls(specs=specs, installed=installed)
+
+    @staticmethod
+    def _refuse_copies(ctx: ConfigContext) -> None:
+        """Fail when a value outside a store is a placeholder that copies from its section.
+
+        A copy would read the secrets of a store that a service leaves closed.
+
+        Raises:
+            ConfigError: Naming the value and the key it copies, or when a
+                placeholder names the section, which could be a store.
+        """
+        for at, text in config_strings(ctx.document()):
+            for copied in referenced_keys(text, at):
+                if any(INTERPOLATION in section for section in copied[:1]):
+                    raise ConfigError(
+                        f"{'.'.join(at)} names the section it copies with a placeholder: write it"
+                    )
+                if copied[:1] != (ConfigSection.STORES,) or copied[1:2] == (SETTINGS_KEY,):
+                    continue
+                if copied[:2] != at[:2]:
+                    raise ConfigError(
+                        f"{'.'.join(at)} copies {'.'.join(copied)}: no value is copied from a "
+                        "store; use that store by its name"
+                    )
+
+    def opening(self, stores: Collection[str]) -> StoreCatalog:
+        """This catalog for an entry point that opens only *stores*."""
+        return replace(
+            self,
+            specs={key: replace(spec, opened=key in stores) for key, spec in self.specs.items()},
+        )
 
     def resolve_plugin(self, key: StoreKey, *, default: str) -> StorePlugin:
         """Build the plugin serving store *key*: the one it declares, else *default*.
@@ -444,8 +513,7 @@ class StoreCatalog:
                 if not spec.capabilities.can_serve_models:
                     raise ConfigError(
                         f"{model.__name__} belongs to store {key!r}, a connection-only "
-                        f"{spec.backend} store that serves no model; {spec.path} only hands "
-                        "its connection to the sinks that name it"
+                        f"{spec.backend} store that serves no model"
                     )
             groups.setdefault(key, []).append(model)
         for key, grouped in groups.items():
@@ -511,14 +579,18 @@ def _path(key: str) -> str:
 
 __all__ = [
     "BACKEND_KEY",
+    "BUCKET_KEY",
     "CLICKHOUSE_BACKEND",
     "CONNECTION_ONLY_BACKENDS",
     "DEFAULT_STORE",
     "DEFAULT_STORE_PATH",
+    "DYNAMODB_BACKEND",
     "MODELS_ONLY",
     "NO_CAPABILITIES",
     "NONE_BACKEND",
+    "NOT_OPENED",
     "PLUGIN_ENTRY_POINT_GROUP",
+    "S3_BACKEND",
     "SETTINGS_KEY",
     "SQLALCHEMY_BACKEND",
     "StoreCatalog",

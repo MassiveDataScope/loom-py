@@ -390,6 +390,7 @@ class SQLAlchemyStorePlugin:
 
     name: ClassVar[str] = SQLALCHEMY_BACKEND
     repository_type: ClassVar[type[Any]] = SQLAlchemyRepository
+    session_type: ClassVar[type[Any] | None] = SessionManager
 
     def capabilities(self, spec: StoreSpec) -> StoreCapabilities:
         """Describe SQLAlchemy: models and rollback, whatever *spec* says."""

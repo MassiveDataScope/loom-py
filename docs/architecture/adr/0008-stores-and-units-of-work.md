@@ -73,6 +73,9 @@ Callers ask the capability, never the backend's name.
   outbox writers take their connection from it. A ClickHouse sink requires
   `backend: clickhouse` and a SQLAlchemy sink `backend: sqlalchemy`; a
   mismatch fails when the flow compiles.
+- `backend: s3` declares a bucket (`bucket`) and nothing else. loom opens no
+  connection for it: it lets a service name the bucket it uses, and the deploy
+  manifest give it to the deployment tool.
 
 ### One unit of work per store, owned by the invocation
 

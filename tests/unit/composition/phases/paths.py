@@ -96,12 +96,15 @@ class Composition:
         return self._composed({}, None, LambdaRuntime(), tmp_path, monkeypatch)
 
     def lambda_jobs(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> LoomContainer:
-        document = {**jobs_queue(), "services": {_WORKER: lambda_service(jobs_trigger())}}
+        document = {
+            **jobs_queue(),
+            "services": {_WORKER: lambda_service(jobs_trigger(), stores=self._stores)},
+        }
         return self._composed(document, _WORKER, LambdaRuntime(), tmp_path, monkeypatch)
 
     def lambda_events(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> LoomContainer:
         trigger = {"source": "eventbridge", "job": AcmeJob.__qualname__, "identity": _SYSTEM}
-        document = {"services": {_EVENTS: lambda_service(trigger)}}
+        document = {"services": {_EVENTS: lambda_service(trigger, stores=self._stores)}}
         return self._composed(document, _EVENTS, LambdaRuntime(), tmp_path, monkeypatch)
 
     def celery(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> LoomContainer:
@@ -136,6 +139,12 @@ class Composition:
             execution_observer=FanOutExecutionObserver.combine(None, self.observers),
         )
         return kernel.container
+
+    @property
+    def _stores(self) -> list[str]:
+        """Every store the composition declares, so a service opens what the other paths do."""
+        declared = {"default", *self.config.get("stores", {})}
+        return sorted(declared - {"settings"})
 
     def _composed(
         self,

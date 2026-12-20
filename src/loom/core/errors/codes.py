@@ -56,6 +56,7 @@ class ErrorCode(StrEnum):
     UOW_INSIDE_SCOPE = "uow_inside_scope"
     UNDECLARED_STORE_WRITE = "undeclared_store_write"
     UNCOMPOSED_STORE = "uncomposed_store"
+    STORE_NOT_OPENED = "store_not_opened"
     NESTED_IDENTITY_MISMATCH = "nested_identity_mismatch"
     NESTED_ELEVATION = "nested_elevation"
     MALFORMED_JOB_MESSAGE = "malformed_job_message"

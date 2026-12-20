@@ -7,6 +7,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from loom.core.config import ConfigError
+from loom.core.config._interpolations import referenced_keys
 from loom.core.config.resolver import referenced
 
 
@@ -58,6 +59,30 @@ class TestReferencedPlaceholders:
         assert hasattr(OmegaConfGrammarParser, "InterpolationContext")
         assert callable(GrammarVisitor(lambda _k, _m: None, lambda **_: None, None).visitElement)
         assert tree.getChildCount() > 0
+
+
+class TestReferencedKeys:
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            ("plain", []),
+            (r"\${a.b}", []),
+            ("${a.b}/x ${c}", [("a", "b"), ("c",)]),
+            ("${a[b].c}", [("a", "b", "c")]),
+            ("${[a][b]}", [("a", "b")]),
+            ("${.host}", [("stores", "reports", "host")]),
+            ("${..default.url}", [("stores", "default", "url")]),
+            ("${oc.env:X,${a.b}}", [("a", "b")]),
+            ("${oc.select:a.b,none}", [("a", "b")]),
+            ("${oc.select:' a.b'}", [(" a", "b")]),
+            ("${oc.dict.values:a.b}", [("a", "b")]),
+            ("${ssm:/a.b}", []),
+        ],
+    )
+    def test_every_copied_key_is_an_absolute_path(
+        self, text: str, expected: list[tuple[str, ...]]
+    ) -> None:
+        assert list(referenced_keys(text, ("stores", "reports", "url"))) == expected
 
 
 _names = st.text(alphabet="abcdefghijklmnopqrstuvwxyz", min_size=1, max_size=12).map(

@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, TypeVar
 
 from loom.composition._ai import AiWiring
+from loom.composition._closed_store import ClosedStore
 from loom.composition._jobs import configure_job_service
 from loom.composition._reserved import reserved_keys
 from loom.composition._sql import SqlWiring
@@ -96,8 +97,10 @@ class Stores:
         store_plugins: The name of the store plugin each store's wiring was built by.
         models: The models each store serves.
         wirings: Each store's wiring, its models prepared.
+        catalog: The declared stores, those the entry point does not open marked so.
     """
 
+    catalog: StoreCatalog
     job_settings: JobSettings
     store_plugins: dict[StoreKey, str]
     models: dict[StoreKey, tuple[type[BaseModel], ...]]
@@ -108,7 +111,8 @@ class Stores:
         """Read each job's settings, then build and prepare every store the discovered models use.
 
         The stores share one cursor codec, built only when
-        ``stores.settings.cursors`` is configured.
+        ``stores.settings.cursors`` is configured. A declared store the recipe
+        does not open is wired closed: its section is not read.
 
         Args:
             project: What the application composes from.
@@ -122,7 +126,8 @@ class Stores:
                 ``stores.settings.cursors`` is invalid, or a
                 store is named after the default store's backend.
         """
-        ctx, discovered, catalog = project.config, recipe.discovered, project.catalog
+        ctx, discovered = project.config, recipe.discovered
+        catalog = recipe.stores_in(project.catalog)
         job_settings = JobSettings.from_config(ctx, discovered.jobs)
         stores = catalog.models_by_store(discovered.models)
         backends = {
@@ -137,6 +142,10 @@ class Stores:
         cursor_codec = recipe.build_cursor_codec(ctx)
         wirings: dict[StoreKey, StoreWiring] = {}
         for key, models in stores.items():
+            spec = catalog.specs.get(key)
+            if spec is not None and not spec.opened:
+                wirings[key] = ClosedStore(key, backends[key]).wiring(models)
+                continue
             context = StorePluginContext(
                 recipe.profile,
                 pool_metrics=recipe.pool_metrics,
@@ -149,6 +158,7 @@ class Stores:
             wiring = wirings[key] = backends[key].build(ctx, models, context)
             wiring.prepare_models(models)
         return cls(
+            catalog=catalog,
             job_settings=job_settings,
             store_plugins={key: backends[key].name for key in stores},
             models=stores,
@@ -343,7 +353,7 @@ class Composition:
             SQSQueueConfigError: When SQS serves a job it cannot route. Raised as is.
         """
         project, recipe = self.project, self.recipe
-        ctx, catalog, observability = project.config, project.catalog, project.observability
+        ctx, catalog, observability = project.config, stores.catalog, project.observability
         cache = CacheRegistration.from_context(ctx)
         IdentityContext.limit_delegation_to(
             ctx.positive_seconds("identity.max_delegation_seconds", DEFAULT_MAX_DELEGATION_SECONDS)
@@ -438,7 +448,7 @@ class Composition:
             raise BootstrapError(f"Bootstrap failed: {exc}") from exc
         if lenient:
             return
-        catalog, factories = self.project.catalog, stores.factories
+        catalog, factories = stores.catalog, stores.factories
         reads: list[ModelRead] = []
         for component in self.recipe.discovered.compilables:
             compiled = kernel.compiler.compile(component)

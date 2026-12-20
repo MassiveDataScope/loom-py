@@ -27,6 +27,7 @@ class NullStorePlugin:
 
     name: ClassVar[str] = NONE_BACKEND
     repository_type: ClassVar[type[Any] | None] = None
+    session_type: ClassVar[type[Any] | None] = None
 
     def capabilities(self, spec: StoreSpec) -> StoreCapabilities:
         """Describe a backend that serves no models or cursors, whatever *spec* says."""

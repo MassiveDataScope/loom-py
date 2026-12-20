@@ -90,7 +90,7 @@ class SettleInvoice(Job[None]):
 """
 
 _SENTINEL = "resolved-secret-value"
-_JOB_SECRETS = {"secrets": ["/shop/jwt"], "ssm_parameters": ["/shop/db-url"]}
+_JOB_SECRETS = {"secrets": ["/shop/jwt"], "ssm_parameters": []}
 
 _SENDING_JOBS_SOURCE = """\
 from loom.core.job.job import Job
@@ -188,6 +188,10 @@ class TestDeployManifest:
                 "alerts": {"url": _ALERTS_URL, "abandoned": "dead_letter", **_UNDECLARED_QUEUE},
                 "jobs": {"url": _QUEUE_URL, "abandoned": "dead_letter", **_UNDECLARED_QUEUE},
             },
+            "stores": {
+                "default": {"backend": "sqlalchemy", "table": None, "bucket": None},
+                "reports": {"backend": "none", "table": None, "bucket": None},
+            },
             "services": {
                 "admin": {
                     "source": "http",
@@ -202,7 +206,7 @@ class TestDeployManifest:
                         "auth": admin_auth,
                     },
                     "secrets": ["/shop/admin-key", "/shop/jwt"],
-                    "ssm_parameters": ["/shop/admin-audience", "/shop/db-url"],
+                    "ssm_parameters": ["/shop/admin-audience"],
                 },
                 "alerts": {
                     "source": "sns",
@@ -259,7 +263,7 @@ class TestDeployManifest:
                         "auth": app_auth,
                     },
                     "secrets": ["/shop/jwt"],
-                    "ssm_parameters": ["/shop/db-url"],
+                    "ssm_parameters": [],
                 },
                 # The worker lists app.rest.auth's secret: it resolves the whole app section.
                 "worker": {
@@ -278,7 +282,7 @@ class TestDeployManifest:
                         "dead_letter_required": True,
                     },
                     "secrets": ["/shop/jwt"],
-                    "ssm_parameters": ["/shop/db-url"],
+                    "ssm_parameters": [],
                 },
             },
         }
@@ -445,8 +449,40 @@ class TestDeployManifest:
         assert public == {
             **expected,
             "stores": ["default", "reports"],
+            "ssm_parameters": ["/shop/db-url"],
             "event": {**expected["event"], "exposure": "internet"},
         }
+
+    def test_the_manifest_names_the_table_and_the_bucket_of_each_store(
+        self, project: Project
+    ) -> None:
+        path = project(
+            SetKey("shop", {"cart": {"table": "shop-carts"}, "raw": {"bucket": "${shop.lake}"}}),
+            SetKey("shop.lake", "shop-raw"),
+            SetKey("stores.carts", {"backend": "dynamodb", "table": "${shop.cart.table}"}),
+            SetKey("stores.raw", {"backend": "s3", "bucket": "${shop.raw.bucket}"}),
+        )
+
+        result = self._manifest(path)
+
+        assert result.exit_code == 0, result.stderr
+        assert json.loads(result.stdout)["stores"] == {
+            **self._expected()["stores"],
+            "carts": {"backend": "dynamodb", "table": "shop-carts", "bucket": None},
+            "raw": {"backend": "s3", "table": None, "bucket": "shop-raw"},
+        }
+
+    def test_a_store_backend_given_by_a_placeholder_is_refused_even_when_it_resolves(
+        self, project: Project, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("REPORTS_BACKEND", "none")
+
+        result = self._manifest(
+            project(SetKey("stores.reports.backend", "${oc.env:REPORTS_BACKEND}"))
+        )
+
+        assert result.exit_code == 1
+        assert "stores.reports.backend must be written" in result.stderr
 
     def test_one_service_lists_the_visibility_each_queue_takes_from_its_own_service(
         self, project: Project
@@ -631,6 +667,21 @@ class TestDeployManifest:
                 "matches no route declared by a Python interface",
             ),
             (_unchanged, ("--service", "billing"), "declares no service 'billing'"),
+            (
+                SetKey("stores.raw", {"backend": "s3", "bucket": "${ssm:/shop/bucket}"}),
+                (),
+                "stores.raw.bucket must be written",
+            ),
+            (
+                SetKey("stores.raw", {"backend": "s3", "bucket": "${stores.raw.bucket}"}),
+                (),
+                "stores.raw.bucket refers to itself",
+            ),
+            (
+                SetKey("stores.carts", {"backend": "dynamodb"}),
+                (),
+                "stores.carts.table must be a name",
+            ),
         ],
         ids=[
             "handler-placeholder",
@@ -650,6 +701,9 @@ class TestDeployManifest:
             "wildcard-parameter",
             "unmatched-disabled-route",
             "unknown-service",
+            "bucket-placeholder",
+            "bucket-circular",
+            "table-missing",
         ],
     )
     def test_a_manifest_that_cannot_be_complete_is_refused(
