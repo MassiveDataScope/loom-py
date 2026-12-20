@@ -49,8 +49,8 @@ from tests.integration.hexagonal.adapters import ANA, BO, gateway_root
 from tests.integration.hexagonal.shipping import TrackShipment, TrackShipmentJob
 
 SHIPPING = "tests.integration.hexagonal.shipping"
-API_SERVICE = "acme-api"
-WORKER_SERVICE = "acme-worker"
+API_SERVICE = "acme_api"
+WORKER_SERVICE = "acme_worker"
 STATUS = "in transit"
 PATH_TO_GATEWAY = "TrackShipment -> queries: ShipmentQueries: gateway"
 CALLERS = pytest.mark.parametrize("caller", [ANA, BO], ids=["ana", "bo"])

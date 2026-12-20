@@ -16,7 +16,7 @@ from loom.serverless.aws.lambda_.interfaces import HttpService
 from loom.serverless.aws.lambda_.services import HttpTrigger, ServicesConfig
 
 
-class TestWrittenLambdaAuth:
+class TestWrittenServiceAuth:
     @pytest.mark.parametrize("display", [repr, str, dump_config], ids=["repr", "str", "dump"])
     def test_lambda_config_displays_masked_keys(
         self,

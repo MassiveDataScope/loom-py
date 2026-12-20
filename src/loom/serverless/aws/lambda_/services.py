@@ -15,6 +15,7 @@ service leaves out.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Collection, Iterator, Mapping
 from enum import StrEnum
 from typing import Annotated, Any, ClassVar, Final, Literal, Self
@@ -34,6 +35,7 @@ DEFAULTS_KEY: Final = "defaults"
 """The reserved key of ``services`` holding what every service shares."""
 DEFAULT_HANDLER: Final = "entry.app"
 """The handler of an application that declares none."""
+_SERVICE_NAME: Final = re.compile(r"[A-Za-z_]\w*", re.ASCII)
 _FIFO_BATCH_LIMIT = 10
 _VISIBILITY_PER_TIMEOUT = 6
 """AWS's advice for a queue a function consumes: six times its timeout, plus the batching window."""
@@ -382,11 +384,13 @@ class Service(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fields
         """Decode the service *name* as written.
 
         Raises:
-            ConfigError: When it takes the name that serves FastAPI, its kind of
-                runtime is not one loom serves, or a key is unknown, missing or
-                invalid.
+            ConfigError: When its name is no Python identifier or the one that
+                serves FastAPI, its kind of runtime is not one loom serves, or a
+                key is unknown, missing or invalid.
         """
         where = f"{ConfigSection.SERVICES}.{name}"
+        if not _SERVICE_NAME.fullmatch(name):
+            raise ConfigError(f"{where} must be named by a Python identifier")
         if name == FASTAPI_ENTRY:
             raise ConfigError(
                 f"{where} is reserved: app.entry {name!r} serves the application with FastAPI, "
@@ -506,14 +510,15 @@ class ServicesConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown
         """Decode ``services`` as written, ``defaults`` applied to every service.
 
         Raises:
-            ConfigError: When a service is called ``defaults`` or ``fastapi``,
-                names a kind of runtime loom does not serve or a store that is undeclared,
-                repeated or ``settings``, declares an unknown key, a value out
-                of range, a trigger key of another source, a queued trigger a
-                retry key, a placeholder in its ``job`` or ``identity``, a
-                ``batch_size`` over 10 without a ``batching_window_s`` (reported
-                as a FIFO limit when the written queue URL is FIFO), or an
-                interface or a queue another service serves.
+            ConfigError: When a service is called ``defaults``, ``fastapi`` or
+                by no Python identifier, names a kind of runtime loom does not
+                serve or a store that is undeclared, repeated or ``settings``,
+                declares an unknown key, a value out of range, a trigger key of
+                another source, a queued trigger a retry key, a placeholder in
+                its ``job`` or ``identity``, a ``batch_size`` over 10 without a
+                ``batching_window_s`` (reported as a FIFO limit when the
+                written queue URL is FIFO), or an interface or a queue another
+                service serves.
         """
         config = cls._unresolved(ctx)
         owners: dict[str, str] = {}

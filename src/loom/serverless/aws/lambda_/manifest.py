@@ -39,7 +39,6 @@ from loom.serverless.aws.lambda_.services import (
 from loom.serverless.aws.lambda_.trigger_jobs import ServiceJobs
 
 _HANDLER: Final = re.compile(r"[A-Za-z_][\w.]*\.\w+", re.ASCII)
-_SERVICE: Final = re.compile(r"[A-Za-z_]\w*", re.ASCII)
 _RESOLVERS: Final = ("secrets", "ssm")
 _MAPPING_KEYS: Final = ("batch_size", "batching_window_s", "max_concurrency")
 
@@ -155,10 +154,6 @@ class _ManifestBuilder:
 
     def service(self, name: str, service: Service) -> ServiceManifest:
         """Describe the service *name* and the resources its trigger uses."""
-        if not _SERVICE.fullmatch(name):
-            raise ConfigError(
-                f"{ConfigSection.SERVICES}.{name} must be named by a Python identifier"
-            )
         trigger = service.trigger
         event: dict[str, Any]
         if isinstance(trigger, HttpTrigger):

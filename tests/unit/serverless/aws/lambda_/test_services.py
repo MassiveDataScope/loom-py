@@ -405,6 +405,11 @@ class TestServiceRuntimes:
         with pytest.raises(ConfigError, match=r"services\.defaults is reserved"):
             self._declared_in({"defaults": {key: service[key]}})
 
+    @pytest.mark.parametrize("name", ["acme-api", "admin.api", "función", "1st"])
+    def test_a_service_named_by_no_identifier_is_refused(self, name: str) -> None:
+        with pytest.raises(ConfigError, match="must be named by a Python identifier"):
+            self._declared_in({name: lambda_service(_HTTP)})
+
     def test_a_service_called_as_the_fastapi_entry_is_refused(self) -> None:
         with pytest.raises(ConfigError, match=r"services\.fastapi is reserved"):
             self._declared_in({"fastapi": lambda_service(_HTTP)})
