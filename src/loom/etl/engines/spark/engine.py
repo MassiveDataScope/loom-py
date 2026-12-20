@@ -7,9 +7,8 @@ from dataclasses import dataclass
 from typing import Any, cast
 
 from loom.core.errors import InvalidUse
-from loom.etl.checkpoint._options import CheckpointEncryption
-from loom.etl.engines.spark._checkpoint import SparkCheckpointIO
 from loom.etl.engines.spark._reader import SparkSourceReader
+from loom.etl.engines.spark._temp import SparkTempIO
 from loom.etl.engines.spark._writer import SparkTargetWriter
 from loom.etl.event import EtlEvent, EtlKey
 from loom.etl.lineage._config import LineageConfig
@@ -23,6 +22,7 @@ from loom.etl.ports.contracts import (
 )
 from loom.etl.storage._config import StorageConfig, StorageEngine
 from loom.etl.storage._locator import StorageLocator
+from loom.etl.temp._options import TempEncryption
 
 _log = logging.getLogger(__name__)
 
@@ -83,17 +83,15 @@ class SparkRunBackends(RunBackends):
         """Return ``None``: ClickHouse client steps do not apply to Spark yet."""
         return None
 
-    def checkpoint_io(self) -> SparkCheckpointIO:
-        """Build the checkpoint I/O of the session, warning of encryption options it ignores."""
-        encryption = CheckpointEncryption.from_storage(
-            self.storage.checkpoint_storage_options or {}
-        )
+    def temp_io(self) -> SparkTempIO:
+        """Build the temp I/O of the session, warning of encryption options it ignores."""
+        encryption = TempEncryption.from_storage(self.storage.temp_storage_options or {})
         if encryption.options:
             _log.warning(
-                EtlEvent.CHECKPOINT_ENCRYPTION_IGNORED,
+                EtlEvent.TEMP_ENCRYPTION_IGNORED,
                 extra={EtlKey.OPTION_KEYS: sorted(encryption.options)},
             )
-        return SparkCheckpointIO(self.session)
+        return SparkTempIO(self.session)
 
 
 __all__ = ["SparkEtlEngine", "SparkRunBackends"]

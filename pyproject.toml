@@ -434,7 +434,7 @@ extend-immutable-calls = [
 "tests/unit/core/repository/test_record_layout.py" = ["TID251"]
 "tests/unit/etl/engines/test_upsert_delete_flag_support.py" = ["TID251"]
 "tests/unit/etl/engines/test_write_policy_historify.py" = ["TID251"]
-"tests/unit/etl/engines/test_polars/test_checkpoint_polars.py" = ["TID251"]
+"tests/unit/etl/engines/test_polars/test_temp_polars.py" = ["TID251"]
 "tests/unit/etl/client_step/test_client_step.py" = ["TID251"]
 "tests/unit/etl/engines/test_polars/sources/test_mongo_reader.py" = ["TID251"]
 "tests/unit/etl/engines/test_polars/test_clickhouse_writer.py" = ["TID251"]
@@ -664,7 +664,7 @@ layers = [
     "executor | maintenance",
     "compiler",
     "ports",
-    "checkpoint | lineage",
+    "temp | lineage",
     "pipeline",
     "storage",
     "declarative",

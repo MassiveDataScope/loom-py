@@ -21,9 +21,9 @@ from prefect.runtime import flow_run as prefect_flow_run
 from prefect.settings import PREFECT_LOGGING_TO_API_ENABLED, temporary_settings
 
 from loom.core.plugins import entrypoints as entrypoints_module
-from loom.etl import CheckpointStore, ETLRunner
+from loom.etl import ETLRunner, TempStore
 from loom.etl.deployment import RunProgress
-from loom.etl.engines.polars._checkpoint import PolarsCheckpointIO
+from loom.etl.engines.polars._temp import PolarsTempIO
 from loom.etl.testing import InMemorySourceReader, InMemoryTargetWriter
 from loom.prefect import backfill_flow, deploy_flow, etl_flow
 from loom.prefect.flow import _backfill_body, _body, _maintenance, _params
@@ -280,7 +280,7 @@ def published(tmp_path: Path, from_yaml: MagicMock) -> InMemoryTargetWriter:
     from_yaml.return_value = ETLRunner(
         InMemorySourceReader({"src": pl.LazyFrame({"id": [1]})}),
         writer,
-        checkpoint_store=CheckpointStore(str(tmp_path / "temps"), backend=PolarsCheckpointIO({})),
+        temp_store=TempStore(str(tmp_path / "temps"), backend=PolarsTempIO({})),
     )
     return writer
 

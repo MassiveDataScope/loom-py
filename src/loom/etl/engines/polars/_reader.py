@@ -65,7 +65,7 @@ class PolarsSourceReader(SourceReader):
             return self._read_dynamodb(spec, params_instance)
         raise InvalidType(
             f"PolarsSourceReader does not support source kind {spec.kind!r}. "
-            "TEMP sources are handled by CheckpointStore."
+            "TEMP sources are handled by TempStore."
         )
 
     def read_streaming(self, spec: SourceSpec, params_instance: Any, /) -> pl.LazyFrame:

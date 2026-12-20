@@ -22,7 +22,6 @@ from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.core.plugins.optional import import_optional
 from loom.core.runner import flush_runner
 from loom.etl._run_attempt import RunAttempt
-from loom.etl.checkpoint import CheckpointStore, FsspecTempCleaner, TempCleaner
 from loom.etl.compiler import ETLCompiler
 from loom.etl.event import EtlEvent, EtlKey
 from loom.etl.executor import ETLExecutor, ParallelDispatcher
@@ -45,6 +44,7 @@ from loom.etl.storage._config import (
     convert_storage_config,
     normalise_storage_section,
 )
+from loom.etl.temp import FsspecTempCleaner, TempCleaner, TempStore
 
 _log = logging.getLogger(__name__)
 
@@ -82,7 +82,7 @@ class ETLRunner:
         *,
         observability: Observability | None = None,
         dispatcher: ParallelDispatcher | None = None,
-        checkpoint_store: CheckpointStore | None = None,
+        temp_store: TempStore | None = None,
         client_executor: ClientCommandExecutor | None = None,
         config_context: ConfigContext | None = None,
         agents: AgentBatchRunner | None = None,
@@ -92,13 +92,13 @@ class ETLRunner:
             writer,
             observability=observability or Observability.noop(),
             dispatcher=dispatcher,
-            checkpoint_store=checkpoint_store,
+            temp_store=temp_store,
             client_executor=client_executor,
             config_context=config_context,
             agents=agents,
         )
         self._compiler = ETLCompiler(config_context=config_context, agents=agents)
-        self._checkpoint_store = checkpoint_store
+        self._temp_store = temp_store
 
     @classmethod
     def from_config(
@@ -199,14 +199,14 @@ class ETLRunner:
             )
         if extra_observers:
             observability = Observability([*observability.observers, *extra_observers])
-        checkpoint_store = None
-        if config.checkpoint_root:
+        temp_store = None
+        if config.temp_root:
             resolved_cleaner = cleaner or FsspecTempCleaner(
-                storage_options=config.checkpoint_storage_options or {}
+                storage_options=config.temp_storage_options or {}
             )
-            checkpoint_store = CheckpointStore(
-                root=config.checkpoint_root,
-                backend=backends.checkpoint_io(),
+            temp_store = TempStore(
+                root=config.temp_root,
+                backend=backends.temp_io(),
                 cleaner=resolved_cleaner,
             )
         if agents is not None and not isinstance(agents, UnservedAgents):
@@ -216,7 +216,7 @@ class ETLRunner:
             writer,
             observability=observability,
             dispatcher=dispatcher,
-            checkpoint_store=checkpoint_store,
+            temp_store=temp_store,
             client_executor=backends.client_executor(),
             config_context=config_context,
             agents=agents,
@@ -460,16 +460,16 @@ class ETLRunner:
             _log.debug(EtlEvent.PLAN_FILTERED, extra={EtlKey.PIPELINE: pipeline.__name__})
             plan = compiled.filtered(include)
         attempt = attempt or RunAttempt.first()
-        if self._checkpoint_store is not None:
-            self._checkpoint_store.open_attempt(attempt)
+        if self._temp_store is not None:
+            self._temp_store.open_attempt(attempt)
         needed = compiled.run_key_temp_names & plan.temp_names
         if needed and not attempt.run_key:
             raise InvalidUse(
-                f"Temporaries {sorted(needed)} have CheckpointScope.RUN_KEY and need a run key. "
+                f"Temporaries {sorted(needed)} have TempScope.RUN_KEY and need a run key. "
                 "Pass attempt=RunAttempt.first(run_key=...) to ETLRunner.run()."
             )
-        if self._checkpoint_store is not None and plan.steps:
-            self._checkpoint_store.discard_earlier_runs(attempt)
+        if self._temp_store is not None and plan.steps:
+            self._temp_store.discard_earlier_runs(attempt)
         finished = False
         try:
             self._executor.run_pipeline(plan, params, attempt)
@@ -478,8 +478,8 @@ class ETLRunner:
             try:
                 flush_runner(self)
             finally:
-                if self._checkpoint_store is not None:
-                    self._checkpoint_store.close_attempt(attempt, run_finished=finished)
+                if self._temp_store is not None:
+                    self._temp_store.close_attempt(attempt, run_finished=finished)
 
     def flush(self) -> None:
         """Flush buffered ETL observability sinks after a run."""
@@ -487,12 +487,12 @@ class ETLRunner:
 
     def cleanup_run_key(self, run_key: str) -> None:
         """Delete the ``RUN_KEY`` intermediates of a run that no attempt will continue."""
-        if self._checkpoint_store is None:
+        if self._temp_store is None:
             raise InvalidUse(
-                "cleanup_run_key() requires checkpoint_root (storage.temp.root) "
+                "cleanup_run_key() requires temp_root (storage.temp.root) "
                 "to be configured in storage YAML."
             )
-        self._checkpoint_store.cleanup_run_key(run_key)
+        self._temp_store.cleanup_run_key(run_key)
 
 
 __all__ = ["ETLRunner"]

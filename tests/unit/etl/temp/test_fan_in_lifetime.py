@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from loom.core.errors import InvalidType
-from tests.unit.etl.checkpoint.doubles import SalesRuns
+from tests.unit.etl.temp.doubles import SalesRuns
 
 _SALES = {"store": [{"id": 1}], "web": [{"id": 2}]}
 

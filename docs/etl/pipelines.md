@@ -186,7 +186,7 @@ storage:
   tmp_root: /var/lib/loom/lake/_tmp
 
   temp:
-    root: s3://my-lake/_checkpoints
+    root: s3://my-lake/_temp
     storage_options:
       aws_server_side_encryption: aws:kms
       aws_sse_kms_key_id: alias/loom-temp
@@ -245,7 +245,7 @@ in seconds (`storage.mongo`); `send_receive_timeout` is now `read_timeout` and
 naming the new one.
 
 Server-side encryption declared in `storage.temp.storage_options` is honoured by
-the Polars engine only; with `engine: spark` the checkpoint write goes through
+the Polars engine only; with `engine: spark` the temp write goes through
 Hadoop's S3A, which takes it from `fs.s3a.server-side-encryption-*` on the
 session instead.
 
@@ -318,7 +318,7 @@ respondio:
   in `execute()`, and may not share its name with a source alias (or with
   `client` on a `ClientStep`). A `StepSQL` cannot declare one.
 - **Containment.** A plan carries the key and the type, never the value, and
-  loom writes the value to no log, lifecycle event or checkpoint. A resolution
+  loom writes the value to no log, lifecycle event or temp. A resolution
   failure names the key and the expected type only: `ConfigValueError` (run
   time) and `ETLCompilationError` (compile time) carry no chained exception,
   since a `msgspec` message may quote the value. What the step does with the

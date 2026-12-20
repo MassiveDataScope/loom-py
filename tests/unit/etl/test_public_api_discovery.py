@@ -37,7 +37,7 @@ class TestPublicApiDiscovery:
             "loom.etl.runner",
             "loom.etl.schema",
             "loom.etl.storage",
-            "loom.etl.checkpoint",
+            "loom.etl.temp",
             "loom.etl.testing",
         ],
     )

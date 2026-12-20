@@ -101,7 +101,7 @@ class TestETLRunnerEngine:
         storage = make(
             StorageConfig,
             clickhouse=make(ClickHouseConnection, url=Dsn("clickhouse://host:8123/default")),
-            temp=make(TempConfig, root=Dsn("s3://bucket/checkpoints")),
+            temp=make(TempConfig, root=Dsn("s3://bucket/temps")),
         )
         observability = make(
             ETLObservabilityConfig,
@@ -116,15 +116,15 @@ class TestETLRunnerEngine:
             CountingEtlEngine.backend_calls,
             CountingEtlEngine.lineage_calls,
             CountingEtlEngine.client_calls,
-            CountingEtlEngine.checkpoint_calls,
+            CountingEtlEngine.temp_calls,
         ) == (1, 1, 1, 1, 1, 1)
 
-    def test_from_config_asks_for_no_lineage_writer_nor_checkpoint_io_it_does_not_declare(
+    def test_from_config_asks_for_no_lineage_writer_nor_temp_io_it_does_not_declare(
         self, counting_installed: InstalledEntryPoints
     ) -> None:
         ETLRunner.from_config(make(StorageConfig), installed=counting_installed)
 
-        assert (CountingEtlEngine.lineage_calls, CountingEtlEngine.checkpoint_calls) == (0, 0)
+        assert (CountingEtlEngine.lineage_calls, CountingEtlEngine.temp_calls) == (0, 0)
 
     def test_a_run_writes_its_lineage_to_the_tables_of_the_declared_database(
         self, counting_installed: InstalledEntryPoints

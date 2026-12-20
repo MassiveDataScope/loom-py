@@ -17,8 +17,8 @@ import msgspec
 from loom.core.config import ConfigContext
 from loom.core.errors import InvalidType
 from loom.etl.compiler._errors import ConfigValueError, ConfigValueFailure, InvalidStageError
-from loom.etl.declarative._checkpoint_scope import CheckpointScope
 from loom.etl.declarative._declared_table import ModelBoundSpec
+from loom.etl.declarative._temp_scope import TempScope
 from loom.etl.declarative.source import (
     FileSourceSpec,
     SourceSpec,
@@ -207,7 +207,7 @@ class StepPlan:
         return frozenset(
             (source.temp_name, writer)
             for source in (binding.spec for binding in self.source_bindings)
-            if isinstance(source, TempSourceSpec) and source.scope is CheckpointScope.ATTEMPT
+            if isinstance(source, TempSourceSpec) and source.scope is TempScope.ATTEMPT
             for writer in source.writers or (None,)
         )
 

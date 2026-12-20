@@ -11,7 +11,6 @@ import pytest
 
 from loom.core.errors import InvalidType
 from loom.etl import (
-    CheckpointScope,
     ETLPipeline,
     ETLProcess,
     ETLRunner,
@@ -21,8 +20,9 @@ from loom.etl import (
     IntoTable,
     IntoTemp,
     RunAttempt,
+    TempScope,
 )
-from loom.etl.checkpoint import CheckpointIO, CheckpointStore
+from loom.etl.temp import TempIO, TempStore
 from loom.etl.testing import InMemorySourceReader, InMemoryTargetWriter
 from loom.testing import make
 from tests.unit.etl.doubles import OrdersStagingAStep, RunDateIgnoredParams
@@ -32,14 +32,14 @@ from tests.unit.etl.doubles import OrdersStagingAStep, RunDateIgnoredParams
 class StoreBackend:
     """How to open the I/O of an engine, build one of its frames and read the rows back."""
 
-    open_io: Callable[[], CheckpointIO]
+    open_io: Callable[[], TempIO]
     frame: Callable[[list[dict[str, Any]]], Any]
     rows: Callable[[Any], list[dict[str, Any]]]
 
 
 class StoreSalesStep(ETLStep[RunDateIgnoredParams]):
     store = FromTable("raw.store_sales")
-    target = IntoTemp("sales", scope=CheckpointScope.RUN_KEY, is_fan_in=True)
+    target = IntoTemp("sales", scope=TempScope.RUN_KEY, is_fan_in=True)
 
     def execute(self, params: RunDateIgnoredParams, *, store: Any) -> Any:  # type: ignore[override]
         return store
@@ -47,7 +47,7 @@ class StoreSalesStep(ETLStep[RunDateIgnoredParams]):
 
 class WebSalesStep(ETLStep[RunDateIgnoredParams]):
     web = FromTable("raw.web_sales")
-    target = IntoTemp("sales", scope=CheckpointScope.RUN_KEY, is_fan_in=True)
+    target = IntoTemp("sales", scope=TempScope.RUN_KEY, is_fan_in=True)
 
     def execute(self, params: RunDateIgnoredParams, *, web: Any) -> Any:  # type: ignore[override]
         return web
@@ -85,14 +85,14 @@ class RowsWriter(InMemoryTargetWriter):
 
 
 class SalesRuns:
-    """Runs the sales steps of one run key over one checkpoint root, one attempt after another."""
+    """Runs the sales steps of one run key over one temp root, one attempt after another."""
 
     STEPS = ("StoreSalesStep", "WebSalesStep", "AllSalesStep")
 
     def __init__(self, root: Path, backend: StoreBackend) -> None:
         self._backend = backend
         self._writer = RowsWriter(backend.rows)
-        self._store = CheckpointStore(str(root), backend.open_io())
+        self._store = TempStore(str(root), backend.open_io())
 
     @staticmethod
     def first() -> RunAttempt:
@@ -110,7 +110,7 @@ class SalesRuns:
         """Run one attempt and return the rows it left in the table."""
         rows = {"store": store, "web": web, "orders": [{"id": 0}]}
         reader = InMemorySourceReader({k: self._backend.frame(v) for k, v in rows.items()})
-        ETLRunner(reader, self._writer, checkpoint_store=self._store).run(
+        ETLRunner(reader, self._writer, temp_store=self._store).run(
             SalesPipeline, make(RunDateIgnoredParams), include=include, attempt=attempt
         )
         return self._writer.tables[-1]

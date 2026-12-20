@@ -9,14 +9,35 @@
   `temp_name`, `scope`, `is_fan_in`). Read those values from the compiled spec of the step
   (`StepPlan.source_bindings[...].spec`, `StepPlan.target_binding.spec`) instead. `Sources.aliases` stays.
 
+- **ETL:** the intermediate data a step writes for another step is called temp everywhere,
+  and checkpoint names only the Delta log operation. Rename: `loom.etl.checkpoint` to
+  `loom.etl.temp`, `CheckpointStore` to `TempStore`, `CheckpointScope` to `TempScope`,
+  `CheckpointIO` to `TempIO`, `CheckpointCleanupError` to `TempCleanupError`,
+  `CheckpointRoot`, `CheckpointOptions`, `CheckpointEncryption` and `CheckpointAddress` to
+  `TempRoot`, `TempOptions`, `TempEncryption` and `TempAddress`, `RunBackends.checkpoint_io()`
+  to `temp_io()`, `StorageConfig.checkpoint_root` to `temp_root`,
+  `StorageConfig.checkpoint_storage_options` to `temp_storage_options`, the `checkpoint_store=`
+  keyword of `ETLRunner` and `ETLExecutor` to `temp_store=`, and `EtlEvent.CHECKPOINT_*` and
+  `EtlKey.CHECKPOINT` to `EtlEvent.TEMP_*` and `EtlKey.TEMP`. `MaintainTable(...).checkpoint()`
+  and `CheckpointSpec` do not change, and neither do the YAML keys.
+
+- **ETL (logging):** the log events and the key of the temp store are renamed. Update the log
+  queries and alerts: `loom.etl.checkpoint_missed`, `checkpoint_hit`, `checkpoint_written`,
+  `checkpoint_cleaned`, `checkpoint_options_ignored`, `checkpoint_encryption_ignored` and
+  `checkpoint_cleanup_failed` are now `loom.etl.temp_missed`, `temp_hit`, `temp_written`,
+  `temp_cleaned`, `temp_options_ignored`, `temp_encryption_ignored` and `temp_cleanup_failed`,
+  and the key `loom.etl.checkpoint` is `loom.etl.temp`. The loggers `loom.etl.checkpoint.*`
+  are `loom.etl.temp.*`, `loom.etl.engines.polars._checkpoint` is `..._temp` and the same
+  holds for Spark.
+
 - **ETL:** optional arguments of the runner, executor, compiler, compilation error, maintenance
-  builders, `CheckpointStore` and `FromConfig` are keyword-only. `ETLRunner(reader, writer, *, observability=...,
-  dispatcher=..., checkpoint_store=..., client_executor=..., config_context=..., agents=...)` and
+  builders, `TempStore` and `FromConfig` are keyword-only. `ETLRunner(reader, writer, *, observability=...,
+  dispatcher=..., temp_store=..., client_executor=..., config_context=..., agents=...)` and
   `ETLExecutor` take them by name; pass the observability as `observability=`. `ETLRunner.from_config`,
   `from_spark` and `from_dict` take it as `observability=` too (`from_config(config, obs)` becomes
   `from_config(config, observability=obs)`). Write `ETLCompiler(catalog=...)`,
   `ETLCompilationError(code, component, message, field=...)`,
-  `CheckpointStore(root, backend, cleaner=...)` and `FromConfig("key", value_type=...)`.
+  `TempStore(root, backend, cleaner=...)` and `FromConfig("key", value_type=...)`.
 
 - **ETL:** the maintenance builders take their options by name and `z_order_by` takes its columns
   as arguments. Write `.vacuum(retention_hours=168)`, `.compact(target_size=...)` and
@@ -100,7 +121,7 @@
 - **ETL:** a launch of some processes that leaves steps undone no longer ends the run. Its
   progress and its `RUN_KEY` temporaries stay, and the next launch of the run key runs only
   the steps that are left. `ETLRunner.run` takes `finishes_run=False` for this, and
-  `CheckpointStore.close_attempt` takes `run_finished=` in place of `succeeded=`.
+  `TempStore.close_attempt` takes `run_finished=` in place of `succeeded=`.
 
 - **ETL:** a launch delivered again after its run was completed, with the same
   `DeploymentRunRequest.launch`, runs nothing. In Prefect the launch is the flow run id.
@@ -168,7 +189,7 @@
   `plan.stage_names` is new: every process and step name `include=` accepts.
   So is `plan.steps_left(done)`, the steps a later attempt has to run.
   So are `plan.temp_names`, every temp a step writes or reads, and `plan.run_key_temp_names`,
-  the ones written with `CheckpointScope.RUN_KEY`.
+  the ones written with `TempScope.RUN_KEY`.
   `validate_step_catalog`, `validate_process_catalog`, `validate_plan_catalog` and
   `validate_plan_temps` are gone: `ETLCompiler(catalog)` checks the tables in `compile_step`,
   `compile_process` and `compile`. Only `compile` checks the temps, with or without a catalog.
@@ -207,10 +228,10 @@
   and two names that Spark reads as one column, such as `ID` and `id`.
   Two writers of one temp need step names that differ in more than upper case
   (`DUPLICATE_FAN_IN_WRITER`), so one step cannot be listed twice as a writer.
-  `CheckpointIO.write` and `CheckpointStore.put` take `writer=` in place of `append=`.
-  `CheckpointIO.probe` takes `writer=` and returns one part, `CheckpointIO.union` is new and
-  joins them, and `CheckpointStore.get` takes the `writers` to join and the `scope`.
-  The events `CHECKPOINT_HIT` and `CHECKPOINT_MISSED` are now logged once for each part,
+  `TempIO.write` and `TempStore.put` take `writer=` in place of `append=`.
+  `TempIO.probe` takes `writer=` and returns one part, `TempIO.union` is new and
+  joins them, and `TempStore.get` takes the `writers` to join and the `scope`.
+  The events `TEMP_HIT` and `TEMP_MISSED` are now logged once for each part,
   with its own URI.
 
 - **ETL:** the name of a temp ignores upper case and the blanks around it: `IntoTemp("Sales")`
@@ -228,12 +249,12 @@
   `correlation_id`, `attempt` and `last_attempt` with
   `attempt=RunAttempt.first(run_key="...")`, and pass `failed.next_attempt()` to retry.
   `RunAttempt` is imported from `loom.etl`. `last_attempt` has no replacement: temps
-  with `CheckpointScope.RUN_KEY` are deleted when an attempt succeeds and kept
+  with `TempScope.RUN_KEY` are deleted when an attempt succeeds and kept
   when it fails or when `include` selects no step, and the warning `loom.etl.correlation_not_cleaned` is gone.
 
 - **ETL:** a temp is scoped by the identifier it lives with. Replace
-  `CheckpointScope.RUN` with `CheckpointScope.ATTEMPT` (still the default),
-  `CheckpointScope.CORRELATION` with `CheckpointScope.RUN_KEY` (their values are now
+  `TempScope.RUN` with `TempScope.ATTEMPT` (still the default),
+  `TempScope.CORRELATION` with `TempScope.RUN_KEY` (their values are now
   `"attempt"` and `"run_key"`), and
   `runner.cleanup_correlation(id)` with `runner.cleanup_run_key(run_key)`. Temps are
   stored under `attempts/` and `run-keys/`; delete the old `runs/` and
@@ -244,15 +265,15 @@
   and may not start with `.`; any other is refused too, because keys such as `..`,
   `sales::file` or `*` could delete the temps of other runs, and some disks keep `Sales`
   and `sales` in one folder. In Prefect this applies to a `correlation_id` set by hand;
-  the next entry covers the ones loom computes. `CheckpointStore.put` and `get`
+  the next entry covers the ones loom computes. `TempStore.put` and `get`
   take `attempt=`,
   `close_attempt` replaces `cleanup_run`, and `cleanup_run_key` replaces
   `cleanup_correlation`. The log event
-  `loom.etl.checkpoint_cleanup_failed` replaces `checkpoint_run_cleanup_failed` and
+  `loom.etl.temp_cleanup_failed` replaces `checkpoint_run_cleanup_failed` and
   `checkpoint_correlation_cleanup_failed`, and also `checkpoint_cleanup_skipped`:
-  `FsspecTempCleaner.delete_tree` raises, and `CheckpointStore` logs it,
+  `FsspecTempCleaner.delete_tree` raises, and `TempStore` logs it,
   always as a warning.
-  `CheckpointCleanupError`, which nothing raised, is removed. Only `ETLRunner.run`
+  `TempCleanupError`, which nothing raised, is removed. Only `ETLRunner.run`
   deletes temps; `ETLExecutor.run_pipeline` no longer does.
 
 - **Prefect:** the run keys that loom computes from a date or datetime change, and some others.
@@ -323,21 +344,21 @@
   declared type, or the OmegaConf error of a key that crosses a list, reached the
   caller and could carry the config value. Update any handler that caught those.
 
-- **ETL:** `CheckpointStore` requires `backend`. It no longer falls back to the
-  Polars checkpoint I/O, and passing `None` is not supported. `ETLRunner` already
-  passes the backend of its engine; pass your own `CheckpointIO` if you build a
+- **ETL:** `TempStore` requires `backend`. It no longer falls back to the
+  Polars temp I/O, and passing `None` is not supported. `ETLRunner` already
+  passes the backend of its engine; pass your own `TempIO` if you build a
   store yourself.
 
-- **ETL:** a `CheckpointScope` pickled with an earlier version no longer loads,
+- **ETL:** a `TempScope` pickled with an earlier version no longer loads,
   because the enum is defined in another module. Rebuild it as
-  `CheckpointScope.ATTEMPT` if it was `RUN`, or as `CheckpointScope.RUN_KEY` if it was
+  `TempScope.ATTEMPT` if it was `RUN`, or as `TempScope.RUN_KEY` if it was
   `CORRELATION`. Importing it from
-  `loom.etl` or `loom.etl.checkpoint` does not change.
+  `loom.etl` or `loom.etl.temp` does not change.
 
-- **ETL:** the checkpoint backends log under new names. Update any logging
-  configuration that names them: `loom.etl.checkpoint._io._polars` is now
-  `loom.etl.engines.polars._checkpoint`, and `loom.etl.checkpoint._io._spark` is
-  now `loom.etl.engines.spark._checkpoint`.
+- **ETL:** the temp backends log under new names. Update any logging
+  configuration that names them: `loom.etl.temp._io._polars` is now
+  `loom.etl.engines.polars._temp`, and `loom.etl.temp._io._spark` is
+  now `loom.etl.engines.spark._temp`.
 
 - **ETL:** `SparkStepRunner` now applies read declarations to table and file seeds.
   Supply raw rows as stored before filtering, selection, casting and decoding.
@@ -1048,28 +1069,28 @@
 - **etl:** the `loom.etl.engines` plugin contract changes. An engine has one
   method, `EtlEngine.for_run(storage, spark=None)`, which returns the
   `RunBackends` of one run: `io()`, `lineage_writer(lineage)`,
-  `client_executor()` and `checkpoint_io()`. `create_backends`,
+  `client_executor()` and `temp_io()`. `create_backends`,
   `create_lineage_writer` and `create_client_executor` are removed, and the
-  engine now builds the checkpoint I/O the runner used to choose. `EtlEngine`
+  engine now builds the temp I/O the runner used to choose. `EtlEngine`
   and `RunBackends` are imported from `loom.etl.ports.contracts`
   (`EtlEngine` was in `loom.etl.runner._engines`).
   - The Spark engine requires the session once, in `for_run`; the separate
     refusal of `create_lineage_writer` without a session is gone with the method.
-  - The warning `CHECKPOINT_ENCRYPTION_IGNORED` keeps its event and fields and
+  - The warning `TEMP_ENCRYPTION_IGNORED` keeps its event and fields and
     is logged by `loom.etl.engines.spark.engine`.
   - Internal: `loom.etl.runner._wiring` is removed; `resolve_engine(config, spark)`
     is `StorageConfig.run_engine(spark)`.
-  - `CheckpointIO`, the type `checkpoint_io()` returns, is exported from
-    `loom.etl.checkpoint`.
-  - Invalid checkpoint roots, including cloud URIs with a whitespace-only
+  - `TempIO`, the type `temp_io()` returns, is exported from
+    `loom.etl.temp`.
+  - Invalid temp roots, including cloud URIs with a whitespace-only
     authority, raise `ConfigError` during storage validation, before lineage
     validation. The message starts with `storage.temp.root must be a cloud URI`
-    instead of `checkpoint_root must be a cloud URI`.
+    instead of `temp_root must be a cloud URI`.
   **Migration:** in a third-party engine, write a class built from
   `(storage, spark)` and return it from `for_run`. Its `io()`,
   `lineage_writer(lineage)` and `client_executor()` take the bodies of
   `create_backends`, `create_lineage_writer` and `create_client_executor`.
-  Its `checkpoint_io()` is new: return a `loom.etl.checkpoint.CheckpointIO`,
+  Its `temp_io()` is new: return a `loom.etl.temp.TempIO`,
   an object with `probe(name, base)` and `write(name, base, data, *, append)`
   for the engine's frame type.
 - **checks:** `CompositionCheck` rejects an invalid id at construction. Deploy
@@ -2519,7 +2540,7 @@
 
 - **logging (contract):** the log contract is strict for every `loom.*` record: the test fixture fails on a text message, a `%` argument, an undeclared key, an opaque value or a retyped key, an architecture test rejects a literal as the first argument of a logging call in `src/loom`, the Prefect run logger local is named `run_logger`, and `docs/guides/logging.md` says what loom guarantees and what stays the developer's.
 
-- **logging (etl):** every record of the checkpoint store, compiler, executor, runner, engines, sources, targets and maintenance became an event of one `EtlEvent` (70 events named `etl.<subject>_<fact>`; the sources share `etl.source_query_started`, `etl.source_read_completed`, `etl.source_schema_inferred`, `etl.source_batch_read` and `etl.source_read_degraded`) with `EtlKey` (24 keys `loom.etl.<name>`, one value kind each) in `loom.etl.event`; the correlation id uses `loom.correlation_id`. About 90 text messages and the old ad hoc keys (`table`, `uri`, `rows`...) are gone: constants moved into the event name, the exception text into `exception.type`/`loom.error.code`, and values that only repeated configuration or another record were dropped.
+- **logging (etl):** every record of the temp store, compiler, executor, runner, engines, sources, targets and maintenance became an event of one `EtlEvent` (70 events named `etl.<subject>_<fact>`; the sources share `etl.source_query_started`, `etl.source_read_completed`, `etl.source_schema_inferred`, `etl.source_batch_read` and `etl.source_read_degraded`) with `EtlKey` (24 keys `loom.etl.<name>`, one value kind each) in `loom.etl.event`; the correlation id uses `loom.correlation_id`. About 90 text messages and the old ad hoc keys (`table`, `uri`, `rows`...) are gone: constants moved into the event name, the exception text into `exception.type`/`loom.error.code`, and values that only repeated configuration or another record were dropped.
 
 - **logging (authz, plugins):** the elevation records and the duplicate entry-point warning became events: `ElevationEvent` (`elevation.flags_clear_failed`, `elevation.invalidation_failed`) with `ElevationKey` (`loom.elevation.scopes`) and the exception type in `exception.type`, and `PluginsEvent` (`plugins.entry_point_duplicated`) with `PluginsKey` (`loom.plugins.group`, `loom.plugins.entry_point`, `loom.plugins.distributions`). Three text messages became events; both packages import `loom.core.log_names` and nothing else from loom.
 
@@ -2646,11 +2667,11 @@
   `ResourceKind` and `closing` from `loom.core.resources`.
 - **names:** Runtime runs the application. Plugin is what an entry point registers. Store, Engine, Ops and IO name the role. `close` ends a session and `shutdown` ends the application. `from_<source>` builds from an origin. `is_` and `has_` name booleans. Exceptions end in `Error`.
   **Migration:**
-  - **Modules:** `loom.ai.runtime` → `loom.ai.execution`; `loom.etl.runtime` → `loom.etl.ports`; `loom.rest.fastapi.adapter` → `loom.rest.fastapi.runtime`; `loom.celery.adapter` → `loom.celery.runtime`; `loom.prometheus.adapter` → `loom.prometheus.recorder`; `loom.core.transport.adapter` → `loom.core.transport.dispatcher`; `loom.core.command.adapter` → `loom.core.command.parser`; `loom.rest.adapter` → `loom.rest.parser`; `loom.rest.rest_adapter` → `loom.rest.dispatcher`; `loom.core.cache.abc.backend` → `loom.core.cache.abc.store`; `loom.core.stores.backend` → `loom.core.stores.plugin`; `loom.stores.sqlalchemy.backend` → `loom.stores.sqlalchemy.plugin`; `loom.stores.dynamodb.backend` → `loom.stores.dynamodb.plugin`; `loom.stores.mongo.backend` → `loom.stores.mongo.plugin`; `loom.ai.engines.pydantic_ai.provider` → `loom.ai.engines.pydantic_ai.plugin`; `loom.etl.backends.polars.provider` → `loom.etl.engines.polars.engine`; `loom.etl.backends.spark.provider` → `loom.etl.engines.spark.engine`; `loom.etl.runner._providers` → `loom.etl.runner._engines`; `loom.core.observability.runtime` → `loom.core.observability.observability`; `loom.core.projection.runtime` → `loom.core.projection.plan`; `loom.rest.fastapi.router_runtime` → `loom.rest.fastapi.router`; `loom.etl.backends` → `loom.etl.engines`; `loom.etl.checkpoint._backends` → `loom.etl.checkpoint._io`.
+  - **Modules:** `loom.ai.runtime` → `loom.ai.execution`; `loom.etl.runtime` → `loom.etl.ports`; `loom.rest.fastapi.adapter` → `loom.rest.fastapi.runtime`; `loom.celery.adapter` → `loom.celery.runtime`; `loom.prometheus.adapter` → `loom.prometheus.recorder`; `loom.core.transport.adapter` → `loom.core.transport.dispatcher`; `loom.core.command.adapter` → `loom.core.command.parser`; `loom.rest.adapter` → `loom.rest.parser`; `loom.rest.rest_adapter` → `loom.rest.dispatcher`; `loom.core.cache.abc.backend` → `loom.core.cache.abc.store`; `loom.core.stores.backend` → `loom.core.stores.plugin`; `loom.stores.sqlalchemy.backend` → `loom.stores.sqlalchemy.plugin`; `loom.stores.dynamodb.backend` → `loom.stores.dynamodb.plugin`; `loom.stores.mongo.backend` → `loom.stores.mongo.plugin`; `loom.ai.engines.pydantic_ai.provider` → `loom.ai.engines.pydantic_ai.plugin`; `loom.etl.backends.polars.provider` → `loom.etl.engines.polars.engine`; `loom.etl.backends.spark.provider` → `loom.etl.engines.spark.engine`; `loom.etl.runner._providers` → `loom.etl.runner._engines`; `loom.core.observability.runtime` → `loom.core.observability.observability`; `loom.core.projection.runtime` → `loom.core.projection.plan`; `loom.rest.fastapi.router_runtime` → `loom.rest.fastapi.router`; `loom.etl.backends` → `loom.etl.engines`; `loom.etl.temp._backends` → `loom.etl.temp._io`.
   - **Runtimes and composition:** `Adapter` → `Runtime`; `FastAPIAdapter` → `FastAPIRuntime`; `CeleryAdapter` → `CeleryRuntime`; `LambdaAdapter` → `LambdaRuntime`; `OverrideAdapter` → `OverrideRuntime`; `_HarnessAdapter` → `_HarnessRuntime`; `ObservabilityRuntime` → `Observability`; `RuntimeExecutor` → `UseCaseExecutor`; `RuntimeEvent` → `ExecutionEvent`; `_CeleryAsyncRuntime` → `_CeleryProcessBridge`; `_AsyncRuntimeProtocol` → `_ProcessBridgeProtocol`; `_build_async_runtime` → `_build_process_bridge`; `async_runtime` (Celery only) → `process_bridge`; `_RouteRuntime` → `RouteBinding`; `build_agent_runtime` → `build_agent_host`; `AiWiring.runtime` → `agent_host`; the composed log field `adapter` → `runtime`.
   - **Ports and implementations:** `LoomAdapter` → `UseCaseDispatcher`; `LoomRestAdapter` → `RestUseCaseDispatcher`; `AdapterRequest` → `ExecutionRequest`; `CommandAdapter` → `CommandParser`; `PydanticAdapter` → `PydanticCommandParser`; `MetricsAdapter` → `MetricsRecorder`; `PrometheusMetricsAdapter` → `PrometheusMetricsRecorder`; `PrometheusLifecycleAdapter` → `PrometheusLifecycleObserver`; `CacheBackend` → `CacheStore`; `cache_backend` → `cache_store`; `ContextFactory` → `ContextSupplier`; `ResourceManager` and `resource_manager_for` are removed from `loom.streaming.bytewax._operators` (callers use `ResourceLifecycle`; the class `ResourceManager` in `_resource_manager.py` stays); `StubCatalog` → `InMemoryCatalog`; `StubSourceReader` → `InMemorySourceReader`; `StubTargetWriter` → `InMemoryTargetWriter`; `StubRunObserver` → `RecordingRunObserver`.
   - **Stores and plugins:** `StoreBackend` → `StorePlugin`; `NoneBackend` → `NullStorePlugin`; `SQLAlchemyBackend` → `SQLAlchemyStorePlugin`; `DynamoDBBackend` → `DynamoDBStorePlugin`; `MongoBackend` → `MongoStorePlugin`; `StoreRuntime` → `StorePluginContext`; `BACKEND_ENTRY_POINT_GROUP` → `PLUGIN_ENTRY_POINT_GROUP`; `resolve_store_backend` → `resolve_store_plugin`; `Recipe.default_store_backend` → `default_store_plugin`; `StoreSpec.resolve_backend` → `resolve_plugin`; `store_backends` → `store_plugins`; the composed log field `backends` → `store_plugins`.
-  - **ETL:** `BackendProvider` → `EtlEngine`; `PolarsProvider` → `PolarsEtlEngine`; `SparkProvider` → `SparkEtlEngine`; `load_backend_provider` → `load_etl_engine`; `_BACKEND_EP_GROUP` → `_ENGINE_ENTRY_POINT_GROUP`; pyproject targets `loom.etl.engines.polars.engine:PolarsEtlEngine` and `loom.etl.engines.spark.engine:SparkEtlEngine`; `HistorifyBackend` → `HistorifyOps`; `PolarsHistorifyBackend` → `PolarsHistorifyOps`; `SparkHistorifyBackend` → `SparkHistorifyOps`; `_CheckpointBackend` → `_CheckpointIO`; `_PolarsCheckpointBackend` → `_PolarsCheckpointIO`; `_SparkCheckpointBackend` → `_SparkCheckpointIO`; `_InMemoryCheckpointBackend` → `_InMemoryCheckpointIO`; `BackendProjectionLoader` → `BatchProjectionLoader`; `make_memory_loader` → `build_memory_loader` (the function only; the descriptor method stays); `make_sql_loader` → `build_sql_loader`; `FromDynamoDb` → `FromDynamoDB`; `DynamoDbSourceSpec` → `DynamoDBSourceSpec`; `DynamoDbSourceReader` → `DynamoDBSourceReader`.
+  - **ETL:** `BackendProvider` → `EtlEngine`; `PolarsProvider` → `PolarsEtlEngine`; `SparkProvider` → `SparkEtlEngine`; `load_backend_provider` → `load_etl_engine`; `_BACKEND_EP_GROUP` → `_ENGINE_ENTRY_POINT_GROUP`; pyproject targets `loom.etl.engines.polars.engine:PolarsEtlEngine` and `loom.etl.engines.spark.engine:SparkEtlEngine`; `HistorifyBackend` → `HistorifyOps`; `PolarsHistorifyBackend` → `PolarsHistorifyOps`; `SparkHistorifyBackend` → `SparkHistorifyOps`; `_CheckpointBackend` → `_TempIO`; `_PolarsCheckpointBackend` → `_PolarsTempIO`; `_SparkCheckpointBackend` → `_SparkTempIO`; `_InMemoryCheckpointBackend` → `_InMemoryTempIO`; `BackendProjectionLoader` → `BatchProjectionLoader`; `make_memory_loader` → `build_memory_loader` (the function only; the descriptor method stays); `make_sql_loader` → `build_sql_loader`; `FromDynamoDb` → `FromDynamoDB`; `DynamoDbSourceSpec` → `DynamoDBSourceSpec`; `DynamoDbSourceReader` → `DynamoDBSourceReader`.
   - **Streaming:** enum `Backend` → `TableEngine`; `IntoTable(backend=)` → `IntoTable(engine=)`. The YAML `backend:` key is unchanged.
   - **AI:** `AgentRuntime` → `AgentHost`; `AgentEngineProvider` → `AgentEnginePlugin`; `PydanticAIEngineProvider` → `PydanticAIEnginePlugin`; `engine_provider` → `engine_plugin`; `ProviderIsland` → `ModelBuilder`.
   - **Exceptions:** `RuleViolation` → `RuleViolationError`; `RuleViolations` → `RuleViolationsError`; `StoresNotCommitted` → `StoresNotCommittedError`; `UnknownRole` → `UnknownRoleError`; `UnknownPermission` → `UnknownPermissionError`; `JobDelayRefused` → `JobDelayRefusedError`.
@@ -4269,7 +4290,7 @@
   `delete_flag`; `UpsertDeleteFlagError` and
   `UnsupportedUpsertDeleteFlagError` are exported from `loom.etl`.
 - **etl:** `PolarsStepRunner` tests steps that use temps and real Delta
-  targets. `FromTemp`/`IntoTemp` work through an in-memory `CheckpointStore`
+  targets. `FromTemp`/`IntoTemp` work through an in-memory `TempStore`
   that keeps the production checks (an `IntoTemp` step returning a
   `pl.DataFrame` raises `TypeError`, fan-in aligns to the first schema,
   RUN then CORRELATION lookup); temps persist across `run()` calls of one

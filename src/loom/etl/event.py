@@ -10,13 +10,13 @@ from loom.core.log_names import LogEvent, LogKey, ValueKind
 class EtlEvent(LogEvent):
     """The events the ETL compiler, executor, engines, sources and targets log."""
 
-    CHECKPOINT_MISSED = "loom.etl.checkpoint_missed"
-    CHECKPOINT_HIT = "loom.etl.checkpoint_hit"
-    CHECKPOINT_WRITTEN = "loom.etl.checkpoint_written"
-    CHECKPOINT_CLEANED = "loom.etl.checkpoint_cleaned"
-    CHECKPOINT_OPTIONS_IGNORED = "loom.etl.checkpoint_options_ignored"
-    CHECKPOINT_ENCRYPTION_IGNORED = "loom.etl.checkpoint_encryption_ignored"
-    CHECKPOINT_CLEANUP_FAILED = "loom.etl.checkpoint_cleanup_failed"
+    TEMP_MISSED = "loom.etl.temp_missed"
+    TEMP_HIT = "loom.etl.temp_hit"
+    TEMP_WRITTEN = "loom.etl.temp_written"
+    TEMP_CLEANED = "loom.etl.temp_cleaned"
+    TEMP_OPTIONS_IGNORED = "loom.etl.temp_options_ignored"
+    TEMP_ENCRYPTION_IGNORED = "loom.etl.temp_encryption_ignored"
+    TEMP_CLEANUP_FAILED = "loom.etl.temp_cleanup_failed"
 
     PIPELINE_COMPILED = "loom.etl.pipeline_compiled"
     STEP_COMPILED = "loom.etl.step_compiled"
@@ -98,7 +98,7 @@ class EtlKey(LogKey):
     STEP = "loom.etl.step"
     RUN_ID = "loom.etl.run_id"
     RUN_KEY = "loom.etl.run_key"
-    CHECKPOINT = "loom.etl.checkpoint"
+    TEMP = "loom.etl.temp"
     SCOPE = "loom.etl.scope"
     OPTION_KEYS = "loom.etl.option_keys", ValueKind.ARRAY
 

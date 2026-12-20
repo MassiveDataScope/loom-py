@@ -38,7 +38,7 @@ def counting_installed(installed: InstalledEntryPoints) -> InstalledEntryPoints:
     CountingEtlEngine.backend_calls = 0
     CountingEtlEngine.lineage_calls = 0
     CountingEtlEngine.client_calls = 0
-    CountingEtlEngine.checkpoint_calls = 0
+    CountingEtlEngine.temp_calls = 0
     CountingEtlEngine.lineage_refs = []
     CountingEtlEngine.table_path_uris = []
     return installed.with_entries(COUNTING_POLARS_ENGINE, COUNTING_DOUBLE_AS_SPARK)

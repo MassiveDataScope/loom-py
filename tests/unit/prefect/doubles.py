@@ -15,7 +15,6 @@ from prefect.settings import PREFECT_CLIENT_MAX_RETRIES
 from prefect.types import DateTime as PrefectDateTime
 
 from loom.etl import (
-    CheckpointScope,
     ETLParams,
     ETLPipeline,
     ETLProcess,
@@ -24,6 +23,7 @@ from loom.etl import (
     FromTemp,
     IntoTable,
     IntoTemp,
+    TempScope,
 )
 from loom.etl.maintenance import MaintenanceStep
 from tests.helpers.aws import ACCOUNT, OTHER_REGION
@@ -80,7 +80,7 @@ class AcmeSharedTempPipeline(ETLPipeline[AcmeSampleParams]):
     """Two processes joined by one temp; :meth:`over` sets how long the temp lives."""
 
     @classmethod
-    def over(cls, scope: CheckpointScope) -> type[ETLPipeline[AcmeSampleParams]]:
+    def over(cls, scope: TempScope) -> type[ETLPipeline[AcmeSampleParams]]:
         """The pipeline with its temp in *scope*."""
 
         class AcmeCollectStep(ETLStep[AcmeSampleParams]):

@@ -29,7 +29,7 @@ class FolderName(str):
     def __new__(cls, name: str) -> Self:
         if not _PLAIN.fullmatch(name):
             raise InvalidValue(
-                f"{name!r} cannot name a checkpoint folder: use lower-case ASCII letters, "
+                f"{name!r} cannot name a temp folder: use lower-case ASCII letters, "
                 "digits, '-', '_' and '.', and do not start with '.'."
             )
         return super().__new__(cls, name)

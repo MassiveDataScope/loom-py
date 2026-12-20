@@ -1,4 +1,4 @@
-"""Tests for IntoTemp, FromTemp, CheckpointScope and CheckpointStore."""
+"""Tests for IntoTemp, FromTemp, TempScope and TempStore."""
 
 from __future__ import annotations
 
@@ -14,7 +14,6 @@ import pytest
 
 from loom.core.errors import InvalidType, InvalidUse, InvalidValue
 from loom.etl import (
-    CheckpointScope,
     ETLPipeline,
     ETLProcess,
     ETLRunner,
@@ -25,21 +24,22 @@ from loom.etl import (
     IntoTemp,
     RunAttempt,
     Sources,
+    TempScope,
 )
-from loom.etl.checkpoint import CheckpointStore
 from loom.etl.compiler import ETLCompilationError, ETLCompiler, ETLErrorCode
 from loom.etl.declarative.source import SourceKind
-from loom.etl.engines.polars._checkpoint import PolarsCheckpointIO
+from loom.etl.engines.polars._temp import PolarsTempIO
 from loom.etl.event import EtlEvent, EtlKey
+from loom.etl.temp import TempStore
 from loom.etl.testing import (
     InMemoryCatalog,
     InMemorySourceReader,
     InMemoryTargetWriter,
 )
-from loom.etl.testing._checkpoint import InMemoryCheckpointIO
+from loom.etl.testing._temp import InMemoryTempIO
 from loom.testing import make
-from tests.unit.etl.checkpoint.doubles import StoreBackend
 from tests.unit.etl.doubles import RunDateIgnoredParams
+from tests.unit.etl.temp.doubles import StoreBackend
 
 
 class NormalizedProduceStep(ETLStep[RunDateIgnoredParams]):
@@ -86,7 +86,7 @@ class FailingCleaner(RecordingCleaner):
 
 class RunKeyProduceStep(NormalizedProduceStep):
     sources = Sources(raw=FromTable("raw.orders"))
-    target = IntoTemp("normalized", scope=CheckpointScope.RUN_KEY)
+    target = IntoTemp("normalized", scope=TempScope.RUN_KEY)
 
 
 class RunKeyProcess(ETLProcess[RunDateIgnoredParams]):
@@ -132,9 +132,9 @@ class GroupThenConsumePipeline(ETLPipeline[RunDateIgnoredParams]):
 class TestTempSpecConstruction:
     @pytest.mark.parametrize(
         "scope",
-        [CheckpointScope.ATTEMPT, CheckpointScope.RUN_KEY],
+        [TempScope.ATTEMPT, TempScope.RUN_KEY],
     )
-    def test_into_temp_scope_contract(self, scope: CheckpointScope) -> None:
+    def test_into_temp_scope_contract(self, scope: TempScope) -> None:
         target = IntoTemp("orders", scope=scope)
         spec = target._to_spec()
         assert spec.temp_name == "orders"
@@ -145,7 +145,7 @@ class TestTempSpecConstruction:
     def test_a_name_that_is_not_a_folder_of_its_own_is_refused(
         self, declare: Callable[[str], Any], name: str
     ) -> None:
-        with pytest.raises(InvalidValue, match="cannot name a checkpoint folder"):
+        with pytest.raises(InvalidValue, match="cannot name a temp folder"):
             declare(name)
 
     def test_a_name_ignores_upper_case_and_the_blanks_around_it(self) -> None:
@@ -200,20 +200,20 @@ class TestCompilerTempValidation:
         ETLCompiler(catalog=catalog).compile(GroupThenConsumePipeline)
 
 
-class TestCheckpointStore:
+class TestTempStore:
     def test_a_store_needs_a_backend(self, tmp_path: Path) -> None:
         with pytest.raises(TypeError, match="backend"):
-            CheckpointStore(str(tmp_path))  # type: ignore[call-arg]
+            TempStore(str(tmp_path))  # type: ignore[call-arg]
 
     def test_a_run_key_temp_outlives_a_failed_attempt_and_ends_with_a_success(
         self, tmp_path: Path, backend: StoreBackend
     ) -> None:
-        store = CheckpointStore(str(tmp_path), backend=backend.open_io())
+        store = TempStore(str(tmp_path), backend=backend.open_io())
         failed = RunAttempt.first(run_key="sales-2026")
         retry = failed.next_attempt()
         frame = backend.frame([{"id": 1}])
-        store.put("own", attempt=failed, scope=CheckpointScope.ATTEMPT, data=frame)
-        store.put("shared", attempt=failed, scope=CheckpointScope.RUN_KEY, data=frame)
+        store.put("own", attempt=failed, scope=TempScope.ATTEMPT, data=frame)
+        store.put("shared", attempt=failed, scope=TempScope.RUN_KEY, data=frame)
 
         store.close_attempt(failed, run_finished=False)
 
@@ -229,8 +229,8 @@ class TestCheckpointStore:
     def test_each_part_is_logged_as_found_or_missing_with_its_own_file(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
-        store = CheckpointStore(str(tmp_path), backend=PolarsCheckpointIO({}))
-        attempt, scope = RunAttempt.first(), CheckpointScope.ATTEMPT
+        store = TempStore(str(tmp_path), backend=PolarsTempIO({}))
+        attempt, scope = RunAttempt.first(), TempScope.ATTEMPT
         data = pl.LazyFrame({"id": [1]})
         store.put("sales", attempt=attempt, scope=scope, data=data, writer="StoreStep")
 
@@ -241,28 +241,28 @@ class TestCheckpointStore:
         assert [
             (record.message, vars(record)[EtlKey.URI])
             for record in caplog.records
-            if record.message in (EtlEvent.CHECKPOINT_HIT, EtlEvent.CHECKPOINT_MISSED)
+            if record.message in (EtlEvent.TEMP_HIT, EtlEvent.TEMP_MISSED)
         ] == [
-            (EtlEvent.CHECKPOINT_HIT, f"{folder}/StoreStep.arrow"),
-            (EtlEvent.CHECKPOINT_MISSED, f"{folder}/WebStep.arrow"),
+            (EtlEvent.TEMP_HIT, f"{folder}/StoreStep.arrow"),
+            (EtlEvent.TEMP_MISSED, f"{folder}/WebStep.arrow"),
         ]
 
     def test_a_reader_bound_to_the_attempt_does_not_find_a_run_key_temp(
         self, tmp_path: Path
     ) -> None:
-        store = CheckpointStore(str(tmp_path), backend=PolarsCheckpointIO({}))
+        store = TempStore(str(tmp_path), backend=PolarsTempIO({}))
         attempt = RunAttempt.first(run_key="sales-2026")
         data = pl.LazyFrame({"id": [1]})
-        store.put("sales", attempt=attempt, scope=CheckpointScope.RUN_KEY, data=data)
+        store.put("sales", attempt=attempt, scope=TempScope.RUN_KEY, data=data)
 
         with pytest.raises(FileNotFoundError, match="'sales' not found"):
-            store.get("sales", attempt=attempt, scope=CheckpointScope.ATTEMPT)
+            store.get("sales", attempt=attempt, scope=TempScope.ATTEMPT)
 
     def test_cleanup_run_key_deletes_an_abandoned_run(self, tmp_path: Path) -> None:
-        store = CheckpointStore(str(tmp_path), backend=PolarsCheckpointIO({}))
+        store = TempStore(str(tmp_path), backend=PolarsTempIO({}))
         attempt = RunAttempt.first(run_key="sales-2026")
         data = pl.LazyFrame({"id": [1]})
-        store.put("shared", attempt=attempt, scope=CheckpointScope.RUN_KEY, data=data)
+        store.put("shared", attempt=attempt, scope=TempScope.RUN_KEY, data=data)
 
         store.cleanup_run_key("sales-2026")
 
@@ -273,28 +273,28 @@ class TestCheckpointStore:
         "scope,data,error,match",
         [
             (
-                CheckpointScope.ATTEMPT,
+                TempScope.ATTEMPT,
                 {"not": "a frame"},
                 TypeError,
                 "Polars backend expects polars.LazyFrame",
             ),
-            (CheckpointScope.RUN_KEY, object(), ValueError, "run key"),
+            (TempScope.RUN_KEY, object(), ValueError, "run key"),
         ],
     )
     def test_store_put_validation(
         self,
         tmp_path: Path,
-        scope: CheckpointScope,
+        scope: TempScope,
         data: object,
         error: type[Exception],
         match: str,
     ) -> None:
-        store = CheckpointStore(root=str(tmp_path), backend=PolarsCheckpointIO({}))
+        store = TempStore(root=str(tmp_path), backend=PolarsTempIO({}))
         with pytest.raises(error, match=match):
             store.put("x", attempt=RunAttempt.first(), scope=scope, data=data)
 
     def test_store_get_raises_when_missing(self, tmp_path: Path) -> None:
-        store = CheckpointStore(root=str(tmp_path), backend=PolarsCheckpointIO({}))
+        store = TempStore(root=str(tmp_path), backend=PolarsTempIO({}))
         with pytest.raises(FileNotFoundError):
             store.get("missing", attempt=RunAttempt.first())
 
@@ -337,7 +337,7 @@ class TestRunnerTempCleanup:
         runner = ETLRunner(
             InMemorySourceReader(frames),
             InMemoryTargetWriter(),
-            checkpoint_store=CheckpointStore("mem://t", InMemoryCheckpointIO(), cleaner=cleaner),
+            temp_store=TempStore("mem://t", InMemoryTempIO(), cleaner=cleaner),
         )
         attempt = RunAttempt(run_id="r-1", attempt_id="a-1", run_key=run_key)
 
@@ -355,7 +355,7 @@ class TestRunnerTempCleanup:
         runner = ETLRunner(
             InMemorySourceReader({"raw": pl.LazyFrame({"id": [1]})}),
             InMemoryTargetWriter(),
-            checkpoint_store=CheckpointStore("mem://t", InMemoryCheckpointIO(), cleaner=cleaner),
+            temp_store=TempStore("mem://t", InMemoryTempIO(), cleaner=cleaner),
         )
 
         runner.run(
@@ -365,16 +365,14 @@ class TestRunnerTempCleanup:
         )
 
         assert cleaner.deleted == ["mem://t/attempts/a-1", "mem://t/run-keys/sales-2026"]
-        assert caplog.messages.count(EtlEvent.CHECKPOINT_CLEANUP_FAILED) == 2
+        assert caplog.messages.count(EtlEvent.TEMP_CLEANUP_FAILED) == 2
 
     def test_a_new_run_stops_when_it_cannot_delete_the_earlier_one(self) -> None:
         writer = InMemoryTargetWriter()
         runner = ETLRunner(
             InMemorySourceReader({"raw": pl.LazyFrame({"id": [1]})}),
             writer,
-            checkpoint_store=CheckpointStore(
-                "mem://t", InMemoryCheckpointIO(), cleaner=FailingCleaner()
-            ),
+            temp_store=TempStore("mem://t", InMemoryTempIO(), cleaner=FailingCleaner()),
         )
 
         with pytest.raises(PermissionError, match="access denied"):
@@ -395,7 +393,7 @@ class TestRunnerTempCleanup:
         runner = ETLRunner(
             InMemorySourceReader({}),
             InMemoryTargetWriter(),
-            checkpoint_store=CheckpointStore("mem://t", InMemoryCheckpointIO(), cleaner=cleaner),
+            temp_store=TempStore("mem://t", InMemoryTempIO(), cleaner=cleaner),
         )
 
         runner.run(
@@ -445,10 +443,10 @@ class TestRunnerTempCleanup:
         runner = ETLRunner(
             InMemorySourceReader({"raw": pl.LazyFrame({"id": [1]})}),
             writer,
-            checkpoint_store=CheckpointStore("mem://t", InMemoryCheckpointIO(), cleaner=cleaner),
+            temp_store=TempStore("mem://t", InMemoryTempIO(), cleaner=cleaner),
         )
 
-        with pytest.raises(InvalidValue, match="checkpoint folder"):
+        with pytest.raises(InvalidValue, match="temp folder"):
             runner.run(
                 pipeline,
                 RunDateIgnoredParams(run_date=date(2026, 1, 1)),

@@ -1,4 +1,4 @@
-"""Folder layout of the checkpoints under their root."""
+"""Folder layout of the temps under their root."""
 
 from __future__ import annotations
 
@@ -8,12 +8,12 @@ from loom.core.errors import InvalidValue
 from loom.etl._folder_name import FolderName
 from loom.etl._run_attempt import RunAttempt
 from loom.etl._uri import join_uri
-from loom.etl.declarative._checkpoint_scope import CheckpointScope
+from loom.etl.declarative._temp_scope import TempScope
 
 
 @dataclass(frozen=True, slots=True)
-class CheckpointRoot:
-    """The root the checkpoints are stored under.
+class TempRoot:
+    """The root the temps are stored under.
 
     Args:
         uri: Cloud URI or local path of the root.
@@ -21,19 +21,19 @@ class CheckpointRoot:
 
     uri: str
 
-    def folders(self, attempt: RunAttempt) -> dict[CheckpointScope, str]:
+    def folders(self, attempt: RunAttempt) -> dict[TempScope, str]:
         """The folder of each scope *attempt* can use, its own first.
 
         Raises:
             InvalidValue: When an id of *attempt* cannot name a folder.
         """
-        folders = {CheckpointScope.ATTEMPT: self._child("attempts", attempt.attempt_id)}
+        folders = {TempScope.ATTEMPT: self._child("attempts", attempt.attempt_id)}
         if attempt.run_key is not None:
-            folders[CheckpointScope.RUN_KEY] = self.run_key(attempt.run_key)
+            folders[TempScope.RUN_KEY] = self.run_key(attempt.run_key)
         return folders
 
-    def folder(self, scope: CheckpointScope, attempt: RunAttempt) -> str:
-        """The folder *attempt* keeps its checkpoints of *scope* in.
+    def folder(self, scope: TempScope, attempt: RunAttempt) -> str:
+        """The folder *attempt* keeps its temps of *scope* in.
 
         Raises:
             InvalidValue: When *attempt* has no id for *scope*, such as ``RUN_KEY``
@@ -42,7 +42,7 @@ class CheckpointRoot:
         folder = self.folders(attempt).get(scope)
         if folder is None:
             raise InvalidValue(
-                f"CheckpointScope.{scope.name} needs an id that this attempt does not have. "
+                f"TempScope.{scope.name} needs an id that this attempt does not have. "
                 "For a run key, pass attempt=RunAttempt.first(run_key=...) to ETLRunner.run()."
             )
         return folder

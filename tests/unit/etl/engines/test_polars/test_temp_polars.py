@@ -1,4 +1,4 @@
-"""Unit tests for Polars checkpoint append schema alignment."""
+"""Unit tests for Polars temp append schema alignment."""
 
 from __future__ import annotations
 
@@ -10,15 +10,15 @@ import polars as pl
 import pytest
 
 from loom.core.model.redaction import Dsn, RedactedMap
-from loom.etl.engines.polars._checkpoint import PolarsCheckpointIO
+from loom.etl.engines.polars._temp import PolarsTempIO
 from loom.etl.engines.polars.engine import PolarsEtlEngine
 from loom.etl.storage._config import StorageConfig, TempConfig
 from loom.testing import make
 
 
-class TestCheckpointPolarsWriter:
+class TestTempPolarsWriter:
     def test_each_writer_keeps_one_file_named_after_it(self, tmp_path: Path) -> None:
-        backend = PolarsCheckpointIO(storage_options={})
+        backend = PolarsTempIO(storage_options={})
 
         for writer in ("StoreStep", "WebStep", "WebStep"):
             backend.write("orders", str(tmp_path), pl.LazyFrame({"id": [1]}), writer=writer)
@@ -35,12 +35,12 @@ class TestCheckpointPolarsWriter:
     ) -> None:
         parts = [pl.LazyFrame({"code": [code]}) for code in codes]
 
-        rows = PolarsCheckpointIO({}).union("orders", parts).collect()
+        rows = PolarsTempIO({}).union("orders", parts).collect()
 
         assert rows["code"].to_list() == codes
 
     def test_a_single_write_is_one_file_named_after_the_intermediate(self, tmp_path: Path) -> None:
-        backend = PolarsCheckpointIO(storage_options={})
+        backend = PolarsTempIO(storage_options={})
 
         backend.write("orders", str(tmp_path), pl.LazyFrame({"id": [1]}), writer=None)
 
@@ -50,7 +50,7 @@ class TestCheckpointPolarsWriter:
         ]
 
     def test_an_overwrite_keeps_its_own_columns(self, tmp_path: Path) -> None:
-        backend = PolarsCheckpointIO(storage_options={})
+        backend = PolarsTempIO(storage_options={})
         backend.write("orders", str(tmp_path), pl.LazyFrame({"id": [1]}), writer=None)
 
         backend.write("orders", str(tmp_path), pl.LazyFrame({"code": ["a"]}), writer=None)
@@ -89,7 +89,7 @@ class TestCheckpointPolarsWriter:
                 TempConfig, root=Dsn("s3://bucket/tmp"), storage_options=RedactedMap(declared)
             ),
         )
-        backend = PolarsEtlEngine().for_run(config).checkpoint_io()
+        backend = PolarsEtlEngine().for_run(config).temp_io()
         backend.write("orders", "s3://bucket/tmp", frame, writer=None)
 
         frame.sink_ipc.assert_called_once()
@@ -123,8 +123,6 @@ class TestCheckpointPolarsWriter:
         scans: list[tuple[str, dict[str, object]]] = []
         monkeypatch.setattr(pl, "scan_ipc", lambda path, **kwargs: scans.append((path, kwargs)))
 
-        PolarsCheckpointIO({"aws_server_side_encryption": "aws:kms"}).probe(
-            "orders", base, writer=None
-        )
+        PolarsTempIO({"aws_server_side_encryption": "aws:kms"}).probe("orders", base, writer=None)
 
         assert scans == [(f"{base}/orders.arrow", {"memory_map": memory_map})]
