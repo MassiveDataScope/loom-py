@@ -12,7 +12,7 @@ from loom.etl.schema._schema import SchemaError
 class TestNullDtypeColumnCheck:
     def test_check_passes_for_typed_columns(self) -> None:
         df = pl.DataFrame({"id": [1, 2], "name": ["a", "b"], "score": [1.0, None]})
-        PolarsFrameSchema.of(df).require_storable()  # must not raise
+        PolarsFrameSchema.of(df).require_storable()
 
     def test_check_raises_for_single_null_column(self) -> None:
         df = pl.DataFrame({"id": [1, 2], "missing": pl.Series([None, None], dtype=pl.Null)})
@@ -49,4 +49,4 @@ class TestNullDtypeColumnCheck:
 
     def test_check_passes_for_empty_dataframe(self) -> None:
         df = pl.DataFrame({"id": pl.Series([], dtype=pl.Int64)})
-        PolarsFrameSchema.of(df).require_storable()  # must not raise
+        PolarsFrameSchema.of(df).require_storable()
