@@ -186,8 +186,10 @@ class TestCompilerTempValidation:
     def test_compile_pipeline_temp_errors(
         self, catalog: InMemoryCatalog, pipeline: type[ETLPipeline[RunDateIgnoredParams]]
     ) -> None:
+        compiler = ETLCompiler(catalog=catalog)
+
         with pytest.raises(ETLCompilationError, match="normalized") as exc_info:
-            ETLCompiler(catalog=catalog).compile(pipeline)
+            compiler.compile(pipeline)
 
         assert exc_info.value.code is ETLErrorCode.TEMP_NOT_PRODUCED
 
