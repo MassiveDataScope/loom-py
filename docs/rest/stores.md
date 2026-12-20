@@ -34,7 +34,16 @@ model whose `__store__` points at it fails at startup). An `s3` store,
 `{backend: s3, bucket: <name>}`, is connection-only too: it names a bucket a
 service uses, and the application reads and writes it with its own S3 client.
 A service of `services` opens only the stores it lists; using another raises
-`StoreNotOpened`. Without a
+`StoreNotOpened`. A repository the application binds itself is its own: it is
+kept even when the store of its model is not opened.
+
+No value is copied from a store: `${stores.default.url}` in another store or
+section fails at startup and in `loom check`. Two names for one database are
+one store, so use that store by its name. The rule reads the configuration as
+written: it does not see a copy made by a resolver of your own, or by one whose
+name is itself a placeholder.
+
+Without a
 `stores.default` section the API fails at startup, as it did without `database`, and the Celery worker runs
 without persistence (`none`).
 

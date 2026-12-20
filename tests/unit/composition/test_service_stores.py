@@ -11,11 +11,14 @@ import yaml
 
 from loom.composition import Project
 from loom.core.config import ConfigContext, ConfigError
+from loom.core.di.container import LoomContainer
 from loom.core.errors import StoreNotOpened
 from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.core.stores.catalog import DEFAULT_STORE, StoreCatalog, StoreKey
+from loom.core.stores.repository import RepositoryToken
 from loom.core.use_case.invoker import ApplicationInvoker
 from loom.serverless.aws.lambda_ import LambdaRuntime
+from tests.helpers.composition import WithOverrides
 from tests.helpers.package_writer import PackageWriter
 
 _UNRESOLVABLE = "${oc.env:CATALOGUE_URL_NOBODY_SETS}"
@@ -102,6 +105,23 @@ class TestServiceStores:
         async with application.running():
             with pytest.raises(StoreNotOpened, match="add 'default' to the stores of the service"):
                 await invoker.invoke_name("catalogue-stock", payload={"name": "Lamp"})
+
+    def test_a_repository_the_application_binds_is_kept_for_a_store_left_closed(
+        self, catalogue_project: Project
+    ) -> None:
+        product = next(
+            model for model in catalogue_project.discovered.models if model.__name__ == "Product"
+        )
+        own = object()
+
+        def bind_own(container: LoomContainer) -> None:
+            container.register_instance(RepositoryToken(product), own)
+
+        application = catalogue_project.compose(
+            WithOverrides(LambdaRuntime(service="notify"), bind_own)
+        )
+
+        assert application.kernel.container.resolve(RepositoryToken(product)) is own
 
     def test_the_error_survives_pickling_and_is_not_retried(self) -> None:
         error = pickle.loads(pickle.dumps(StoreNotOpened(DEFAULT_STORE)))

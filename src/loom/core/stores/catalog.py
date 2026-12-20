@@ -27,7 +27,9 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, Generic, TypeVar, cast
 
 from loom.core.config import ConfigContext, ConfigError, ConfigSection
-from loom.core.config.loader import convert_section
+from loom.core.config._interpolations import referenced_keys
+from loom.core.config.keys import INTERPOLATION
+from loom.core.config.loader import config_strings, convert_section
 from loom.core.connections import ConnectionSettings
 from loom.core.errors import InvalidType, InvalidValue, StoreNotOpened
 from loom.core.model import BaseModel
@@ -368,9 +370,11 @@ class StoreCatalog:
                 no ``backend``, or one that is neither a registered store plugin
                 nor a connection-only kind, :data:`DEFAULT_STORE` is
                 connection-only, ``stores.settings`` holds a key that is no store
-                setting, or a store declares its own ``settings``.
+                setting, a store declares its own ``settings``, or a value is
+                copied from a store.
         """
         ctx.reject_retired_sections()
+        cls._refuse_copies(ctx)
         written = ctx.raw(ConfigSection.STORES)
         if written is None:
             return cls(specs={}, installed=installed)
@@ -388,6 +392,30 @@ class StoreCatalog:
                 )
             specs[key] = StoreSpec._from_config(ctx, key, installed=installed)
         return cls(specs=specs, installed=installed)
+
+    @staticmethod
+    def _refuse_copies(ctx: ConfigContext) -> None:
+        """Fail when a value outside a store is a placeholder that copies from its section.
+
+        A copy would read the secrets of a store that a service leaves closed.
+
+        Raises:
+            ConfigError: Naming the value and the key it copies, or when a
+                placeholder names the section, which could be a store.
+        """
+        for at, text in config_strings(ctx.document()):
+            for copied in referenced_keys(text, at):
+                if any(INTERPOLATION in section for section in copied[:1]):
+                    raise ConfigError(
+                        f"{'.'.join(at)} names the section it copies with a placeholder: write it"
+                    )
+                if copied[:1] != (ConfigSection.STORES,) or copied[1:2] == (SETTINGS_KEY,):
+                    continue
+                if copied[:2] != at[:2]:
+                    raise ConfigError(
+                        f"{'.'.join(at)} copies {'.'.join(copied)}: no value is copied from a "
+                        "store; use that store by its name"
+                    )
 
     def opening(self, stores: Collection[str]) -> StoreCatalog:
         """This catalog for an entry point that opens only *stores*."""
