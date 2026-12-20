@@ -111,6 +111,7 @@ class ETLExecutor:
         self,
         reader: SourceReader,
         writer: TargetWriter,
+        *,
         observability: Observability | None = None,
         dispatcher: ParallelDispatcher | None = None,
         checkpoint_store: CheckpointStore | None = None,

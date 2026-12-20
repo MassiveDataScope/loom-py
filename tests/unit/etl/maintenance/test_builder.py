@@ -48,16 +48,16 @@ class TestMaintainTable:
         assert spec.ops == (CompactSpec(target_size=128 * 1024 * 1024),)
 
     def test_z_order_by(self) -> None:
-        spec = MaintainTable("raw.events").z_order_by(["date", "id"])._to_spec()
+        spec = MaintainTable("raw.events").z_order_by("date", "id")._to_spec()
         assert spec.ops == (ZOrderSpec(columns=["date", "id"]),)
 
     def test_z_order_empty_columns_raises(self) -> None:
         table = MaintainTable("raw.events")
         with pytest.raises(ValueError, match="at least one column"):
-            table.z_order_by([])
+            table.z_order_by()
 
     def test_compact_and_z_order_mutually_exclusive(self) -> None:
-        builder = MaintainTable("raw.events").compact().z_order_by(["date"])
+        builder = MaintainTable("raw.events").compact().z_order_by("date")
         with pytest.raises(InvalidValue, match="mutually exclusive"):
             builder._to_spec()
 
@@ -184,7 +184,7 @@ class TestMaintainSchema:
                 TableRoute(name="raw.events", path=TablePathConfig(uri=Dsn("/lake/raw/events"))),
             ),
         )
-        builder = MaintainSchema("raw").compact().z_order_by(["date"])
+        builder = MaintainSchema("raw").compact().z_order_by("date")
         with pytest.raises(InvalidValue, match="mutually exclusive"):
             builder._expand(config)
 

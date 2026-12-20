@@ -115,6 +115,7 @@ class CheckpointStore:
         self,
         root: str,
         backend: CheckpointIO,
+        *,
         cleaner: TempCleaner | None = None,
     ) -> None:
         self._root = CheckpointRoot(root)

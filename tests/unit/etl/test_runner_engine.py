@@ -108,7 +108,7 @@ class TestETLRunnerEngine:
             lineage=make(LineageConfig, enabled=True, root=Dsn("s3://bucket/lineage")),
         )
 
-        ETLRunner.from_config(storage, observability, installed=counting_installed)
+        ETLRunner.from_config(storage, observability=observability, installed=counting_installed)
 
         assert (
             CountingEtlEngine.instances,
@@ -133,7 +133,7 @@ class TestETLRunnerEngine:
             ETLObservabilityConfig, lineage=make(LineageConfig, enabled=True, database="ops")
         )
         runner = ETLRunner.from_config(
-            make(StorageConfig), observability, installed=counting_installed
+            make(StorageConfig), observability=observability, installed=counting_installed
         )
 
         runner.run(EmptyPipeline, make(RunDateIgnoredParams))

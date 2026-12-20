@@ -371,6 +371,7 @@ class ETLCompilationError(InvalidUse):
         code: ETLErrorCode,
         component: str,
         message: str,
+        *,
         field: str | None = None,
     ) -> None:
         super().__init__(message)

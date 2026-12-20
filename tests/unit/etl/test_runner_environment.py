@@ -110,7 +110,7 @@ class TestRunnerEnvironment:
     ) -> None:
         ETLRunner.from_dict(
             lake_storage,
-            {"log": {"enabled": True, "format": "json", "level": "INFO"}},
+            observability={"log": {"enabled": True, "format": "json", "level": "INFO"}},
             environment="test",
         )
         logging.getLogger("tests.etl").warning("etl.check_done")

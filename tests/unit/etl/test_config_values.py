@@ -43,7 +43,7 @@ _CONFIG = {"respondio": {"api_token": "tok-1", "page_size": 50}}
 
 class FetchStep(ETLStep[RunDateIgnoredParams]):
     api_token = FromConfig("respondio.api_token")
-    respondio = FromConfig("respondio", RespondioSettings)
+    respondio = FromConfig("respondio", value_type=RespondioSettings)
     target = IntoTable("raw.messages").replace()
 
     def execute(  # type: ignore[override]
@@ -115,7 +115,7 @@ class TestDeclaration:
         assert value.value_type is str
 
     def test_repr_names_key_and_type(self) -> None:
-        assert repr(FromConfig("respondio", RespondioSettings)) == (
+        assert repr(FromConfig("respondio", value_type=RespondioSettings)) == (
             "FromConfig('respondio', RespondioSettings)"
         )
 

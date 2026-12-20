@@ -278,7 +278,7 @@ class RespondioSettings(msgspec.Struct, kw_only=True):
 
 class FetchMessages(ETLStep[DailyParams]):
     api_token = FromConfig("respondio.api_token")  # str by default
-    respondio = FromConfig("respondio", RespondioSettings)  # a typed section
+    respondio = FromConfig("respondio", value_type=RespondioSettings)  # a typed section
     target = IntoTemp("messages")
 
     def execute(
