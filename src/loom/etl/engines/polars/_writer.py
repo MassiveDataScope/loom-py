@@ -39,9 +39,9 @@ from loom.etl.storage import (
 from loom.etl.storage._config import AuditConfig
 from loom.etl.storage._file_locator import FileLocator
 
-from ._dtype import frame_type_to_polars
 from ._file_writer import PolarsFileWriter
 from ._streaming import distinct_rows_from_spool, spool_lazy_to_arrow_reader
+from .dtype import frame_type_to_polars
 
 _log = logging.getLogger(__name__)
 _DELTA_SCHEMA_MODES: dict[SchemaMode, Literal["merge", "overwrite"]] = {

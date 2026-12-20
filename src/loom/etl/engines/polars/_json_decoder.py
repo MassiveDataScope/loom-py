@@ -10,7 +10,7 @@ import pyarrow as pa
 
 from loom.etl.schema import FrameType, JsonFit, JsonMismatch, JsonRefusal
 
-from ._dtype import frame_type_to_polars
+from .dtype import frame_type_to_polars
 
 _CHUNK_ROWS: Final = 8_192
 

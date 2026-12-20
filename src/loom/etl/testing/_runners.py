@@ -20,9 +20,9 @@ from loom.etl.declarative.target import TargetSpec
 from loom.etl.declarative.target._table import ReplacePartitionValuesSpec, ReplaceWhereSpec
 from loom.etl.declarative.target._temp import TempFanInSpec, TempSpec
 from loom.etl.engines.polars._declared_read import PolarsDeclaredRead
-from loom.etl.engines.polars._dtype import frame_type_to_polars
 from loom.etl.engines.polars._reader import execute_sql
 from loom.etl.engines.polars._writer import _check_null_dtype_columns
+from loom.etl.engines.polars.dtype import frame_type_to_polars
 from loom.etl.executor import ETLExecutor
 from loom.etl.ports.contracts import SourceReader, TargetWriter
 from loom.etl.schema._schema import ColumnSchema, FrameType, SchemaError

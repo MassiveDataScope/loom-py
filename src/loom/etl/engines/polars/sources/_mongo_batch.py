@@ -18,7 +18,7 @@ from polars.datatypes import DataTypeClass
 
 from loom.core.errors import InvalidValue
 from loom.etl.declarative.source._specs import DynamoDBSourceSpec, ExtraFieldsMode, MongoSourceSpec
-from loom.etl.engines.polars._dtype import frame_type_to_polars
+from loom.etl.engines.polars.dtype import frame_type_to_polars
 from loom.etl.engines.polars.sources._mongo_bson import _is_bson_type, deep_normalize_for_json
 from loom.etl.engines.polars.sources._serialization import _serialization_stats
 from loom.etl.event import EtlEvent, EtlKey, SchemaDrift

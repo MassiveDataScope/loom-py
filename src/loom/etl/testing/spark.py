@@ -282,7 +282,7 @@ class SparkStepRunner:
         Raises:
             InvalidValue: When two instances of a model share a conflict key.
         """
-        from loom.etl.engines.spark._dtype import frame_type_to_spark
+        from loom.etl.engines.spark.dtype import frame_type_to_spark
 
         for seed in ModelRows.seeds_of(instances):
             self._seeds[seed.table.name] = (

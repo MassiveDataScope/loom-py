@@ -15,9 +15,9 @@ from loom.etl import ETLParams, FromTable, TableRef
 from loom.etl.declarative.target import MergeSpec, SchemaMode
 from loom.etl.declarative.target._history import HistorifySpec
 from loom.etl.engines._write_policy import _PreparedWrite, _WritePolicy
-from loom.etl.engines.polars._dtype import frame_type_to_polars
 from loom.etl.engines.polars._reader import PolarsSourceReader
 from loom.etl.engines.polars._writer import PolarsTargetWriter
+from loom.etl.engines.polars.dtype import frame_type_to_polars
 from loom.etl.ports.contracts import SourceReader, TargetWriter
 from loom.etl.schema import FrameType, LoomDtype, StructType
 from loom.etl.storage._config import AuditConfig, MissingTablePolicy
@@ -287,7 +287,7 @@ class SparkEngine:
             return self._spark.createDataFrame(rows, list(columns))
         from pyspark.sql import types as T
 
-        from loom.etl.engines.spark._dtype import frame_type_to_spark
+        from loom.etl.engines.spark.dtype import frame_type_to_spark
 
         fields = [T.StructField(name, frame_type_to_spark(schema[name])) for name in columns]
         return self._spark.createDataFrame(rows, T.StructType(fields))

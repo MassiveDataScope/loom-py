@@ -133,7 +133,7 @@ class StepResult:
         Raises:
             AssertionError: When a column is missing or has a different dtype.
         """
-        from loom.etl.engines.polars._dtype import frame_type_to_polars
+        from loom.etl.engines.polars.dtype import frame_type_to_polars
 
         for col_name, loom_dtype in expected.items():
             actual = self._frame.schema.get(col_name)

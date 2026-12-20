@@ -11,8 +11,8 @@ from pyspark.sql import functions as F
 from loom.etl.declarative.expr._sql_dialect import SqlPredicateDialect
 from loom.etl.declarative.source import FileSourceSpec, TableSourceSpec
 
-from ._dtype import frame_type_to_spark
 from ._from_json import json_decoded
+from .dtype import frame_type_to_spark
 
 
 @dataclass(frozen=True, slots=True)

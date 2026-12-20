@@ -308,4 +308,4 @@ What changes for an existing pipeline when it moves to this release:
   `EmptyReplaceError`, the historify conflicts and other validation errors are
   `InvalidValue`; `UnsupportedUpsertDeleteFlagError` and `SchemaNotFoundError`
   are `InvalidUse`; `MaintenanceError` is a core `SystemError`. `except` clauses on the old bases, `code` and retryability keep
-  working as before; `ETLCompilationError` is unchanged.
+  working as before; `ETLCompilationError` is an `InvalidUse`.

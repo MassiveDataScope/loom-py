@@ -15,12 +15,12 @@ from polars.datatypes import DataTypeClass
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.target import SchemaMode
 from loom.etl.engines._schema_aligner import SchemaAlignmentPolicy
-from loom.etl.engines.polars._dtype import frame_type_to_polars
 from loom.etl.engines.polars._schema_aligner import (
     PolarsFrameT,
     PolarsModelSchemaAligner,
     PolarsSchemaAligner,
 )
+from loom.etl.engines.polars.dtype import frame_type_to_polars
 from loom.etl.schema._schema import SchemaError, SchemaNotFoundError, StructType
 from loom.etl.storage import PathLocation
 
