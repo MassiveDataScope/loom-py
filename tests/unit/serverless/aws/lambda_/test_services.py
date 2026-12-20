@@ -1,4 +1,4 @@
-"""``lambda.functions``: each function's ``trigger``, one source's keys only."""
+"""``services``: each service's runtime, trigger and stores, and what they refuse."""
 
 from __future__ import annotations
 
@@ -12,16 +12,19 @@ from loom.core.job.job import Job
 from loom.core.use_case import Input
 from loom.jobs.aws.queue import QueueConfig
 from loom.serverless.aws.lambda_ import S3Object
-from loom.serverless.aws.lambda_.functions import (
+from loom.serverless.aws.lambda_.services import (
     Architecture,
     EventTrigger,
+    Exposure,
+    HttpTrigger,
     JobsTrigger,
-    LambdaConfig,
-    LambdaFunction,
+    Service,
+    ServicesConfig,
     TriggerIdentity,
 )
 from loom.serverless.aws.lambda_.trigger_jobs import TriggerJobs
 from loom.testing import make
+from tests.helpers.lambda_services import lambda_service
 
 pytestmark = pytest.mark.timeout(5)
 
@@ -52,30 +55,28 @@ class _Required(Job[None]):
         return None
 
 
-class TestFunctionDeclarations:
+class TestServiceDeclarations:
     @staticmethod
-    def _declared(trigger: dict[str, Any]) -> LambdaFunction:
-        config = ConfigContext.from_dict(
-            {"lambda": {"functions": {"worker": {"trigger": trigger}}}}
-        )
-        return LambdaConfig.declared_in(config).functions["worker"]
+    def _declared(trigger: dict[str, Any]) -> Service:
+        config = ConfigContext.from_dict({"services": {"worker": lambda_service(trigger)}})
+        return ServicesConfig.declared_in(config).services["worker"]
 
     @staticmethod
     def _jobs(**knobs: Any) -> dict[str, Any]:
         return {"source": "jobs", "queue": {"name": "orders", **knobs}}
 
-    def test_a_jobs_function_declares_its_event_source_mapping(self) -> None:
+    def test_a_jobs_service_declares_its_event_source_mapping(self) -> None:
         knobs = {
             "batch_size": 10000,
             "batching_window_s": 300,
             "max_concurrency": 1000,
         }
-        function = self._declared(self._jobs(**knobs))
+        service = self._declared(self._jobs(**knobs))
 
-        assert isinstance(function.trigger, JobsTrigger)
-        assert function.trigger.queue is not None
-        assert function.trigger.queue.name == "orders"
-        assert {key: getattr(function.trigger.queue, key) for key in knobs} == knobs
+        assert isinstance(service.trigger, JobsTrigger)
+        assert service.trigger.queue is not None
+        assert service.trigger.queue.name == "orders"
+        assert {key: getattr(service.trigger.queue, key) for key in knobs} == knobs
 
     @pytest.mark.parametrize("value", [True, False])
     def test_batch_item_failures_are_not_a_setting_of_the_mapping(self, value: bool) -> None:
@@ -84,9 +85,9 @@ class TestFunctionDeclarations:
         with pytest.raises(ConfigError, match="unknown field `report_batch_item_failures`"):
             self._declared(document)
 
-    def test_a_jobs_function_without_a_queue_block_is_refused_naming_the_function(self) -> None:
+    def test_a_jobs_service_without_a_queue_block_is_refused_naming_the_service(self) -> None:
         with pytest.raises(
-            ConfigError, match=r"lambda\.functions\.worker\.trigger: a jobs function must declare"
+            ConfigError, match=r"services\.worker\.trigger: a jobs service must declare"
         ):
             self._declared({"source": "jobs"})
 
@@ -122,7 +123,7 @@ class TestFunctionDeclarations:
             ("max_concurrency", 2),
         ],
     )
-    def test_an_http_function_takes_no_queue_or_batching_setting(
+    def test_an_http_service_takes_no_queue_or_batching_setting(
         self, knob: str, value: object
     ) -> None:
         trigger = {"source": "http", "interfaces": ["ItemInterface"], knob: value}
@@ -162,33 +163,31 @@ class TestFunctionDeclarations:
         assert trigger.identity.attributes == {"tenant": "acme"}
 
     def test_the_form_before_trigger_is_refused(self) -> None:
-        config = ConfigContext.from_dict({"lambda": {"functions": {"worker": {"sqs": True}}}})
+        config = ConfigContext.from_dict({"services": {"worker": {"sqs": True}}})
 
-        with pytest.raises(
-            ConfigError, match=r"unknown field `sqs` - at `\$\.functions\[\.\.\.\]`"
-        ):
-            LambdaConfig.declared_in(config)
+        with pytest.raises(ConfigError, match=r"'services\.worker' .*unknown field `sqs`"):
+            ServicesConfig.declared_in(config)
 
-    def test_a_function_with_a_trigger_alone_leaves_every_setting_to_the_deployment(
+    def test_a_service_naming_only_its_kind_of_runtime_leaves_every_setting_to_the_deployment(
         self,
     ) -> None:
-        function = self._declared(self._jobs())
+        service = self._declared(self._jobs())
 
-        assert [getattr(function, key) for key in _SETTINGS] == [None] * len(_SETTINGS)
+        assert [getattr(service.runtime, key) for key in _SETTINGS] == [None] * len(_SETTINGS)
 
     @pytest.mark.parametrize("trigger", [_HTTP, _EVENT], ids=["http", "event"])
     def test_an_undeclared_setting_takes_the_default_and_a_declared_one_wins(
         self, trigger: dict[str, Any]
     ) -> None:
         defaults = {"memory_mb": 512, "timeout_s": 60, "architecture": "arm64"}
-        declared = {"memory_mb": 1024, "log_retention_days": 30, "trigger": trigger}
+        declared = lambda_service(trigger, memory_mb=1024, log_retention_days=30)
         config = ConfigContext.from_dict(
-            {"lambda": {"defaults": defaults, "functions": {"worker": declared}}}
+            {"services": {"defaults": {"lambda": defaults}, "worker": declared}}
         )
 
-        function = LambdaConfig.declared_in(config).functions["worker"]
+        service = ServicesConfig.declared_in(config).services["worker"]
 
-        assert [getattr(function, key) for key in _SETTINGS] == [
+        assert [getattr(service.runtime, key) for key in _SETTINGS] == [
             1024,
             60,
             Architecture.ARM64,
@@ -209,37 +208,37 @@ class TestFunctionDeclarations:
             pytest.param("log_retention_days", 2, id="log-retention"),
         ],
     )
-    @pytest.mark.parametrize("section", ["functions", "defaults"])
+    @pytest.mark.parametrize("section", ["runtime", "defaults"])
     def test_a_setting_aws_refuses_is_refused_naming_it(
         self, section: str, key: str, value: object
     ) -> None:
-        written: dict[str, Any] = {"functions": {"worker": {"trigger": _HTTP}}}
+        written: dict[str, Any] = {"worker": lambda_service(_HTTP)}
         if section == "defaults":
-            written["defaults"] = {key: value}
+            written["defaults"] = {"lambda": {key: value}}
         else:
-            written["functions"]["worker"][key] = value
+            written["worker"]["runtime"][key] = value
 
         with pytest.raises(ConfigError, match=key):
-            LambdaConfig.declared_in(ConfigContext.from_dict({"lambda": written}))
+            ServicesConfig.declared_in(ConfigContext.from_dict({"services": written}))
 
-    def test_two_functions_consuming_one_queue_are_refused(self) -> None:
-        functions = {
-            "worker": {"trigger": {"source": "jobs", "queue": {"name": "jobs"}}},
-            "alerts": {
-                "trigger": {
+    def test_two_services_consuming_one_queue_are_refused(self) -> None:
+        services = {
+            "worker": lambda_service({"source": "jobs", "queue": {"name": "jobs"}}),
+            "alerts": lambda_service(
+                {
                     "source": "sns",
                     "identity": {"subject": "svc:test"},
                     "queue": {"name": "jobs"},
                     "job": "J",
                 }
-            },
+            ),
         }
-        config = ConfigContext.from_dict({"lambda": {"functions": functions}})
+        config = ConfigContext.from_dict({"services": services})
 
         with pytest.raises(
             ConfigError, match=r"queue 'jobs' is served by both .*worker and .*alerts"
         ):
-            LambdaConfig.declared_in(config)
+            ServicesConfig.declared_in(config)
 
     @pytest.mark.parametrize(
         ("trigger", "message"),
@@ -359,6 +358,134 @@ class TestFunctionDeclarations:
             discovered.job_of("worker", trigger)
 
 
+class TestServiceRuntimes:
+    @staticmethod
+    def _declared_in(services: object) -> ServicesConfig:
+        return ServicesConfig.declared_in(ConfigContext.from_dict({"services": services}))
+
+    @pytest.mark.parametrize("kind", ["container", None, "${oc.env:KIND}"])
+    def test_a_kind_of_runtime_other_than_lambda_is_refused_naming_the_only_one(
+        self, kind: str | None
+    ) -> None:
+        service = {"runtime": {"kind": kind}, "trigger": _HTTP}
+
+        with pytest.raises(
+            ConfigError,
+            match=r"services\.worker\.runtime\.kind must be lambda, the only kind of runtime",
+        ):
+            self._declared_in({"worker": service})
+
+    def test_a_runtime_without_a_kind_is_refused(self) -> None:
+        with pytest.raises(ConfigError, match=r"services\.worker\.runtime\.kind must be lambda"):
+            self._declared_in({"worker": {"runtime": {"memory_mb": 512}, "trigger": _HTTP}})
+
+    @pytest.mark.parametrize("missing", ["runtime", "trigger"])
+    def test_a_service_without_its_runtime_or_trigger_is_refused(self, missing: str) -> None:
+        service = lambda_service(_HTTP)
+        del service[missing]
+
+        with pytest.raises(
+            ConfigError, match=rf"'services\.worker' .*missing required field `{missing}`"
+        ):
+            self._declared_in({"worker": service})
+
+    @pytest.mark.parametrize("services", [["worker"], {"worker": None}, {"worker": "lambda"}])
+    def test_a_section_that_maps_no_name_to_a_service_is_refused(self, services: object) -> None:
+        with pytest.raises(ConfigError, match=r"'services' failed validation"):
+            self._declared_in(services)
+
+    def test_the_handler_belongs_to_the_application_and_no_service_takes_one(self) -> None:
+        with pytest.raises(ConfigError, match=r"'services\.worker' .*unknown field `handler`"):
+            self._declared_in({"worker": lambda_service(_HTTP, handler="entry.other")})
+
+    @pytest.mark.parametrize("key", ["runtime", "trigger"])
+    def test_a_service_called_defaults_is_refused_as_a_reserved_name(self, key: str) -> None:
+        service = lambda_service(_HTTP)
+
+        with pytest.raises(ConfigError, match=r"services\.defaults is reserved"):
+            self._declared_in({"defaults": {key: service[key]}})
+
+    @pytest.mark.parametrize("name", ["acme-api", "admin.api", "función", "1st"])
+    def test_a_service_named_by_no_identifier_is_refused(self, name: str) -> None:
+        with pytest.raises(ConfigError, match="must be named by a Python identifier"):
+            self._declared_in({name: lambda_service(_HTTP)})
+
+    def test_a_service_called_as_the_fastapi_entry_is_refused(self) -> None:
+        with pytest.raises(ConfigError, match=r"services\.fastapi is reserved"):
+            self._declared_in({"fastapi": lambda_service(_HTTP)})
+
+    @pytest.mark.parametrize("key", ["container", "memory_mb", "stores"])
+    def test_the_defaults_take_only_kinds_of_runtime(self, key: str) -> None:
+        with pytest.raises(
+            ConfigError, match=rf"a key of services\.defaults must be lambda, .* not '{key}'"
+        ):
+            self._declared_in({"defaults": {key: {}}})
+
+    def test_the_defaults_are_no_service(self) -> None:
+        declared = self._declared_in(
+            {"defaults": {"lambda": {"timeout_s": 60}}, "worker": lambda_service(_HTTP)}
+        )
+
+        assert list(declared.deployed_services()) == ["worker"]
+
+
+class TestExposure:
+    @staticmethod
+    def _trigger(**declared: str) -> HttpTrigger:
+        service = lambda_service({**_HTTP, **declared})
+        config = ConfigContext.from_dict({"services": {"api": service}})
+        trigger = ServicesConfig.declared_in(config).services["api"].trigger
+        assert isinstance(trigger, HttpTrigger)
+        return trigger
+
+    def test_an_http_service_is_private_unless_it_says_otherwise(self) -> None:
+        assert self._trigger().exposure is Exposure.PRIVATE
+        assert self._trigger(exposure="internet").exposure is Exposure.INTERNET
+
+    def test_an_unknown_exposure_is_refused(self) -> None:
+        with pytest.raises(ConfigError, match=r"Invalid enum value 'public' .*exposure"):
+            self._trigger(exposure="public")
+
+
+class TestStores:
+    @staticmethod
+    def _stores(*stores: str, section: object) -> tuple[str, ...]:
+        service = {**lambda_service(_HTTP), "stores": list(stores)}
+        config = ConfigContext.from_dict({"services": {"api": service}, "stores": section})
+        return ServicesConfig.declared_in(config).services["api"].stores
+
+    def test_a_service_lists_keys_of_the_stores_section(self) -> None:
+        section = {"default": {}, "carts": {}, "settings": {}}
+
+        assert self._stores("default", "carts", section=section) == ("default", "carts")
+
+    def test_a_service_lists_no_store_by_default(self) -> None:
+        config = ConfigContext.from_dict({"services": {"api": lambda_service(_HTTP)}})
+
+        assert ServicesConfig.declared_in(config).services["api"].stores == ()
+
+    @pytest.mark.parametrize(
+        ("stores", "section", "message"),
+        [
+            (
+                ("carts",),
+                {"default": {}, "settings": {}},
+                r"names 'carts', which is no key of stores \(declared: default\)",
+            ),
+            (("default",), None, r"names 'default', .* \(declared: none\)"),
+            (("default", "default"), {"default": {}}, "names 'default' more than once"),
+            (("settings",), {"default": {}, "settings": {}}, "'settings' is reserved"),
+            (("${oc.env:STORE}",), {"default": {}}, "is not a store key"),
+        ],
+        ids=["undeclared", "no-stores-section", "duplicate", "settings", "placeholder"],
+    )
+    def test_a_store_that_is_no_key_of_the_section_is_refused(
+        self, stores: tuple[str, ...], section: object, message: str
+    ) -> None:
+        with pytest.raises(ConfigError, match=rf"services\.api\.stores .*{message}"):
+            self._stores(*stores, section=section)
+
+
 class TestConsumedQueues:
     batch_error = r"worker\.trigger\.queue\.batch_size .*FIFO"
 
@@ -366,17 +493,16 @@ class TestConsumedQueues:
     def _consumed(
         queue: dict[str, Any], *, timeout_s: int | None = 60, **mapping: Any
     ) -> QueueConfig:
-        function = {
-            "timeout_s": timeout_s,
-            "trigger": {"source": "jobs", "queue": {"name": "orders", **mapping}},
-        }
+        service = lambda_service(
+            {"source": "jobs", "queue": {"name": "orders", **mapping}}, timeout_s=timeout_s
+        )
         config = ConfigContext.from_dict(
             {
-                "lambda": {"functions": {"worker": function}},
+                "services": {"worker": service},
                 "sqs": {"queues": {"orders": {"url": _QUEUE_URL, **queue}}},
             }
         )
-        declared = LambdaConfig.declared_in(config)
+        declared = ServicesConfig.declared_in(config)
         return declared.consumed_queues(QueueConfig.declared_in(config))["orders"]
 
     @pytest.mark.parametrize(("window", "visibility"), [(None, 360), (20, 380)])
@@ -392,13 +518,13 @@ class TestConsumedQueues:
 
         assert queue.visibility_timeout_s == 60
 
-    def test_a_visibility_under_the_timeout_is_refused_naming_queue_function_and_values(
+    def test_a_visibility_under_the_timeout_is_refused_naming_queue_service_and_values(
         self,
     ) -> None:
         with pytest.raises(
             ConfigError,
             match=r"sqs\.queues\.orders\.visibility_timeout_s \(59\) is under "
-            r"lambda\.functions\.worker\.timeout_s \(60\): Lambda refuses the event source "
+            r"services\.worker\.runtime\.timeout_s \(60\): Lambda refuses the event source "
             r"mapping\. Remove it from sqs\.queues\.orders or sqs\.queue_defaults to derive "
             r"6 x timeout_s \+ batching_window_s \(360\)",
         ):
@@ -409,25 +535,25 @@ class TestConsumedQueues:
 
         assert queue.visibility_timeout_s is None
 
-    def test_a_queue_no_function_consumes_is_kept_as_written(self) -> None:
-        function = {"timeout_s": 60, "trigger": {"source": "jobs", "queue": {"name": "orders"}}}
-        config = ConfigContext.from_dict({"lambda": {"functions": {"worker": function}}})
+    def test_a_queue_no_service_consumes_is_kept_as_written(self) -> None:
+        service = lambda_service({"source": "jobs", "queue": {"name": "orders"}}, timeout_s=60)
+        config = ConfigContext.from_dict({"services": {"worker": service}})
         mail = make(QueueConfig, url=_QUEUE_URL)
 
-        queues = LambdaConfig.declared_in(config).consumed_queues(
+        queues = ServicesConfig.declared_in(config).consumed_queues(
             {"mail": mail, "orders": make(QueueConfig, url=_QUEUE_URL)}
         )
 
         assert (queues["mail"], queues["orders"].visibility_timeout_s) == (mail, 360)
 
     def test_a_missing_queue_is_refused_naming_the_declared_keys(self) -> None:
-        function = {"trigger": {"source": "jobs", "queue": {"name": "orders"}}}
-        config = ConfigContext.from_dict({"lambda": {"functions": {"worker": function}}})
-        declared = LambdaConfig.declared_in(config)
+        service = lambda_service({"source": "jobs", "queue": {"name": "orders"}})
+        config = ConfigContext.from_dict({"services": {"worker": service}})
+        declared = ServicesConfig.declared_in(config)
 
         with pytest.raises(
             ConfigError,
-            match=r"lambda\.functions\.worker\.trigger\.queue\.name must name the queue "
+            match=r"services\.worker\.trigger\.queue\.name must name the queue "
             r"it consumes, a key of sqs\.queues \(declared: mail\)",
         ):
             declared.consumed_queues({"mail": make(QueueConfig, url=_QUEUE_URL)})
@@ -447,7 +573,7 @@ class TestConsumedQueues:
                 60,
                 pytest.raises(
                     ConfigError,
-                    match=r"lambda\.functions\.worker\.trigger\.queue\.batching_window_s "
+                    match=r"services\.worker\.trigger\.queue\.batching_window_s "
                     r"does not apply to FIFO queue 'orders'",
                 ),
             ),

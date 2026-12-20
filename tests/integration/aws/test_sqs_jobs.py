@@ -22,6 +22,7 @@ from loom.serverless.aws.lambda_ import LambdaRuntime
 from loom.testing import LambdaEvent
 from tests.helpers.composition import scanning
 from tests.helpers.jobs import JobsAdapter
+from tests.helpers.lambda_services import lambda_service
 from tests.helpers.package_writer import ScanPackage
 from tests.integration.aws.conftest import ConfigWriter, unique
 
@@ -131,11 +132,9 @@ def config_path(write_config: ConfigWriter, queues: _Queues) -> Path:
                     "orders": {"url": queues.fifo.url, "abandoned": "discard"},
                 }
             },
-            "lambda": {
-                "functions": {
-                    "worker": {"trigger": {"source": "jobs", "queue": {"name": "emails"}}},
-                    "fifo_worker": {"trigger": {"source": "jobs", "queue": {"name": "orders"}}},
-                }
+            "services": {
+                "worker": lambda_service({"source": "jobs", "queue": {"name": "emails"}}),
+                "fifo_worker": lambda_service({"source": "jobs", "queue": {"name": "orders"}}),
             },
         }
     )
@@ -237,8 +236,8 @@ class TestSQSJobs:
         event = LambdaEvent.sqs_record(
             message["Body"], message_id=message["MessageId"], queue_arn=queue.arn
         )
-        function = "fifo_worker" if job_type is OrderJob else "worker"
-        adapter = LambdaRuntime(function=function, jobs=[WelcomeJob, OrderJob])
+        service = "fifo_worker" if job_type is OrderJob else "worker"
+        adapter = LambdaRuntime(service=service, jobs=[WelcomeJob, OrderJob])
         project = Project.load(str(config_path), environment="test", code_path=str(tmp_path))
         consumer = scanning(project, scanned_package(WelcomeJob, OrderJob)).compose(adapter)
         handler = adapter.mount(consumer)

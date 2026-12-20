@@ -35,6 +35,7 @@ from tests.helpers.deploy_checks import BILLING
 from tests.helpers.installed import LoadedEntryPoint
 from tests.helpers.jobs import BROKER
 from tests.helpers.lambda_jobs import jobs_queue, jobs_trigger
+from tests.helpers.lambda_services import lambda_service
 from tests.helpers.loops import event_loops
 from tests.helpers.package_writer import PackageWriter, ScanPackage
 from tests.helpers.sql import (
@@ -80,12 +81,12 @@ def write_config(tmp_path: Path) -> WriteConfig:
 
 @pytest.fixture
 def lambda_with() -> Callable[[dict[str, object]], dict[str, dict[str, object]]]:
-    """Build the configuration for a Lambda with one declared function."""
+    """Build the configuration for a Lambda with one declared service."""
 
-    def document(function: dict[str, object]) -> dict[str, dict[str, object]]:
+    def document(service: dict[str, object]) -> dict[str, dict[str, object]]:
         return {
             "app": {"name": "acme", "entry": "lambda"},
-            "lambda": {"handler": "acme.handler", "functions": {"public": function}},
+            "services": {"public": service},
         }
 
     return document
@@ -97,13 +98,12 @@ def boundary_http_config(fixture_project: ProjectFactory) -> Path:
     config = Path(fixture_project())
     with config.open("a", encoding="utf-8") as file:
         file.write(
-            "\nlambda:\n"
-            "  handler: entry.handler\n"
-            "  functions:\n"
-            "    public:\n"
-            "      trigger:\n"
-            "        source: http\n"
-            "        interfaces: [ConfigPingInterface]\n"
+            "\nservices:\n"
+            "  public:\n"
+            "    runtime: {kind: lambda}\n"
+            "    trigger:\n"
+            "      source: http\n"
+            "      interfaces: [ConfigPingInterface]\n"
         )
     return config
 
@@ -276,9 +276,9 @@ class CatalogueClients:
         self._installed = installed
         self._clients: list[LambdaTestClient] = []
 
-    def mount(self, function: str) -> LambdaTestClient:
+    def mount(self, service: str) -> LambdaTestClient:
         client = LambdaTestClient(
-            self._config, function=function, environment="test", installed=self._installed
+            self._config, service=service, environment="test", installed=self._installed
         )
         self._clients.append(client)
         return client
@@ -289,10 +289,10 @@ class CatalogueClients:
 
 
 @pytest.fixture
-def mount_function(
+def mount_service(
     catalogue_config: str, installed: InstalledEntryPoints
 ) -> Iterator[Callable[[str], LambdaTestClient]]:
-    """Serve one HTTP function of the catalogue through its client; close each after the test."""
+    """Serve one HTTP service of the catalogue through its client; close each after the test."""
     clients = CatalogueClients(catalogue_config, installed)
     yield clients.mount
     clients.close()
@@ -354,8 +354,8 @@ def catalogue_config(tmp_path: Path, write_package: PackageWriter) -> str:
     its list disabled, Products generates only list and get, ``ping`` is
     declared in YAML, and so is ``suppliers``, generating only list over a model
     outside ``app.packages``. ``catalogue-stock`` is a keyed use case no route
-    serves, and two jobs are discovered. Lambda declares one HTTP function per
-    grouping, a ``jobs`` function, an event function and a schedule function.
+    serves, and two jobs are discovered. Lambda declares one HTTP service per
+    grouping, a ``jobs`` service, an event service and a schedule service.
     """
     write_package("catalogue_extra", {"__init__.py": _CATALOGUE_EXTRA_SOURCE})
     write_package("catalogue_app", {"__init__.py": _CATALOGUE_SOURCE})
@@ -392,32 +392,29 @@ def catalogue_config(tmp_path: Path, write_package: PackageWriter) -> str:
             }
         },
         "celery": {"broker_url": "memory://", "result_backend": "cache+memory://"},
-        "lambda": {
-            "handler": "entry.handler",
-            "functions": {
-                "orders": {"trigger": {"source": "http", "interfaces": ["Orders"]}},
-                "catalogue": {
-                    "trigger": {
-                        "source": "http",
-                        "interfaces": ["Customers", "Products", "ping", "suppliers"],
-                    }
-                },
-                "worker": {"trigger": jobs_trigger()},
-                "notify": {
-                    "trigger": {
-                        "source": "eventbridge",
-                        "job": "NoteJob",
-                        "identity": {"subject": "catalogue-system"},
-                    }
-                },
-                "nightly": {
-                    "trigger": {
-                        "source": "schedule",
-                        "job": "NoteJob",
-                        "identity": {"subject": "catalogue-system"},
-                    }
-                },
-            },
+        "services": {
+            "orders": lambda_service({"source": "http", "interfaces": ["Orders"]}),
+            "catalogue": lambda_service(
+                {
+                    "source": "http",
+                    "interfaces": ["Customers", "Products", "ping", "suppliers"],
+                }
+            ),
+            "worker": lambda_service(jobs_trigger()),
+            "notify": lambda_service(
+                {
+                    "source": "eventbridge",
+                    "job": "NoteJob",
+                    "identity": {"subject": "catalogue-system"},
+                }
+            ),
+            "nightly": lambda_service(
+                {
+                    "source": "schedule",
+                    "job": "NoteJob",
+                    "identity": {"subject": "catalogue-system"},
+                }
+            ),
         },
         **jobs_queue(),
     }

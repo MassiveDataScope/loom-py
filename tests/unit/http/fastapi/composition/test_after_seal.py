@@ -22,13 +22,14 @@ from tests.helpers.authenticators import (
     UncheckedChallengeAuthenticator,
 )
 from tests.helpers.composition import NO_DOCS, ProjectFactory, scanning
+from tests.helpers.lambda_services import lambda_service
 from tests.unit.http.doubles import CountingResolver, HookRuntime, ProjectLoader
 
 RuntimeFactory = Callable[[], Runtime[object]]
 
 _TRIGGER = {"source": "http", "interfaces": ["ConfigPingInterface"]}
-_LAMBDA = {"lambda": {"functions": {"api": {"trigger": _TRIGGER}}}}
-_NAMED_LAMBDA: RuntimeFactory = partial(LambdaRuntime, function="api")
+_LAMBDA = {"services": {"api": lambda_service(_TRIGGER)}}
+_NAMED_LAMBDA: RuntimeFactory = partial(LambdaRuntime, service="api")
 _JWT = {
     "secret": "selector conflict: a 32-byte HS256 secret!",
     "algorithms": ["HS256"],
@@ -123,8 +124,8 @@ class TestRestAuthComposition:
                 _NAMED_LAMBDA,
                 {},
                 None,
-                {"lambda": {"functions": {"api": {"trigger": {**_TRIGGER, "auth": _CONFLICT}}}}},
-                r"Config section 'lambda\.functions\.api\.trigger\.auth"
+                {"services": {"api": lambda_service({**_TRIGGER, "auth": _CONFLICT})}},
+                r"Config section 'services\.api\.trigger\.auth"
                 r".*Exactly one authentication mechanism",
                 [],
             ),
@@ -167,41 +168,45 @@ class TestRestAuthComposition:
 
     @pytest.mark.usefixtures("absent_boto3")
     @pytest.mark.parametrize(
-        ("rest_auth", "functions", "path", "found"),
+        ("rest_auth", "services", "path", "found"),
         [
             (_UNRESOLVED_CONFLICT, {}, "app.rest.auth", {"loom.rest.E004"}),
             (
                 CUSTOM_AUTH,
-                {"api": {"trigger": {**_TRIGGER, "auth": _UNRESOLVED_CONFLICT}}},
-                "lambda.functions.api.trigger.auth",
+                {"api": lambda_service({**_TRIGGER, "auth": _UNRESOLVED_CONFLICT})},
+                "services.api.trigger.auth",
                 {"loom.rest.E004"},
             ),
             (
                 CUSTOM_AUTH,
-                {"api.v1": {"trigger": {**_TRIGGER, "auth": _UNRESOLVED_CONFLICT}}},
-                "lambda.functions.api.v1.trigger.auth",
+                {"api.v1": lambda_service({**_TRIGGER, "auth": _UNRESOLVED_CONFLICT})},
+                "services.api.v1.trigger.auth",
                 {"loom.rest.E004"},
             ),
             (
                 CUSTOM_AUTH,
-                {"api.v1": {"trigger": {**_TRIGGER, "auth": {"jwt": {"secret": "${secrets:x}"}}}}},
-                "lambda.functions.api.v1.trigger.auth",
+                {
+                    "api.v1": lambda_service(
+                        {**_TRIGGER, "auth": {"jwt": {"secret": "${secrets:x}"}}}
+                    )
+                },
+                "services.api.v1.trigger.auth",
                 {"loom.rest.E002", "loom.rest.E003"},
             ),
         ],
-        ids=["app", "trigger", "dotted-function", "dotted-function-jwt-claims"],
+        ids=["app", "trigger", "dotted-service", "dotted-service-jwt-claims"],
     )
     def test_deploy_check_judges_each_auth_section_without_resolving_the_secret(
         self,
         fixture_project: ProjectFactory,
         rest_auth: dict[str, Any],
-        functions: dict[str, Any],
+        services: dict[str, Any],
         path: str,
         found: set[str],
     ) -> None:
         config = fixture_project(
             rest={**NO_DOCS, "auth": rest_auth},
-            sections={"stores": {}, "lambda": {"functions": functions}},
+            sections={"stores": {}, "services": services},
         )
 
         finding = CliRunner().invoke(app, ["check", "--deploy", "--env", "test", config])

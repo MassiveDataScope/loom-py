@@ -24,7 +24,7 @@ from loom.core.logger import LogRuntime
 from loom.core.stores import LAMBDA_PROFILE
 from loom.http.fastapi.runtime import RestDeclaration
 from loom.serverless.aws.lambda_._refusals import COMPONENT, LambdaUnservedConfigError
-from loom.serverless.aws.lambda_.interfaces import HttpFunction
+from loom.serverless.aws.lambda_.interfaces import HttpService
 
 
 class LambdaHTTPHandler:
@@ -53,7 +53,7 @@ class LambdaHTTPHandler:
 
     @classmethod
     def compose(
-        cls, project: Project, function: str | None
+        cls, project: Project, service: str | None
     ) -> tuple[Recipe, Callable[[Application], LambdaHTTPHandler]]:
         """The FastAPI recipe with the Lambda pool profile, and how to bind its application.
 
@@ -65,7 +65,7 @@ class LambdaHTTPHandler:
 
         Args:
             project: What the entry point composes from.
-            function: The ``http`` function of ``lambda.functions`` served: its
+            service: The name of the ``http`` service served: its
                 interfaces only, with its ``auth`` when it declares one; every
                 interface when ``None``.
 
@@ -83,7 +83,7 @@ class LambdaHTTPHandler:
                 f"{COMPONENT} does not mount SQL endpoints. Disable the endpoint "
                 "(sql_endpoint.enabled: false) or serve it with FastAPIRuntime.",
             )
-        served = HttpFunction.from_config(project.config, function)
+        served = HttpService.from_config(project.config, service)
         recipe, declared = RestDeclaration.compose(
             project,
             auth_section=served.auth_section,

@@ -30,6 +30,7 @@ from loom.testing import make
 from tests.helpers.composition import AMBIGUOUS_INTERFACE, NO_DOCS, UNKNOWN_INTERFACE
 from tests.helpers.deploy_checks import DeployReportFactory
 from tests.helpers.lambda_jobs import jobs_trigger
+from tests.helpers.lambda_services import lambda_service
 from tests.unit.rest.doubles import GET_USER, GetUserUseCase, RestInterfaceFactory, ServedProject
 from tests.unit.rest.served_apis import SERVED_REST
 
@@ -38,20 +39,14 @@ _EVERY_WRITE = (
     "(DELETE, '/refunds'), (PATCH, '/parcels/{id}'), (POST, '/orders'), "
     "(POST, '/parcels/'), (PUT, '/yaml-orders')"
 )
-_ORDERS_FUNCTION = {"trigger": {"source": "http", "interfaces": ["OrdersApi"]}}
-_REFUNDS_FUNCTION = {"trigger": {"source": "http", "interfaces": ["RefundsApi"]}}
-_LAMBDA_ORDERS = {"handler": "acme.handler", "functions": {"orders": _ORDERS_FUNCTION}}
-_LAMBDA_ORDERS_AND_REFUNDS = {
-    "handler": "acme.handler",
-    "functions": {"orders": _ORDERS_FUNCTION, "refunds": _REFUNDS_FUNCTION},
-}
-_LAMBDA_JOBS_ONLY = {
-    "handler": "acme.handler",
-    "functions": {"worker": {"trigger": jobs_trigger()}},
-}
-_HTTP_PINGS = {"trigger": {"source": "http", "interfaces": ["Pings", "SamePings"]}}
+_ORDERS_SERVICE = lambda_service({"source": "http", "interfaces": ["OrdersApi"]})
+_REFUNDS_SERVICE = lambda_service({"source": "http", "interfaces": ["RefundsApi"]})
+_ORDERS = {"orders": _ORDERS_SERVICE}
+_ORDERS_AND_REFUNDS = {"orders": _ORDERS_SERVICE, "refunds": _REFUNDS_SERVICE}
+_JOBS_ONLY = {"worker": lambda_service(jobs_trigger())}
+_HTTP_PINGS = lambda_service({"source": "http", "interfaces": ["Pings", "SamePings"]})
 _APP = {"name": "acme", "rest": NO_DOCS}
-_API_INTERFACES = r"lambda\.functions\.api\.trigger\.interfaces"
+_API_INTERFACES = r"services\.api\.trigger\.interfaces"
 _PUBLIC_WRITE_HINT = (
     f"remove 'public' from each route that changes state, or list {PUBLIC_WRITE_CHECK} "
     "under checks.silenced when every one is meant to be public."
@@ -186,8 +181,8 @@ _REFUSED_SELECTIONS = [
     ),
     pytest.param(
         (Pings, SamePings),
-        {"app": _APP, "lambda": {"functions": {"api": _HTTP_PINGS}}},
-        "lambda.functions.api",
+        {"app": _APP, "services": {"api": _HTTP_PINGS}},
+        "services.api",
         "route (GET, '/pings') is declared twice: a Python interface (Pings) and a Python "
         "interface (SamePings). A route may be declared by only one origin; remove the duplicate "
         "declaration.",
@@ -202,24 +197,22 @@ class TestDeclarationsAtCheck:
         [
             pytest.param(
                 {
-                    "lambda": _LAMBDA_ORDERS_AND_REFUNDS,
+                    "services": _ORDERS_AND_REFUNDS,
                     "rest": {"interfaces": {"Catalog": SERVED_REST["interfaces"]["yaml_orders"]}},
                 },
                 ["no API of the configuration serves Catalog, ParcelsApi."],
                 id="two-unserved",
             ),
             pytest.param(
-                {"app": {"entry": "fastapi"}, "lambda": _LAMBDA_ORDERS_AND_REFUNDS},
+                {"app": {"entry": "fastapi"}, "services": _ORDERS_AND_REFUNDS},
                 [],
                 id="explicit-fastapi",
             ),
-            pytest.param({"lambda": _LAMBDA_JOBS_ONLY}, [], id="no-http-function"),
+            pytest.param({"services": _JOBS_ONLY}, [], id="no-http-service"),
             pytest.param(
                 {
-                    "lambda": {
-                        "functions": {
-                            "yaml": {"trigger": {"source": "http", "interfaces": ["yaml_orders"]}}
-                        }
+                    "services": {
+                        "yaml": lambda_service({"source": "http", "interfaces": ["yaml_orders"]})
                     }
                 },
                 ["no API of the configuration serves OrdersApi, ParcelsApi, RefundsApi."],
@@ -285,15 +278,15 @@ class TestDeclarationsAtCheck:
             pytest.param(["ItemInterface"], AMBIGUOUS_INTERFACE, id="ambiguous"),
         ],
     )
-    def test_an_http_function_naming_no_single_interface_is_refused_as_at_start_up(
+    def test_an_http_service_naming_no_single_interface_is_refused_as_at_start_up(
         self,
         deploy_report: DeployReportFactory,
         rest_interface: RestInterfaceFactory,
         interfaces: list[str],
         refusal: str,
     ) -> None:
-        function = {"trigger": {"source": "http", "interfaces": interfaces}}
-        config = ConfigContext.from_dict({"app": _APP, "lambda": {"functions": {"api": function}}})
+        service = lambda_service({"source": "http", "interfaces": interfaces})
+        config = ConfigContext.from_dict({"app": _APP, "services": {"api": service}})
         found = (
             rest_interface(GET_USER, prefix="/items", name="ItemInterface"),
             rest_interface(GET_USER, prefix="/more-items", name="ItemInterface"),
@@ -364,7 +357,7 @@ class TestPublicWrites:
         [
             pytest.param({}, _EVERY_WRITE, id="python-yaml-autocrud"),
             pytest.param(
-                {"app": {"entry": "fastapi"}, "lambda": _LAMBDA_ORDERS},
+                {"app": {"entry": "fastapi"}, "services": _ORDERS},
                 _EVERY_WRITE,
                 id="served-twice-listed-once",
             ),
@@ -374,13 +367,13 @@ class TestPublicWrites:
                 "(PUT, '/yaml-orders')",
                 id="disabled",
             ),
-            pytest.param({"lambda": _LAMBDA_ORDERS}, "(POST, '/orders')", id="unlisted"),
+            pytest.param({"services": _ORDERS}, "(POST, '/orders')", id="unlisted"),
             pytest.param(
-                {"lambda": _LAMBDA_ORDERS_AND_REFUNDS},
+                {"services": _ORDERS_AND_REFUNDS},
                 "(DELETE, '/refunds'), (POST, '/orders')",
-                id="two-functions",
+                id="two-services",
             ),
-            pytest.param({"lambda": _LAMBDA_JOBS_ONLY}, _EVERY_WRITE, id="jobs-only"),
+            pytest.param({"services": _JOBS_ONLY}, _EVERY_WRITE, id="jobs-only"),
         ],
     )
     def test_loom_check_lists_each_public_write_every_served_api_serves(
@@ -392,11 +385,11 @@ class TestPublicWrites:
 
         assert self._warned(report) == [f"the API answers without credentials on {listed}."]
 
-    def test_a_function_starting_lists_only_its_own_public_writes(
+    def test_a_service_starting_lists_only_its_own_public_writes(
         self, served_project: ServedProject
     ) -> None:
-        project = served_project(**{"lambda": _LAMBDA_ORDERS_AND_REFUNDS})
-        recipe = LambdaRuntime(function="refunds").recipe(project)
+        project = served_project(services=_ORDERS_AND_REFUNDS)
+        recipe = LambdaRuntime(service="refunds").recipe(project)
 
         report = project.check_run.run(recipe.check_scope)
 

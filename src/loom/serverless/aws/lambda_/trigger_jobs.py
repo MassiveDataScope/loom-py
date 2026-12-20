@@ -1,4 +1,4 @@
-"""The jobs a trigger runs, for a function at startup and for a deployment ahead of it."""
+"""The jobs a trigger runs, for a service at startup and for a deployment ahead of it."""
 
 from __future__ import annotations
 
@@ -6,24 +6,24 @@ from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from loom.core.config import ConfigContext, ConfigError
+from loom.core.config import ConfigContext, ConfigError, ConfigSection
 from loom.core.engine.signature import ExecuteSignature
 from loom.core.job.config import JobSettings
 from loom.core.job.job import Job
 from loom.core.use_case.markers import marks_input
 from loom.rest.selection import UncomposableDeclaration
-from loom.serverless.aws.lambda_.functions import (
+from loom.serverless.aws.lambda_.services import (
     EventTrigger,
     HttpTrigger,
     JobsTrigger,
-    LambdaConfig,
+    ServicesConfig,
     Trigger,
 )
 
 
 @dataclass(frozen=True, slots=True)
 class TriggerJobs:
-    """A set of jobs by qualified name: every discovered one, or those one function runs."""
+    """A set of jobs by qualified name: every discovered one, or those one service runs."""
 
     by_name: Mapping[str, type[Job[Any]]]
 
@@ -33,7 +33,7 @@ class TriggerJobs:
         return cls({job.__qualname__: job for job in jobs})
 
     def job_of(self, name: str, trigger: EventTrigger) -> type[Job[Any]]:
-        """Return the job the event trigger of function *name* runs.
+        """Return the job the event trigger of service *name* runs.
 
         Raises:
             ConfigError: When the named job is absent, or its ``execute``
@@ -41,7 +41,7 @@ class TriggerJobs:
                 which an event cannot give.
             CompilationError: An annotation of its ``execute`` cannot be resolved.
         """
-        where = f"lambda.functions.{name}.trigger.job"
+        where = f"{ConfigSection.SERVICES}.{name}.trigger.job"
         job_type = self.by_name.get(trigger.job)
         if job_type is None:
             raise ConfigError(f"{where} names {trigger.job!r}, which is no discovered Job")
@@ -57,7 +57,7 @@ class TriggerJobs:
         return job_type
 
     def run_by(self, ctx: ConfigContext, name: str, trigger: Trigger) -> TriggerJobs:
-        """The jobs function *name* runs; none for an HTTP function.
+        """The jobs service *name* runs; none for an HTTP service.
 
         Raises:
             ConfigError: When an event trigger names a job that cannot run for
@@ -89,31 +89,31 @@ class TriggerJobs:
 
 
 @dataclass(frozen=True, slots=True)
-class FunctionJobs:
-    """Which discovered jobs each function of a deployment runs.
+class ServiceJobs:
+    """Which discovered jobs each service of a deployment runs.
 
     Attributes:
-        by_function: The jobs of each function, by its name; none for an HTTP function.
-        without_function: The jobs no function runs: another deployment has to
+        by_service: The jobs of each service, by its name; none for an HTTP service.
+        without_service: The jobs no service runs: another deployment has to
             read their queue.
     """
 
-    by_function: Mapping[str, TriggerJobs]
-    without_function: TriggerJobs
+    by_service: Mapping[str, TriggerJobs]
+    without_service: TriggerJobs
 
     @classmethod
     def resolve(
         cls,
         ctx: ConfigContext,
-        declared: LambdaConfig,
+        declared: ServicesConfig,
         jobs: Iterable[type[Job[Any]]],
         queues: Collection[str],
-    ) -> FunctionJobs:
-        """Give each function its jobs, stopping at the first refusal.
+    ) -> ServiceJobs:
+        """Give each service its jobs, stopping at the first refusal.
 
         Args:
             ctx: The configuration as written.
-            declared: The functions, resolved in declaration order.
+            declared: The services, resolved in declaration order.
             jobs: The discovered jobs.
             queues: The keys of ``sqs.queues``.
 
@@ -124,15 +124,15 @@ class FunctionJobs:
             UncomposableDeclaration: A job does not compile.
         """
         discovered = TriggerJobs.from_jobs(jobs)
-        by_function: dict[str, TriggerJobs] = {}
-        for name, function in declared.functions.items():
-            with UncomposableDeclaration.at(f"lambda.functions.{name}"):
-                by_function[name] = discovered.run_by(ctx, name, function.trigger)
-                for job in by_function[name].by_name.values():
+        by_service: dict[str, TriggerJobs] = {}
+        for name, service in declared.services.items():
+            with UncomposableDeclaration.at(f"{ConfigSection.SERVICES}.{name}"):
+                by_service[name] = discovered.run_by(ctx, name, service.trigger)
+                for job in by_service[name].by_name.values():
                     cls._check_output_queues(name, job, queues)
-        run = {job for found in by_function.values() for job in found.by_name}
+        run = {job for found in by_service.values() for job in found.by_name}
         return cls(
-            by_function,
+            by_service,
             TriggerJobs.from_jobs(
                 job for name, job in discovered.by_name.items() if name not in run
             ),
@@ -143,7 +143,7 @@ class FunctionJobs:
         unknown = sorted(set(job.__output_queues__) - set(queues))
         if unknown:
             raise ConfigError(
-                f"lambda.functions.{name} runs {job.__qualname__}, whose __output_queues__ "
+                f"{ConfigSection.SERVICES}.{name} runs {job.__qualname__}, whose __output_queues__ "
                 f"names {', '.join(unknown)}: each must be a key of sqs.queues "
                 f"(declared: {', '.join(sorted(queues)) or 'none'})"
             )

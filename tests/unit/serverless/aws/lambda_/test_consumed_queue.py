@@ -1,4 +1,4 @@
-"""A function consuming an SQS queue checks it at Init; only a consumer asks SQS about it."""
+"""A service consuming an SQS queue checks it at Init; only a consumer asks SQS about it."""
 
 from __future__ import annotations
 
@@ -38,7 +38,7 @@ Mount = Callable[..., Application]
 
 @pytest.fixture
 def mount(monkeypatch: pytest.MonkeyPatch, scanned_package: ScanPackage) -> Mount:
-    """Compose, mount and close a jobs function over *client*.
+    """Compose, mount and close a jobs service over *client*.
 
     A ``None`` client leaves AWS as is.
     """

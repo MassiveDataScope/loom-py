@@ -48,10 +48,10 @@ def _fastapi() -> Runtime[object]:
     return FastAPIRuntime()
 
 
-def _lambda(function: str | None = None) -> Runtime[object]:
+def _lambda(service: str | None = None) -> Runtime[object]:
     from loom.serverless.aws.lambda_.handler import LambdaRuntime
 
-    return LambdaRuntime(function=function)
+    return LambdaRuntime(service=service)
 
 
 _BUILTIN_ENTRIES: Final[Mapping[str, Callable[[], Runtime[object]]]] = {

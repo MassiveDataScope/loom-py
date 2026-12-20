@@ -3,9 +3,8 @@
 ``loom.rest.E001``: the API authenticates no caller. The configuration names
 the mechanism: ``app.rest.auth.jwt`` for the built-in one, or
 ``app.rest.auth.custom: true`` for an ``Authenticator`` an installer
-binds in the container. The
-``auth`` of an http function of ``lambda.functions``, under its ``trigger``,
-replaces ``app.rest.auth`` for that function, so it must name a mechanism too.
+binds in the container. The ``auth`` of an http service, under its ``trigger``,
+replaces ``app.rest.auth`` for that service, so it must name a mechanism too.
 
 ``loom.rest.W001``: the API publishes its documentation or OpenAPI schema,
 which maps every route, parameter and field. The three URLs are on by
@@ -96,7 +95,6 @@ WRITABLE_SQL_CHECK: Final = f"{_AREA}.W005"
 """Id of the check warning that a deployed FastAPI API exposes writable SQL."""
 
 _SCHEMA_KEYS = ("docs_url", "redoc_url", "openapi_url")
-_FUNCTIONS_KEY = f"{ConfigSection.LAMBDA}.functions"
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,8 +109,8 @@ class _ServedApi:
     """One HTTP composition the configuration deploys, as written: where, and what it serves.
 
     Attributes:
-        where: ``app.rest``, or the ``lambda.functions`` entry of an http function.
-        interfaces: The interface names the function lists; ``None`` serves every one.
+        where: ``app.rest``, or the ``services`` entry of an http service.
+        interfaces: The interface names the service lists; ``None`` serves every one.
     """
 
     where: str
@@ -129,10 +127,10 @@ class _ServedApi:
         """Every API the configuration serves, as written.
 
         One serves every interface when ``app.entry`` is ``fastapi`` or no http
-        function is declared; then one per http function of ``lambda.functions``.
+        service is declared; then one per http service.
         """
         http = tuple(
-            cls(f"{_FUNCTIONS_KEY}.{name}", cls._listed(trigger.get("interfaces")))
+            cls(f"{ConfigSection.SERVICES}.{name}", cls._listed(trigger.get("interfaces")))
             for name, trigger in CheckScope.http_triggers(config).items()
         )
         if cls.serves_fastapi(config):
@@ -168,7 +166,7 @@ class _ServedApi:
 
         Raises:
             UncomposableDeclaration: A declaration or a selection start-up would refuse.
-            ConfigError: A package cannot be scanned, an http function names an
+            ConfigError: A package cannot be scanned, an http service names an
                 unknown or ambiguous interface, or a YAML interface or a disabled
                 route is malformed.
         """
@@ -230,27 +228,20 @@ class _AuthSection:
 
     @classmethod
     def declared_in(cls, config: ConfigContext) -> list[_AuthSection]:
-        """Read the app and function auth sections without resolving placeholders.
+        """Read the app and service auth sections without resolving placeholders.
 
-        Each function's ``trigger.auth`` is read from its own mapping, so a
-        function name holding a dot is judged like any other; its dotted key
+        Each service's ``trigger.auth`` is read from its own mapping, so a
+        service name holding a dot is judged like any other; its dotted key
         only names the section in findings.
         """
-        functions = config.raw(_FUNCTIONS_KEY, {})
-        declared = functions.items() if isinstance(functions, dict) else ()
         written = [
-            (f"{_FUNCTIONS_KEY}.{name}.trigger.auth", cls._trigger_auth(function))
-            for name, function in declared
+            (f"{ConfigSection.SERVICES}.{name}.trigger.auth", trigger.get("auth"))
+            for name, trigger in CheckScope.written_triggers(config).items()
         ]
         return [
             cls.read(ConfigSection.APP_REST_AUTH, config.raw(ConfigSection.APP_REST_AUTH)),
             *(cls.read(key, auth) for key, auth in written if auth is not None),
         ]
-
-    @staticmethod
-    def _trigger_auth(function: object) -> object:
-        trigger = function.get("trigger") if isinstance(function, dict) else None
-        return trigger.get("auth") if isinstance(trigger, dict) else None
 
     @property
     def selects_both(self) -> bool:
@@ -388,7 +379,7 @@ def _interfaces_served(run: CheckRun) -> Finding | None:
         return None
     return Finding(
         message=f"no API of the configuration serves {', '.join(names)}.",
-        hint="list each name under a function's trigger.interfaces, or list the id under "
+        hint="list each name under a service's trigger.interfaces, or list the id under "
         "checks.silenced when those interfaces are left undeployed on purpose.",
     )
 

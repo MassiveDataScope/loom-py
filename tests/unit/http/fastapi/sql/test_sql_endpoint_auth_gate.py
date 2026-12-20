@@ -28,10 +28,11 @@ from loom.http.fastapi.app import create_app
 from loom.http.fastapi.auth.wiring import ResolvedAuth
 from loom.http.fastapi.runtime import FastAPIRuntime, RestDeclaration
 from loom.http.fastapi.sql.exposure import SqlExposure
-from loom.serverless.aws.lambda_.interfaces import HttpFunction
+from loom.serverless.aws.lambda_.interfaces import HttpService
 from loom.testing import make
 from tests.helpers.auth_installer import AuthInstaller
 from tests.helpers.composition import ProjectFactory
+from tests.helpers.lambda_services import lambda_service
 from tests.helpers.openapi import AppSurface
 from tests.helpers.sql import DEFAULT_ROLES
 from tests.unit.http.doubles import JwtSection
@@ -150,15 +151,15 @@ class TestSqlEndpointAuthStartupFailures:
         [
             (
                 False,
-                "'lambda.functions.orders_api.trigger.auth' selects no authentication "
-                "mechanism. Add the 'lambda.functions.orders_api.trigger.auth.jwt' section or set "
-                "'lambda.functions.orders_api.trigger.auth.custom: true'",
+                "'services.orders_api.trigger.auth' selects no authentication "
+                "mechanism. Add the 'services.orders_api.trigger.auth.jwt' section or set "
+                "'services.orders_api.trigger.auth.custom: true'",
             ),
-            (True, "'lambda.functions.orders_api.trigger.auth.jwt.audience' is not set."),
+            (True, "'services.orders_api.trigger.auth.jwt.audience' is not set."),
         ],
         ids=["no-mechanism", "jwt-without-audience"],
     )
-    def test_a_named_functions_verified_caller_refusal_names_its_own_auth(
+    def test_a_named_services_verified_caller_refusal_names_its_own_auth(
         self,
         fixture_project: ProjectFactory,
         jwt_section: JwtSection,
@@ -175,12 +176,12 @@ class TestSqlEndpointAuthStartupFailures:
         path = fixture_project(
             sql=sql_section(IDENTITY_SETTING),
             rest={"auth": {"jwt": jwt}},
-            sections={"lambda": {"functions": {"orders_api": {"trigger": trigger}}}},
+            sections={"services": {"orders_api": lambda_service(trigger)}},
         )
         project = Project.load(path)
-        function = HttpFunction.from_config(project.config, "orders_api")
+        service = HttpService.from_config(project.config, "orders_api")
         _, declared = RestDeclaration.compose(
-            project, auth_section=function.auth_section, select_interfaces=function.select
+            project, auth_section=service.auth_section, select_interfaces=service.select
         )
         container = LoomContainer()
         container.seal()

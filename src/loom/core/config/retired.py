@@ -21,6 +21,16 @@ _OWN_DATABASE_MAPPINGS: Final = frozenset({"pool", "schema", "connect_args"})
 
 _DATABASE_REMEDY: Final = "database was removed; move it to stores.default with backend: sqlalchemy"
 
+_LAMBDA_REMEDY: Final = (
+    "lambda was removed; declare each function as services.<name>, its settings under runtime "
+    "with kind: lambda, and move lambda.defaults and lambda.handler to services.defaults.lambda"
+)
+
+
+def retired_lambda_section(section: object) -> list[str]:
+    """The retired ``lambda`` section, when the configuration declares it."""
+    return [] if section is None else [_LAMBDA_REMEDY]
+
 
 def retired_database_keys(section: object) -> list[str]:
     """The retired ``database`` and ``database.<name>`` keys of *section*."""
@@ -54,4 +64,4 @@ def retired_persistence_keys(persistence: object) -> list[str]:
     ]
 
 
-__all__ = ["retired_database_keys", "retired_persistence_keys"]
+__all__ = ["retired_database_keys", "retired_lambda_section", "retired_persistence_keys"]

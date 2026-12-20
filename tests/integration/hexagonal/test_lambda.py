@@ -1,8 +1,8 @@
-"""Acme shipping on the Lambda ``jobs`` function, and both Lambda functions kept warm (H1).
+"""Acme shipping on the Lambda ``jobs`` service, and both Lambda functions kept warm (H1).
 
-The ``jobs`` function runs ``TrackShipmentJob`` from an SQS record carrying
+The ``jobs`` service runs ``TrackShipmentJob`` from an SQS record carrying
 the enqueuer's identity. A job refused for its caller is not retryable,
-so the function discards its record (the queue says ``abandoned: discard``)
+so the service discards its record (the queue says ``abandoned: discard``)
 and logs it as abandoned: that log is where the refusal surfaces. An
 envelope that does not decode is abandoned the same way.
 """
@@ -76,7 +76,7 @@ class TestTheJobsFunction:
 
 
 class TestWarmInvocations:
-    def test_the_http_function_keeps_no_caller_between_invocations(
+    def test_the_http_service_keeps_no_caller_between_invocations(
         self, compose: Compose, seen: Seen
     ) -> None:
         with LambdaTestClient(compose("lambda-http")[1]) as client:
@@ -92,7 +92,7 @@ class TestWarmInvocations:
         assert seen.calls == SHIPMENT.acted_as(ANA, BO)
         assert IdentityContext.current().caller is None
 
-    def test_the_jobs_function_keeps_no_caller_between_invocations(
+    def test_the_jobs_service_keeps_no_caller_between_invocations(
         self,
         lambda_worker: LambdaHandler,
         seen: Seen,

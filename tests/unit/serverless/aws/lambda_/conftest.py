@@ -20,13 +20,14 @@ from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.uow.coordinator import InvocationOutcome, Uncertain
 from loom.core.tracing import get_trace_id
 from loom.serverless.aws.lambda_ import LambdaHandler, LambdaRuntime
-from loom.serverless.aws.lambda_.functions import EventTrigger
 from loom.serverless.aws.lambda_.handler import _EventReader
+from loom.serverless.aws.lambda_.services import EventTrigger
 from loom.testing import LambdaEvent, make
 from loom.testing.serverless import QueueableEvent
 from tests.helpers.aws import ACCOUNT
 from tests.helpers.aws_island import FakeAwsIsland
 from tests.helpers.composition import composition_project
+from tests.helpers.lambda_services import lambda_service
 from tests.helpers.loops import event_loops
 from tests.helpers.package_writer import ScanPackage
 from tests.helpers.sqs import FakeSqs, queue_url
@@ -40,7 +41,7 @@ from tests.unit.serverless.aws.lambda_._records import (
 )
 from tests.unit.serverless.aws.lambda_._trigger_doubles import (
     _RAN,
-    EVENT_FUNCTION,
+    EVENT_SERVICE,
     EVENTS_ARN,
     EventObserver,
     ImportInvoice,
@@ -53,7 +54,7 @@ __all__ = ["event_loops"]
 
 @pytest.fixture
 def sqs() -> FakeSqs:
-    """The SQS client every function of the test consumes and settles through."""
+    """The SQS client every service of the test consumes and settles through."""
     return FakeSqs()
 
 
@@ -115,7 +116,7 @@ def project(
     probe: tuple[type[Job[None]], Probe],
     scanned_package: ScanPackage,
 ) -> Project:
-    """The jobs function ``worker`` over the probe job, consuming FIFO when ``fifo`` is true."""
+    """The jobs service ``worker`` over the probe job, consuming FIFO when ``fifo`` is true."""
     document = with_worker({"app": {"name": "lambda-sqs"}}, batch_size=5)
     if fifo:
         document["sqs"]["queues"]["jobs"]["url"] = f"{queue_url('jobs')}.fifo"
@@ -201,14 +202,14 @@ def serve(
     monkeypatch: pytest.MonkeyPatch,
     scanned_package: ScanPackage,
 ) -> Iterator[Serve]:
-    """Compose the function *name* of the given *trigger* and bind its handler."""
+    """Compose the service *name* of the given *trigger* and bind its handler."""
     FakeAwsIsland(client=trigger_sqs).install(monkeypatch)
     adapters: list[LambdaRuntime] = []
 
     def compose(
         trigger: dict[str, Any],
         *,
-        name: str = EVENT_FUNCTION,
+        name: str = EVENT_SERVICE,
         observer: EventObserver | None = None,
         written: dict[str, Any] | None = None,
         abandoned: str = "discard",
@@ -216,8 +217,8 @@ def serve(
     ) -> Any:
         if trigger.get("source") in _EVENT_SOURCES:
             trigger = {"identity": _SYSTEM, **trigger}
-        function = {"trigger": trigger} if written is None else written
-        document = consumed_queues("events") | {"lambda": {"functions": {name: function}}}
+        service = lambda_service(trigger) if written is None else written
+        document = consumed_queues("events") | {"services": {name: service}}
         document["sqs"]["queues"]["events"]["abandoned"] = abandoned
         project = composition_project(
             ConfigContext.from_dict(document),
@@ -245,7 +246,7 @@ def serve(
 
 @pytest.fixture
 def queued() -> Callable[[QueueableEvent, str], LambdaEvent]:
-    """Delivers an event as the one SQS record of the ``events`` queue its function consumes."""
+    """Delivers an event as the one SQS record of the ``events`` queue its service consumes."""
 
     def deliver(event: QueueableEvent, message_id: str) -> LambdaEvent:
         return event.via_sqs(message_id=message_id, queue_arn=EVENTS_ARN)
@@ -257,17 +258,15 @@ def queued() -> Callable[[QueueableEvent, str], LambdaEvent]:
 def written_lambda_auth(auth_canary: str) -> ConfigContext:
     return ConfigContext.from_dict(
         {
-            "lambda": {
-                "functions": {
-                    "admin": {
-                        "trigger": {
-                            "source": "http",
-                            "interfaces": ["AdminInterface"],
-                            "auth": {"jwt": {"secret": auth_canary}},
-                        }
-                    },
-                    "public": {"trigger": {"source": "http", "interfaces": ["OrdersInterface"]}},
-                }
+            "services": {
+                "admin": lambda_service(
+                    {
+                        "source": "http",
+                        "interfaces": ["AdminInterface"],
+                        "auth": {"jwt": {"secret": auth_canary}},
+                    }
+                ),
+                "public": lambda_service({"source": "http", "interfaces": ["OrdersInterface"]}),
             }
         }
     )

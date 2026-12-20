@@ -67,17 +67,17 @@ _PUBLISHED = {
         {"method": "GET", "path": "/suppliers/", "public": False},
     ],
 }
-"""The routes each HTTP function publishes; disabled routes and other groupings are absent."""
+"""The routes each HTTP service publishes; disabled routes and other groupings are absent."""
 
 _COMPOSITIONS = pytest.mark.parametrize(
     "runtime",
     [
         pytest.param(FastAPIRuntime, id="fastapi"),
-        pytest.param(lambda: LambdaRuntime(function="orders"), id="lambda-http-orders"),
-        pytest.param(lambda: LambdaRuntime(function="catalogue"), id="lambda-http-catalogue"),
-        pytest.param(lambda: LambdaRuntime(function="worker"), id="lambda-jobs"),
-        pytest.param(lambda: LambdaRuntime(function="notify"), id="lambda-event"),
-        pytest.param(lambda: LambdaRuntime(function="nightly"), id="lambda-schedule"),
+        pytest.param(lambda: LambdaRuntime(service="orders"), id="lambda-http-orders"),
+        pytest.param(lambda: LambdaRuntime(service="catalogue"), id="lambda-http-catalogue"),
+        pytest.param(lambda: LambdaRuntime(service="worker"), id="lambda-jobs"),
+        pytest.param(lambda: LambdaRuntime(service="notify"), id="lambda-event"),
+        pytest.param(lambda: LambdaRuntime(service="nightly"), id="lambda-schedule"),
         pytest.param(CeleryRuntime, id="celery"),
     ],
 )
@@ -88,7 +88,7 @@ _MOUNTS = {
     "orders": {"/orders/count": 200, "/products/": 404, "/ping/": 404},
     "catalogue": {"/orders/count": 404, "/products/": 200, "/customers/": 405, "/ping/": 200},
 }
-"""The status of a GET per path: each HTTP function mounts only its interfaces."""
+"""The status of a GET per path: each HTTP service mounts only its interfaces."""
 
 
 class TestExecutableSet:
@@ -103,26 +103,26 @@ class TestExecutableSet:
             _COMPILABLES
         )
 
-    @pytest.mark.parametrize("function", list(_MOUNTS))
-    def test_an_http_function_mounts_only_its_interfaces(
+    @pytest.mark.parametrize("service", list(_MOUNTS))
+    def test_an_http_service_mounts_only_its_interfaces(
         self,
         catalogue_project: Project,
-        mount_function: Callable[[str], LambdaTestClient],
-        function: str,
+        mount_service: Callable[[str], LambdaTestClient],
+        service: str,
     ) -> None:
-        client = mount_function(function)
-        manifest = DeployManifest.from_project(catalogue_project, function)
+        client = mount_service(service)
+        manifest = DeployManifest.from_project(catalogue_project, service)
 
-        assert {path: client.request("GET", path).status_code for path in _MOUNTS[function]} == (
-            _MOUNTS[function]
+        assert {path: client.request("GET", path).status_code for path in _MOUNTS[service]} == (
+            _MOUNTS[service]
         )
-        assert manifest.functions[function].event["routes"] == _PUBLISHED[function]
+        assert manifest.services[service].event["routes"] == _PUBLISHED[service]
 
     @pytest.mark.parametrize(
         "runtime",
         [
-            pytest.param(lambda: LambdaRuntime(function="orders"), id="lambda-http-orders"),
-            pytest.param(lambda: LambdaRuntime(function="worker"), id="lambda-jobs"),
+            pytest.param(lambda: LambdaRuntime(service="orders"), id="lambda-http-orders"),
+            pytest.param(lambda: LambdaRuntime(service="worker"), id="lambda-jobs"),
             pytest.param(CeleryRuntime, id="celery"),
         ],
     )
@@ -147,24 +147,24 @@ class TestExecutableSet:
         ) == (["Lamp"], ["Lamp"], 1)
 
     @pytest.mark.parametrize(
-        "functions",
+        "services",
         [("orders", "catalogue"), ("catalogue", "orders")],
         ids=["orders-first", "catalogue-first"],
     )
     def test_two_groupings_in_one_process_share_keys_and_mount_apart(
         self,
         catalogue_project: Project,
-        mount_function: Callable[[str], LambdaTestClient],
-        functions: tuple[str, str],
+        mount_service: Callable[[str], LambdaTestClient],
+        services: tuple[str, str],
     ) -> None:
-        clients = {function: mount_function(function) for function in functions}
+        clients = {service: mount_service(service) for service in services}
         keys = [
-            catalogue_project.compose(LambdaRuntime(function=function)).kernel.registry.keys()
-            for function in functions
+            catalogue_project.compose(LambdaRuntime(service=service)).kernel.registry.keys()
+            for service in services
         ]
 
         assert keys == [_REGISTRY_KEYS, _REGISTRY_KEYS]
         assert {
-            function: {path: client.request("GET", path).status_code for path in _MOUNTS[function]}
-            for function, client in clients.items()
-        } == {function: _MOUNTS[function] for function in functions}
+            service: {path: client.request("GET", path).status_code for path in _MOUNTS[service]}
+            for service, client in clients.items()
+        } == {service: _MOUNTS[service] for service in services}

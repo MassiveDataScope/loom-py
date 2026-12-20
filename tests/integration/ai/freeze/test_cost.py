@@ -342,7 +342,7 @@ def _function_with_a_spare_server(
     function = "worker" if trigger == "jobs" else None
     return create_app(
         str(path),
-        runtime=LambdaRuntime(function=function),
+        runtime=LambdaRuntime(service=function),
         environment="test",
         installed=installed_with_engine("pydantic-ai", provider),
     )

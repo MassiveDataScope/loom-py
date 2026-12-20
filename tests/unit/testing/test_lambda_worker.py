@@ -1,4 +1,4 @@
-"""A user test of a Lambda ``jobs`` function runs end to end over moto."""
+"""A user test of a Lambda ``jobs`` service runs end to end over moto."""
 
 from __future__ import annotations
 
@@ -29,6 +29,7 @@ from loom.core.plugins.optional import MissingExtraError
 from loom.jobs.aws.sqs import SQSConfig
 from loom.testing import TEST_QUEUE, LambdaWorker, Override, make
 from tests.helpers.aws import ACCOUNT, OTHER_REGION, REGION, is_moto_answering
+from tests.helpers.lambda_services import lambda_service
 
 _JOBS = """
 from loom.core.job.job import Job
@@ -96,7 +97,7 @@ def config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Config]:
         region: str | None = _QUEUE_REGION,
         batch_size: int | None = None,
         job_service: str = "inline",
-        function: dict[str, Any] | None = None,
+        public: dict[str, Any] | None = None,
         mapped: bool = True,
         endpoint: str | None = None,
         sqs_endpoint: str | None = None,
@@ -110,11 +111,9 @@ def config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Config]:
             "sqs": {
                 "queues": {"jobs" if mapped else "other": {"url": url, "abandoned": abandoned}}
             },
-            "lambda": {
-                "functions": {
-                    "worker": {"trigger": {"source": "jobs", "queue": queue}},
-                    **({"public": function} if function else {}),
-                }
+            "services": {
+                "worker": lambda_service({"source": "jobs", "queue": queue}),
+                **({"public": public} if public else {}),
             },
         }
         if sqs_endpoint:
@@ -140,7 +139,7 @@ def _job(name: str) -> type[Job[None]]:
 
 
 def _open(config: str) -> LambdaWorker:
-    return LambdaWorker(config, function="worker", environment="test")
+    return LambdaWorker(config, service="worker", environment="test")
 
 
 def _messages(worker: LambdaWorker, url: str | None) -> list[dict[str, Any]]:
@@ -411,19 +410,19 @@ class TestWhereTheQueueLives:
 
         assert str(refused.value) == expected
 
-    def test_a_queue_the_function_names_but_the_configuration_does_not_map_is_refused(
+    def test_a_queue_the_service_names_but_the_configuration_does_not_map_is_refused(
         self, config: Config
     ) -> None:
         with pytest.raises(ConfigError, match=r"sqs\.queues\.jobs is missing"):
             _open(config(mapped=False))
 
-    def test_a_function_that_is_no_jobs_function_is_refused_naming_it(self, config: Config) -> None:
-        path = config(function={"trigger": {"source": "http", "interfaces": ["Items"]}})
+    def test_a_service_that_is_no_jobs_service_is_refused_naming_it(self, config: Config) -> None:
+        path = config(public=lambda_service({"source": "http", "interfaces": ["Items"]}))
 
-        with pytest.raises(ConfigError, match="lambda.functions.public is not a jobs function"):
-            LambdaWorker(path, function="public", environment="test")
+        with pytest.raises(ConfigError, match="services.public is not a jobs service"):
+            LambdaWorker(path, service="public", environment="test")
 
-    def test_a_jobs_function_that_dispatches_through_the_sqs_job_service_binds(
+    def test_a_jobs_service_that_dispatches_through_the_sqs_job_service_binds(
         self, config: Config, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv("AWS_DEFAULT_REGION", _QUEUE_REGION)
@@ -562,7 +561,7 @@ class TestApplication:
 
         with LambdaWorker(
             config(),
-            function="worker",
+            service="worker",
             environment="test",
             overrides=[Override.instance(key, marker)],
         ) as worker:

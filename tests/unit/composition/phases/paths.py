@@ -31,6 +31,7 @@ from tests.helpers.composition import composition_project
 from tests.helpers.extras import without_extra
 from tests.helpers.jobs import BROKER
 from tests.helpers.lambda_jobs import jobs_queue, jobs_trigger
+from tests.helpers.lambda_services import lambda_service
 from tests.helpers.package_writer import ScannedPackages
 from tests.unit.composition.phases.components import (
     AcmeInterface,
@@ -95,12 +96,12 @@ class Composition:
         return self._composed({}, None, LambdaRuntime(), tmp_path, monkeypatch)
 
     def lambda_jobs(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> LoomContainer:
-        document = {**jobs_queue(), "lambda": {"functions": {_WORKER: {"trigger": jobs_trigger()}}}}
+        document = {**jobs_queue(), "services": {_WORKER: lambda_service(jobs_trigger())}}
         return self._composed(document, _WORKER, LambdaRuntime(), tmp_path, monkeypatch)
 
     def lambda_events(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> LoomContainer:
         trigger = {"source": "eventbridge", "job": AcmeJob.__qualname__, "identity": _SYSTEM}
-        document = {"lambda": {"functions": {_EVENTS: {"trigger": trigger}}}}
+        document = {"services": {_EVENTS: lambda_service(trigger)}}
         return self._composed(document, _EVENTS, LambdaRuntime(), tmp_path, monkeypatch)
 
     def celery(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> LoomContainer:
