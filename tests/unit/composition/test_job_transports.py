@@ -186,7 +186,7 @@ class TestApiJobSettings:
         with (config_path.parent / package / "__init__.py").open("a", encoding="utf-8") as source:
             source.write(_REPORT_JOB)
         config["app"]["job_service"] = "inline"
-        config["jobs"] = {"ReportJob": {"queue": "reports", "countdown": 5, "priority": 3}}
+        config["jobs"] = {"ReportJob": {"input_queue": "reports", "countdown": 5, "priority": 3}}
         config_path.write_text(yaml.safe_dump(config), encoding="utf-8")
 
         application = Project.load(str(config_path), environment="test").compose(FastAPIRuntime())
@@ -199,7 +199,7 @@ class TestApiJobSettings:
             5,
             3,
         )
-        assert (job.__queue__, job.__countdown__, job.__priority__) == ("default", 0, 0)
+        assert (job.__input_queue__, job.__countdown__, job.__priority__) == ("default", 0, 0)
 
 
 class TestInlineJobsLoadNoCelery:

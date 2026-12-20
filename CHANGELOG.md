@@ -4,6 +4,13 @@
 
 ## 💥 Breaking
 
+- **Jobs:** a job declares the queue it is read from as `__input_queue__` and the queues it
+  sends other jobs to as `__output_queues__`, a tuple. Rename `__queue__`, which now raises
+  `TypeError` when the class is defined, and `jobs.<Job>.queue`, which is now
+  `jobs.<Job>.input_queue`. `queue=` of a dispatch keeps its name. The deploy manifest lists
+  the `jobs` and `output_queues` of each function. `loom check --deploy` refuses an output
+  queue that is not a key of `sqs.queues`, and warns of a job that no function runs.
+
 - **ETL:** what a retry resumes from is now the run progress, in `loom.etl.deployment`, and
   `loom.prefect` no longer exports it. Rename `S3JsonManifestStore` to `S3RunProgressStore`,
   `ManifestStore` to `RunProgressStore`, `RunManifest` to `RunProgress`, `StepEntry` to

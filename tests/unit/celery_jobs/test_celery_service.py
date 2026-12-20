@@ -29,14 +29,14 @@ DEFAULT_QUEUE = "celery"
 
 
 class EmailJob(Job[None]):
-    __queue__ = "email"
+    __input_queue__ = "email"
 
     def execute(self) -> None:
         return None
 
 
 class HeavyJob(Job[int]):
-    __queue__ = "heavy"
+    __input_queue__ = "heavy"
     __priority__ = 5
     __timeout__ = 300
 

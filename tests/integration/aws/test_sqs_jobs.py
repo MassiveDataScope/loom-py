@@ -31,14 +31,14 @@ _runs: list[tuple[str, str]] = []
 
 
 class WelcomeJob(Job[None]):
-    __queue__ = "emails"
+    __input_queue__ = "emails"
 
     def execute(self, marker: str) -> None:
         _runs.append(("WelcomeJob", marker))
 
 
 class OrderJob(Job[None]):
-    __queue__ = "orders"
+    __input_queue__ = "orders"
     __group_by__ = "customer"
 
     def execute(self, marker: str) -> None:

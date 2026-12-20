@@ -392,7 +392,7 @@ class TestADispatchWithNoCaller:
     async def test_celery_runs_the_job_with_no_caller(
         self, factory: UseCaseFactory, executor: UseCaseExecutor
     ) -> None:
-        broker = CeleryBroker([AcmeProbeJob.__queue__])
+        broker = CeleryBroker([AcmeProbeJob.__input_queue__])
         jobs = CeleryServiceFixture(broker.app, factory=factory, executor=executor)
 
         async def dispatch() -> None:

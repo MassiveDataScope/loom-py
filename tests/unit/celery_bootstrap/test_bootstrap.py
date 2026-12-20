@@ -37,7 +37,7 @@ from tests.unit.celery_bootstrap.conftest import WorkerInterfaces
 
 
 class _SyncJob(Job[int]):
-    __queue__ = "default"
+    __input_queue__ = "default"
     __countdown__ = 0
     __timeout__ = None
     __priority__ = 0

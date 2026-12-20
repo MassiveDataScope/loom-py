@@ -203,7 +203,7 @@ class TestOneScanAcrossEntryPoints:
             name: project.compose(adapter()) for name, adapter in adapters.items()
         }
         TriggerJobs.from_jobs(project.discovered.jobs).check(
-            LambdaConfig.declared_in(project.config)
+            project.config, LambdaConfig.declared_in(project.config), ()
         )
 
         (expected,) = {app.discovered.models for app in applications.values()}
@@ -225,8 +225,8 @@ class TestOneScanAcrossEntryPoints:
         written.check(excluded=("app.rest",))
 
         declared = LambdaConfig.declared_in(written.config)
-        TriggerJobs.from_jobs(written.discovered.jobs).check(declared)
-        TriggerJobs.from_jobs(written.discovered.jobs).check(declared)
+        TriggerJobs.from_jobs(written.discovered.jobs).check(written.config, declared, ())
+        TriggerJobs.from_jobs(written.discovered.jobs).check(written.config, declared, ())
 
         assert [job.__name__ for job in written.discovered.jobs] == ["AcmeJob"]
         assert len(scans) == 1
@@ -254,5 +254,5 @@ class TestOneScanAcrossEntryPoints:
 
         with pytest.raises(ConfigError, match="AcmeJob"):
             TriggerJobs.from_jobs(written.discovered.jobs).check(
-                LambdaConfig.declared_in(written.config)
+                written.config, LambdaConfig.declared_in(written.config), ()
             )

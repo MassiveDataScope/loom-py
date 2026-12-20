@@ -400,7 +400,7 @@ smtp = Smtp()
 
 
 class SendEmailJob(Job[None]):
-    __queue__ = "jobs"
+    __input_queue__ = "jobs"
     __retry__ = Backoff(first_s=0, factor=1, max_s=0, jitter=False)
 
     def execute(self, to: str) -> None:

@@ -1,17 +1,24 @@
-"""The job an event trigger runs, refused at startup and by ``loom check --deploy`` alike."""
+"""The jobs a trigger runs and the queues they send to, checked by ``loom check --deploy``."""
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from loom.core.config import ConfigError
+from loom.core.config import ConfigContext, ConfigError
 from loom.core.engine.signature import ExecuteSignature
+from loom.core.job.config import JobSettings
 from loom.core.job.job import Job
 from loom.core.use_case.markers import marks_input
 from loom.rest.selection import UncomposableDeclaration
-from loom.serverless.aws.lambda_.functions import EventTrigger, LambdaConfig
+from loom.serverless.aws.lambda_.functions import (
+    EventTrigger,
+    HttpTrigger,
+    JobsTrigger,
+    LambdaConfig,
+    Trigger,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,15 +56,77 @@ class TriggerJobs:
             )
         return job_type
 
-    def check(self, declared: LambdaConfig) -> None:
-        """Check each event trigger in declaration order, stopping at the first refusal.
+    def run_by(self, ctx: ConfigContext, name: str, trigger: Trigger) -> TriggerJobs:
+        """The jobs function *name* runs; none for an HTTP function.
 
         Raises:
-            ConfigError: An event trigger names a job that cannot run for it.
+            ConfigError: When an event trigger names a job that cannot run for
+                it, or a job's input queue is written as a placeholder.
+        """
+        if isinstance(trigger, HttpTrigger):
+            return TriggerJobs({})
+        if isinstance(trigger, EventTrigger):
+            return TriggerJobs.from_jobs((self.job_of(name, trigger),))
+        return self._reading_from(ctx, trigger)
+
+    @property
+    def names(self) -> tuple[str, ...]:
+        """The qualified names of the jobs, sorted."""
+        return tuple(sorted(self.by_name))
+
+    @property
+    def output_queues(self) -> tuple[str, ...]:
+        """The queues the jobs declare they send to, sorted."""
+        queues = {queue for job in self.by_name.values() for queue in job.__output_queues__}
+        return tuple(sorted(queues))
+
+    def without_function(self, ctx: ConfigContext, declared: LambdaConfig) -> TriggerJobs:
+        """The jobs no function of *declared* runs: another deployment has to read their queue.
+
+        Raises:
+            ConfigError: As :meth:`run_by` does.
+        """
+        run = {
+            job
+            for name, function in declared.functions.items()
+            for job in self.run_by(ctx, name, function.trigger).by_name
+        }
+        return TriggerJobs({name: job for name, job in self.by_name.items() if name not in run})
+
+    def check(self, ctx: ConfigContext, declared: LambdaConfig, queues: Collection[str]) -> None:
+        """Check the jobs each function runs, stopping at the first refusal.
+
+        Args:
+            ctx: The configuration as written.
+            declared: The functions to check, in declaration order.
+            queues: The keys of ``sqs.queues``.
+
+        Raises:
+            ConfigError: An event trigger names a job that cannot run for it,
+                or a job sends to a queue outside *queues*.
             UncomposableDeclaration: A job does not compile.
         """
         for name, function in declared.functions.items():
-            if not isinstance(function.trigger, EventTrigger):
-                continue
             with UncomposableDeclaration.at(f"lambda.functions.{name}"):
-                self.job_of(name, function.trigger)
+                for job in self.run_by(ctx, name, function.trigger).by_name.values():
+                    self._check_output_queues(name, job, queues)
+
+    def _reading_from(self, ctx: ConfigContext, trigger: JobsTrigger) -> TriggerJobs:
+        assert trigger.queue is not None
+        return TriggerJobs(
+            {
+                name: job
+                for name, job in self.by_name.items()
+                if JobSettings.written_input_queue(ctx, job) == trigger.queue.name
+            }
+        )
+
+    @staticmethod
+    def _check_output_queues(name: str, job: type[Job[Any]], queues: Collection[str]) -> None:
+        unknown = sorted(set(job.__output_queues__) - set(queues))
+        if unknown:
+            raise ConfigError(
+                f"lambda.functions.{name} runs {job.__qualname__}, whose __output_queues__ "
+                f"names {', '.join(unknown)}: each must be a key of sqs.queues "
+                f"(declared: {', '.join(sorted(queues)) or 'none'})"
+            )

@@ -393,7 +393,7 @@ class TestWaitUntilIdle:
 
 
 class AcmeEmailJob(Job[int]):
-    __queue__ = "emails"
+    __input_queue__ = "emails"
 
     def execute(self) -> int:
         return 1

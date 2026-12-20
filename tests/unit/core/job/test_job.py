@@ -27,7 +27,7 @@ class SyncJob(Job[str]):
 
 
 class CustomQueueJob(Job[None]):
-    __queue__ = "heavy"
+    __input_queue__ = "heavy"
     __retry__ = Backoff(first_s=10, factor=3, max_s=600)
     __countdown__ = 10
     __timeout__ = 600
@@ -56,22 +56,34 @@ class TestJob:
         assert isinstance(job, Job)
 
     def test_default_classvars_on_async_job(self) -> None:
-        assert AsyncJob.__queue__ == "default"
+        assert AsyncJob.__input_queue__ == "default"
         assert AsyncJob.__retry__ is None
         assert AsyncJob.__countdown__ == 0
         assert AsyncJob.__timeout__ is None
         assert AsyncJob.__priority__ == 0
 
     def test_custom_classvars_on_subclass(self) -> None:
-        assert CustomQueueJob.__queue__ == "heavy"
+        assert CustomQueueJob.__input_queue__ == "heavy"
         assert CustomQueueJob.__retry__ == Backoff(first_s=10, factor=3, max_s=600)
         assert CustomQueueJob.__countdown__ == 10
         assert CustomQueueJob.__timeout__ == 600
         assert CustomQueueJob.__priority__ == 3
 
     def test_custom_classvars_do_not_affect_sibling_jobs(self) -> None:
-        assert AsyncJob.__queue__ == "default"
-        assert SyncJob.__queue__ == "default"
+        assert AsyncJob.__input_queue__ == "default"
+        assert SyncJob.__input_queue__ == "default"
+
+    def test_a_job_declares_no_output_queue_by_default(self) -> None:
+        assert AsyncJob.__output_queues__ == ()
+
+    def test_the_retired_queue_declaration_is_refused(self) -> None:
+        with pytest.raises(TypeError, match=r"OldJob\.__queue__ is now __input_queue__"):
+            type("OldJob", (Job,), {"__queue__": "heavy"})
+
+    @pytest.mark.parametrize("declared", ["heavy", ["heavy"]], ids=["str", "list"])
+    def test_output_queues_must_be_a_tuple(self, declared: object) -> None:
+        with pytest.raises(TypeError, match="must be a tuple of queue names"):
+            type("LooseJob", (Job,), {"__output_queues__": declared})
 
     def test_execution_plan_defaults_to_none(self) -> None:
         assert AsyncJob.__execution_plan__ is None
