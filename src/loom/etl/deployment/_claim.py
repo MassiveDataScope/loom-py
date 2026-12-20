@@ -19,7 +19,6 @@ from loom.etl.lineage._records import RunStatus
 
 _log = logging.getLogger(__name__)
 
-_TAKE_TRIES = 3
 _RENEWALS_PER_LEASE = 3
 
 
@@ -28,8 +27,8 @@ class RunKeyBusy(LoomError):
 
     Attributes:
         run_key: The unit of work asked for.
-        attempt: The attempt that holds it, or ``None`` when several launches took
-            the key at once and which one kept it is not known.
+        attempt: The attempt that holds it, or ``None`` when the key could not be
+            taken and no attempt is known to hold it.
         deadline: Until when it holds the key if it does not renew it; a retry
             before then may be refused again. ``None`` when *attempt* is.
     """
@@ -44,7 +43,10 @@ class RunKeyBusy(LoomError):
 
     def __str__(self) -> str:
         if self.attempt is None or self.deadline is None:
-            return f"run key {self.run_key!r} is being taken by other launches"
+            return (
+                f"run key {self.run_key!r} could not be taken: another launch was taking it, or "
+                "the progress store took longer than the lease to answer"
+            )
         return (
             f"run key {self.run_key!r} is held by attempt {self.attempt.number} of run "
             f"{self.attempt.run_id} until {self.deadline.isoformat()}, or later if it is still "
@@ -82,7 +84,9 @@ class RunClaim:
 
     Example::
 
-        with RunClaim.take(store, "orders-2024-01-01", lease=timedelta(seconds=60)) as claim:
+        stored = store.load("orders-2024-01-01")
+        lease = timedelta(seconds=60)
+        with RunClaim.take(store, "orders-2024-01-01", stored, lease=lease) as claim:
             run_steps(attempt=claim.attempt, skip=claim.completed_steps, observers=[claim])
             claim.complete()
     """
@@ -96,7 +100,6 @@ class RunClaim:
     ) -> None:
         self._store = store
         self._progress = claimed
-        self._attempt = claimed.attempt
         self._lease = lease
         self._taken_over = False
         self._lock = threading.Lock()
@@ -110,46 +113,49 @@ class RunClaim:
         cls,
         store: RunProgressStore,
         run_key: str,
+        stored: RunProgress | None,
         *,
         lease: timedelta,
         launch: str | None = None,
         resume: bool = True,
-    ) -> Self | RunAttempt:
+    ) -> Self:
         """Take *run_key* for a new attempt.
 
         Args:
             store: Where the progress of the key is kept.
             run_key: The unit of work.
+            stored: What *store* has for the key, as the caller read it. The key is
+                taken only if that has not changed since.
             lease: How long the key stays held when the attempt dies.
             launch: The launcher's name for this execution.
             resume: Whether a run with steps left is continued.
 
-        Returns:
-            The claim, or the last attempt of the run when *launch* worked on it and it
-            is completed: there is nothing to do, and the key is not taken.
-
         Raises:
-            RunKeyBusy: When another attempt holds it.
+            RunKeyBusy: When another attempt holds the key or took it first, or when the
+                store answered after the lease had ended.
+            Exception: What the store raises. If its write took effect all the same, the
+                key stays held until the lease ends.
         """
-        for _ in range(_TAKE_TRIES):
-            stored = store.load(run_key)
-            now = datetime.now(tz=UTC)
-            if stored is not None and stored.is_held(now):
-                raise RunKeyBusy(run_key, stored.attempt, stored.deadline)
-            if stored is not None and stored.is_completed_for(launch):
-                return stored.attempt
-            claimed = RunProgress.claim(
-                stored, run_key, now=now, lease=lease, launch=launch, resume=resume
-            )
-            claim = cls(store, claimed, lease=lease)
-            if claim._swap():
-                return claim
-        raise RunKeyBusy(run_key)
+        now = datetime.now(tz=UTC)
+        if stored is not None and stored.is_held(now):
+            raise RunKeyBusy(run_key, stored.attempt, stored.deadline)
+        claimed = RunProgress.claim(
+            stored, run_key, now=now, lease=lease, launch=launch, resume=resume
+        )
+        claim = cls(store, claimed, lease=lease)
+        if not claim._swap(claimed):
+            holder = store.load(run_key)
+            if holder is None:
+                raise RunKeyBusy(run_key)
+            raise RunKeyBusy(run_key, holder.attempt, holder.deadline)
+        if not claimed.is_held(datetime.now(tz=UTC)):
+            raise RunKeyBusy(run_key)
+        return claim
 
     @property
     def attempt(self) -> RunAttempt:
         """The attempt that took the key."""
-        return self._attempt
+        return self._progress.attempt
 
     @property
     def completed_steps(self) -> frozenset[str]:
@@ -171,12 +177,13 @@ class RunClaim:
     def complete(self) -> None:
         """Save that no step of the run is left. The key is still held.
 
+        When that cannot be saved the run stays open, for the next launch to complete.
+
         Raises:
             RunKeyTakenOver: When the attempt lost the key.
         """
         with self._lock:
-            self._progress = self._progress.with_completion(datetime.now(tz=UTC))
-            self._save()
+            self._save(self._progress.with_completion(datetime.now(tz=UTC)))
         self._refuse_if_taken_over()
 
     def __enter__(self) -> Self:
@@ -199,7 +206,7 @@ class RunClaim:
         with self._lock:
             self._progress = self._progress.with_release(datetime.now(tz=UTC))
             if exc is None:
-                self._save()
+                self._save(self._progress)
             else:
                 self._save_or_log()
         if exc is None:
@@ -207,7 +214,7 @@ class RunClaim:
 
     def _refuse_if_taken_over(self) -> None:
         if self._taken_over:
-            raise RunKeyTakenOver(self._progress.run_key, self._attempt)
+            raise RunKeyTakenOver(self._progress.run_key, self.attempt)
 
     def _keep_renewing(self) -> None:
         while not self._ended.wait(self._lease.total_seconds() / _RENEWALS_PER_LEASE):
@@ -217,7 +224,7 @@ class RunClaim:
 
     def _save_or_log(self) -> None:
         try:
-            self._save()
+            self._save(self._progress)
         except Exception:  # noqa: BLE001
             _log.warning(
                 EtlEvent.RUN_PROGRESS_SAVE_FAILED,
@@ -225,31 +232,31 @@ class RunClaim:
                 exc_info=True,
             )
 
-    def _save(self) -> None:
-        if self._taken_over or self._swap():
+    def _save(self, progress: RunProgress) -> None:
+        if self._taken_over or self._swap(progress):
             return
         self._taken_over = True
         _log.error(
             EtlEvent.RUN_KEY_TAKEN_OVER,
             extra={
                 EtlKey.RUN_KEY: self._progress.run_key,
-                EtlKey.RUN_ID: self._attempt.run_id,
-                LogField.ATTEMPT: self._attempt.number,
+                EtlKey.RUN_ID: self.attempt.run_id,
+                LogField.ATTEMPT: self.attempt.number,
             },
         )
 
-    def _swap(self) -> bool:
-        """Store the progress, and say whether the key is still of this attempt.
+    def _swap(self, progress: RunProgress) -> bool:
+        """Store *progress*, and say whether the key is still of this attempt.
 
         A write may take effect and its answer get lost. The store then refuses the
         next one, yet the stored copy is still of this attempt.
         """
-        saved = self._store.save(self._progress)
+        saved = self._store.save(progress)
         if saved is None:
-            stored = self._store.load(self._progress.run_key)
-            if stored is None or stored.attempt_id != self._progress.attempt_id:
+            stored = self._store.load(progress.run_key)
+            if stored is None or stored.attempt_id != progress.attempt_id:
                 return False
-            saved = self._store.save(self._progress.with_revision(stored.revision))
+            saved = self._store.save(progress.with_revision(stored.revision))
         if saved is None:
             return False
         self._progress = saved

@@ -157,15 +157,19 @@ class DeploymentRunCoordinator:
                 )
             return DeploymentRunResult(attempt=attempt, summary=self._summary((), include))
 
+        stored = self._progress_store.load(run_key)
+        if stored is not None and stored.is_completed_for(request.launch):
+            return DeploymentRunResult(
+                attempt=stored.attempt, summary=self._summary(stored.completed_steps, ())
+            )
         claim = RunClaim.take(
             self._progress_store,
             run_key,
+            stored,
             lease=self._lease,
             launch=request.launch,
             resume=self._resumes,
         )
-        if isinstance(claim, RunAttempt):
-            return DeploymentRunResult(attempt=claim, summary=self._summary((), None))
         with claim:
             done = claim.completed_steps
             pending = self._plan.steps_left(done, include)

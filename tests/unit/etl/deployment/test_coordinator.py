@@ -99,6 +99,27 @@ class TestRetries:
         assert progress_store.stored[_RUN_KEY] == stored
         assert spans.of(Scope.PIPELINE, EventKind.START) == []
 
+    def test_a_launch_delivered_again_while_its_completed_run_is_closing_runs_nothing(
+        self, coordinator: CoordinatorFactory, progress_store: InMemoryProgressStore
+    ) -> None:
+        orders = coordinator(progress_store=progress_store)
+        request = msgspec.structs.replace(_DAY, launch="a1b2")
+        finished = orders.run(request)
+        progress_store.stored[_RUN_KEY] = progress_store.stored[_RUN_KEY].with_deadline(
+            datetime.now(UTC), timedelta(seconds=60)
+        )
+
+        assert orders.run(request) == finished
+
+    def test_a_selection_delivered_again_says_which_steps_ran(
+        self, coordinator: CoordinatorFactory, progress_store: InMemoryProgressStore
+    ) -> None:
+        orders = coordinator(progress_store=progress_store, resume=False)
+        request = msgspec.structs.replace(_ONLY_EXTRACT, launch="a1b2")
+        finished = orders.run(request)
+
+        assert orders.run(request) == finished
+
     def test_a_run_killed_after_its_last_step_is_completed_by_the_next_launch(
         self,
         coordinator: CoordinatorFactory,
@@ -149,10 +170,27 @@ class TestOneAttemptAtATime:
         progress_store: InMemoryProgressStore,
         spans: EventCollector,
     ) -> None:
-        RunClaim.take(progress_store, _RUN_KEY, lease=timedelta(seconds=60))
+        RunClaim.take(progress_store, _RUN_KEY, None, lease=timedelta(seconds=60))
         orders = coordinator(progress_store=progress_store)
 
         with pytest.raises(RunKeyBusy):
+            orders.run(_DAY, observers=[spans])
+
+        assert spans.of(Scope.PIPELINE, EventKind.START) == []
+
+    def test_progress_that_cannot_be_read_stops_the_launch(
+        self,
+        coordinator: CoordinatorFactory,
+        progress_store: InMemoryProgressStore,
+        spans: EventCollector,
+    ) -> None:
+        def fail() -> None:
+            raise OSError("bucket unavailable")
+
+        progress_store.before_load = fail
+        orders = coordinator(progress_store=progress_store)
+
+        with pytest.raises(OSError, match="bucket unavailable"):
             orders.run(_DAY, observers=[spans])
 
         assert spans.of(Scope.PIPELINE, EventKind.START) == []

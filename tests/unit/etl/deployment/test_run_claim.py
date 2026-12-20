@@ -33,10 +33,10 @@ _OTHER = make(RunAttempt, run_id="run-1", number=2)
 
 class TestTakingTheKey:
     def test_a_key_that_is_held_is_refused(self, progress_store: InMemoryProgressStore) -> None:
-        holder = RunClaim.take(progress_store, _KEY, lease=_LEASE)
+        holder = RunClaim.take(progress_store, _KEY, progress_store.load(_KEY), lease=_LEASE)
 
         with pytest.raises(RunKeyBusy) as refused:
-            RunClaim.take(progress_store, _KEY, lease=_LEASE)
+            RunClaim.take(progress_store, _KEY, progress_store.load(_KEY), lease=_LEASE)
 
         assert refused.value.attempt == holder.attempt
         assert refused.value.deadline == progress_store.stored[_KEY].deadline
@@ -48,26 +48,31 @@ class TestTakingTheKey:
 
         def overtake() -> None:
             progress_store.before_save = lambda: None
-            winners.append(RunClaim.take(progress_store, _KEY, lease=_LEASE))
+            winners.append(
+                RunClaim.take(progress_store, _KEY, progress_store.load(_KEY), lease=_LEASE)
+            )
 
         progress_store.before_save = overtake
 
         with pytest.raises(RunKeyBusy) as refused:
-            RunClaim.take(progress_store, _KEY, lease=_LEASE)
+            RunClaim.take(progress_store, _KEY, progress_store.load(_KEY), lease=_LEASE)
 
         assert refused.value.attempt == winners[0].attempt
 
     def test_the_key_of_a_dead_attempt_goes_to_the_next_one(
         self, progress_store: InMemoryProgressStore
     ) -> None:
-        dead = RunClaim.take(progress_store, _KEY, lease=timedelta(0))
+        dead = RunClaim.take(progress_store, _KEY, progress_store.load(_KEY), lease=_LEASE)
+        progress_store.stored[_KEY] = progress_store.stored[_KEY].with_deadline(
+            datetime(2024, 1, 1, tzinfo=UTC), _LEASE
+        )
 
-        following = RunClaim.take(progress_store, _KEY, lease=_LEASE)
+        following = RunClaim.take(progress_store, _KEY, progress_store.load(_KEY), lease=_LEASE)
 
         assert following.attempt.run_id == dead.attempt.run_id
         assert following.attempt.number == 2
 
-    def test_a_key_that_is_always_lost_to_others_is_refused(
+    def test_a_key_that_another_launch_took_and_let_go_is_refused(
         self, progress_store: InMemoryProgressStore
     ) -> None:
         def overtake() -> None:
@@ -77,10 +82,18 @@ class TestTakingTheKey:
 
         progress_store.before_save = overtake
 
-        with pytest.raises(RunKeyBusy, match="being taken by other launches"):
-            RunClaim.take(progress_store, _KEY, lease=_LEASE)
+        with pytest.raises(RunKeyBusy, match="another launch was taking it"):
+            RunClaim.take(progress_store, _KEY, progress_store.load(_KEY), lease=_LEASE)
 
         assert progress_store.saved == []
+
+    def test_a_key_whose_lease_ended_before_the_store_answered_is_refused(
+        self, progress_store: InMemoryProgressStore
+    ) -> None:
+        progress_store.after_save = lambda: time.sleep(0.02)
+
+        with pytest.raises(RunKeyBusy, match="longer than the lease"):
+            RunClaim.take(progress_store, _KEY, None, lease=timedelta(milliseconds=5))
 
 
 class TestHoldingTheKey:
@@ -88,7 +101,9 @@ class TestHoldingTheKey:
         self, progress_store: InMemoryProgressStore
     ) -> None:
         renewed = threading.Event()
-        claim = RunClaim.take(progress_store, _KEY, lease=timedelta(milliseconds=30))
+        claim = RunClaim.take(
+            progress_store, _KEY, progress_store.load(_KEY), lease=timedelta(milliseconds=300)
+        )
         taken = progress_store.stored[_KEY]
         progress_store.after_save = renewed.set
 
@@ -104,7 +119,7 @@ class TestHoldingTheKey:
     def test_steps_that_end_together_are_all_saved(
         self, progress_store: InMemoryProgressStore
     ) -> None:
-        claim = RunClaim.take(progress_store, _KEY, lease=_LEASE)
+        claim = RunClaim.take(progress_store, _KEY, progress_store.load(_KEY), lease=_LEASE)
         progress_store.before_save = lambda: time.sleep(0.002)
 
         with claim, ThreadPoolExecutor(max_workers=4) as pool:
@@ -137,14 +152,14 @@ class TestHoldingTheKey:
     def test_other_events_are_not_saved(
         self, progress_store: InMemoryProgressStore, event: LifecycleEvent
     ) -> None:
-        claim = RunClaim.take(progress_store, _KEY, lease=_LEASE)
+        claim = RunClaim.take(progress_store, _KEY, progress_store.load(_KEY), lease=_LEASE)
 
         claim.on_event(event)
 
         assert len(progress_store.saved) == 1
 
     def test_a_step_that_ends_renews_the_key(self, progress_store: InMemoryProgressStore) -> None:
-        claim = RunClaim.take(progress_store, _KEY, lease=_LEASE)
+        claim = RunClaim.take(progress_store, _KEY, progress_store.load(_KEY), lease=_LEASE)
         taken = progress_store.stored[_KEY].deadline
 
         claim.on_event(_EXTRACTED)
@@ -157,7 +172,7 @@ class TestHoldingTheKey:
     def test_a_save_that_fails_is_logged_and_the_next_one_carries_its_step(
         self, progress_store: InMemoryProgressStore, caplog: pytest.LogCaptureFixture
     ) -> None:
-        claim = RunClaim.take(progress_store, _KEY, lease=_LEASE)
+        claim = RunClaim.take(progress_store, _KEY, progress_store.load(_KEY), lease=_LEASE)
         progress_store.fail_next_save(OSError("bucket unavailable"))
 
         claim.on_event(_EXTRACTED)
@@ -172,7 +187,7 @@ class TestHoldingTheKey:
     def test_a_save_whose_answer_is_lost_does_not_lose_the_key(
         self, progress_store: InMemoryProgressStore
     ) -> None:
-        with RunClaim.take(progress_store, _KEY, lease=_LEASE) as claim:
+        with RunClaim.take(progress_store, _KEY, progress_store.load(_KEY), lease=_LEASE) as claim:
             progress_store.fail_next_save(OSError("connection reset"), written=True)
             claim.on_event(_EXTRACTED)
             claim.on_event(_PUBLISHED)
@@ -184,9 +199,9 @@ class TestLosingTheKey:
     def test_an_attempt_whose_key_was_taken_stops_saving_and_fails(
         self, progress_store: InMemoryProgressStore, caplog: pytest.LogCaptureFixture
     ) -> None:
-        frozen = RunClaim.take(progress_store, _KEY, lease=_LEASE)
+        frozen = RunClaim.take(progress_store, _KEY, progress_store.load(_KEY), lease=_LEASE)
         progress_store.stored[_KEY] = progress_store.stored[_KEY].with_release(datetime.now(UTC))
-        following = RunClaim.take(progress_store, _KEY, lease=_LEASE)
+        following = RunClaim.take(progress_store, _KEY, progress_store.load(_KEY), lease=_LEASE)
 
         with pytest.raises(RunKeyTakenOver) as lost, frozen:
             frozen.on_event(_EXTRACTED)
@@ -201,7 +216,7 @@ class TestLosingTheKey:
     def test_an_attempt_whose_key_was_taken_cannot_complete_the_run(
         self, progress_store: InMemoryProgressStore
     ) -> None:
-        frozen = RunClaim.take(progress_store, _KEY, lease=_LEASE)
+        frozen = RunClaim.take(progress_store, _KEY, progress_store.load(_KEY), lease=_LEASE)
         progress_store.stored[_KEY] = make(
             RunProgress, run_key=_KEY, completed_at=None, revision="other"
         )
@@ -211,8 +226,21 @@ class TestLosingTheKey:
 
         assert progress_store.stored[_KEY].completed_at is None
 
+    @pytest.mark.parametrize("written", [False, True], ids=["not-written", "answer-lost"])
+    def test_a_completion_that_cannot_be_saved_leaves_the_run_open(
+        self, progress_store: InMemoryProgressStore, written: bool
+    ) -> None:
+        claim = RunClaim.take(progress_store, _KEY, None, lease=_LEASE)
+        progress_store.fail_next_save(OSError("bucket unavailable"), written=written)
+
+        with pytest.raises(OSError, match="bucket unavailable"), claim:
+            claim.complete()
+
+        stored = progress_store.stored[_KEY]
+        assert (stored.deadline, stored.completed_at) == (None, None)
+
     def test_the_error_of_a_step_is_not_hidden(self, progress_store: InMemoryProgressStore) -> None:
-        claim = RunClaim.take(progress_store, _KEY, lease=_LEASE)
+        claim = RunClaim.take(progress_store, _KEY, progress_store.load(_KEY), lease=_LEASE)
         progress_store.stored[_KEY] = make(RunProgress, run_key=_KEY, revision="other")
 
         with pytest.raises(ConnectionError), claim:
@@ -223,7 +251,7 @@ class TestLettingTheKeyGo:
     def test_an_attempt_that_fails_frees_the_key(
         self, progress_store: InMemoryProgressStore
     ) -> None:
-        claim = RunClaim.take(progress_store, _KEY, lease=_LEASE)
+        claim = RunClaim.take(progress_store, _KEY, progress_store.load(_KEY), lease=_LEASE)
 
         with pytest.raises(ConnectionError), claim:
             raise ConnectionError("model unavailable")
@@ -240,7 +268,7 @@ class TestLettingTheKeyGo:
         error: Exception | None,
         raised: type[Exception],
     ) -> None:
-        claim = RunClaim.take(progress_store, _KEY, lease=_LEASE)
+        claim = RunClaim.take(progress_store, _KEY, progress_store.load(_KEY), lease=_LEASE)
         progress_store.fail_next_save(OSError("bucket unavailable"))
 
         with pytest.raises(raised), claim:

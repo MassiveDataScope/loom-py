@@ -1714,7 +1714,11 @@ key raises `RunKeyBusy` and runs nothing. Let the launcher try it again.
   retries. The clocks of the hosts must differ by less than a third of the lease.
 - An attempt that is frozen for longer than the lease can lose its key to the next one. It then
   ends with `RunKeyTakenOver` and logs `loom.etl.run_key_taken_over`, but the steps it was
-  running still finish: their tables may be written twice.
+  running still finish: their tables may be written twice. If it froze just before it deleted
+  the `RUN_KEY` temporaries of a run it had completed, it deletes those of the next run. When
+  that run cannot find them, delete its progress object to start it from its first step.
+- An attempt killed right after its last step can leave `RUN_KEY` temporaries behind. The next
+  run of the key deletes them when it starts.
 - Progress that cannot be read stops the launch before any step. Delete the object to start the
   run from its first step.
 - Nothing keeps these apart: launches without a `progress_store`, `ETLRunner` used directly, and

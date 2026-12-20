@@ -12,13 +12,15 @@ from loom.etl.deployment import RunProgress
 class InMemoryProgressStore:
     """``RunProgressStore`` in memory: the keys loaded, every progress saved and the copy kept.
 
-    ``before_save`` runs ahead of each write and ``after_save`` once it took effect.
+    ``before_load`` runs ahead of each read, ``before_save`` ahead of each write and
+    ``after_save`` once the write took effect.
     """
 
     def __init__(self) -> None:
         self.loaded: list[str] = []
         self.saved: list[RunProgress] = []
         self.stored: dict[str, RunProgress] = {}
+        self.before_load: Callable[[], None] = lambda: None
         self.before_save: Callable[[], None] = lambda: None
         self.after_save: Callable[[], None] = lambda: None
         self._revisions = itertools.count(1)
@@ -35,6 +37,7 @@ class InMemoryProgressStore:
         setattr(self, hook, fail)
 
     def load(self, run_key: str) -> RunProgress | None:
+        self.before_load()
         self.loaded.append(run_key)
         return self.stored.get(run_key)
 
