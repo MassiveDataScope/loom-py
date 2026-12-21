@@ -30,9 +30,10 @@ fetching them from Maven.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Generator, Mapping, Sequence
+from collections.abc import Generator, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC
-from importlib.metadata import PackageNotFoundError, version
+from importlib import metadata
 from pathlib import Path
 from types import TracebackType
 from typing import TYPE_CHECKING, Any
@@ -59,6 +60,74 @@ from loom.etl.testing._runners import SeedSchema, TempData
 
 if TYPE_CHECKING:
     from pyspark.sql import SparkSession
+
+
+_DELTA_SPARK_JAR = "io.delta_delta-spark_2.12-"
+_DELTA_STORAGE_JAR = "io.delta_delta-storage-"
+_ANTLR_JAR = "org.antlr_antlr4-runtime-"
+
+
+@dataclass(frozen=True, slots=True)
+class _DeltaJars:
+    """Configure a local session to fetch Delta jars or use Ivy's downloaded jars."""
+
+    ivy_dir: Path | None
+    is_offline: bool
+    downloaded_dir: Path
+    delta_version: str | None
+
+    @classmethod
+    def from_environment(cls, ivy_dir: str | Path | None = None) -> _DeltaJars:
+        """Read the Ivy settings, local jar directory and installed Delta version."""
+        if ivy_dir is None:
+            ivy_dir = process_variables.loom_variable(SPARK_IVY_DIR_VARIABLE) or None
+        is_offline = process_variables.loom_variable(SPARK_OFFLINE_VARIABLE) == "1"
+        try:
+            delta_version = metadata.version("delta-spark")
+        except metadata.PackageNotFoundError:
+            delta_version = None
+        return cls(
+            ivy_dir=Path(ivy_dir) if ivy_dir is not None else None,
+            is_offline=is_offline,
+            downloaded_dir=Path.home() / ".ivy2" / "jars",
+            delta_version=delta_version,
+        )
+
+    def configure(self, builder: SparkSession.Builder) -> SparkSession.Builder:
+        """Set the Ivy directory and configure local jars or Maven dependencies."""
+        if self.ivy_dir is not None:
+            self.ivy_dir.mkdir(parents=True, exist_ok=True)
+            builder = builder.config("spark.jars.ivy", str(self.ivy_dir))
+        local_jars = self.find_downloaded()
+        if self.is_offline and local_jars is not None:
+            return builder.config("spark.jars", ",".join(str(jar) for jar in local_jars))
+
+        from delta import configure_spark_with_delta_pip
+
+        return configure_spark_with_delta_pip(builder)
+
+    def find_downloaded(self) -> tuple[Path, ...] | None:
+        """Return the Spark, storage and ANTLR jars if all three are present."""
+        if not self.downloaded_dir.exists():
+            return None
+
+        delta_spark = self._pick(_DELTA_SPARK_JAR, self.delta_version)
+        delta_storage = self._pick(_DELTA_STORAGE_JAR, self.delta_version)
+        antlr = self._pick(_ANTLR_JAR, None)
+        if delta_spark is None or delta_storage is None or antlr is None:
+            return None
+        return (delta_spark, delta_storage, antlr)
+
+    def _pick(self, prefix: str, version: str | None) -> Path | None:
+        if version is not None:
+            expected = self.downloaded_dir / f"{prefix}{version}.jar"
+            if expected.exists():
+                return expected
+
+        candidates = sorted(self.downloaded_dir.glob(f"{prefix}*.jar"))
+        if not candidates:
+            return None
+        return candidates[-1]
 
 
 class SparkTestSession:
@@ -100,8 +169,7 @@ class SparkTestSession:
                          snapshot. Keep at 1 for test-sized tables; the Delta
                          default of 50 costs a task per partition on every read.
             ivy_dir:     Optional Ivy cache directory for Maven package
-                         resolution. When omitted in a constrained sandbox,
-                         a writable temp directory is selected automatically.
+                         resolution. When omitted, uses ``LOOM_SPARK_IVY_DIR`` if set.
 
         Returns:
             A :class:`SparkTestSession` wrapping the active session.
@@ -120,18 +188,7 @@ class SparkTestSession:
             .config("spark.sql.shuffle.partitions", str(parallelism))
             .config("spark.databricks.delta.snapshotPartitions", str(snapshot_partitions))
         )
-        resolved_ivy_dir = _resolve_ivy_dir(ivy_dir)
-        if resolved_ivy_dir is not None:
-            resolved_ivy_dir.mkdir(parents=True, exist_ok=True)
-            builder = builder.config("spark.jars.ivy", str(resolved_ivy_dir))
-        local_delta_jars = _resolve_local_delta_jars()
-        if _offline_jars_requested() and local_delta_jars is not None:
-            builder = builder.config("spark.jars", ",".join(str(jar) for jar in local_delta_jars))
-            session = builder.getOrCreate()
-        else:
-            from delta import configure_spark_with_delta_pip
-
-            session = configure_spark_with_delta_pip(builder).getOrCreate()
+        session = _DeltaJars.from_environment(ivy_dir).configure(builder).getOrCreate()
         session.sparkContext.setLogLevel("ERROR")
         return cls(session)
 
@@ -387,52 +444,6 @@ def loom_spark_runner(loom_spark_session: SparkSession) -> SparkStepRunner:
     return SparkStepRunner(loom_spark_session)
 
 
-def _resolve_ivy_dir(ivy_dir: str | Path | None) -> Path | None:
-    if ivy_dir is not None:
-        return Path(ivy_dir)
-    from_env = process_variables.loom_variable(SPARK_IVY_DIR_VARIABLE)
-    if from_env:
-        return Path(from_env)
-    return None
-
-
-def _offline_jars_requested() -> bool:
-    return process_variables.loom_variable(SPARK_OFFLINE_VARIABLE) == "1"
-
-
-def _resolve_local_delta_jars() -> tuple[Path, ...] | None:
-    jar_dir = Path.home() / ".ivy2" / "jars"
-    if not jar_dir.exists():
-        return None
-
-    delta_version = _delta_spark_version()
-    delta_spark = _pick_jar(jar_dir, "io.delta_delta-spark_2.12-", delta_version)
-    delta_storage = _pick_jar(jar_dir, "io.delta_delta-storage-", delta_version)
-    antlr = _pick_jar(jar_dir, "org.antlr_antlr4-runtime-", None)
-    if delta_spark is None or delta_storage is None or antlr is None:
-        return None
-    return (delta_spark, delta_storage, antlr)
-
-
-def _delta_spark_version() -> str | None:
-    try:
-        return version("delta-spark")
-    except PackageNotFoundError:
-        return None
-
-
-def _pick_jar(jar_dir: Path, prefix: str, expected_version: str | None) -> Path | None:
-    if expected_version is not None:
-        expected = jar_dir / f"{prefix}{expected_version}.jar"
-        if expected.exists():
-            return expected
-
-    candidates = sorted(jar_dir.glob(f"{prefix}*.jar"))
-    if not candidates:
-        return None
-    return candidates[-1]
-
-
 class _UtcInstants:
     """Reads the values of one Spark column with every ``TimestampType`` leaf as a UTC instant.
 
@@ -443,10 +454,36 @@ class _UtcInstants:
     """
 
     def __init__(self, spark_type: Any) -> None:
-        self._convert = self._converter(spark_type)
+        self._type_name = spark_type.typeName()
+        match self._type_name:
+            case "timestamp":
+                self._has_timestamp = True
+            case "struct":
+                self._fields = {
+                    field.name: _UtcInstants(field.dataType) for field in spark_type.fields
+                }
+                self._has_timestamp = any(reader._has_timestamp for reader in self._fields.values())
+            case "array":
+                self._item = _UtcInstants(spark_type.elementType)
+                self._has_timestamp = self._item._has_timestamp
+            case "map":
+                self._item = _UtcInstants(spark_type.valueType)
+                self._has_timestamp = self._item._has_timestamp
+            case _:
+                self._has_timestamp = False
 
     def __call__(self, value: Any) -> Any:
-        return value if self._convert is None else self._convert(value)
+        if value is None or not self._has_timestamp:
+            return value
+        match self._type_name:
+            case "timestamp":
+                return value.astimezone(UTC)
+            case "struct":
+                return {name: reader(value[name]) for name, reader in self._fields.items()}
+            case "array":
+                return [self._item(item) for item in value]
+            case "map":
+                return {key: self._item(item) for key, item in value.items()}
 
     @classmethod
     def rows_of(cls, frame: Any) -> list[dict[str, Any]]:
@@ -456,51 +493,3 @@ class _UtcInstants:
             {name: readers[name](value) for name, value in row.asDict(recursive=True).items()}
             for row in frame.collect()
         ]
-
-    @classmethod
-    def _converter(cls, spark_type: Any) -> Callable[[Any], Any] | None:
-        match spark_type.typeName():
-            case "timestamp":
-                return cls._instant
-            case "struct":
-                return cls._struct(spark_type)
-            case "array":
-                return cls._array(spark_type)
-            case "map":
-                return cls._map(spark_type)
-            case _:
-                return None
-
-    @staticmethod
-    def _instant(value: Any) -> Any:
-        return None if value is None else value.astimezone(UTC)
-
-    @classmethod
-    def _struct(cls, spark_type: Any) -> Callable[[Any], Any] | None:
-        fields = {field.name: cls._converter(field.dataType) for field in spark_type.fields}
-        if not any(fields.values()):
-            return None
-        return lambda value: (
-            None
-            if value is None
-            else {
-                name: value[name] if convert is None else convert(value[name])
-                for name, convert in fields.items()
-            }
-        )
-
-    @classmethod
-    def _array(cls, spark_type: Any) -> Callable[[Any], Any] | None:
-        element = cls._converter(spark_type.elementType)
-        if element is None:
-            return None
-        return lambda value: None if value is None else [element(item) for item in value]
-
-    @classmethod
-    def _map(cls, spark_type: Any) -> Callable[[Any], Any] | None:
-        entry = cls._converter(spark_type.valueType)
-        if entry is None:
-            return None
-        return lambda value: (
-            None if value is None else {key: entry(item) for key, item in value.items()}
-        )
