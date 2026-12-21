@@ -113,6 +113,23 @@ class TestFileSecret:
         assert config.section("signing", SigningConfig).key.reveal() == "object-key"
         assert recording_files.opened == ["/keys/signing.pem"]
 
+    def test_a_file_secret_is_read_once_for_every_section_read(
+        self, yaml_tree: YamlTree, recording_files: RecordingFileSystem
+    ) -> None:
+        recording_files.pipe("/keys/signing.pem", b"object-key")
+        document = {
+            "secrets": {"signing_key": {"file": "memory:///keys/signing.pem"}},
+            "signing": {"key": "${secrets:signing_key}"},
+        }
+        config = ConfigContext.from_yaml(
+            yaml_tree.document(document), resolvers=with_built_in_resolvers()
+        )
+
+        config.section("signing", SigningConfig)
+        config.section("signing", SigningConfig)
+
+        assert recording_files.opened == ["/keys/signing.pem"]
+
     def test_a_file_secret_the_service_does_not_open_is_never_read(
         self, yaml_tree: YamlTree, recording_files: RecordingFileSystem
     ) -> None:

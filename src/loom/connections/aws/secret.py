@@ -12,7 +12,7 @@ Example::
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
 from loom.connections.aws.secrets import SecretsManagerResolver
 from loom.connections.aws.ssm import SsmResolver
@@ -31,7 +31,7 @@ class SecretResolver:
     :class:`~loom.core.config.secrets.SecretScope` admits is fetched from where
     ``secrets`` writes it is kept, by the SSM or Secrets Manager reader, with
     its client and its cache; a ``file`` is read as stored, with ``%VAR%``
-    expanded; a ``value`` is returned as written. One it does
+    expanded, once per configuration; a ``value`` is returned as written. One it does
     not admit resolves to a :class:`~loom.core.model.redaction.ClosedSecret`
     before anything is read or fetched.
 
@@ -91,8 +91,18 @@ class SecretResolver:
         if source.value is not None:
             return source.value.reveal()
         if source.file is not None:
-            return read_file(expand_env_vars(source.file), setting=f"secret {key!r}")
+            return self._read_file(key, source.file, _root_)
         return self._readers[source.origin].resolve(str(source.path), _root_)
+
+    @staticmethod
+    def _read_file(name: str, location: str, root: Any) -> str:
+        """The text of the file of secret *name*, read once per configuration, as fetches are."""
+        from omegaconf import OmegaConf
+
+        cache = OmegaConf.get_cache(root)[SecretOrigin.FILE]
+        if name not in cache:
+            cache[name] = read_file(expand_env_vars(location), setting=f"secret {name!r}")
+        return cast("str", cache[name])
 
 
 __all__ = ["SecretResolver"]
