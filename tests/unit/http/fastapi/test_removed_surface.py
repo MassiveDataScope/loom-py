@@ -20,6 +20,8 @@ class TestRemovedSurface:
             "loom.http.fastapi.error_handlers:internal_error_response",
             "loom.http.fastapi.response:created_response",
             "loom.rest:PydanticCommandParser",
+            "loom.rest.parser",
+            "loom.rest.constants:PROFILE_DEFAULT",
             "loom.rest:RestUseCaseDispatcher",
         ],
         ids=str,

@@ -19,7 +19,6 @@ from loom.core.use_case.keys import get_use_case_key
 from loom.core.use_case.use_case import UseCase
 from loom.rest.autocrud import GeneratedCrud
 from loom.rest.model import RestRoute
-from loom.rest.parser import PydanticCommandParser
 from loom.testing import InMemoryRepository
 from tests.unit.rest.doubles import CompositeKeyed
 
@@ -236,9 +235,7 @@ class TestWriteInputs:
     async def test_generated_create_accepts_caller_key(
         self, payload: dict[str, str], expected: Any
     ) -> None:
-        command, _ = PydanticCommandParser().parse(
-            GeneratedCrud(_CallerKeyModel).create_input(), payload
-        )
+        command, _ = GeneratedCrud(_CallerKeyModel).create_input().from_payload(payload)
         assert command.code == expected
         result = await InMemoryRepository(_CallerKeyModel).create(command)
 
@@ -258,10 +255,8 @@ class TestWriteInputs:
             id: int = ColumnField(primary_key=True)
             modified: datetime = ColumnField(server_onupdate="now")
 
-        command, _ = PydanticCommandParser().parse(
-            GeneratedCrud(AuditedRecord).create_input(),
-            {"id": 1, "modified": "2000-01-01T00:00:00Z"},
-        )
+        create_input = GeneratedCrud(AuditedRecord).create_input()
+        command, _ = create_input.from_payload({"id": 1, "modified": "2000-01-01T00:00:00Z"})
         created = await InMemoryRepository(AuditedRecord).create(command)
 
         assert created.modified.isoformat() == "2000-01-01T00:00:00+00:00"
