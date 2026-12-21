@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import msgspec
 import pytest
 
 from loom.core.command import Command, Computed, Internal, Patch
@@ -17,6 +18,11 @@ class CreateWithInternal(Command, frozen=True):
     email: str
     tenant_id: Internal[int] = 0
     is_adult: Computed[bool] = False
+
+
+class CreateWithInternalList(Command, frozen=True):
+    email: str
+    tags: Internal[list[str]] = msgspec.field(default_factory=list)
 
 
 class StrictCreateWithInternal(CreateWithInternal, frozen=True, forbid_unknown_fields=True):
@@ -83,14 +89,30 @@ class TestCommandFromPayload:
         _, fields_set = CreateWithInternal.from_payload({"email": "a@b.com"})
         assert fields_set == frozenset({"email"})
 
-    @pytest.mark.parametrize("key", ["tenant_id", "tenantId", "is_adult", "isAdult"])
+    @pytest.mark.parametrize(
+        "key",
+        ["tenant_id", "tenantId", "is_adult", "isAdult"],
+        ids=["internal-python", "internal-wire", "calculated-python", "calculated-wire"],
+    )
     def test_drops_fields_a_payload_cannot_set(self, key: str) -> None:
         assert CreateWithInternal.from_payload({"email": "a@b.com", key: 42}) == (
             make(CreateWithInternal, email="a@b.com", tenant_id=0, is_adult=False),
             frozenset({"email"}),
         )
 
-    @pytest.mark.parametrize("key", ["tenantId", "nope"], ids=["internal", "undeclared"])
+    @pytest.mark.parametrize("extra", [{}, {"tags": ["x"]}], ids=["omitted", "supplied"])
+    def test_keeps_the_default_factory_of_a_field_a_payload_cannot_set(
+        self, extra: dict[str, list[str]]
+    ) -> None:
+        command, _ = CreateWithInternalList.from_payload({"email": "a@b.com", **extra})
+
+        assert command.tags == []
+
+    @pytest.mark.parametrize(
+        "key",
+        ["tenant_id", "tenantId", "isAdult", "nope"],
+        ids=["internal-python", "internal-wire", "calculated-wire", "undeclared"],
+    )
     def test_strict_command_refuses_a_field_a_payload_cannot_set_as_unknown(self, key: str) -> None:
         with pytest.raises(BoundaryValidationError) as raised:
             StrictCreateWithInternal.from_payload({"email": "a@b.com", key: 42})

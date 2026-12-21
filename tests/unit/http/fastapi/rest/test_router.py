@@ -594,7 +594,7 @@ class TestMountInterfacesRequestBody:
 
         assert (response.status_code, response.json()) == (200, {"status": "received"})
 
-    @pytest.mark.parametrize("key", ["tenant_id", "tenantId"])
+    @pytest.mark.parametrize("key", ["tenant_id", "tenantId"], ids=["python", "wire"])
     def test_body_cannot_set_an_internal_field(self, rest_client: RestClient, key: str) -> None:
         response = rest_client(CreateItemInterface).post("/items/", json={"fullName": "a", key: 42})
 

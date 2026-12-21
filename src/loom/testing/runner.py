@@ -17,6 +17,7 @@ from loom.ai.abc import (
     SqlGrantHandle,
 )
 from loom.ai.errors import AgentRunError, AgentRunErrorCode
+from loom.core.command.introspection import CommandFields
 from loom.core.di import LoomContainer
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
@@ -701,9 +702,10 @@ class UseCaseTest(Generic[ResultT]):
     def with_command(self, cmd: Any) -> UseCaseTest[ResultT]:
         """Set a pre-built Command instance as the execution payload.
 
-        Serializes the command via ``msgspec.to_builtins`` so it is
-        compatible with the standard ``from_payload`` pipeline. Internal and
-        calculated values on *cmd* are not carried, as in production.
+        Serializes the input fields of *cmd* via ``msgspec.to_builtins`` so
+        they pass through the standard ``from_payload`` pipeline. Internal and
+        calculated values are not sent: as in production, the use case gets
+        their defaults or what its ``Compute`` steps set.
 
         Args:
             cmd: A ``Command`` (msgspec.Struct) instance.
@@ -711,7 +713,14 @@ class UseCaseTest(Generic[ResultT]):
         Returns:
             ``self`` for chaining.
         """
-        self._payload = msgspec.to_builtins(cmd)
+        command_type = type(cmd)
+        fields = CommandFields.of(command_type)
+        not_input = fields.by_name.keys() - fields.input.keys()
+        payload = msgspec.to_builtins(cmd)
+        for field in msgspec.structs.fields(command_type):
+            if field.name in not_input:
+                payload.pop(field.encode_name, None)
+        self._payload = payload
         return self
 
     def with_loaded(self, entity_type: type[Any], entity: Any) -> UseCaseTest[ResultT]:

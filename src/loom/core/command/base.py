@@ -152,7 +152,7 @@ class _PayloadMapping:
         }
         fields = CommandFields.of(command_type)
         input_names = frozenset(
-            name for name in struct_fields if name not in fields.by_name or name in fields.input
+            struct_fields.keys() - (fields.by_name.keys() - fields.input.keys())
         )
         config = cast("type[Command]", command_type).__struct_config__
         return _PayloadMapping(
@@ -165,9 +165,13 @@ class _PayloadMapping:
         A key naming a field outside the input is dropped like an unknown key,
         or refused with the unknown-key error when the command forbids unknown
         fields.
+
+        Raises:
+            BoundaryValidationError: The command forbids unknown fields and a
+                key names an internal or calculated field.
         """
         normalized: dict[str, Any] = {}
-        seen_internal_keys: set[str] = set()
+        supplied: set[str] = set()
 
         for raw_key, value in payload.items():
             name = self.to_internal.get(raw_key, raw_key)
@@ -176,17 +180,17 @@ class _PayloadMapping:
                 continue
             if name in self.input_names:
                 normalized[self.to_external[name]] = value
-                seen_internal_keys.add(name)
+                supplied.add(name)
                 continue
             if self.forbids_unknown:
                 message = f"Object contains unknown field `{raw_key}`"
                 raise BoundaryValidationError(message, ((raw_key, message),))
 
-        return normalized, seen_internal_keys
+        return normalized, supplied
 
     def fill_required_defaults(self, normalized: dict[str, Any]) -> None:
         """Supply None for internal and calculated fields without defaults."""
         for name, field in self.struct_fields.items():
-            if name in self.input_names or field.default is not msgspec.NODEFAULT:
+            if name in self.input_names or not field.required:
                 continue
             normalized[self.to_external[name]] = None
