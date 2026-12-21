@@ -123,6 +123,10 @@
   of `SecretResolver`, the `secrets` resolver, which takes them to set a region
   (`SecretResolver(ssm=SsmResolver("eu-west-1"))`); `SecretsManagerResolver.name` is
   `secretsmanager`. Stores read their credentials by name too: `url: ${secrets:db_url}`.
+- **Auth:** `JwtAuthConfig.secret_path` is removed: it read a key file outside `secrets`, open to
+  every service and absent from the manifest. Declare the file and read it by name:
+  `secrets.jwt: {file: /run/secrets/jwt}` and `app.rest.auth.jwt.secret: ${secrets:jwt}`. A
+  configuration that still writes `secret_path` fails to load naming the unknown field.
 - **Serverless:** a service opens only the secrets it lists under `services.<name>.secrets` and
   those the stores it opens read directly in `stores.<store>` (not `stores.settings`, nor a
   value copied from another key), so a store's credentials are not declared twice. A secret the

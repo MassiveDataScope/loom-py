@@ -30,7 +30,7 @@ _SAFE_APP: dict[str, Any] = {
         "openapi_url": None,
         "auth": {
             "jwt": {
-                "secret_path": "${oc.env:DEMO_JWT_SECRET}",
+                "secret": "${oc.env:DEMO_JWT_SECRET}",
                 "audience": "demo-api",
                 "issuer": "demo-idp",
             }
@@ -186,7 +186,7 @@ Edit = Callable[[dict[str, Any]], dict[str, Any]]
 def _config(package: str) -> dict[str, Any]:
     admin_auth = {
         "jwt": {
-            "secret_path": "${secrets:admin_key}",
+            "secret": "${secrets:admin_key}",
             "audience": "${secrets:admin_audience}",
             "issuer": "shop-idp",
             "algorithms": ["HS256"],
@@ -202,7 +202,7 @@ def _config(package: str) -> dict[str, Any]:
                 "openapi_url": None,
                 "auth": {
                     "jwt": {
-                        "secret_path": "${secrets:jwt}",
+                        "secret": "${secrets:jwt}",
                         "audience": "shop-api",
                         "issuer": "shop-idp",
                         "algorithms": ["HS256"],
@@ -374,7 +374,6 @@ def literal_auth_config(project: Project, auth_section: str, auth_canary: str) -
     return project(
         SetKey("checks", _DELETE),
         SetKey("stores.settings.cursors", _DELETE),
-        SetKey(f"{auth_section}.jwt.secret_path", _DELETE),
         SetKey(f"{auth_section}.jwt.secret", auth_canary),
     )
 

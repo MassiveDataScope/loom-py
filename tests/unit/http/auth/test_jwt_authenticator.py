@@ -12,7 +12,6 @@ import base64
 import json
 import logging
 from collections.abc import Callable
-from pathlib import Path
 
 import jwt as pyjwt
 import msgspec
@@ -30,7 +29,6 @@ from loom.http.auth.jwt import JwtAuthenticator
 from loom.http.auth.keys import JwtAlgorithm, JwtKeyMaterial
 from loom.http.event import HttpEvent
 from loom.testing import make
-from tests.helpers.extras import without_extra
 from tests.helpers.loggers import CapturedLog
 from tests.unit.http.auth.doubles import (
     KID,
@@ -57,10 +55,8 @@ class TestHmacKeyStrength:
     def test_a_verifier_key_shorter_than_its_hash_is_refused(
         self, algorithm: JwtAlgorithm, minimum: int, hmac_config: HmacConfig
     ) -> None:
-        config = hmac_config("k" * (minimum - 1), algorithms=(algorithm,))
-
         with pytest.raises(ConfigError, match=f"at least {minimum} bytes"):
-            JwtAuthenticator(config)
+            hmac_config("k" * (minimum - 1), algorithms=(algorithm,))
 
     @pytest.mark.parametrize(
         ("algorithm", "minimum"),
@@ -82,20 +78,16 @@ class TestHmacKeyStrength:
     def test_a_trailing_line_break_does_not_count_toward_the_size(
         self, hmac_config: HmacConfig
     ) -> None:
-        config = hmac_config(b"k" * 31 + b"\n")
-
         with pytest.raises(ConfigError, match="at least 32 bytes"):
-            JwtAuthenticator(config)
+            hmac_config("k" * 31 + "\n")
 
     def test_a_verifier_secret_is_judged_when_the_config_is_built(self) -> None:
         with pytest.raises(ConfigError, match="at least 32 bytes"):
             JwtAuthConfig(secret=Secret("k" * 31), algorithms=(JwtAlgorithm.HS256,))
 
     def test_the_refusal_never_echoes_the_key(self, hmac_config: HmacConfig) -> None:
-        config = hmac_config("short-secret-value")
-
         with pytest.raises(ConfigError) as refused:
-            JwtAuthenticator(config)
+            hmac_config("short-secret-value")
 
         assert "short-secret-value" not in str(refused.value)
 
@@ -592,46 +584,3 @@ class TestJwtAuthenticatorKeySelection:
         )
 
         assert encode(config)
-
-
-class TestReadErrorsKeepNothing:
-    """``from None`` hides a cause but keeps ``__context__``: the bytes must not travel."""
-
-    def test_an_undecodable_secret_file_keeps_no_context(self, hmac_config: HmacConfig) -> None:
-        config = hmac_config(b"\xff\xfe-binary-secret-of-many-bytes-long-enough")
-
-        with pytest.raises(ConfigError, match="Could not read") as refused:
-            JwtAuthenticator(config)
-
-        assert (refused.value.__cause__, refused.value.__context__) == (None, None)
-
-
-class TestSecretPathErrors:
-    """The released contract: a ConfigError naming ``secret_path``, never the path."""
-
-    def test_a_blank_file_is_a_config_error(self, tmp_path: Path) -> None:
-        blank = tmp_path / "blank"
-        blank.write_text("\n")
-        config = JwtAuthConfig(secret_path=str(blank), algorithms=(JwtAlgorithm.HS256,))
-
-        with pytest.raises(ConfigError, match="'secret_path' is blank"):
-            config.keyring()
-
-    def test_an_unreadable_file_names_the_setting_not_the_path(self, tmp_path: Path) -> None:
-        config = JwtAuthConfig(
-            secret_path=str(tmp_path / "absent.key"), algorithms=(JwtAlgorithm.HS256,)
-        )
-
-        with pytest.raises(ConfigError) as refused:
-            config.keyring()
-
-        assert str(refused.value) == "Could not read JWT auth 'secret_path': FileNotFoundError"
-
-    def test_a_cloud_uri_without_its_extra_names_what_to_install(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        without_extra(monkeypatch, ["fsspec"], ())
-        config = JwtAuthConfig(secret_path="s3://keys/jwt", algorithms=(JwtAlgorithm.HS256,))
-
-        with pytest.raises(ConfigError, match=r"loom-kernel\[config\]"):
-            config.keyring()

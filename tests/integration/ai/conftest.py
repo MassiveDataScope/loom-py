@@ -259,11 +259,11 @@ def marker_executor() -> MarkerExecutor:
 @pytest.fixture
 def jwt_rest(tmp_path: Path) -> JwtRestSection:
     """Build ``app.rest`` sections verifying HS256 tokens, with no audience unless given."""
-    secret_path = tmp_path / "hs.key"
-    secret_path.write_text("integration-test-secret-of-32-bytes!", encoding="utf-8")
+    del tmp_path
 
     def build(**jwt: Any) -> dict[str, Any]:
-        return {"auth": {"jwt": {"algorithms": ["HS256"], **jwt, "secret_path": str(secret_path)}}}
+        secret = "integration-test-secret-of-32-bytes!"
+        return {"auth": {"jwt": {"algorithms": ["HS256"], **jwt, "secret": secret}}}
 
     return build
 

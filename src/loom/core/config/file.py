@@ -25,8 +25,7 @@ _CLOUD_HINT = " (a cloud URI needs: pip install 'loom-kernel[config]')"
 def read_file(location: str, *, setting: str) -> str:
     """The text at *location*, a local path or cloud URI, as stored.
 
-    The one reader behind a ``file`` entry of ``secrets`` and any setting that
-    names a file, such as the JWT verifier's ``secret_path``.
+    The one reader behind a ``file`` entry of ``secrets``.
 
     Args:
         location: Local path or cloud URI.

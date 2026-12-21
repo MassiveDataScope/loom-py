@@ -32,7 +32,7 @@ class TestStrictSections:
             (RestAuthConfig, {"custm": True}, "custm"),
             (
                 JwtAuthConfig,
-                {"secret_path": "/k", "algorithms": ["HS256"], "audiance": "a"},
+                {"secret": "${secrets:jwt}", "algorithms": ["HS256"], "audiance": "a"},
                 "audiance",
             ),
             (CorsConfig, {"allow_orgins": ["https://a.example"]}, "allow_orgins"),

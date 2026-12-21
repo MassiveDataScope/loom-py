@@ -324,8 +324,8 @@ fallback, so leave the fallback out of secret placeholders.
 ```
 
 Each `{alg, pem}` entry verifies only its own algorithm, so `algorithms` is not written
-and a rotation can change the key type under a new `kid`. The released forms still
-load: `secret_path` (a local path or, as a `file` secret reads, a cloud URI), and `public_keys` entries as PEM text with a shared `algorithms`
+and a rotation can change the key type under a new `kid`. The released form still
+loads: `public_keys` entries as PEM text with a shared `algorithms`
 list, where each key keeps only the algorithms of its own type (an RSA key never takes
 `EdDSA`). One configuration uses one form or the other, never both. Keys are
 read once at startup, so rotating one takes a restart.

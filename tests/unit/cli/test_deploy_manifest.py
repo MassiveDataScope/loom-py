@@ -137,7 +137,7 @@ _RECEIPTS_QUEUE = SetKey(
 )
 
 
-_JWT_SECRET = "app.rest.auth.jwt.secret_path"
+_JWT_SECRET = "app.rest.auth.jwt.secret"
 _STORE_URL = "stores.default.url"
 _PUBLIC_OPENS_THE_STORE = SetKey("services.public.stores", ["default"])
 _APP_AUTH = "app.rest.auth"
@@ -169,7 +169,7 @@ class TestDeployManifest:
         app_auth = {
             "jwt": {
                 "algorithms": ["HS256"],
-                "secret_path": "***",
+                "secret": "***",
                 "audience": "shop-api",
                 "issuer": "shop-idp",
             }
@@ -179,7 +179,7 @@ class TestDeployManifest:
                 "algorithms": ["HS256"],
                 "audience": "${secrets:admin_audience}",
                 "issuer": "shop-idp",
-                "secret_path": "***",
+                "secret": "***",
             }
         }
         return {
@@ -349,7 +349,7 @@ class TestDeployManifest:
         manifest = DeployManifest.from_project(LoomProject.as_written(str(path)))
 
         assert manifest.services["admin"].event["auth"] == {}
-        assert manifest.services["public"].event["auth"]["jwt"]["secret_path"] == "***"
+        assert manifest.services["public"].event["auth"]["jwt"]["secret"] == "***"
 
     def test_manifest_keeps_absent_auth_null(self, project: Project) -> None:
         path = project(SetKey(_APP_AUTH, _DELETE))

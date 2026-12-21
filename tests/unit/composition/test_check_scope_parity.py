@@ -29,7 +29,7 @@ from tests.helpers.package_writer import PackageWriter
 from tests.unit.rest import served_apis
 
 _JWT = {
-    "secret_path": "${oc.env:ACME_JWT_NOBODY_SETS}",
+    "secret": "${oc.env:ACME_JWT_NOBODY_SETS}",
     "audience": "acme-api",
     "issuer": "acme-idp",
 }

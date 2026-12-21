@@ -170,6 +170,7 @@ def write_contract_project(
     secret_path = directory / "jwt.key"
     secret_path.write_text(SECRET, encoding="utf-8")
     config: dict[str, Any] = {
+        "secrets": {"jwt": {"file": str(secret_path)}},
         "app": {
             "name": "contract",
             "code_path": ".",
@@ -182,7 +183,7 @@ def write_contract_project(
                 "max_body_bytes": MAX_BODY_BYTES,
                 "auth": {
                     "jwt": {
-                        "secret_path": str(secret_path),
+                        "secret": "${secrets:jwt}",
                         "algorithms": ["HS256"],
                         "audience": AUDIENCE,
                         "issuer": ISSUER,

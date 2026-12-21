@@ -173,6 +173,8 @@ stores:
 In `config/production.yaml`:
 
 ```yaml
+secrets:
+  jwt: {file: /run/secrets/jwt}
 app:
   rest:
     docs_url: null
@@ -180,7 +182,7 @@ app:
     openapi_url: null
     auth:
       jwt:
-        secret_path: /run/secrets/jwt
+        secret: ${secrets:jwt}
         algorithms: [HS256]
         audience: my-store
         issuer: https://idp.example.com

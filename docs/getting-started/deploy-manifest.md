@@ -56,7 +56,7 @@ secrets:
 app:
   rest:
     auth:
-      jwt: {secret_path: "${secrets:jwt}"}
+      jwt: {secret: "${secrets:jwt}"}
 sqs:
   queue_defaults:
     message_retention_s: 345600
@@ -240,7 +240,7 @@ be delivered again while it still runs.
           {"method": "POST", "path": "/orders/", "public": false},
           {"method": "GET", "path": "/orders/{order_id}", "public": true}
         ],
-        "auth": {"jwt": {"secret_path": "***"}}
+        "auth": {"jwt": {"secret": "***"}}
       },
       "stores": ["default"],
       "jobs": [],
@@ -292,7 +292,7 @@ be delivered again while it still runs.
 | `source`, `via` | The trigger's `source`, and `sqs` for an event trigger with a `queue:` block, else `null`. |
 | `event.exposure` (http) | The trigger's `exposure`: `private` or `internet`. A statement of intent for the deployment, not a check loom makes. |
 | `event.routes` (http) | Each route of the service's interfaces, prefix included, as startup composes them: Python interfaces from `app.packages`, YAML ones from `app.rest.interfaces`, `app.rest.disable_routes` applied. `public` is whether the route is declared `public`, served without credentials; an authorizer in front of the service can skip it. A `disable_routes` entry that matches no route is refused, as at startup. Each service's routes are listed without checking the store's repository capabilities; composing the service checks them. |
-| `event.auth` (http) | The trigger's `auth`, or else `app.rest.auth`. Only non-null values under secret-named keys such as `secret` and `secret_path` are masked as `***`. All other entries are published as written. An explicit `{}` stays empty. |
+| `event.auth` (http) | The trigger's `auth`, or else `app.rest.auth`. Only non-null values under secret-named keys such as `secret` are masked as `***`. All other entries are published as written. An explicit `{}` stays empty. |
 | `event` (jobs, queued) | `queue` (the block's `name`) and the event source mapping settings of the trigger's `queue:` block. `report_batch_item_failures` is always `true`: the mapping must enable `ReportBatchItemFailures`. `dead_letter_required` is `true` for a `dead_letter` queue and `false` for a `discard` queue. `app.packages` must list the package that holds the job. An event trigger adds its `job` and `identity`; an sns one `raw_message_delivery: false`, which its subscription must keep. |
 | `event` (direct) | The `job`, the system `identity` it runs as (required) and `on_failure`: the asynchronous invocation's `maximum_retry_attempts` and `maximum_event_age_s`, defaults applied. Its presence means the deployment must configure an on-failure destination, where a failed event goes. |
 | `stores` | The service's `stores`, sorted: the only ones it opens. loom does not compare it with the `__store__` of the models the service uses: a store left out fails the use case or job that uses it, not the manifest, and one listed need not be used. |
@@ -305,13 +305,11 @@ the service's key.
 
 The manifest reads the configuration as written and calls no resolver; a
 `secrets` entry holds no placeholder, so where it is kept is listed as written.
-A literal `secret_path` path or URI is masked in `event.auth`. The reference
-lists carry only names from `secrets` entries.
+The reference lists carry only names from `secrets` entries.
 
 Null auth means absent. A null trigger override inherits `app.rest.auth`,
 and the manifest emits `null` if both are absent. A non-null scalar auth
-section is refused. Null secret entries stay null. Remove a blank `secret`
-written beside `secret_path`. A blank secret entry in any `trigger.auth`
+section is refused. Null secret entries stay null. A blank secret entry in any `trigger.auth`
 stops every service of the deployment at start-up.
 
 A secret read by anything but its name, such as loom 11's `${ssm:...}`, fails

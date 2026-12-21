@@ -49,12 +49,14 @@ class TestRestChecks:
         assert rest_check_ids({"name": "demo", "rest": NO_DOCS}) == [AUTHENTICATION_CHECK]
 
     def test_a_configured_jwt_section_passes_e001(self, rest_check_ids: RestCheckIds) -> None:
-        jwt = {"secret_path": "${oc.env:UNSET_SECRET}", **_TOKEN_SCOPE}
+        jwt = {"secret": "${oc.env:UNSET_SECRET}", **_TOKEN_SCOPE}
         rest = {**NO_DOCS, "auth": {"jwt": jwt}}
 
         assert rest_check_ids({"name": "demo", "rest": rest}) == []
 
-    @pytest.mark.parametrize("shared_jwt", [{"secret_path": "/k"}, None], ids=["mapping", "null"])
+    @pytest.mark.parametrize(
+        "shared_jwt", [{"secret": "${secrets:jwt}"}, None], ids=["mapping", "null"]
+    )
     def test_a_jwt_given_by_a_placeholder_fails_e001_whatever_it_resolves_to(
         self, deploy_report: DeployReportFactory, tmp_path: Path, shared_jwt: dict[str, str] | None
     ) -> None:
@@ -73,7 +75,7 @@ class TestRestChecks:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         document = {
-            "shared": {"jwt": {"secret_path": "/k"}},
+            "shared": {"jwt": {"secret": "${secrets:jwt}"}},
             "app": {"name": "demo", "rest": {**NO_DOCS, "auth": {"jwt": "${shared.jwt}"}}},
         }
         path = tmp_path / "app.yaml"
@@ -123,7 +125,7 @@ class TestRestChecks:
         self, deploy_report: DeployReportFactory, rest_interface: RestInterfaceFactory
     ) -> None:
         admin = rest_interface(GET_USER, prefix="/admin", name="Admin")
-        jwt = {"secret_path": "/k", **_TOKEN_SCOPE}
+        jwt = {"secret": "${secrets:jwt}", **_TOKEN_SCOPE}
         trigger = {"source": "http", "interfaces": ["Admin"], "auth": {}}
         document = {
             "app": {"rest": {**NO_DOCS, "auth": {"jwt": jwt}}},
@@ -147,7 +149,7 @@ class TestRestChecks:
         trigger = {
             "source": "http",
             "interfaces": ["Admin"],
-            "auth": {"jwt": {"secret_path": "/k"}},
+            "auth": {"jwt": {"secret": "${secrets:jwt}"}},
         }
         services = {"admin": lambda_service(trigger)}
         document = {"app": {"rest": _CUSTOM_AUTH}, "services": services}
@@ -162,7 +164,7 @@ class TestRestChecks:
     def test_the_default_documentation_urls_publish_the_schema(
         self, rest_check_ids: RestCheckIds
     ) -> None:
-        rest = {"auth": {"jwt": {"secret_path": "/k", **_TOKEN_SCOPE}}}
+        rest = {"auth": {"jwt": {"secret": "${secrets:jwt}", **_TOKEN_SCOPE}}}
 
         assert rest_check_ids({"name": "demo", "rest": rest}) == [SCHEMA_CHECK]
 
@@ -170,7 +172,11 @@ class TestRestChecks:
     def test_any_documentation_url_left_on_warns_naming_it(
         self, deploy_report: DeployReportFactory, still_published: str
     ) -> None:
-        rest = {**NO_DOCS, still_published: "/somewhere", "auth": {"jwt": {"secret_path": "/k"}}}
+        rest = {
+            **NO_DOCS,
+            still_published: "/somewhere",
+            "auth": {"jwt": {"secret": "${secrets:jwt}"}},
+        }
 
         report = deploy_report(ConfigContext.from_dict({"app": {"rest": rest}}))
 
@@ -565,7 +571,7 @@ class TestAudienceAndIssuerChecks:
     def test_a_jwt_without_audience_or_issuer_fails_both_checks(
         self, rest_check_ids: RestCheckIds
     ) -> None:
-        rest = {**NO_DOCS, "auth": {"jwt": {"secret_path": "/k"}}}
+        rest = {**NO_DOCS, "auth": {"jwt": {"secret": "${secrets:jwt}"}}}
 
         assert rest_check_ids({"name": "d", "rest": rest}) == [
             AUDIENCE_CHECK,
@@ -573,7 +579,7 @@ class TestAudienceAndIssuerChecks:
         ]
 
     def test_a_jwt_naming_both_passes(self, rest_check_ids: RestCheckIds) -> None:
-        jwt = {"secret_path": "/k", "audience": "api", "issuer": "${oc.env:ISSUER}"}
+        jwt = {"secret": "${secrets:jwt}", "audience": "api", "issuer": "${oc.env:ISSUER}"}
 
         assert rest_check_ids({"name": "d", "rest": {**NO_DOCS, "auth": {"jwt": jwt}}}) == []
 
@@ -583,12 +589,12 @@ class TestAudienceAndIssuerChecks:
     def test_a_lambda_service_jwt_is_judged_too(
         self, rest_check_ids: RestCheckIds, rest_interface: RestInterfaceFactory
     ) -> None:
-        jwt = {"secret_path": "/k", "audience": "api", "issuer": "gw"}
+        jwt = {"secret": "${secrets:jwt}", "audience": "api", "issuer": "gw"}
         service = lambda_service(
             {
                 "source": "http",
                 "interfaces": ["a"],
-                "auth": {"jwt": {"secret_path": "/k"}},
+                "auth": {"jwt": {"secret": "${secrets:jwt}"}},
             }
         )
         served = rest_interface(GET_USER, name="a")

@@ -59,7 +59,7 @@ SERVED_REST = {
     **NO_DOCS,
     "auth": {
         "jwt": {
-            "secret_path": "/acme/jwt",
+            "secret": "acme-jwt-secret-of-at-least-32-bytes",
             "algorithms": ["HS256"],
             "audience": "acme-api",
             "issuer": "acme-idp",

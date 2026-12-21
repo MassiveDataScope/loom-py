@@ -389,7 +389,8 @@ def _write_project(tmp_path: Path, url: str, trigger: Trigger, *, agents: bool) 
     if trigger == "http":
         secret = tmp_path / "jwt.key"
         secret.write_text(_SECRET, encoding="utf-8")
-        jwt_auth = {"secret_path": str(secret), "algorithms": ["HS256"], "audience": _AUDIENCE}
+        jwt_auth = {"secret": "${secrets:jwt}", "algorithms": ["HS256"], "audience": _AUDIENCE}
+        config["secrets"] = {"jwt": {"file": str(secret)}}
         config["app"]["rest"] = {"auth": {"jwt": jwt_auth}}
     else:
         config.update(jobs_queue())

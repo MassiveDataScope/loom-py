@@ -31,6 +31,8 @@ invokes it under its `trigger`, then set `app.entry` to the service to serve:
 app:
   name: catalog
   entry: public_api
+secrets:
+  admin_jwt: {file: /secrets/admin.key}
 services:
   defaults:
     lambda: {memory_mb: 512, timeout_s: 30}
@@ -43,12 +45,13 @@ services:
     stores: [default]
   admin_api:
     runtime: {kind: lambda}
+    secrets: [admin_jwt]
     trigger:
       source: http
       interfaces: [AdminInterface]
       auth:
         jwt:
-          secret_path: /secrets/admin.key
+          secret: ${secrets:admin_jwt}
           algorithms: [HS256]
           audience: admin
           issuer: https://idp.example.com

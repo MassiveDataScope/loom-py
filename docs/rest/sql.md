@@ -529,7 +529,7 @@ app:
 
 | Key | Meaning |
 |---|---|
-| `secret` | HS secret, resolved by a placeholder (`${secrets:<name>}`). `secret_path` is the released form. |
+| `secret` | HS secret, read by its name: `${secrets:<name>}`, kept in SSM, Secrets Manager or a `file`. |
 | `algorithms` | The one HS algorithm, or the algorithms shared by PEM-text public keys; `none` always rejected. |
 | `audience` | Required by any `sql_endpoint` with `auth: identity`. |
 | `issuer` | Checked against `iss` when set; a deployed API must set it (deploy check `loom.rest.E003`). |
@@ -542,7 +542,7 @@ algorithm and no `algorithms` list: `public_keys: {"2026-08": {alg: EdDSA, pem: 
   needed; early token revocation is out of scope.
 - **`sub` is mandatory.** A token without a subject carries no identity to authorize
   against, nor to audit afterwards, so it is rejected with 401.
-- Exactly one of `secret`, `secret_path` (HS*) or `public_keys` (RS*/PS*/ES*/EdDSA,
+- Exactly one of `secret` (HS*) or `public_keys` (RS*/PS*/ES*/EdDSA,
   keyed by key id) must be set, and each algorithm must fit its key — validated
   fail-fast at startup.
 - **`secret` is a `Secret`.** A repr, a log line and `dump_config` show `***`, and an
