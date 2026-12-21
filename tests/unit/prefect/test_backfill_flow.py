@@ -10,6 +10,7 @@ from unittest.mock import MagicMock
 import pytest
 from prefect import Flow
 
+from loom.core.config.errors import ConfigError
 from loom.etl.declarative.source import FromTable
 from loom.etl.declarative.target import IntoTable
 from loom.etl.deployment import RunProgress, RunProgressStore, StepProgress
@@ -42,9 +43,9 @@ class AcmeBackfillPipeline(ETLPipeline[AcmeSampleParams]):
     processes = [AcmeWindowStagingProcess, AcmeModelRefreshProcess]
 
 
-def _write_config(tmp_path: Path) -> Path:
+def _write_config(tmp_path: Path, text: str = "params: {}\n") -> Path:
     config_path = tmp_path / "backfill.yaml"
-    config_path.write_text("params: {}\n", encoding="utf-8")
+    config_path.write_text(text, encoding="utf-8")
     return config_path
 
 
@@ -54,12 +55,13 @@ def _build_flow(
     per_chunk_processes: list[str] | None = None,
     finalize_processes: list[str] | None = None,
     progress_store: RunProgressStore | None = None,
+    config: str = "params: {}\n",
 ) -> Flow[..., None]:
     flow: Flow[..., None] = backfill_flow(
         name="backfill",
         pipeline=AcmeBackfillPipeline,
         params_type=AcmeSampleParams,
-        config_path=str(_write_config(tmp_path)),
+        config_path=str(_write_config(tmp_path, config)),
         source_file=__file__,
         per_chunk_processes=[_CHUNK_PROCESS]
         if per_chunk_processes is None
@@ -339,6 +341,29 @@ class TestBackfillFlow:
             datetime(2017, 1, 1, tzinfo=UTC),
             datetime(2018, 1, 1, tzinfo=UTC),
         ]
+
+    @pytest.mark.parametrize(
+        ("config", "key"),
+        [
+            ("retry: {}\n", "retry"),
+            ("run_key_field: run_date\n", "run_key_field"),
+            ("includes: [base.yaml]\n", "retry"),
+        ],
+        ids=["retry", "run_key_field", "retry-from-includes"],
+    )
+    def test_factory_refuses_a_setting_it_does_not_take(
+        self, tmp_path: Path, config: str, key: str
+    ) -> None:
+        (tmp_path / "base.yaml").write_text("retry: {}\n", encoding="utf-8")
+
+        with pytest.raises(ConfigError, match=f"backfill flows do not take {key}"):
+            _build_flow(tmp_path, config=config)
+
+    @pytest.mark.usefixtures("in_run")
+    def test_a_run_key_parameter_does_not_name_the_run(self, tmp_path: Path) -> None:
+        run_name = _build_flow(tmp_path).flow_run_name
+
+        assert run_name(run_key="orders") == "2026-09-22T23:30"
 
     def test_factory_rejects_unknown_per_chunk_process(self, tmp_path: Path) -> None:
         with pytest.raises(ValueError, match="per_chunk_processes"):

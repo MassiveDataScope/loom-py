@@ -219,6 +219,7 @@ _YAML = textwrap.dedent(
         work_pool: loom-fargate
     """
 )
+_BACKFILL_YAML = _YAML.replace("run_key_field: updated_at_from\n", "")
 _STAGING = AcmeWindowStagingProcess.__name__
 
 
@@ -261,7 +262,7 @@ def deployment_backfills(write_yaml, deployment_storage, recording_progress):
             deployment=deployment,
             pipeline=AcmeWindowPipeline,
             params_type=AcmeSampleParams,
-            config_path=str(write_yaml("backfill.yaml", _YAML)),
+            config_path=str(write_yaml("backfill.yaml", _BACKFILL_YAML)),
             storage_config_path=str(deployment_storage),
             progress_store=recording_progress,
             source_file=_SOURCE_FILE,

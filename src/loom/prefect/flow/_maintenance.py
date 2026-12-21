@@ -19,6 +19,7 @@ from loom.prefect._meta import FlowIdentity
 from loom.prefect._summary import set_run_summary
 from loom.prefect.flow._assemble import FlowSettings
 from loom.prefect.flow._common import prefect_run_anchor
+from loom.prefect.flow._kind import FlowKind
 from loom.prefect.flow._params import record_run_params
 from loom.prefect.flow._signature import ENV_SOURCE, synthesise_flow_signature
 
@@ -58,8 +59,12 @@ def maintenance_flow(
     Returns:
         A ``@prefect.flow``-decorated callable with ``__loom_etl_meta__``
         attached for the deployer.
+
+    Raises:
+        ConfigError: When the YAML sets ``retry`` or ``run_key_field``, which a
+            maintenance flow does not take.
     """
-    settings = FlowSettings.from_yaml(config_path)
+    settings = FlowSettings.from_yaml(config_path, FlowKind.MAINTENANCE)
 
     def _flow_body(**kwargs: Any) -> None:
         environment = Environment.confirm(kwargs.pop("env", None), source=ENV_SOURCE)
