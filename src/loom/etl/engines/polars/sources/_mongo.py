@@ -197,6 +197,7 @@ class MongoSourceReader:
         serialization_failures_mark = _serialization_stats.failures
         try:
             documents = iter(() if cursor is None else cursor)
+            registered = read_schema.registered
             while True:
                 batch = [
                     normalize_bson_doc(doc, extended_json=spec.normalize_extended_json)
@@ -206,7 +207,7 @@ class MongoSourceReader:
                     return
                 rows = len(batch)
                 frame = read_schema.apply(
-                    batch_processor.build_frame(batch, fallback_schema=read_schema.registered)
+                    batch_processor.build_frame(batch, fallback_schema=registered)
                 )
                 total_rows += rows
                 batches_yielded += 1

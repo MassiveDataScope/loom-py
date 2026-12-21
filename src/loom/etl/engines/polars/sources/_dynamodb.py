@@ -208,9 +208,10 @@ class DynamoDBSourceReader:
         tracker: _ScanTracker,
     ) -> Iterator[pl.DataFrame]:
         iterator = iter(items)
+        registered = read_schema.registered
         while batch := list(islice(iterator, spec.batch_size)):
             frame = read_schema.apply(
-                batch_processor.build_frame(batch, fallback_schema=read_schema.registered)
+                batch_processor.build_frame(batch, fallback_schema=registered)
             )
             tracker.record(len(batch))
             yield request.shape(frame)

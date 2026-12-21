@@ -1224,12 +1224,7 @@ class TestNullTypeSafeguard:
         assert df["tags"].dtype == pl.List(pl.String)
 
     def test_fallback_preserves_declared_struct_field_types(self) -> None:
-        """When fallback fires, schema_overrides are forwarded so nested Null→declared type.
-
-        Reproduces: declared task.user:str|None, all docs have user=None,
-        _resolve_conflicts serialises 'ad' to string → pl.from_dicts fails with
-        schema mismatch → fallback used → without fix, task.user ends up Null.
-        """
+        """The column-by-column frame keeps the declared nested types of all-null fields."""
         task_dtype = pl.List(
             pl.Struct({"name": pl.String, "status": pl.Boolean, "user": pl.String})
         )
@@ -1359,10 +1354,6 @@ class TestPhase2Improvements:
         processor.build_frame([{"x": 1}])
 
         assert dtypes.plan_reads == 1
-
-    # ------------------------------------------------------------------
-    # T12 — building a frame by column logs cast failures at DEBUG
-    # ------------------------------------------------------------------
 
     def test_build_frame_by_column_logs_debug_on_cast_failure(
         self, caplog: pytest.LogCaptureFixture
