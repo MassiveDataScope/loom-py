@@ -38,8 +38,8 @@ def island(mock_client: MagicMock, monkeypatch: pytest.MonkeyPatch) -> FakeAwsIs
 
 
 class TestSecretsManagerResolverIdentity:
-    def test_name_returns_secrets(self) -> None:
-        assert SecretsManagerResolver().name == "secrets"
+    def test_name_returns_secretsmanager(self) -> None:
+        assert SecretsManagerResolver().name == "secretsmanager"
 
     def test_implements_config_resolver_protocol(self) -> None:
         assert isinstance(SecretsManagerResolver(), ConfigResolver)

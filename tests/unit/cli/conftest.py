@@ -186,8 +186,8 @@ Edit = Callable[[dict[str, Any]], dict[str, Any]]
 def _config(package: str) -> dict[str, Any]:
     admin_auth = {
         "jwt": {
-            "secret_path": "${secret:admin_key}",
-            "audience": "${secret:admin_audience}",
+            "secret_path": "${secrets:admin_key}",
+            "audience": "${secrets:admin_audience}",
             "issuer": "shop-idp",
             "algorithms": ["HS256"],
         }
@@ -202,7 +202,7 @@ def _config(package: str) -> dict[str, Any]:
                 "openapi_url": None,
                 "auth": {
                     "jwt": {
-                        "secret_path": "${secret:jwt}",
+                        "secret_path": "${secrets:jwt}",
                         "audience": "shop-api",
                         "issuer": "shop-idp",
                         "algorithms": ["HS256"],
@@ -225,7 +225,7 @@ def _config(package: str) -> dict[str, Any]:
             },
         },
         "stores": {
-            "default": {"backend": "sqlalchemy", "url": "${ ssm : '/shop/db-url' }"},
+            "default": {"backend": "sqlalchemy", "url": "${ secrets : 'db_url' }"},
             "reports": {"backend": "none"},
             "settings": {"cursors": {"signing": "unsigned"}},
         },
@@ -233,6 +233,7 @@ def _config(package: str) -> dict[str, Any]:
             "jwt": {"secretsmanager": "/shop/jwt.path"},
             "admin_key": {"secretsmanager": "/shop/admin-key"},
             "admin_audience": {"ssm": "/shop/admin-audience"},
+            "db_url": {"ssm": "/shop/db-url"},
         },
         "sqs": {"queues": {"jobs": {"url": _QUEUE_URL}, "alerts": {"url": _ALERTS_URL}}},
         "checks": {"silenced": ["loom.cursors.E001"]},

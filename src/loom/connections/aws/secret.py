@@ -1,4 +1,4 @@
-"""The resolver of ``${secret:<name>}``: a secret declared under ``secrets``, read by its name.
+"""The resolver of ``${secrets:<name>}``: a secret declared under ``secrets``, read by its name.
 
 Example::
 
@@ -7,7 +7,7 @@ Example::
         ssm: /shop/production/storefront/payment-api-key
 
     payments:
-      api_key: ${secret:payment_api_key}
+      api_key: ${secrets:payment_api_key}
 """
 
 from __future__ import annotations
@@ -17,7 +17,8 @@ from typing import Any
 from loom.connections.aws.secrets import SecretsManagerResolver
 from loom.connections.aws.ssm import SsmResolver
 from loom.core.config.errors import ConfigError
-from loom.core.config.secrets import SECRET_RESOLVER, SecretOrigin, SecretScope
+from loom.core.config.secret_reads import SECRETS_RESOLVER, SecretOrigin
+from loom.core.config.secrets import SecretScope
 from loom.core.model.redaction import ClosedSecret
 
 
@@ -25,22 +26,33 @@ class SecretResolver:
     """Resolve a secret by its name under ``secrets``, when the process opens it.
 
     A secret the grant of the configuration's
-    :class:`~loom.core.config.secrets.SecretScope` admits is fetched, from
-    where ``secrets`` writes it is kept, by the SSM or Secrets Manager resolver
-    given, with their client and their cache; a ``value`` is returned as
-    written. One it does not admit resolves to a
-    :class:`~loom.core.model.redaction.ClosedSecret` before anything is read or
-    fetched.
+    :class:`~loom.core.config.secrets.SecretScope` admits is fetched from where
+    ``secrets`` writes it is kept, by the SSM or Secrets Manager reader, with
+    its client and its cache; a ``value`` is returned as written. One it does
+    not admit resolves to a :class:`~loom.core.model.redaction.ClosedSecret`
+    before anything is read or fetched.
+
+    Pass one built with readers of your own to set their region or clients::
+
+        ConfigContext.from_yaml(
+            "config/production.yaml", resolvers=[SecretResolver(ssm=SsmResolver("eu-west-1"))]
+        )
 
     Args:
-        ssm: Fetches the secrets kept as SSM parameters.
-        secrets_manager: Fetches the secrets kept in Secrets Manager.
+        ssm: Fetches the secrets kept as SSM parameters; one of its own when omitted.
+        secrets_manager: Fetches the secrets kept in Secrets Manager; one of
+            its own when omitted.
     """
 
-    def __init__(self, ssm: SsmResolver, secrets_manager: SecretsManagerResolver) -> None:
-        self._fetchers: dict[SecretOrigin, SsmResolver | SecretsManagerResolver] = {
-            SecretOrigin.SSM: ssm,
-            SecretOrigin.SECRETS_MANAGER: secrets_manager,
+    def __init__(
+        self,
+        *,
+        ssm: SsmResolver | None = None,
+        secrets_manager: SecretsManagerResolver | None = None,
+    ) -> None:
+        self._readers: dict[SecretOrigin, SsmResolver | SecretsManagerResolver] = {
+            SecretOrigin.SSM: ssm or SsmResolver(),
+            SecretOrigin.SECRETS_MANAGER: secrets_manager or SecretsManagerResolver(),
         }
 
     @property
@@ -48,9 +60,9 @@ class SecretResolver:
         """Resolver name used as the OmegaConf placeholder prefix.
 
         Returns:
-            The string ``"secret"``.
+            The string ``"secrets"``.
         """
-        return SECRET_RESOLVER
+        return SECRETS_RESOLVER
 
     def resolve(self, key: str, _root_: Any = None) -> object:
         """Resolve the secret named *key*.
@@ -68,15 +80,14 @@ class SecretResolver:
                 declare *key*, its entry is invalid, or fetching it fails.
         """
         if _root_ is None:
-            raise ConfigError(f"${{{SECRET_RESOLVER}:{key}}} resolves only inside a configuration")
+            raise ConfigError(f"${{{SECRETS_RESOLVER}:{key}}} resolves only inside a configuration")
         scope = SecretScope.of(_root_)
         if not scope.grant.admits(key):
             return ClosedSecret(key)
         source = scope.catalog.source(key)
-        fetcher = self._fetchers.get(source.origin)
-        if fetcher is None:
-            return source.locator
-        return fetcher.resolve(source.locator, _root_)
+        if source.value is not None:
+            return source.value.reveal()
+        return self._readers[source.origin].resolve(str(source.path), _root_)
 
 
 __all__ = ["SecretResolver"]

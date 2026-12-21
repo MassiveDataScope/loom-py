@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import copy
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any, TypeVar, cast
 
@@ -237,7 +236,7 @@ class ConfigContext:
         """The secrets ``secrets`` declares, read once as written.
 
         Raises:
-            ConfigError: When ``secrets`` is invalid, or a value copies from it
+            ConfigError: When ``secrets`` is invalid
                 (see :meth:`~loom.core.config.secrets.SecretCatalog.from_document`).
         """
         return self._secrets.catalog
@@ -245,8 +244,10 @@ class ConfigContext:
     def serving(self, service: str | None) -> ConfigContext:
         """This configuration as *service* opens its secrets.
 
-        Itself when it already opens those; otherwise a copy, with its own
-        root, fixed on them. Either way, this configuration's grant is kept.
+        Itself when it already opens those; otherwise a copy built from this
+        configuration as written, with a root of its own that holds no value a
+        resolver cached, fixed on them. Either way, this configuration's grant
+        is kept.
 
         Args:
             service: The service, by its name under ``services``; the one
@@ -256,11 +257,14 @@ class ConfigContext:
             ConfigError: When ``secrets`` is invalid or does not declare a
                 secret *service* lists.
         """
-        grant = SecretGrant.serving(self.document(), service)
+        from omegaconf import OmegaConf
+
+        written = self.document()
+        grant = SecretGrant.serving(written, service)
         self.secrets.require_declared(grant)
         if grant == self._secrets.grant:
             return self
-        copied = copy.deepcopy(self._config)
+        copied = OmegaConf.create(written)
         SecretScope.fix(copied, grant)
         return ConfigContext(copied, binder=self._binder)
 

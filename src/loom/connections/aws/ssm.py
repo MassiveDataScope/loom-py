@@ -1,15 +1,15 @@
-"""AWS SSM Parameter Store resolver for loom configuration.
+"""AWS SSM Parameter Store reader for loom configuration.
 
-Resolves ``${ssm:/path/to/parameter}`` placeholders in OmegaConf configs
-by fetching values from AWS Systems Manager Parameter Store at parse time.
+Fetches the secrets that ``secrets`` declares kept as SSM parameters, for
+:class:`~loom.connections.aws.secret.SecretResolver`, at parse time.
 
 Example::
 
-    from loom.connections.aws import SsmResolver
+    from loom.connections.aws import SecretResolver, SsmResolver
     from loom.core.config import ConfigContext
 
     config = ConfigContext.from_yaml(
-        "config/prod.yaml", resolvers=[SsmResolver("eu-west-1")]
+        "config/prod.yaml", resolvers=[SecretResolver(ssm=SsmResolver("eu-west-1"))]
     )
 """
 
@@ -26,9 +26,10 @@ from loom.core.connections.aws import AwsClientSource, aws_error_code
 
 
 class SsmResolver:
-    """Resolve SSM Parameter Store paths in YAML configuration.
+    """Fetch SSM Parameter Store parameters for the ``secrets`` section of a configuration.
 
-    Pass an instance to :meth:`~loom.core.config.ConfigContext.from_yaml`.
+    :class:`~loom.connections.aws.secret.SecretResolver` reads through it the
+    secrets kept as SSM parameters; it is registered as no resolver of its own.
 
     Fetches parameter values from AWS Systems Manager Parameter Store.
     The boto3 client is created on first use, once per configuration.
@@ -77,7 +78,7 @@ class SsmResolver:
 
     @property
     def name(self) -> str:
-        """Resolver name used as the OmegaConf placeholder prefix.
+        """The name its cache and its log events are kept under.
 
         Returns:
             The string ``"ssm"``.

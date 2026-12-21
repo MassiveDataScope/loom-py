@@ -2,9 +2,9 @@
 
 Importing this package loads no SDK; the SDK is touched only by
 :mod:`loom.connections.aws.client`, loaded with :func:`aws_island` by :class:`AwsClients`.
-:class:`SsmResolver` and :class:`SecretsManagerResolver` resolve the ``${ssm:...}`` and
-``${secrets:...}`` placeholders of a configuration through those clients;
-:class:`SecretResolver` resolves ``${secret:<name>}`` through them.
+:class:`SecretResolver` resolves the ``${secrets:<name>}`` placeholders of a
+configuration, fetching each secret through :class:`SsmResolver` or
+:class:`SecretsManagerResolver`, which read through those clients.
 """
 
 from __future__ import annotations

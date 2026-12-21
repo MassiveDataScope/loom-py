@@ -11,7 +11,7 @@ from omegaconf import OmegaConf
 from omegaconf.errors import InterpolationResolutionError
 
 from loom.connections.resolvers import built_in_resolvers, with_built_in_resolvers
-from loom.core.config import ConfigError, ConfigResolver
+from loom.core.config import ConfigResolver
 from loom.core.config.event import ConfigEvent, ConfigKey
 from loom.core.config.loader import load_config
 from loom.core.config.resolver import default_resolvers, merge_resolvers, with_default_resolvers
@@ -41,7 +41,6 @@ class TestDefaultResolvers:
         load_config(plain_yaml)
 
         assert not OmegaConf.has_resolver("secrets")
-        assert not OmegaConf.has_resolver("ssm")
 
     def test_explicit_resolver_replaces_earlier_registration(self, secrets_yaml: str) -> None:
         first = load_config(secrets_yaml, resolvers=[StubResolver("secrets", "first")])
@@ -57,14 +56,14 @@ class TestDefaultResolvers:
         merged = merge_resolvers([vault], built_in_resolvers())
 
         assert merged[0] is vault
-        assert self._names(merged) == ("secrets", "ssm", "secret", "file")
+        assert self._names(merged) == ("secrets", "file")
 
     def test_merge_resolvers_drops_default_already_registered(self, secrets_yaml: str) -> None:
         load_config(secrets_yaml, resolvers=[StubResolver("secrets", "vault")])
 
         merged = merge_resolvers((), built_in_resolvers())
 
-        assert self._names(merged) == ("ssm", "secret", "file")
+        assert self._names(merged) == ("file",)
         assert load_config(secrets_yaml, resolvers=merged).token == "vault:k"
 
     def test_merge_resolvers_logs_skipped_default_already_registered(
@@ -94,8 +93,8 @@ class TestDefaultResolvers:
         merged = with_built_in_resolvers([vault])
 
         assert merged[0] is vault
-        assert self._names(merged) == ("secrets", "ssm", "secret", "file")
-        assert self._names(with_built_in_resolvers()) == ("secrets", "ssm", "secret", "file")
+        assert self._names(merged) == ("secrets", "file")
+        assert self._names(with_built_in_resolvers()) == ("secrets", "file")
 
     def test_the_core_defaults_need_no_technology(self) -> None:
         assert self._names(default_resolvers()) == ("file",)
@@ -119,10 +118,7 @@ class TestDefaultResolvers:
     def test_built_in_resolvers_construct_without_boto3(self, absent_boto3: None) -> None:
         resolvers = built_in_resolvers()
 
-        assert self._names(resolvers) == ("secrets", "ssm", "secret", "file")
-        for resolver in resolvers[:2]:
-            with pytest.raises(ConfigError, match=r"loom-kernel\[aws\]"):
-                resolver.resolve("/x")
+        assert self._names(resolvers) == ("secrets", "file")
 
     def test_no_client_created_without_placeholders(
         self, plain_yaml: str, island: FakeAwsIsland

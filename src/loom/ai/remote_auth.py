@@ -159,9 +159,9 @@ def is_strategy_registered(kind: str) -> bool:
 def headers_from_ref(component: str, headers_ref: Secret[str] | str | None) -> dict[str, str]:
     """Read the header a resolved ``headers_ref`` carries.
 
-    The deployment's secret resolver has already run — ``${secrets:/path}`` is
+    The deployment's secret resolver has already run — ``${secrets:<name>}`` is
     an OmegaConf resolver, so the value reaching loom is the payload, not the
-    path.  That payload must be **one ``Name=value`` header pair**, and the
+    name.  That payload must be **one ``Name=value`` header pair**, and the
     shape is checked here, at start-up, rather than while the artifact compiles:
     configuration accepts any reference-shaped string, so a malformed payload is
     a start-up failure by name, not a compile-time one.  Several headers, a value

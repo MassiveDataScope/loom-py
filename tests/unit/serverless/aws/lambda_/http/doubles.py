@@ -407,7 +407,7 @@ class MiddlewareConfig:
 
 
 class ServiceSecrets:
-    """Serves ``${secret:<service>}`` as the contract key's path, recording each lookup."""
+    """Serves ``${secrets:<service>}`` as the contract key's path, recording each lookup."""
 
     name = "secret"
 

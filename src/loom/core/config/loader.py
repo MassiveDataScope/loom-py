@@ -27,7 +27,12 @@ Custom resolvers
 Pass :class:`~loom.core.config.resolver.ConfigResolver` implementations to
 resolve ``${prefix:key}`` placeholders at parse time::
 
-    config = ConfigContext.from_yaml("s3://bucket/prod.yaml", resolvers=[SsmResolver("eu-west-1")])
+    config = ConfigContext.from_yaml("s3://bucket/prod.yaml", resolvers=[RegionResolver()])
+
+A secret is not read with a resolver of its own: it is declared under
+``secrets`` and read by its name, ``${secrets:<name>}`` (see
+:mod:`loom.core.config.secret_reads`). Every file is held to that as written,
+before its ``includes`` resolve.
 
 YAML ``includes`` directive
 ---------------------------
@@ -78,7 +83,7 @@ reported across them::
 from __future__ import annotations
 
 import inspect
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, NamedTuple, TypeVar, cast
 
 import msgspec
@@ -92,9 +97,11 @@ from loom.core.config._includes import (
     read_text,
     resolve_include,
 )
+from loom.core.config._interpolations import config_strings as config_strings
 from loom.core.config.convert import convert_config
 from loom.core.config.errors import ConfigError
 from loom.core.config.keys import INTERPOLATION
+from loom.core.config.secret_reads import INCLUDES_KEY, SecretReads
 from loom.core.errors import SecretNotGranted
 
 if TYPE_CHECKING:
@@ -180,7 +187,16 @@ class _LoadState:
         return self.cache[key]
 
     def _read_document(self, uri: str, label: str) -> tuple[list[tuple[str, str]], Any]:
-        """Read the include entries and the file's own mapping with safe diagnostics."""
+        """Read the include entries and the file's own mapping with safe diagnostics.
+
+        The file is held to :meth:`SecretReads.require_by_name` as written,
+        before any entry of its ``includes`` resolves.
+
+        Raises:
+            ConfigError: Naming the file, when it does not parse, its
+                ``includes`` is no list, or it reads a secret other than by
+                its name.
+        """
         omega_conf = self.omega_conf
         cfg = (
             self._parse_cloud_file(uri, label)
@@ -188,9 +204,10 @@ class _LoadState:
             else self._parse_local_file(uri, label)
         )
         try:
+            SecretReads(omega_conf.to_container(cfg, resolve=False)).require_by_name()
             return (
-                self._read_include_entries(omega_conf.select(cfg, "includes", default=None)),
-                omega_conf.masked_copy(cfg, [k for k in cfg if k != "includes"]),
+                self._read_include_entries(omega_conf.select(cfg, INCLUDES_KEY, default=None)),
+                omega_conf.masked_copy(cfg, [k for k in cfg if k != INCLUDES_KEY]),
             )
         except ConfigError as exc:
             failure = str(exc)
@@ -459,7 +476,7 @@ class _LoadState:
 
         Returns:
             ``(literal, resolved)`` per entry, in declaration order.  The literal
-            keeps interpolations such as ``${secrets:/x}`` unexpanded so error
+            keeps interpolations such as ``${oc.env:X}`` unexpanded so error
             messages can name the entry without echoing resolved values.
         """
         if raw_includes is None:
@@ -540,7 +557,8 @@ def load_config(
         ConfigError: If no files are provided, a file is not found, parsing
             fails, an include matches no file, a circular include is detected,
             a keyed collection holds a duplicate key or mixes list and mapping
-            forms, omegaconf is not installed, or a cloud URI fetch fails.
+            forms, a file reads a secret other than by its name, omegaconf is
+            not installed, or a cloud URI fetch fails.
 
     Example — single local file with inline includes::
 
@@ -557,7 +575,7 @@ def load_config(
 
     Example — with custom resolver::
 
-        config = ConfigContext.from_yaml("config/prod.yaml", resolvers=[SsmResolver("eu-west-1")])
+        config = ConfigContext.from_yaml("config/prod.yaml", resolvers=[RegionResolver()])
 
     Example — keyed collections::
 
@@ -641,17 +659,3 @@ def convert_section(data: Any, key: str, target_type: type[T]) -> T:
         raise ConfigError(
             f"Config section {key!r} failed validation as {target_type.__name__!r}: {exc}"
         ) from exc
-
-
-def config_strings(
-    node: object, path: tuple[str, ...] = ()
-) -> Iterator[tuple[tuple[str, ...], str]]:
-    """Every string of a configuration *node* as written, with its path of keys and indexes."""
-    if isinstance(node, str):
-        yield path, node
-    elif isinstance(node, dict):
-        for key, value in node.items():
-            yield from config_strings(value, (*path, str(key)))
-    elif isinstance(node, list):
-        for index, value in enumerate(node):
-            yield from config_strings(value, (*path, str(index)))

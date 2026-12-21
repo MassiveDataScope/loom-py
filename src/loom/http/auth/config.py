@@ -1,7 +1,7 @@
 """Configuration for the native stateless JWT authentication middleware.
 
 Where a key comes from is the configurator's business: a placeholder such as
-``${file:...}``, ``${secrets:...}`` or ``${ssm:...}`` resolves it, and a secret
+``${file:...}`` or ``${secrets:<name>}`` resolves it, and a secret
 lands in a :class:`~loom.core.model.redaction.Secret` that no repr, log or dump
 shows. These settings only judge the key they are given: its algorithm, its
 family and its strength.
@@ -153,7 +153,7 @@ class JwtAuthConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_
 
     Attributes:
         secret: The shared secret for symmetric algorithms (HS*), resolved by
-            a placeholder such as ``${file:...}`` or ``${secrets:...}``. A
+            a placeholder such as ``${file:...}`` or ``${secrets:<name>}``. A
             :class:`~loom.core.model.redaction.Secret`, so no repr, log or dump
             shows it. Takes exactly one algorithm in ``algorithms``.
         secret_path: Local path or cloud URI of the shared secret, read as
@@ -193,7 +193,7 @@ class JwtAuthConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_
             auth:
               jwt:
                 public_keys:
-                  "2026-08": {alg: EdDSA, pem: "${ssm:/myapp/jwt/2026-08}"}
+                  "2026-08": {alg: EdDSA, pem: "${secrets:jwt_2026_08}"}
                 audience: my-api
                 issuer: my-gateway
                 roles_claim: loom_sql_roles
@@ -319,7 +319,7 @@ class JwtIssuerConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknow
             that no repr, log or dump shows: a PEM private key for RS*, PS*,
             ES* and EdDSA, a secret of at least the hash size for HS*. Bound
             from configuration, a placeholder resolves it, for example
-            ``${file:/run/secrets/jwt.pem}`` or ``${secrets:/myapp/jwt}``.
+            ``${file:/run/secrets/jwt.pem}`` or ``${secrets:jwt}``.
             A shared secret means every service that verifies can also mint.
         algorithm: The single algorithm tokens are signed with. Issuing chooses
             one; only verification negotiates an allowlist.

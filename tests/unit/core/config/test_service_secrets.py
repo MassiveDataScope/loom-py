@@ -1,4 +1,4 @@
-"""``${secret:<name>}``: a secret read by its name, opened only for the services that list it."""
+"""``${secrets:<name>}``: a secret read by its name, opened only for the services that open it."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ from loom.core.model import LoomFrozenStruct
 from loom.core.model.redaction import Dsn, Secret
 from tests.helpers.aws_island import FakeAwsIsland
 from tests.helpers.loggers import CapturedLog
-from tests.unit.core.config.conftest import ShopConfig
+from tests.unit.core.config.conftest import SHOP_SECRETS, ShopConfig
 
 
 class PaymentsConfig(LoomFrozenStruct, frozen=True, kw_only=True):
@@ -38,8 +38,18 @@ class PaymentKeys(msgspec.Struct, kw_only=True):
     keys: list[str]
 
 
+class StoreAddress(LoomFrozenStruct, frozen=True, kw_only=True):
+    backend: str
+    url: Dsn
+
+
 _SERVING_ORDERS = {"name": "shop", "entry": "orders"}
 _SERVING_STOREFRONT = {"name": "shop", "entry": "storefront"}
+_STORED = {
+    "secrets": {**SHOP_SECRETS["secrets"], "db_url": {"value": "sqlite+aiosqlite:///shop.db"}},
+    "stores": {"default": {"backend": "sqlalchemy", "url": "${secrets:db_url}"}},
+    "services": {"storefront": {"stores": ["default"]}, "orders": {}},
+}
 
 
 class TestGrantedSecret:
@@ -68,7 +78,7 @@ class TestGrantedSecret:
         assert [event for event, _fields in fetched] == [ConfigEvent.RESOLVER_FETCHED]
 
     def test_a_secret_kept_as_a_value_reads_its_text(self, shop_config: ShopConfig) -> None:
-        config = shop_config(mail={"token": "${secret:mail_token}"})
+        config = shop_config(mail={"token": "${secrets:mail_token}"})
 
         assert config.section("mail.token", Secret[str]).reveal() == "local-mail-token"
 
@@ -126,7 +136,7 @@ class TestClosedSecret:
         self, shop_config: ShopConfig
     ) -> None:
         config = shop_config(
-            app=_SERVING_ORDERS, rotation={"keys": ["old-key", "${secret:payment_api_key}"]}
+            app=_SERVING_ORDERS, rotation={"keys": ["old-key", "${secrets:payment_api_key}"]}
         )
 
         with pytest.raises(SecretNotGranted, match=r"rotation\.keys\[1\] holds secret"):
@@ -137,7 +147,7 @@ class TestClosedSecret:
     ) -> None:
         config = shop_config(
             app=_SERVING_ORDERS,
-            links={"pay": "https://pay.example/?key=${secret:payment_api_key}"},
+            links={"pay": "https://pay.example/?key=${secrets:payment_api_key}"},
         )
 
         with pytest.raises(ConfigError, match="'payment_api_key' is not granted"):
@@ -186,7 +196,7 @@ class TestWhoOpensASecret:
     def test_reading_a_secret_secrets_does_not_declare_is_refused(
         self, shop_config: ShopConfig
     ) -> None:
-        config = shop_config(mail={"token": "${secret:missing}"})
+        config = shop_config(mail={"token": "${secrets:missing}"})
 
         with pytest.raises(ConfigError, match="secrets declares no secret 'missing'"):
             config.section("mail", dict)
@@ -203,14 +213,6 @@ class TestFixedGrant:
 
         with pytest.raises(SecretNotGranted):
             payments.api_key.reveal()
-
-    def test_a_value_copying_a_secret_fails_before_any_section_is_read(
-        self, shop_config: ShopConfig
-    ) -> None:
-        app = {**_SERVING_ORDERS, "name": "${secrets.payment_api_key.ssm}"}
-
-        with pytest.raises(ConfigError, match=r"app\.name copies secrets\.payment_api_key\.ssm"):
-            shop_config(app=app)
 
     def test_threads_meeting_a_root_together_share_one_scope(
         self, crowded_root: DictConfig
@@ -244,6 +246,16 @@ class TestFixedGrant:
         with pytest.raises(SecretNotGranted):
             payments.api_key.reveal()
 
+    def test_serving_another_service_after_a_cached_aws_read_composes(
+        self, shop_config: ShopConfig
+    ) -> None:
+        config = shop_config(app=_SERVING_STOREFRONT)
+        config.section("payments", PaymentsConfig)
+
+        served = config.serving("orders")
+
+        assert served.section("payments", PaymentsConfig).timeout_s == 5
+
     def test_serving_a_service_listing_an_undeclared_secret_is_refused(
         self, shop_config: ShopConfig
     ) -> None:
@@ -258,8 +270,8 @@ class TestLiteralSource:
         with pytest.raises(ConfigError, match=r"secrets\.alias_key\.ssm must be written as it is"):
             shop_config(
                 secrets={"alias_key": {"ssm": "${alias}"}, "payment_api_key": {"ssm": "/shop/key"}},
-                alias="${secret:payment_api_key}",
-                mail={"token": "${secret:alias_key}"},
+                alias="${secrets:payment_api_key}",
+                mail={"token": "${secrets:alias_key}"},
             )
 
     def test_a_secret_the_service_does_not_list_resolves_nothing(
@@ -268,7 +280,7 @@ class TestLiteralSource:
         config = shop_config(
             app=_SERVING_ORDERS,
             secrets={"unguarded": {"ssm": "/unguarded"}},
-            mail={"token": "${secret:unguarded}"},
+            mail={"token": "${secrets:unguarded}"},
         )
 
         config.section("mail.token", Secret[str])
@@ -286,3 +298,23 @@ class TestSecretNotGranted:
             "payments.api_key",
             False,
         )
+
+
+class TestStoreGrant:
+    def test_a_service_opening_a_store_opens_the_secret_it_reads(
+        self, shop_config: ShopConfig
+    ) -> None:
+        config = shop_config(app=_SERVING_STOREFRONT, **_STORED)
+
+        store = config.section("stores.default", StoreAddress)
+
+        assert store.url.reveal() == "sqlite+aiosqlite:///shop.db"
+
+    def test_a_service_not_opening_the_store_leaves_its_secret_closed(
+        self, shop_config: ShopConfig
+    ) -> None:
+        config = shop_config(app=_SERVING_ORDERS, **_STORED)
+        store = config.section("stores.default", StoreAddress)
+
+        with pytest.raises(SecretNotGranted, match="'db_url'"):
+            store.url.reveal()

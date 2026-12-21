@@ -28,10 +28,10 @@ class TestUserResolver:
     def test_user_secrets_resolver_wins_over_the_default(
         self, tmp_path: Path, absent_boto3: None
     ) -> None:
-        config_path = write_project(tmp_path, rest={"title": "${secrets:/api/title}"})
+        config_path = write_project(tmp_path, rest={"title": "${secrets:title}"})
 
         app = create_app(
-            config_path, resolvers=[MappingResolver("secrets", {"/api/title": "From vault"})]
+            config_path, resolvers=[MappingResolver("secrets", {"title": "From vault"})]
         )
 
         assert app.title == "From vault"
@@ -41,7 +41,11 @@ class TestSecretsPlaceholder:
     def test_secrets_placeholder_without_boto3_names_the_extra(
         self, tmp_path: Path, absent_boto3: None
     ) -> None:
-        config_path = write_project(tmp_path, rest={"title": "${secrets:/api/title}"})
+        config_path = write_project(
+            tmp_path,
+            rest={"title": "${secrets:title}"},
+            sections={"secrets": {"title": {"secretsmanager": "/api/title"}}},
+        )
 
         with pytest.raises(ConfigError, match=r"loom-kernel\[aws\]"):
             create_app(config_path)

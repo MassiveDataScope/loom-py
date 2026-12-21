@@ -25,7 +25,6 @@ from tests.unit.cli.conftest import (
     _QUEUE_URL,
     Declare,
     Edit,
-    Edits,
     Project,
     SetKey,
     _trigger,
@@ -178,7 +177,7 @@ class TestDeployManifest:
         admin_auth = {
             "jwt": {
                 "algorithms": ["HS256"],
-                "audience": "${secret:admin_audience}",
+                "audience": "${secrets:admin_audience}",
                 "issuer": "shop-idp",
                 "secret_path": "***",
             }
@@ -464,31 +463,33 @@ class TestDeployManifest:
         assert result.exit_code == 0, result.stderr
         assert json.loads(result.stdout)["services"]["public"]["secrets"] == []
 
-    def test_a_section_fetching_by_path_refuses_the_manifest_even_with_its_check_silenced(
-        self, project: Project
+    @pytest.mark.parametrize(
+        "key", ["shop.webhook", "stores.settings.cursors.key", "stores.default.url"]
+    )
+    def test_a_value_fetching_by_path_refuses_the_manifest(
+        self, project: Project, key: str
     ) -> None:
-        path = project(
-            SetKey("shop.webhook", "${ssm:/shop/webhook}"),
-            SetKey("checks.silenced", ["loom.cursors.E001", "loom.secrets.E001"]),
-        )
+        path = project(SetKey(key, "${ssm:/shop/webhook}"))
 
         result = self._manifest(path)
 
         assert (result.exit_code, result.stdout) == (1, "")
-        assert "shop.webhook fetches a secret or a parameter that every service" in result.stderr
+        assert f"{key} reads ${{ssm:...}}, which fetches by a path" in result.stderr
 
-    def test_the_settings_every_store_shares_fetching_by_path_refuse_the_manifest(
+    def test_a_store_opens_the_secret_it_reads_for_the_services_that_open_it(
         self, project: Project
     ) -> None:
-        path = project(
-            SetKey("stores.settings.cursors.key", "${ssm:/shop/cursor-key}"),
-            SetKey("checks.silenced", ["loom.cursors.E001", "loom.secrets.E001"]),
-        )
+        result = self._manifest(project(_PUBLIC_OPENS_THE_STORE))
 
-        result = self._manifest(path)
-
-        assert (result.exit_code, result.stdout) == (1, "")
-        assert "stores.settings.cursors.key fetches a secret or a parameter" in result.stderr
+        assert result.exit_code == 0, result.stderr
+        services = json.loads(result.stdout)["services"]
+        assert {name: service["ssm_parameters"] for name, service in services.items()} == {
+            "public": ["/shop/db-url"],
+            "admin": ["/shop/admin-audience"],
+            "worker": [],
+            "invoices_in": [],
+            "alerts": [],
+        }
 
     def test_a_service_listing_a_secret_secrets_does_not_declare_refuses_the_manifest(
         self, project: Project
@@ -718,27 +719,22 @@ class TestDeployManifest:
                 "services.función must be named by a Python identifier",
             ),
             (
-                Edits((_PUBLIC_OPENS_THE_STORE, SetKey(_STORE_URL, "${secrets:${oc.env:DB}}"))),
+                SetKey(_STORE_URL, "${secrets:${oc.env:DB}}"),
                 (),
-                f"{_STORE_URL} nests a placeholder",
+                f"{_STORE_URL} reads ${{secrets:...}}, which fetches by a path",
             ),
             (
-                Edits(
-                    (
-                        _PUBLIC_OPENS_THE_STORE,
-                        SetKey(_STORE_URL, "${ secrets : /shop/${oc.env:DB} }"),
-                    )
-                ),
+                SetKey(_STORE_URL, "${ secrets : /shop/${oc.env:DB} }"),
                 (),
-                f"{_STORE_URL} nests a placeholder",
+                f"{_STORE_URL} reads ${{secrets:...}}, which fetches by a path",
             ),
             (
-                Edits((_PUBLIC_OPENS_THE_STORE, SetKey(_STORE_URL, "${secrets:/shop/*}"))),
+                SetKey("secrets.jwt", {"secretsmanager": "/shop/*"}),
                 (),
                 "'/shop/*' holds a wildcard",
             ),
             (
-                Edits((_PUBLIC_OPENS_THE_STORE, SetKey(_STORE_URL, "${ssm:/shop/key?}"))),
+                SetKey("secrets.admin_audience", {"ssm": "/shop/key?"}),
                 (),
                 "'/shop/key?' holds a wildcard",
             ),
@@ -749,7 +745,7 @@ class TestDeployManifest:
             ),
             (_unchanged, ("--service", "billing"), "declares no service 'billing'"),
             (
-                SetKey("stores.raw", {"backend": "s3", "bucket": "${ssm:/shop/bucket}"}),
+                SetKey("stores.raw", {"backend": "s3", "bucket": "${oc.env:SHOP_BUCKET}"}),
                 (),
                 "stores.raw.bucket must be written",
             ),
@@ -892,31 +888,32 @@ class TestDeployManifest:
         assert "'MissingJob', which is no discovered Job" in result.stderr
 
     @pytest.mark.parametrize(
-        ("written", "named"),
-        [
-            ("${ secrets : /shop/spaced }", "/shop/spaced"),
-            ("${secrets: '/shop/quoted' }", "/shop/quoted"),
-            ('${ secrets:"/shop/json.key"}', "/shop/json"),
-        ],
-        ids=["spaces", "single-quotes", "double-quotes-json-tail"],
+        "written",
+        ["${ secrets : db_url }", "${secrets: 'db_url' }", '${ secrets:"db_url"}'],
+        ids=["spaces", "single-quotes", "double-quotes"],
     )
-    def test_a_placeholder_written_with_spaces_or_quotes_is_named(
-        self, project: Project, written: str, named: str
+    def test_a_store_reading_a_secret_with_spaces_or_quotes_opens_it(
+        self, project: Project, written: str
     ) -> None:
-        path = project(_PUBLIC_OPENS_THE_STORE, SetKey(_STORE_URL, written))
+        path = project(
+            _PUBLIC_OPENS_THE_STORE,
+            SetKey(_STORE_URL, written),
+            SetKey("secrets.db_url", {"secretsmanager": "/shop/json.key"}),
+        )
 
         result = self._manifest(path, "--service", "public")
 
         assert result.exit_code == 0, result.stderr
-        assert json.loads(result.stdout)["services"]["public"]["secrets"] == sorted(
-            ["/shop/jwt", named]
-        )
+        assert json.loads(result.stdout)["services"]["public"]["secrets"] == [
+            "/shop/json",
+            "/shop/jwt",
+        ]
 
     def test_no_variable_is_read(self, project: Project, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("LEAK", _SENTINEL)
         leaking = SetKey(_STORE_URL, "${secrets:/shop/${oc.env:LEAK}}")
 
-        result = self._manifest(project(_PUBLIC_OPENS_THE_STORE, leaking))
+        result = self._manifest(project(leaking))
 
         assert result.exit_code == 1
         assert _SENTINEL not in result.output

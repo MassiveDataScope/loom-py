@@ -1,0 +1,159 @@
+"""Every file reads a secret by its name, ``${secrets:<name>}``, before anything resolves."""
+
+from __future__ import annotations
+
+import pytest
+
+from loom.connections.resolvers import with_built_in_resolvers
+from loom.core.config import ConfigContext, ConfigError
+from loom.core.config.loader import load_config
+from loom.core.config.secret_reads import SecretReads
+from tests.helpers.aws_island import FakeAwsIsland
+from tests.unit.core.config.conftest import ShopFile
+
+_PLACES = pytest.mark.parametrize(
+    "key", ["app.name", "includes", "stores.settings.cursors.key"], ids=str
+)
+
+
+class TestFetchByPathRefused:
+    @_PLACES
+    @pytest.mark.parametrize(
+        ("text", "resolver", "origin"),
+        [
+            ("${ssm:/shop/storefront/payment-api-key}", "ssm", "ssm"),
+            ("${secretsmanager:/shop/storefront/payment-url}", "secretsmanager", "secretsmanager"),
+            ("${secrets:/shop/storefront/payment-url}", "secrets", "secretsmanager"),
+        ],
+        ids=["ssm", "secretsmanager", "secrets-path"],
+    )
+    def test_a_value_fetching_by_a_path_fails_naming_how_to_declare_it(
+        self, shop_file: ShopFile, key: str, text: str, resolver: str, origin: str
+    ) -> None:
+        expected = (
+            rf"{key}(\.0)? reads \$\{{{resolver}:\.\.\.\}}, which fetches by a path and would "
+            rf"reach every service: declare secrets\.<name>: \{{{origin}: <path>\}} and read "
+            r"\$\{secrets:<name>\}"
+        )
+
+        with pytest.raises(ConfigError, match=expected):
+            load_config(shop_file(key, text), resolvers=with_built_in_resolvers())
+
+    @_PLACES
+    def test_a_value_fetching_by_a_path_calls_no_aws_resolver(
+        self, shop_file: ShopFile, secret_island: FakeAwsIsland, key: str
+    ) -> None:
+        path = shop_file(key, "${secrets:/shop/storefront/payment-url}")
+
+        with pytest.raises(ConfigError):
+            load_config(path, resolvers=with_built_in_resolvers())
+
+        assert secret_island.built == []
+
+    def test_the_refusal_names_the_file(self, shop_file: ShopFile) -> None:
+        path = shop_file("app.name", "${ssm:/shop/key}")
+
+        with pytest.raises(ConfigError, match=f"Failed to load configuration file '{path}'"):
+            load_config(path, resolvers=with_built_in_resolvers())
+
+
+class TestResolverNamedByPlaceholderRefused:
+    @_PLACES
+    def test_a_resolver_named_by_a_placeholder_is_refused(
+        self, shop_file: ShopFile, key: str
+    ) -> None:
+        path = shop_file(key, "${${which}:payment_api_key}")
+
+        expected = rf"{key}(\.0)? names its resolver with a placeholder"
+        with pytest.raises(ConfigError, match=expected):
+            load_config(path, resolvers=with_built_in_resolvers())
+
+    @_PLACES
+    def test_a_resolver_named_by_a_placeholder_calls_no_aws_resolver(
+        self, shop_file: ShopFile, secret_island: FakeAwsIsland, key: str
+    ) -> None:
+        path = shop_file(key, "${${which}:payment_api_key}")
+
+        with pytest.raises(ConfigError):
+            load_config(path, resolvers=with_built_in_resolvers())
+
+        assert secret_island.built == []
+
+
+class TestSecretInIncludesRefused:
+    def test_an_include_reading_a_secret_by_its_name_is_refused(self, shop_file: ShopFile) -> None:
+        path = shop_file("includes", "${secrets:payment_api_key}/shared.yaml")
+
+        expected = r"includes\.0 reads secret 'payment_api_key', but includes load before"
+        with pytest.raises(ConfigError, match=expected):
+            load_config(path, resolvers=with_built_in_resolvers())
+
+    def test_an_include_reading_a_secret_calls_no_aws_resolver(
+        self, shop_file: ShopFile, secret_island: FakeAwsIsland
+    ) -> None:
+        path = shop_file("includes", "${secrets:payment_api_key}/shared.yaml")
+
+        with pytest.raises(ConfigError):
+            load_config(path, resolvers=with_built_in_resolvers())
+
+        assert secret_island.built == []
+
+    def test_an_include_reading_a_variable_still_loads(
+        self, shop_file: ShopFile, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("SHARED_FILE", "shared.yaml")
+
+        loaded = load_config(shop_file("includes", "${oc.env:SHARED_FILE}"))
+
+        assert "shared" in loaded
+
+
+class TestNameOrPath:
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "${secrets:payment_api_key}",
+            "${ secrets : payment_api_key }",
+            "${secrets:'payment_api_key'}",
+            "before ${secrets:payment_api_key} after",
+        ],
+        ids=["plain", "spaces", "quoted", "embedded"],
+    )
+    def test_a_secret_name_is_read_by_name(self, text: str) -> None:
+        assert [name for _key, name in SecretReads({"key": text}).names()] == ["payment_api_key"]
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "${secrets:/shop/jwt}",
+            "${secrets:shop/jwt}",
+            "${secrets:jwt.key}",
+            "${secrets:payment-api-key}",
+            "${secrets:1st}",
+            "${secrets:${oc.env:NAME}}",
+            "${secrets:payment_api_key,other}",
+            "${secrets:}",
+        ],
+        ids=["path", "relative-path", "json-tail", "hyphen", "digit", "nested", "two", "empty"],
+    )
+    def test_anything_but_a_name_is_read_as_a_loom_11_path(self, text: str) -> None:
+        with pytest.raises(ConfigError, match=r"declare secrets\.<name>: \{secretsmanager"):
+            SecretReads({"key": text}).require_by_name()
+
+    def test_a_name_secrets_does_not_declare_fails_when_read(self, shop_file: ShopFile) -> None:
+        config = ConfigContext.from_yaml(
+            shop_file("mail.token", "${secrets:jwt}"), resolvers=with_built_in_resolvers()
+        )
+
+        with pytest.raises(ConfigError, match="secrets declares no secret 'jwt': declare"):
+            config.section("mail", dict)
+
+    def test_a_value_copying_where_a_secret_is_kept_reads_no_secret(
+        self, shop_file: ShopFile
+    ) -> None:
+        config = ConfigContext.from_yaml(
+            shop_file("mail.token", "${secrets.payment_api_key.ssm}"),
+            resolvers=with_built_in_resolvers(),
+        )
+
+        assert config.section("mail.token", str) == "/shop/storefront/payment-api-key"

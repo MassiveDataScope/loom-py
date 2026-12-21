@@ -27,6 +27,8 @@ pytestmark = pytest.mark.usefixtures("clear_builtin_resolvers")
 def _write_streaming_yaml(tmp_path: Path, workers: str) -> str:
     path = tmp_path / "streaming.yaml"
     path.write_text(
+        "secrets:\n"
+        "  workers: {secretsmanager: /stream/workers}\n"
         "kafka:\n"
         "  consumer:\n"
         '    brokers: ["localhost:9092"]\n'
@@ -72,7 +74,7 @@ class TestFromYaml:
         tmp_path: Path,
         absent_boto3: None,
     ) -> None:
-        config_path = _write_streaming_yaml(tmp_path, "${secrets:/stream/workers}")
+        config_path = _write_streaming_yaml(tmp_path, "${secrets:workers}")
 
         with pytest.raises(ConfigError, match=r"loom-kernel\[aws\]"):
             StreamingRunner.from_yaml(bytewax_stream_flow, config_path)
@@ -96,8 +98,8 @@ class TestFromYaml:
         tmp_path: Path,
         absent_boto3: None,
     ) -> None:
-        config_path = _write_streaming_yaml(tmp_path, "${secrets:/stream/workers}")
-        vault = MappingResolver("secrets", {"/stream/workers": 4})
+        config_path = _write_streaming_yaml(tmp_path, "${secrets:workers}")
+        vault = MappingResolver("secrets", {"workers": 4})
 
         runner = StreamingRunner.from_yaml(bytewax_stream_flow, config_path, resolvers=[vault])
 
@@ -173,7 +175,7 @@ class TestRunWithConfigPath:
         absent_boto3: None,
     ) -> None:
         _stub_execution(monkeypatch)
-        config_path = _write_streaming_yaml(tmp_path, "${secrets:/stream/workers}")
+        config_path = _write_streaming_yaml(tmp_path, "${secrets:workers}")
         runner = StreamingRunner()
 
         with pytest.raises(ConfigError, match=r"loom-kernel\[aws\]"):
@@ -203,13 +205,13 @@ class TestRunWithConfigPath:
         absent_boto3: None,
     ) -> None:
         _stub_execution(monkeypatch)
-        config_path = _write_streaming_yaml(tmp_path, "${secrets:/stream/workers}")
+        config_path = _write_streaming_yaml(tmp_path, "${secrets:workers}")
         runner = StreamingRunner()
 
         runner.run(
             flow=bytewax_stream_flow,
             config_path=config_path,
-            resolvers=[MappingResolver("secrets", {"/stream/workers": 4})],
+            resolvers=[MappingResolver("secrets", {"workers": 4})],
         )
 
         assert runner._runtime.workers_per_process == 4

@@ -1,15 +1,16 @@
-"""AWS Secrets Manager resolver for loom configuration.
+"""AWS Secrets Manager reader for loom configuration.
 
-Resolves ``${secrets:/path/to/secret}`` placeholders in OmegaConf configs
-by fetching values from AWS Secrets Manager at parse time.
+Fetches the secrets that ``secrets`` declares kept in Secrets Manager, for
+:class:`~loom.connections.aws.secret.SecretResolver`, at parse time.
 
 Example::
 
-    from loom.connections.aws import SecretsManagerResolver
+    from loom.connections.aws import SecretResolver, SecretsManagerResolver
     from loom.core.config import ConfigContext
 
     config = ConfigContext.from_yaml(
-        "config/prod.yaml", resolvers=[SecretsManagerResolver("eu-west-1")]
+        "config/prod.yaml",
+        resolvers=[SecretResolver(secrets_manager=SecretsManagerResolver("eu-west-1"))],
     )
 """
 
@@ -26,9 +27,10 @@ from loom.core.connections.aws import AwsClientSource, aws_error_code
 
 
 class SecretsManagerResolver:
-    """Resolve AWS Secrets Manager paths in YAML configuration.
+    """Fetch AWS Secrets Manager secrets for the ``secrets`` section of a configuration.
 
-    Pass an instance to :meth:`~loom.core.config.ConfigContext.from_yaml`.
+    :class:`~loom.connections.aws.secret.SecretResolver` reads through it the
+    secrets kept in Secrets Manager; it is registered as no resolver of its own.
 
     Fetches secret values from AWS Secrets Manager. The boto3 client is
     created on first use, once per configuration.
@@ -72,12 +74,12 @@ class SecretsManagerResolver:
 
     @property
     def name(self) -> str:
-        """OmegaConf resolver prefix.
+        """The name its cache and its log events are kept under.
 
         Returns:
-            The string ``"secrets"``.
+            The string ``"secretsmanager"``.
         """
-        return "secrets"
+        return "secretsmanager"
 
     def resolve(self, key: str, _root_: Any = None) -> object:
         """Resolve an AWS Secrets Manager path to its stored value.

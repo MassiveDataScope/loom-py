@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
@@ -33,6 +34,10 @@ class ShopConfig(Protocol):
 
 class CatalogOf(Protocol):
     def __call__(self, secrets: dict[str, Any], **sections: Any) -> SecretCatalog: ...
+
+
+class ShopFile(Protocol):
+    def __call__(self, key: str, text: str) -> str: ...
 
 
 class SecretFindings:
@@ -99,7 +104,7 @@ def yaml_tree(tmp_path: Path) -> YamlTree:
 
 @pytest.fixture
 def secrets_yaml(yaml_tree: YamlTree) -> str:
-    yaml_tree({"app.yaml": "token: ${secrets:k}\n"})
+    yaml_tree({"app.yaml": "secrets:\n  k: {ssm: /k}\ntoken: ${secrets:k}\n"})
     return yaml_tree.path("app.yaml")
 
 
@@ -172,8 +177,8 @@ SHOP_SECRETS: dict[str, Any] = {
         "mail_token": {"value": "local-mail-token"},
     },
     "payments": {
-        "api_key": "${secret:payment_api_key}",
-        "url": "${secret:payment_url}",
+        "api_key": "${secrets:payment_api_key}",
+        "url": "${secrets:payment_url}",
         "timeout_s": 5,
     },
     "services": {
@@ -236,3 +241,21 @@ def catalog_of() -> CatalogOf:
         return ConfigContext.from_dict({"secrets": secrets, **sections}).secrets
 
     return read
+
+
+@pytest.fixture
+def shop_file(yaml_tree: YamlTree, secret_island: FakeAwsIsland) -> ShopFile:
+    """Write the shop's secrets with *text* at the dotted *key*; ``includes`` lists it alone."""
+    del secret_island
+    yaml_tree({"shared.yaml": "shared: {}\n"})
+
+    def write(key: str, text: str) -> str:
+        document = copy.deepcopy(SHOP_SECRETS)
+        *parents, leaf = key.split(".")
+        node = document
+        for part in parents:
+            node = node.setdefault(part, {})
+        node[leaf] = [text] if key == "includes" else text
+        return yaml_tree.document(document)
+
+    return write

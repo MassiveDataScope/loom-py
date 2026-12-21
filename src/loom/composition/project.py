@@ -249,8 +249,8 @@ class Project:
         Raises:
             ConfigError: When the configuration does not load, breaks an ``app``
                 rule, ``app.code_path`` is not a literal path, a declared store's
-                backend is unknown or not installed, ``secrets`` is invalid or
-                copied from, or the ``app`` section does not convert.
+                backend is unknown or not installed, ``secrets`` is invalid, or
+                the ``app`` section does not convert.
         """
         loaded = LoadedConfig.from_sources(
             *select_config_sources(config_paths, config_dir, caller="loom check"),
@@ -393,7 +393,7 @@ class Project:
         """The secrets ``secrets`` declares, read once as written.
 
         Raises:
-            ConfigError: When ``secrets`` is invalid, or a value copies from it.
+            ConfigError: When ``secrets`` is invalid.
         """
         return self.config.secrets
 

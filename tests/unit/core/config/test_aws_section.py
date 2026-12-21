@@ -11,7 +11,7 @@ import msgspec
 import pytest
 from typing_extensions import ReadOnly
 
-from loom.connections.aws import SsmResolver
+from loom.connections.aws import SecretResolver, SsmResolver
 from loom.core.config import ConfigContext, ConfigError
 from loom.core.config.loader import load_config
 from loom.core.connections.aws import AwsClientConfig, AwsInheritance
@@ -29,6 +29,8 @@ pytestmark = pytest.mark.timeout(10)
 
 _AWS = {"region": "eu-west-3", "url": "http://localhost:4566", "read_timeout": 9}
 _TOPIC = f"arn:aws:sns:{REGION}:{ACCOUNT}:alerts"
+_READS_TOKEN = "secrets:\n  token: {ssm: /app/token}\napp:\n  token: ${secrets:token}\n"
+_READS_K = "secrets:\n  k: {ssm: /k}\na: ${secrets:k}\n"
 
 
 def _answer_with_a_parameter(client: MagicMock) -> None:
@@ -51,8 +53,10 @@ def _ssm(
 ) -> _Built:
     island = FakeAwsIsland(setup=_answer_with_a_parameter).install(monkeypatch)
     path = tmp_path / "config.yaml"
-    path.write_text(yaml + "app:\n  token: ${ssm:/app/token}\n", encoding="utf-8")
-    ConfigContext(load_config(str(path), resolvers=[resolver])).section("app", dict)
+    path.write_text(yaml + _READS_TOKEN, encoding="utf-8")
+    ConfigContext(load_config(str(path), resolvers=[SecretResolver(ssm=resolver)])).section(
+        "app", dict
+    )
     return _Built(island)
 
 
@@ -181,8 +185,8 @@ class TestResolversReadAws:
     ) -> None:
         island = FakeAwsIsland(setup=_answer_with_a_parameter).install(monkeypatch)
         path = tmp_path / "config.yaml"
-        path.write_text("a: ${ssm:/k}\nb: ${ssm:/k}\n", encoding="utf-8")
-        ctx = ConfigContext(load_config(str(path), resolvers=[SsmResolver()]))
+        path.write_text(_READS_K + "b: ${secrets:k}\n", encoding="utf-8")
+        ctx = ConfigContext(load_config(str(path), resolvers=[SecretResolver()]))
         ctx.section("a", str)
         ctx.section("b", str)
 
@@ -198,12 +202,12 @@ class TestResolversReadAws:
     def test_one_resolver_builds_a_client_per_configuration(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        resolver = SsmResolver()
+        resolver = SecretResolver()
         first = tmp_path / "first.yaml"
         second = tmp_path / "second.yaml"
-        first.write_text(f"aws:\n  region: {OTHER_REGION}\na: ${{ssm:/k}}\n", encoding="utf-8")
+        first.write_text(f"aws:\n  region: {OTHER_REGION}\n{_READS_K}", encoding="utf-8")
         second.write_text(
-            f"aws:\n  region: {REGION}\n  url: http://localhost:4566\na: ${{ssm:/k}}\n",
+            f"aws:\n  region: {REGION}\n  url: http://localhost:4566\n{_READS_K}",
             encoding="utf-8",
         )
         island = FakeAwsIsland(setup=_answer_with_a_parameter).install(monkeypatch)

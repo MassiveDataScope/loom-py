@@ -167,7 +167,7 @@ class JwtPublicKey(LoomFrozenStruct, frozen=True, forbid_unknown_fields=True):
     Attributes:
         alg: The asymmetric algorithm this key verifies.
         pem: The PEM public key, written inline or resolved by a placeholder
-            such as ``${file:...}`` or ``${ssm:...}``.
+            such as ``${file:...}`` or ``${secrets:<name>}``.
     """
 
     alg: JwtAlgorithm

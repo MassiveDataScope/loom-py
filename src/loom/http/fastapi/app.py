@@ -58,8 +58,8 @@ def create_app(
     an error stops startup, a warning is logged, and ``checks.silenced``
     lists the ids accepted on purpose.
 
-    ``${secrets:...}`` and ``${ssm:...}`` placeholders resolve through loom's
-    built-in AWS resolvers unless *resolvers* supplies one with the same name.
+    ``${secrets:<name>}`` placeholders resolve through loom's built-in
+    ``secrets`` resolver unless *resolvers* supplies one with the same name.
 
     ``TraceIdMiddleware`` is mounted automatically. Structured logging and
     OTEL come from the top-level ``observability:`` section. Prometheus

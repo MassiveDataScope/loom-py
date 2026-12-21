@@ -621,7 +621,7 @@ def payments_project(catalogue_config: str, installed: InstalledEntryPoints) -> 
     path = Path(catalogue_config)
     document = yaml.safe_load(path.read_text(encoding="utf-8"))
     document["secrets"] = {"payment_api_key": {"value": "local-key"}}
-    document["payments"] = {"api_key": "${secret:payment_api_key}", "timeout_s": 5}
+    document["payments"] = {"api_key": "${secrets:payment_api_key}", "timeout_s": 5}
     document["services"]["worker"]["secrets"] = ["payment_api_key"]
 
     def load(**services: list[str]) -> Project:
@@ -639,7 +639,7 @@ def payments_app(catalogue_config: str, installed: InstalledEntryPoints) -> Paym
     path = Path(catalogue_config)
     document = yaml.safe_load(path.read_text(encoding="utf-8"))
     document["secrets"] = {"payment_api_key": {"value": "local-key"}}
-    document["app"]["name"] = "${secret:payment_api_key}"
+    document["app"]["name"] = "${secrets:payment_api_key}"
     document["services"]["worker"]["secrets"] = ["payment_api_key"]
     path.write_text(yaml.safe_dump(document), encoding="utf-8")
 

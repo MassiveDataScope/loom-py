@@ -19,6 +19,8 @@ def _write_worker_yaml(tmp_path: Path, broker_url: str) -> str:
     path.write_text(
         "app:\n"
         "  name: worker\n"
+        "secrets:\n"
+        "  broker: {secretsmanager: /worker/broker}\n"
         "celery:\n"
         f"  broker_url: {broker_url}\n"
         "  result_backend: cache+memory://\n"
@@ -46,7 +48,7 @@ class TestBootstrapResolvers:
     def test_secrets_placeholder_without_boto3_names_the_extra(
         self, tmp_path: Path, absent_boto3: None
     ) -> None:
-        config_path = _write_worker_yaml(tmp_path, "${secrets:/worker/broker}")
+        config_path = _write_worker_yaml(tmp_path, "${secrets:broker}")
 
         with pytest.raises(ConfigError, match=r"loom-kernel\[aws\]"):
             bootstrap_worker(config_path)
@@ -64,11 +66,11 @@ class TestBootstrapResolvers:
     def test_user_secrets_resolver_wins_over_the_default(
         self, tmp_path: Path, absent_boto3: None
     ) -> None:
-        config_path = _write_worker_yaml(tmp_path, "${secrets:/worker/broker}")
+        config_path = _write_worker_yaml(tmp_path, "${secrets:broker}")
 
         result = bootstrap_worker(
             config_path,
-            resolvers=[MappingResolver("secrets", {"/worker/broker": "memory://"})],
+            resolvers=[MappingResolver("secrets", {"broker": "memory://"})],
         )
 
         assert result.celery_app.conf.broker_url == "memory://"

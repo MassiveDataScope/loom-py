@@ -1,9 +1,9 @@
 """Deploy checks of the secrets, run for every root on the configuration as written.
 
-A secret is read by its name, ``${secret:<name>}``, declared once under
-``secrets`` and listed by the services that read it, so a deployment gives
-each service only the secrets it lists. A finding names keys and secrets,
-never a value.
+A secret is read by its name, ``${secrets:<name>}``, declared once under
+``secrets``, and opened by the services that list it or open a store that
+reads it, so a deployment gives each service only those. A finding names keys
+and secrets, never a value.
 """
 
 from __future__ import annotations
@@ -14,27 +14,16 @@ from functools import cached_property
 from typing import TYPE_CHECKING, Final
 
 from loom.core.checks import DEPLOY_CHECKS, Finding, deploy_check
-from loom.core.config.errors import ConfigError
 from loom.core.config.keys import ConfigSection
-from loom.core.config.loader import config_strings
-from loom.core.config.resolver import referenced
-from loom.core.config.secrets import (
-    FETCHING_RESOLVERS,
-    SECRET_RESOLVER,
-    SERVICE_DEFAULTS,
-    SecretOrigin,
-)
-from loom.core.store_key import SETTINGS_KEY
+from loom.core.config.secret_reads import SECRETS_RESOLVER, SecretOrigin, SecretReads
+from loom.core.config.secrets import ServiceSecrets
 
 if TYPE_CHECKING:
     from loom.core.checks import CheckRun
     from loom.core.config.context import ConfigContext
 
-FETCHED_OUTSIDE_SECRETS_CHECK: Final = "loom.secrets.E001"
-"""Id of the check refusing a ``${ssm:...}`` or ``${secrets:...}`` outside a store."""
-
 UNDECLARED_SECRET_CHECK: Final = "loom.secrets.E002"
-"""Id of the check refusing a ``${secret:<name>}`` that ``secrets`` does not declare."""
+"""Id of the check refusing a ``${secrets:<name>}`` that ``secrets`` does not declare."""
 
 UNKNOWN_SERVICE_SECRET_CHECK: Final = "loom.secrets.E003"
 """Id of the check refusing a service that lists a secret ``secrets`` does not declare."""
@@ -43,7 +32,7 @@ DEPLOYED_VALUE_CHECK: Final = "loom.secrets.E004"
 """Id of the check refusing a secret written as a ``value`` in a deployed environment."""
 
 UNREAD_SECRET_CHECK: Final = "loom.secrets.W001"
-"""Id of the check warning about a secret that no service lists."""
+"""Id of the check warning about a secret that no service opens."""
 
 
 @dataclass(frozen=True)
@@ -68,42 +57,15 @@ class _WrittenSecrets:
         return written if isinstance(written, Mapping) else {}
 
     @cached_property
-    def listed(self) -> dict[str, tuple[str, ...]]:
-        """The secrets each service lists, by service."""
-        services = self.document.get(ConfigSection.SERVICES)
-        listed: dict[str, tuple[str, ...]] = {}
-        for name, service in services.items() if isinstance(services, Mapping) else ():
-            if name == SERVICE_DEFAULTS or not isinstance(service, Mapping):
-                continue
-            secrets = service.get(ConfigSection.SECRETS)
-            listed[str(name)] = tuple(map(str, secrets)) if isinstance(secrets, list) else ()
-        return listed
-
-    def fetching_keys(self) -> list[str]:
-        """The keys outside a named store that fetch by path: ``${ssm:...}`` or ``${secrets:...}``.
-
-        ``stores.settings`` is shared by every store, so it is no named store.
-        """
-        return [
-            ".".join(path)
-            for path, text in config_strings(self.document)
-            if not self._kept_apart(path)
-            if self._fetches(text)
-        ]
-
-    @staticmethod
-    def _kept_apart(path: tuple[str, ...]) -> bool:
-        """Whether *path* is read only by the services it is given to: a secret or a named store."""
-        if path[0] == ConfigSection.SECRETS:
-            return True
-        return path[0] == ConfigSection.STORES and path[1:2] != (SETTINGS_KEY,)
+    def services(self) -> ServiceSecrets:
+        """The secrets each service opens."""
+        return ServiceSecrets(self.document)
 
     def undeclared_reads(self) -> list[str]:
-        """``<key> reads '<name>'`` for each ``${secret:<name>}`` of an undeclared secret."""
+        """``<key> reads '<name>'`` for each ``${secrets:<name>}`` of an undeclared secret."""
         return [
             f"{'.'.join(path)} reads {name!r}"
-            for path, text in config_strings(self.document)
-            for name in referenced(text, {SECRET_RESOLVER}).get(SECRET_RESOLVER, ())
+            for path, name in SecretReads(self.document).names()
             if name not in self.declared
         ]
 
@@ -111,8 +73,8 @@ class _WrittenSecrets:
         """``services.<service> lists '<name>'`` for each listed secret that is not declared."""
         return [
             f"{ConfigSection.SERVICES}.{service} lists {name!r}"
-            for service, names in self.listed.items()
-            for name in names
+            for service in self.services.declared
+            for name in self.services.listed(service)
             if name not in self.declared
         ]
 
@@ -125,31 +87,15 @@ class _WrittenSecrets:
         ]
 
     def unread(self) -> list[str]:
-        """The declared secrets no service lists; none when no service is declared."""
-        if not self.listed:
+        """The declared secrets no service opens; none when no service is declared."""
+        if not self.services.declared:
             return []
-        read = {name for names in self.listed.values() for name in names}
-        return [name for name in self.declared if name not in read]
-
-    @staticmethod
-    def _fetches(text: str) -> bool:
-        try:
-            return bool(referenced(text, FETCHING_RESOLVERS))
-        except ConfigError:
-            return True
-
-
-@deploy_check(FETCHED_OUTSIDE_SECRETS_CHECK)
-def _fetched_outside_secrets(config: ConfigContext) -> Finding | None:
-    keys = _WrittenSecrets.of(config).fetching_keys()
-    if not keys:
-        return None
-    return Finding(
-        message=f"{', '.join(keys)} fetch a secret or a parameter by its path, which every "
-        "service would be given.",
-        hint=f"declare it under {ConfigSection.SECRETS}, read it with "
-        f"${{{SECRET_RESOLVER}:<name>}} and list it in the secrets of the services that read it.",
-    )
+        opened = {
+            name
+            for service in self.services.declared
+            for name in self.services.grant(service).names or ()
+        }
+        return [name for name in self.declared if name not in opened]
 
 
 @deploy_check(UNDECLARED_SECRET_CHECK)
@@ -194,7 +140,8 @@ def _unread_secret(config: ConfigContext) -> Finding | None:
         return None
     keys = ", ".join(f"{ConfigSection.SECRETS}.{name}" for name in names)
     return Finding(
-        message=f"{keys} is listed by no service, so no deployed service can read it.",
-        hint="list it in the secrets of the services that read it, or remove it if only "
-        "local commands use it.",
+        message=f"{keys} is opened by no service, so no deployed service can read it.",
+        hint="list it in the secrets of the services that read it, or read it with "
+        f"${{{SECRETS_RESOLVER}:<name>}} in a store they open; remove it if only local "
+        "commands use it.",
     )

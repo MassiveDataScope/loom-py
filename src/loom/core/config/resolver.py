@@ -1,8 +1,7 @@
 """Pluggable config resolver protocol.
 
 Resolvers extend the YAML loader with custom ``${prefix:key}`` interpolation,
-enabling secret values to be fetched from external stores (e.g. AWS SSM,
-Azure Key Vault) at parse time without ever writing them to disk.
+reading values from other sources at parse time.
 
 Register resolvers via :meth:`~loom.core.config.ConfigContext.from_yaml`::
 
@@ -13,7 +12,7 @@ YAML placeholders::
     storage:
       catalogs:
         main:
-          token: ${myresolver:prod/databricks/token}
+          region: ${myresolver:prod/databricks/region}
 
 The resolver name becomes the placeholder prefix.  Values are resolved
 when OmegaConf materialises the config — i.e. at job startup, so secret
@@ -21,13 +20,11 @@ rotation takes effect on the next run without redeployment.
 
 Built-in resolvers
 ------------------
-:class:`~loom.connections.aws.ssm.SsmResolver` is the bundled implementation
-for AWS SSM Parameter Store.  Install ``loom-kernel[config-ssm]`` to use it::
-
-    from loom.connections.aws import SsmResolver
-    from loom.core.config import ConfigContext
-
-    config = ConfigContext.from_yaml("config/prod.yaml", resolvers=[SsmResolver()])
+:class:`~loom.connections.aws.secret.SecretResolver` reads ``${secrets:<name>}``,
+a secret declared under ``secrets`` with where it is kept: an SSM parameter or
+a Secrets Manager secret. loom's entry points register it. A secret is read
+by its name and no other way, so a service is given only the secrets it opens
+(see :mod:`loom.core.config.secret_reads`).
 """
 
 from __future__ import annotations
@@ -50,19 +47,19 @@ class ConfigResolver(Protocol):
     Implementors provide a *name* (used as the OmegaConf placeholder prefix)
     and a *resolve* callable that fetches the actual value at parse time.
 
-    See :class:`~loom.connections.aws.ssm.SsmResolver` for the bundled AWS SSM
-    implementation.  Custom resolvers only need to satisfy this two-member
+    See :class:`~loom.connections.aws.secret.SecretResolver` for the bundled
+    ``secrets`` resolver.  Custom resolvers only need to satisfy this two-member
     protocol::
 
-        class VaultResolver:
+        class RegionResolver:
             @property
             def name(self) -> str:
-                return "vault"
+                return "region"
 
             def resolve(self, key: str) -> object:
-                return vault_client.read_secret(key)
+                return regions.lookup(key)
 
-        config = ConfigContext.from_yaml("config/prod.yaml", resolvers=[VaultResolver()])
+        config = ConfigContext.from_yaml("config/prod.yaml", resolvers=[RegionResolver()])
     """
 
     @property
@@ -73,7 +70,7 @@ class ConfigResolver(Protocol):
         Must be unique across all registered resolvers.
 
         Returns:
-            Resolver name string (e.g. ``"ssm"``, ``"keyvault"``).
+            Resolver name string (e.g. ``"secrets"``, ``"region"``).
         """
         ...
 
@@ -86,7 +83,7 @@ class ConfigResolver(Protocol):
 
         Args:
             key: Key portion of the placeholder after the prefix separator
-                (e.g. ``"/prod/token"`` for ``${ssm:/prod/token}``).
+                (e.g. ``"db_url"`` for ``${secrets:db_url}``).
 
         Returns:
             Resolved value. Typically a string, but may be a structured type
@@ -98,8 +95,8 @@ class ConfigResolver(Protocol):
 def default_resolvers() -> tuple[ConfigResolver, ...]:
     """Return the core's own resolvers, which need no technology: ``file``.
 
-    The AWS ``secrets`` and ``ssm`` resolvers belong to :mod:`loom.connections.aws`;
-    :func:`loom.connections.resolvers.built_in_resolvers` adds them to these.
+    The ``secrets`` resolver belongs to :mod:`loom.connections.aws`;
+    :func:`loom.connections.resolvers.built_in_resolvers` adds it to these.
 
     Returns:
         A :class:`~loom.core.config.file.FileResolver`, freshly built.

@@ -4,26 +4,20 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from loom.connections.aws import SecretResolver, SecretsManagerResolver, SsmResolver
+from loom.connections.aws import SecretResolver
 from loom.core.config import ConfigResolver
 from loom.core.config.resolver import default_resolvers, merge_resolvers
 
 
 def built_in_resolvers() -> tuple[ConfigResolver, ...]:
-    """Return ``secrets``, ``ssm``, ``secret`` and the core's default resolvers, freshly built.
+    """Return ``secrets`` and the core's default resolvers, freshly built.
 
-    The AWS resolvers build their client lazily on the first resolution, from the
-    ``aws:`` section of the configuration they resolve, as written, and the AWS SDK's
-    default credential chain. ``secret`` fetches through the ``secrets`` and
-    ``ssm`` resolvers built with it, sharing their clients and caches.
+    ``secrets`` reads a secret by its name under ``secrets``, from SSM or
+    Secrets Manager. Its readers build their client lazily on the first fetch,
+    from the ``aws:`` section of the configuration they resolve, as written, and
+    the AWS SDK's default credential chain.
     """
-    secrets_manager, ssm = SecretsManagerResolver(), SsmResolver()
-    return (
-        secrets_manager,
-        ssm,
-        SecretResolver(ssm=ssm, secrets_manager=secrets_manager),
-        *default_resolvers(),
-    )
+    return (SecretResolver(), *default_resolvers())
 
 
 def with_built_in_resolvers(

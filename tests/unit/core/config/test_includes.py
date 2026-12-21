@@ -298,7 +298,7 @@ class TestLocalIncludesWithoutFsspec:
 class _SentinelResolver:
     @property
     def name(self) -> str:
-        return "secrets"
+        return "sentinel"
 
     def resolve(self, key: str) -> object:
         return "SENTINEL"
@@ -307,7 +307,7 @@ class _SentinelResolver:
 class TestIncludeErrorsNameTheLiteralEntry:
     def test_include_error_names_literal_entry_not_resolved_secret(self, tmp_path: Path) -> None:
         main = tmp_path / "a.yaml"
-        main.write_text("includes:\n  - ${secrets:/x}/base.yaml\n")
+        main.write_text("includes:\n  - ${sentinel:x}/base.yaml\n")
         main_path = str(main)
         resolvers = [_SentinelResolver()]
 
@@ -316,12 +316,12 @@ class TestIncludeErrorsNameTheLiteralEntry:
 
         message = str(info.value)
         assert "SENTINEL" not in message
-        assert "'${secrets:/x}/base.yaml'" in message
+        assert "'${sentinel:x}/base.yaml'" in message
         assert f"(included from {main_path!r})" in message
 
     def test_glob_no_match_names_literal_entry_not_resolved_secret(self, tmp_path: Path) -> None:
         main = tmp_path / "a.yaml"
-        main.write_text("includes:\n  - ${secrets:/x}/*.yaml\n")
+        main.write_text("includes:\n  - ${sentinel:x}/*.yaml\n")
         main_path = str(main)
         resolvers = [_SentinelResolver()]
 
@@ -330,7 +330,7 @@ class TestIncludeErrorsNameTheLiteralEntry:
 
         message = str(info.value)
         assert "SENTINEL" not in message
-        assert "Include '${secrets:/x}/*.yaml' matches no configuration file" in message
+        assert "Include '${sentinel:x}/*.yaml' matches no configuration file" in message
 
     def test_parse_error_in_plain_glob_match_names_that_file(self, tmp_path: Path) -> None:
         _write_tree(
@@ -352,7 +352,7 @@ class TestIncludeErrorsNameTheLiteralEntry:
             tmp_path,
             {
                 "SENTINEL/base.yaml": "key: [unclosed\n",
-                "a.yaml": "includes:\n  - ${secrets:/x}/base.yaml\n",
+                "a.yaml": "includes:\n  - ${sentinel:x}/base.yaml\n",
             },
         )
         main_path = str(tmp_path / "a.yaml")
@@ -363,7 +363,7 @@ class TestIncludeErrorsNameTheLiteralEntry:
 
         message = str(info.value)
         assert "SENTINEL" not in message
-        assert "Failed to parse configuration file '${secrets:/x}/base.yaml'" in message
+        assert "Failed to parse configuration file '${sentinel:x}/base.yaml'" in message
         assert info.value.__cause__ is not None
         assert info.value.__cause__.__cause__ is info.value.__cause__.__context__ is None
 
@@ -376,7 +376,7 @@ class TestIncludeErrorsNameTheLiteralEntry:
             {
                 "SENTINEL/left.yaml": "tables:\n  t: {a: 1}\n",
                 "SENTINEL/right.yaml": "tables:\n  t: {a: 2}\n",
-                "a.yaml": "includes:\n  - ${secrets:/x}/left.yaml\n  - ${secrets:/x}/right.yaml\n",
+                "a.yaml": "includes:\n  - ${sentinel:x}/left.yaml\n  - ${sentinel:x}/right.yaml\n",
             },
         )
         main_path = str(tmp_path / "a.yaml")
@@ -387,8 +387,8 @@ class TestIncludeErrorsNameTheLiteralEntry:
 
         message = str(info.value)
         assert "SENTINEL" not in message
-        assert "'${secrets:/x}/left.yaml'" in message
-        assert "'${secrets:/x}/right.yaml'" in message
+        assert "'${sentinel:x}/left.yaml'" in message
+        assert "'${sentinel:x}/right.yaml'" in message
 
 
 class TestIncludeEntryInterpolation:
