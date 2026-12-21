@@ -2461,6 +2461,7 @@
 
 - **Prefect:** in a backfill or a maintenance flow, a parameter called `run_key` is an ordinary parameter; it no longer names the flow run.
 
+- **ETL:** `import loom.etl.runner` no longer needs `fsspec`; it is loaded only when a run reads or writes temp data, so a launcher installed without an engine extra can import the runner.
 - **Prefect:** an `etl_flow` runs its pending steps in one `ETLRunner.run` call
   instead of one per process. A process can now read an `IntoTemp` written by an
   earlier process; it used to fail with "Intermediate not found". Processes declared

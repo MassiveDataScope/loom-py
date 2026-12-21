@@ -704,10 +704,7 @@ name = "Only testing imports the engines; the runner finds them by entry point"
 type = "forbidden"
 source_modules = ["loom.etl"]
 forbidden_modules = ["loom.etl.engines"]
-ignored_imports = [
-    "loom.etl.engines.** -> loom.etl.engines.**",
-    "loom.etl.testing.** -> loom.etl.engines.**",
-]
+ignored_imports = ["loom.etl.testing.** -> loom.etl.engines.**"]
 
 [tool.commitizen]
 name = "cz_conventional_commits"

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import importlib
+import os
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -16,6 +18,8 @@ for name in ("polars", "pyspark", "deltalake", "pyarrow", "fsspec"):
 
 import loom.etl
 import loom.etl.compiler
+import loom.etl.deployment
+import loom.etl.maintenance
 import loom.etl.runner
 
 print([name for name in sys.modules if name.startswith("loom.etl.engines")])
@@ -59,8 +63,13 @@ class TestPublicApiDiscovery:
             _ = pipeline_module.DOES_NOT_EXIST
 
     def test_the_root_and_the_runner_import_without_any_engine(self) -> None:
+        env = {**os.environ, "PYTHONPATH": str(Path("src").resolve())}
         done = subprocess.run(
-            [sys.executable, "-c", _WITHOUT_ENGINES], capture_output=True, text=True, check=False
+            [sys.executable, "-c", _WITHOUT_ENGINES],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=env,
         )
 
         assert (done.returncode, done.stdout.strip()) == (0, "[]"), done.stderr
