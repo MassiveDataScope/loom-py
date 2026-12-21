@@ -8,19 +8,12 @@ import msgspec
 import polars as pl
 import pytest
 
-from loom.etl import (
-    ETLParams,
-    ETLStep,
-    FromTable,
-    FromTemp,
-    IntoTable,
-    IntoTemp,
-    Sources,
-    TempScope,
-    UpsertDeleteFlagError,
-    col,
-)
+from loom.etl.declarative.expr import col
+from loom.etl.declarative.source import FromTable, FromTemp, Sources
+from loom.etl.declarative.target import IntoTable, IntoTemp, UpsertDeleteFlagError
+from loom.etl.pipeline import ETLParams, ETLStep
 from loom.etl.schema._schema import LoomDtype
+from loom.etl.temp import TempScope
 from loom.etl.testing import ETLScenario, PolarsStepRunner, StepResult, StepRunnerProto
 from loom.testing import make
 

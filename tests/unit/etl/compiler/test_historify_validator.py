@@ -17,13 +17,13 @@ from typing import Any
 import pytest
 
 from loom.core.schema import SchemaMode
-from loom.etl import ETLParams, ETLStep, IntoHistory, IntoTable
 from loom.etl.compiler import ETLCompilationError
 from loom.etl.compiler._errors import ETLErrorCode
 from loom.etl.compiler._plan import SourceBinding, TargetBinding
 from loom.etl.compiler._validators import validate_historify_spec, validate_param_exprs
 from loom.etl.declarative.expr._params import params as p
 from loom.etl.declarative.expr._refs import TableRef
+from loom.etl.declarative.target import IntoHistory, IntoTable
 from loom.etl.declarative.target._history import (
     DeletePolicy,
     HistorifyInputMode,
@@ -31,6 +31,7 @@ from loom.etl.declarative.target._history import (
 )
 from loom.etl.declarative.target._table import AppendSpec
 from loom.etl.event import ETLEvent
+from loom.etl.pipeline import ETLParams, ETLStep
 from tests.helpers.loggers import CapturedLog
 
 # ---------------------------------------------------------------------------

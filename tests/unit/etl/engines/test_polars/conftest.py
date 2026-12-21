@@ -59,7 +59,7 @@ def seed_table(
     Returns:
         ``seed(ref, data) -> Path`` — call once per source table needed
         by the test.  ``ref`` accepts either a dotted string like
-        ``"raw.orders"`` or a :class:`~loom.etl.TableRef`.
+        ``"raw.orders"`` or a :class:`~loom.etl.declarative.expr.TableRef`.
     """
 
     def _seed(ref: str | TableRef, data: pl.DataFrame) -> Path:

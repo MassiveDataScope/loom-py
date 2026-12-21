@@ -28,7 +28,7 @@ class HistorifySpec(ModelBoundSpec):
         keys: Columns that uniquely identify the entity
             (e.g. ``(\"player_id\",)``).
         effective_date: Column name in LOG mode, or a
-            :class:`~loom.etl.ParamExpr` in SNAPSHOT mode.
+            :class:`~loom.etl.declarative.expr.ParamExpr` in SNAPSHOT mode.
         mode: Input semantics — ``SNAPSHOT`` or ``LOG``.
         track: Columns whose value change triggers a new history row.
             ``None`` means every non-key column is tracked.

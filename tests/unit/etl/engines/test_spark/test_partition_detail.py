@@ -8,10 +8,10 @@ from typing import Any
 import pytest
 from delta.tables import DeltaTable
 
-from loom.etl import IntoTable, col
+from loom.etl.declarative.expr import col
 from loom.etl.declarative.expr._params import params as p
 from loom.etl.declarative.expr._refs import TableRef
-from loom.etl.declarative.target import TargetSpec
+from loom.etl.declarative.target import IntoTable, TargetSpec
 from loom.etl.schema import LoomDtype
 from tests.unit.etl.doubles import RunDateETLParams
 from tests.unit.etl.engines.doubles import SparkEngine

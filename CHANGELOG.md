@@ -4,6 +4,27 @@
 
 ## 💥 Breaking
 
+- **ETL:** `loom.etl` exports nothing; import each name from its sub-package. `loom.etl.declarative` and `loom.etl.pipeline` no longer re-export what `loom.etl.declarative.source`, `loom.etl.declarative.target` and `loom.etl.declarative.expr` export. Names that left the root:
+  - `loom.etl.pipeline`: `ETLParams`, `ETLStep`, `StepSQL`, `ClientStep`, `ETLProcess`, `ETLPipeline`
+  - `loom.core.config`: `OtelConfig`
+  - `loom.core.schema`: `SchemaMode` (`loom.etl.declarative.target` no longer repeats it)
+  - `loom.etl.compiler`: `InvalidStageError`, `ConfigValueError`
+  - `loom.etl.declarative`: `WithAgent`, `Format`, `ReadOptions`, `CsvReadOptions`, `JsonReadOptions`, `ExcelReadOptions`, `ParquetReadOptions`, `WriteOptions`, `CsvWriteOptions`, `JsonWriteOptions`, `ParquetWriteOptions`, `UnsupportedFormatError`
+  - `loom.etl.declarative.expr`: `TableRef`, `col`, `params`, `ParamExpr`
+  - `loom.etl.declarative.source`: `Sources`, `SourceSet`, `FromTable`, `FromFile`, `FromTemp`, `FromConfig`, `FromClickHouse`, `FromMongo`, `FromDynamoDB`
+  - `loom.etl.declarative.target`: `IntoTable`, `IntoFile`, `IntoTemp`, `IntoClient`, `IntoHistory`, `HistorifyInputMode`, `DeletePolicy`, `HistoryDateType`, `HistorifySpec`, `HistorifyRepairReport`, `HistorifyKeyConflictError`, `HistorifyDateCollisionError`, `HistorifyDeleteMarkerError`, `HistorifyTemporalConflictError`, `EmptyReplaceError`, `UpsertDeleteFlagError`, `UnsupportedUpsertDeleteFlagError`, `IntoClickHouse`
+  - `loom.etl.executor`: `AgentMapper`
+  - `loom.etl.lineage`: `ETLObservabilityConfig`, `LineageConfig`
+  - `loom.etl.maintenance`: `MaintenanceStep`, `MaintainTable`, `MaintainSchema`, `MaintenanceRunner`, `MaintenanceReport`, `MaintenanceError`, `VacuumResult`, `OptimizeResult`, `LogResult`, `TableMaintenanceResult`, `DeltaTableMaintainer`
+  - `loom.etl.ports`: `TableDiscovery`, `SourceReader`, `TargetWriter`, `AgentBatchRunner`, `ClientCommandExecutor`
+  - `loom.etl.runner`: `ETLRunner`, `RunAttempt`
+  - `loom.etl.schema`: `JsonMismatch`, `ColumnSchema`, `LoomDtype`, `FrameType`, `SchemaNotFoundError`, `SchemaError`, `ListType`, `ArrayType`, `StructType`, `StructField`, `DecimalType`, `DatetimeType`, `DurationType`, `CategoricalType`, `EnumType`
+  - `loom.etl.storage`: `TableLocation`, `StorageLocator`, `StorageEngine`, `StorageConfig`, `StorageDefaults`, `CatalogConnection`, `TablePathConfig`, `TableRoute`, `FilePathConfig`, `FileRoute`, `MaintenanceConfig`, `MaintenanceVacuumConfig`
+  - `loom.etl.temp`: `FsspecTempCleaner`, `TempScope`, `TempStore`
+  The modules `loom.etl.ports.contracts` and `loom.etl.runner.core` are private: import from
+  `loom.etl.ports` (which also exports `ETLEngine`, `RunBackends`, `StreamingSourceReader` and
+  `JsonDecodeFailureRecognizer`) and from `loom.etl.runner`.
+
 - **ETL:** the acronym is spelled `ETL` in every class name (PEP 8). Rename: `EtlEngine` to
   `ETLEngine`, `EtlEngines` to `ETLEngines`, `PolarsEtlEngine` to `PolarsETLEngine`,
   `SparkEtlEngine` to `SparkETLEngine`, `EtlEvent` to `ETLEvent`, `EtlKey` to `ETLKey`,
@@ -259,7 +280,7 @@
 - **ETL:** `ETLRunner.run` takes the attempt as one object. Replace `run_id`,
   `correlation_id`, `attempt` and `last_attempt` with
   `attempt=RunAttempt.first(run_key="...")`, and pass `failed.next_attempt()` to retry.
-  `RunAttempt` is imported from `loom.etl`. `last_attempt` has no replacement: temps
+  `RunAttempt` is imported from `loom.etl.runner`. `last_attempt` has no replacement: temps
   with `TempScope.RUN_KEY` are deleted when an attempt succeeds and kept
   when it fails or when `include` selects no step, and the warning `loom.etl.correlation_not_cleaned` is gone.
 
@@ -326,8 +347,9 @@
   `load_flow_config` are removed. Declare the policy in the `retry` block of the
   file passed as `config_path`.
 
-- **ETL:** the package `loom.etl.io` is removed. Import `FromMongo`, `FromDynamoDB`,
-  `FromClickHouse` and `IntoClickHouse` from `loom.etl`. The document readers and the
+- **ETL:** the package `loom.etl.io` is removed. Import `FromMongo`, `FromDynamoDB` and
+  `FromClickHouse` from `loom.etl.declarative.source`, and `IntoClickHouse` from
+  `loom.etl.declarative.target`. The document readers and the
   ClickHouse writer are now part of the Polars engine and are not public.
 
 - **ETL:** `ClickHouseClientExecutor` is no longer public. With the Polars engine,
@@ -343,10 +365,10 @@
   `loom.etl.engines.polars.targets._clickhouse`.
 
 - **ETL:** the module `loom.etl.runner.errors` is removed. Import
-  `UnsupportedFormatError` from `loom.etl`.
+  `UnsupportedFormatError` from `loom.etl.declarative`.
 
 - **ETL:** `ConfigValueError` and `ConfigValueFailure` are no longer in
-  `loom.etl.ports`. Import `ConfigValueError` from `loom.etl`, and
+  `loom.etl.ports`. Import `ConfigValueError` from `loom.etl.compiler`, and
   `ConfigValueFailure` from `loom.etl.compiler`.
 
 - **ETL:** every failure to read a `FromConfig` value is now a `ConfigValueError`
@@ -1082,8 +1104,8 @@
   `RunBackends` of one run: `io()`, `lineage_writer(lineage)`,
   `client_executor()` and `temp_io()`. `create_backends`,
   `create_lineage_writer` and `create_client_executor` are removed, and the
-  engine now builds the temp I/O the runner used to choose. `EtlEngine`
-  and `RunBackends` are imported from `loom.etl.ports.contracts`
+  engine now builds the temp I/O the runner used to choose. `ETLEngine`
+  and `RunBackends` are imported from `loom.etl.ports`
   (`EtlEngine` was in `loom.etl.runner._engines`).
   - The Spark engine requires the session once, in `for_run`; the separate
     refusal of `create_lineage_writer` without a session is gone with the method.
@@ -2186,8 +2208,7 @@
   them last, in that order. Each logs `loom.etl.table_checkpointed`,
   `loom.etl.table_log_cleaned` or `loom.etl.table_log_cleanup_disabled` with
   the table's URI and version. `CheckpointSpec`, `CleanLogSpec`, `LogResult`
-  and `OpResult` are exported from `loom.etl.maintenance`, and `LogResult`
-  from `loom.etl` too.
+  and `OpResult` are exported from `loom.etl.maintenance`.
 
 - **repository:** `create_many(on_conflict=OnConflict.IGNORE_BUSINESS_KEY)`
   inserts each row unless a row with the same `__business_key__` is stored or
@@ -3365,7 +3386,7 @@
   | `loom.core.repository.abc.errors.UnsupportedQuery` (also `loom.core.repository.abc.*`; the module is removed) | `loom.core.errors` |
   | `loom.jobs.aws.sqs.SQSDispatchError` | `loom.jobs.aws.errors` |
   | `loom.rest.auth.abc.AuthenticationUnavailable` | `loom.rest.auth.errors` (also `loom.rest.auth`) |
-  | `loom.etl.backends._format_registry.UnsupportedFormatError` | `loom.etl` |
+  | `loom.etl.backends._format_registry.UnsupportedFormatError` | `loom.etl.declarative` |
 
 - **errors:** a `CodedError` code is a catalogue member, never a literal
   string: `CodedError(message, code=)` is typed `StrEnum`, `ErrorCode` gains
@@ -4299,7 +4320,7 @@
   Omitting `delete_flag` leaves the MERGE byte-for-byte as it was: matched
   update and unmatched insert, with no delete clause. `UpsertSpec` gains
   `delete_flag`; `UpsertDeleteFlagError` and
-  `UnsupportedUpsertDeleteFlagError` are exported from `loom.etl`.
+  `UnsupportedUpsertDeleteFlagError` are exported from `loom.etl.declarative.target`.
 - **etl:** `PolarsStepRunner` tests steps that use temps and real Delta
   targets. `FromTemp`/`IntoTemp` work through an in-memory `TempStore`
   that keeps the production checks (an `IntoTemp` step returning a

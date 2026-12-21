@@ -13,7 +13,7 @@ from loom.etl.engines.spark._writer import SparkTargetWriter
 from loom.etl.event import ETLEvent, ETLKey
 from loom.etl.lineage._config import LineageConfig
 from loom.etl.lineage.sinks import RecordFrameTargetWriter, TargetLineageWriter
-from loom.etl.ports.contracts import (
+from loom.etl.ports import (
     ClientCommandExecutor,
     ETLEngine,
     RunBackends,

@@ -10,27 +10,25 @@ from loom.core.errors.codes import ErrorCode
 from loom.core.job.outcome import Failed
 from loom.core.job.policy import Backoff, Redelivery, RetryPolicy
 from loom.core.job.runner import JobRunner
-from loom.etl import (
-    EmptyReplaceError,
-    Format,
-    HistorifyDateCollisionError,
-    HistorifyDeleteMarkerError,
-    HistorifyKeyConflictError,
-    HistorifyTemporalConflictError,
-    InvalidStageError,
-    MaintenanceError,
-    SchemaError,
-    SchemaNotFoundError,
-    UnsupportedFormatError,
-    UnsupportedUpsertDeleteFlagError,
-    UpsertDeleteFlagError,
-)
 from loom.etl.compiler import (
     ConfigValueError,
     ConfigValueFailure,
     ETLCompilationError,
     ETLErrorCode,
+    InvalidStageError,
 )
+from loom.etl.declarative import Format, UnsupportedFormatError
+from loom.etl.declarative.target import (
+    EmptyReplaceError,
+    HistorifyDateCollisionError,
+    HistorifyDeleteMarkerError,
+    HistorifyKeyConflictError,
+    HistorifyTemporalConflictError,
+    UnsupportedUpsertDeleteFlagError,
+    UpsertDeleteFlagError,
+)
+from loom.etl.maintenance import MaintenanceError
+from loom.etl.schema import SchemaError, SchemaNotFoundError
 
 _POLICY = RetryPolicy(Backoff(first_s=1, factor=2, max_s=10, jitter=False), max_attempts=3)
 

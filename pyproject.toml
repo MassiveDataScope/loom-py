@@ -686,13 +686,6 @@ type = "forbidden"
 source_modules = ["loom.etl"]
 forbidden_modules = ["loom.prefect", "prefect"]
 
-[[tool.importlinter.contracts]]
-name = "The loom.etl facade imports no adapter"
-type = "forbidden"
-source_modules = ["loom.etl"]
-forbidden_modules = ["loom.etl.engines", "loom.etl.engines.**"]
-as_packages = false
-
 [tool.commitizen]
 name = "cz_conventional_commits"
 tag_format = "v$version"

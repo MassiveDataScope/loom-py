@@ -57,7 +57,7 @@ from loom.etl.declarative.target import AppendSpec
 from loom.etl.event import ETLEvent, ETLKey
 from loom.etl.pipeline._pipeline import ETLPipeline, ETLProcess
 from loom.etl.pipeline._step import ETLStep
-from loom.etl.ports.contracts import AgentBatchRunner, TableDiscovery
+from loom.etl.ports import AgentBatchRunner, TableDiscovery
 
 _log = logging.getLogger(__name__)
 
@@ -66,7 +66,7 @@ class ETLCompiler:
     """Compiles ETL declarations into immutable execution plans.
 
     Compilation is idempotent per class — results are cached.  Call
-    :meth:`compile` with the top-level :class:`~loom.etl.ETLPipeline`
+    :meth:`compile` with the top-level :class:`~loom.etl.pipeline.ETLPipeline`
     subclass to obtain a :class:`~loom.etl.compiler._plan.PipelinePlan`.
 
     Args:
@@ -103,7 +103,7 @@ class ETLCompiler:
         """Compile a pipeline and return its immutable plan.
 
         Args:
-            pipeline_type: Concrete :class:`~loom.etl.ETLPipeline` subclass.
+            pipeline_type: Concrete :class:`~loom.etl.pipeline.ETLPipeline` subclass.
 
         Returns:
             Fully validated :class:`~loom.etl.compiler._plan.PipelinePlan`.
@@ -134,7 +134,7 @@ class ETLCompiler:
         """Compile a single process.
 
         Args:
-            process_type: Concrete :class:`~loom.etl.ETLProcess` subclass.
+            process_type: Concrete :class:`~loom.etl.pipeline.ETLProcess` subclass.
 
         Returns:
             Validated :class:`~loom.etl.compiler._plan.ProcessPlan`.
@@ -157,7 +157,7 @@ class ETLCompiler:
         """Compile a single step.
 
         Args:
-            step_type: Concrete :class:`~loom.etl.ETLStep` subclass.
+            step_type: Concrete :class:`~loom.etl.pipeline.ETLStep` subclass.
 
         Returns:
             Validated :class:`~loom.etl.compiler._plan.StepPlan`.

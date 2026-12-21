@@ -9,7 +9,7 @@ from typing import Any, cast
 
 import pytest
 
-from loom.etl import ETLPipeline, ETLProcess, ETLStep, FromTable, IntoTable
+from loom.core.schema import SchemaMode
 from loom.etl.compiler import (
     ETLCompilationError,
     ETLCompiler,
@@ -17,7 +17,9 @@ from loom.etl.compiler import (
 )
 from loom.etl.compiler._plan import PipelinePlan, TargetBinding
 from loom.etl.compiler._validators_plan import CatalogTables
-from loom.etl.declarative.target import SchemaMode
+from loom.etl.declarative.source import FromTable
+from loom.etl.declarative.target import IntoTable
+from loom.etl.pipeline import ETLPipeline, ETLProcess, ETLStep
 from loom.etl.testing import InMemoryCatalog
 from tests.unit.etl.doubles import RunDateIgnoredParams
 

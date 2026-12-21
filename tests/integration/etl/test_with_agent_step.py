@@ -22,17 +22,12 @@ from pydantic_ai.models.test import TestModel
 from loom.ai import AiConfig, InferenceTarget, ModelPrice
 from loom.ai.engines.pydantic_ai import PydanticAIEnginePlugin
 from loom.ai.etl import PolarsAgentRunner
-from loom.etl import (
-    AgentMapper,
-    ETLParams,
-    ETLPipeline,
-    ETLProcess,
-    ETLRunner,
-    ETLStep,
-    FromTable,
-    IntoTable,
-    WithAgent,
-)
+from loom.etl.declarative import WithAgent
+from loom.etl.declarative.source import FromTable
+from loom.etl.declarative.target import IntoTable
+from loom.etl.executor import AgentMapper
+from loom.etl.pipeline import ETLParams, ETLPipeline, ETLProcess, ETLStep
+from loom.etl.runner import ETLRunner
 from loom.etl.storage._config import convert_storage_config, normalise_storage_section
 from tests.unit.ai.etl._types import Reply
 

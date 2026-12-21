@@ -17,7 +17,7 @@ from loom.etl.engines.spark._declared_read import SparkDeclaredRead
 from loom.etl.engines.spark._from_json import is_json_decode_failure
 from loom.etl.engines.spark._schema import SparkPhysicalTable
 from loom.etl.engines.spark._sql import execute_sql
-from loom.etl.ports.contracts import SourceReader
+from loom.etl.ports import SourceReader
 from loom.etl.storage._file_locator import FileLocator, FileRoutes
 from loom.etl.storage._locator import StorageLocator
 

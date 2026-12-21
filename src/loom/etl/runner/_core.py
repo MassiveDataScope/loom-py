@@ -29,7 +29,7 @@ from loom.etl.lineage._config import ETLObservabilityConfig
 from loom.etl.lineage._observer import LineageObserver
 from loom.etl.lineage.sinks import TableLineageStore
 from loom.etl.pipeline._pipeline import ETLPipeline
-from loom.etl.ports.contracts import (
+from loom.etl.ports import (
     AgentBatchRunner,
     ClientCommandExecutor,
     SourceReader,

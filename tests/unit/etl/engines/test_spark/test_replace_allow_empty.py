@@ -11,8 +11,8 @@ from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 from pyspark.sql.types import BooleanType
 
-from loom.etl import EmptyReplaceError, IntoTable
 from loom.etl.declarative.expr._refs import TableRef
+from loom.etl.declarative.target import EmptyReplaceError, IntoTable
 from loom.etl.engines.spark._writer import SparkTargetWriter
 from loom.etl.storage._config import MissingTablePolicy
 from tests.unit.etl.doubles import lake

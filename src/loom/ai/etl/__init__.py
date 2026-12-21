@@ -1,7 +1,7 @@
 """Agents in ETL steps: the Polars implementation of the agent runner port.
 
 An island of the ``etl-polars`` extra: :mod:`loom.etl` never imports it, and
-:meth:`loom.etl.ETLRunner.from_yaml` loads it by module path only when the
+:meth:`loom.etl.runner.ETLRunner.from_yaml` loads it by module path only when the
 config declares an ``ai:`` section.
 """
 

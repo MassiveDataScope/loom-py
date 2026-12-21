@@ -27,7 +27,7 @@ class StepSQL(ETLStep[ParamsT], Generic[ParamsT, FrameT]):
 
     Sources still support ``.where()`` for pre-filtering before the frame
     is registered as a view.  Target write modes work identically to
-    :class:`~loom.etl.ETLStep`.
+    :class:`~loom.etl.pipeline.ETLStep`.
 
     .. warning::
         Avoid interpolating raw string params directly.  Use

@@ -5,8 +5,9 @@ from __future__ import annotations
 import msgspec
 import pytest
 
-from loom.etl import FromTable, IntoTable
 from loom.etl.compiler import ETLCompilationError, ETLErrorCode
+from loom.etl.declarative.source import FromTable
+from loom.etl.declarative.target import IntoTable
 from loom.etl.schema import (
     ArrayType,
     CategoricalType,

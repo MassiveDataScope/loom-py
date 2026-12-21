@@ -15,14 +15,6 @@ from loom.core.errors import InvalidUse
 from loom.core.model.redaction import Dsn
 from loom.core.observability.observability import Observability
 from loom.core.runner import SupportsFlush
-from loom.etl import (
-    ETLParams,
-    ETLPipeline,
-    ETLProcess,
-    ETLStep,
-    FromTable,
-    IntoTable,
-)
 from loom.etl.compiler import ETLCompiler, InvalidStageError
 from loom.etl.compiler._plan import (
     ParallelProcessGroup,
@@ -30,6 +22,9 @@ from loom.etl.compiler._plan import (
     ProcessPlan,
     StepPlan,
 )
+from loom.etl.declarative.source import FromTable
+from loom.etl.declarative.target import IntoTable
+from loom.etl.pipeline import ETLParams, ETLPipeline, ETLProcess, ETLStep
 from loom.etl.runner import ETLRunner
 from loom.etl.storage._config import StorageConfig, StorageDefaults, TablePathConfig, TempConfig
 from loom.etl.testing import InMemorySourceReader, InMemoryTargetWriter

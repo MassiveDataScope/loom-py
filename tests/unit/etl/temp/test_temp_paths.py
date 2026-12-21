@@ -5,7 +5,8 @@ from __future__ import annotations
 import pytest
 
 from loom.core.errors import InvalidValue
-from loom.etl import RunAttempt, TempScope
+from loom.etl.runner import RunAttempt
+from loom.etl.temp import TempScope
 from loom.etl.temp._paths import TempRoot
 
 

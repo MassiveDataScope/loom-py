@@ -653,12 +653,11 @@ class TestPublicHistoryApi:
     @pytest.mark.parametrize(
         "module,symbol",
         [
-            ("loom.etl", "IntoHistory"),
-            ("loom.etl", "HistorifySpec"),
-            ("loom.etl", "DeletePolicy"),
-            ("loom.etl", "HistorifyDateCollisionError"),
-            ("loom.etl", "HistorifyDeleteMarkerError"),
             ("loom.etl.declarative.target", "IntoHistory"),
+            ("loom.etl.declarative.target", "HistorifySpec"),
+            ("loom.etl.declarative.target", "DeletePolicy"),
+            ("loom.etl.declarative.target", "HistorifyDateCollisionError"),
+            ("loom.etl.declarative.target", "HistorifyDeleteMarkerError"),
         ],
     )
     def test_public_api_importable(self, module: str, symbol: str) -> None:

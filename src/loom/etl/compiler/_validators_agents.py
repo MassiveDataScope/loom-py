@@ -15,7 +15,7 @@ from loom.etl.compiler._plan import (
     ProcessPlan,
     StepPlan,
 )
-from loom.etl.ports.contracts import AgentBatchRunner, AgentIssueKind
+from loom.etl.ports import AgentBatchRunner, AgentIssueKind
 
 _CODES: Final[Mapping[AgentIssueKind, ETLErrorCode]] = MappingProxyType(
     {

@@ -18,8 +18,8 @@ from loom.core.checks import DeployCheckError
 from loom.core.config import ConfigContext
 from loom.core.environment_variables import ENVIRONMENT_VARIABLE
 from loom.core.plugins.entrypoints import InstalledEntryPoints
-from loom.etl import StorageConfig
 from loom.etl.runner import ETLRunner
+from loom.etl.storage import StorageConfig
 from loom.testing import make
 from tests.helpers.deploy_checks import (
     APP_WITH_AN_UNKNOWN_GROUP,

@@ -10,9 +10,13 @@ from pyspark.errors import AnalysisException
 from pyspark.sql import DataFrame, SparkSession
 
 from loom.core.errors import InvalidValue
-from loom.etl import ETLParams, ETLStep, Format, FromFile, FromTable, IntoTable, col
+from loom.etl.declarative import Format
+from loom.etl.declarative.expr import col
 from loom.etl.declarative.expr._params import params as p
+from loom.etl.declarative.source import FromFile, FromTable
+from loom.etl.declarative.target import IntoTable
 from loom.etl.engines.spark._declared_read import SparkDeclaredRead
+from loom.etl.pipeline import ETLParams, ETLStep
 from loom.etl.schema import ColumnSchema, LoomDtype
 from loom.etl.testing.spark import SparkStepRunner
 from loom.testing import make

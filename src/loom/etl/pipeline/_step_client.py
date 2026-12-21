@@ -1,13 +1,14 @@
 """Client-mode ETL step base type.
 
-:class:`ClientStep` is a specialisation of :class:`~loom.etl.ETLStep` for steps
+:class:`ClientStep` is a specialisation of :class:`~loom.etl.pipeline.ETLStep` for steps
 that execute engine commands directly via the native client — DDL statements,
 maintenance operations, partition management, and similar side-effect-only work.
 
 Unlike a regular step, a ``ClientStep``:
 
 * declares **no sources** — there are no DataFrame frames to read.
-* declares **no frame output** — its target is always :class:`~loom.etl.IntoClient`,
+* declares **no frame output** — its target is always
+  :class:`~loom.etl.declarative.target.IntoClient`,
   which signals the executor to skip the normal read-execute-write path.
 * receives the engine client as a ``client`` keyword argument in ``execute()``.
 
@@ -17,11 +18,11 @@ The concrete client type depends on the backend configured in the runner:
 
 To use ``ClientStep`` with the Polars engine, configure ``storage.clickhouse``:
 ``ETLRunner.from_config`` then builds the client.  Otherwise pass any
-:class:`~loom.etl.ports.contracts.ClientCommandExecutor` as ``client_executor``.
+:class:`~loom.etl.ports.ClientCommandExecutor` as ``client_executor``.
 
 Example step::
 
-    from loom.etl import ClientStep, ETLParams
+    from loom.etl.pipeline import ClientStep, ETLParams
 
     class DailyParams(ETLParams):
         run_date: date
@@ -51,16 +52,16 @@ class ClientStep(ETLStep[ParamsT], Generic[ParamsT]):
     client via the ``client`` keyword argument — declare it explicitly in your
     overriding signature.
 
-    The ``target`` class variable is pre-set to :class:`~loom.etl.IntoClient`
+    The ``target`` class variable is pre-set to :class:`~loom.etl.declarative.target.IntoClient`
     and must not be overridden in subclasses.
 
     Args:
         ParamsT: Typed params struct for this step, matching the enclosing
-            :class:`~loom.etl.ETLProcess` / :class:`~loom.etl.ETLPipeline`.
+            :class:`~loom.etl.pipeline.ETLProcess` / :class:`~loom.etl.pipeline.ETLPipeline`.
 
     Raises:
         InvalidType: At class-definition time if a subclass overrides ``target``
-            with anything other than an :class:`~loom.etl.IntoClient` instance.
+            with anything other than an :class:`~loom.etl.declarative.target.IntoClient` instance.
 
     Example::
 

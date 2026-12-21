@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 import polars as pl
 import pytest
 
-from loom.etl.declarative.target import SchemaMode
+from loom.core.schema import SchemaMode
 from loom.etl.engines.polars._schema import PolarsPhysicalSchema
 from loom.etl.schema import (
     DatetimeType,

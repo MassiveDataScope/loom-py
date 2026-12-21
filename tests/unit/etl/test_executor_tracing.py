@@ -18,9 +18,11 @@ from opentelemetry.trace import StatusCode
 
 from loom.core.observability.observability import Observability
 from loom.core.observability.observer.log import LogLifecycleObserver
-from loom.etl import ETLParams, ETLPipeline, ETLProcess, ETLStep, FromTable, IntoTable
 from loom.etl.compiler import ETLCompiler
+from loom.etl.declarative.source import FromTable
+from loom.etl.declarative.target import IntoTable
 from loom.etl.executor import ETLExecutor
+from loom.etl.pipeline import ETLParams, ETLPipeline, ETLProcess, ETLStep
 from loom.etl.testing import InMemorySourceReader, InMemoryTargetWriter
 from tests.helpers.loggers import CapturedLog
 

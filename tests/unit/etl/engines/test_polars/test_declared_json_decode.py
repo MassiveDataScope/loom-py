@@ -10,7 +10,8 @@ import polars as pl
 from deltalake import write_deltalake
 from polars.testing import assert_frame_equal
 
-from loom.etl import Format, FromFile, FromTable
+from loom.etl.declarative import Format
+from loom.etl.declarative.source import FromFile, FromTable
 from loom.etl.engines.polars._declared_read import PolarsDeclaredRead
 from loom.etl.engines.polars._reader import PolarsSourceReader
 from loom.testing import make

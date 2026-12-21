@@ -9,7 +9,7 @@ import msgspec
 import pytest
 
 from loom.core.config import ConfigError
-from loom.etl.runner.core import ETLRunner
+from loom.etl.runner import ETLRunner
 from loom.etl.storage import (
     FileRoute,
     StorageConfig,

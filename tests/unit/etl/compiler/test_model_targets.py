@@ -14,9 +14,12 @@ from loom.core.model import BaseModel, BusinessKey, ColumnField, Field
 from loom.core.model.types import DateTime, Text
 from loom.core.routing import LogicalRef
 from loom.core.schema import SchemaMode
-from loom.etl import Format, FromFile, FromTable, IntoHistory, IntoTable, col, params
 from loom.etl.compiler import ETLCompilationError, ETLErrorCode
+from loom.etl.declarative import Format
+from loom.etl.declarative.expr import col, params
 from loom.etl.declarative.expr._refs import TableRef
+from loom.etl.declarative.source import FromFile, FromTable
+from loom.etl.declarative.target import IntoHistory, IntoTable
 from loom.etl.declarative.target._history import HistoryDateType
 from loom.etl.event import ETLEvent, ETLKey
 from loom.etl.schema import ColumnSchema, LoomDtype

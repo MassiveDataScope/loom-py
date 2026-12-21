@@ -69,7 +69,8 @@ class IntoTable:
     :meth:`replace_by`, :meth:`replace_where`, :meth:`upsert`, :meth:`update`.
 
     Args:
-        ref: Logical table reference — ``str`` or :class:`~loom.etl.TableRef` — or a
+        ref: Logical table reference — ``str`` or
+            :class:`~loom.etl.declarative.expr.TableRef` — or a
             model, which names its table with ``__tablename__`` and, on upsert and
             update, supplies the default ``keys``.
 
@@ -134,7 +135,7 @@ class IntoTable:
             streaming:   Kept on the :class:`ReplaceSpec`; a full replace
                          does not read it.
             allow_empty: When ``False``, a frame with no rows raises
-                         :class:`~loom.etl.EmptyReplaceError` and the table
+                         :class:`~loom.etl.declarative.target.EmptyReplaceError` and the table
                          is neither replaced nor created.  Use it for a
                          table, such as a dimension, that an empty read must
                          never wipe.  Defaults to ``True``: an empty frame
@@ -287,8 +288,8 @@ class IntoTable:
         Typical use case: backfill / reprocessing a date range.
 
         Args:
-            predicate:   Predicate built with the :func:`~loom.etl.col` /
-                         :data:`~loom.etl.params` DSL.
+            predicate:   Predicate built with the :func:`~loom.etl.declarative.expr.col` /
+                         :data:`~loom.etl.declarative.expr.params` DSL.
             schema_mode: Schema evolution strategy.
 
         Returns:
@@ -479,7 +480,7 @@ class IntoFile:
 
     Args:
         path:   File path or template, e.g. ``"s3://exports/orders_{run_date}.csv"``.
-        format: :class:`~loom.etl.Format` of the output file.
+        format: :class:`~loom.etl.declarative.Format` of the output file.
 
     Example::
 
@@ -506,7 +507,7 @@ class IntoFile:
         Args:
             name:   Logical file alias matching a ``storage.files[].name``
                     entry in the config YAML.
-            format: :class:`~loom.etl.Format` of the output file.
+            format: :class:`~loom.etl.declarative.Format` of the output file.
 
         Returns:
             New ``IntoFile`` backed by a logical alias.
@@ -527,8 +528,8 @@ class IntoFile:
 
         Args:
             options: Format-specific write options — use
-                     :class:`~loom.etl.CsvWriteOptions` or
-                     :class:`~loom.etl.ParquetWriteOptions`.
+                     :class:`~loom.etl.declarative.CsvWriteOptions` or
+                     :class:`~loom.etl.declarative.ParquetWriteOptions`.
 
         Returns:
             New ``IntoFile`` with the options applied at write time.
@@ -566,14 +567,14 @@ class IntoTemp:
     * **Spark** — Parquet directory via ``df.write.parquet()`` and
       ``spark.read.parquet()``.  Cuts the lineage DAG; Photon-optimised.
 
-    Use :class:`~loom.etl.FromTemp` in a downstream step to consume the result.
+    Use :class:`~loom.etl.declarative.source.FromTemp` in a downstream step to consume the result.
 
     Args:
         name:   Logical name identifying this intermediate.  By default the
                 name must be unique across the pipeline — the compiler raises
                 if two steps write to the same name.  Upper case and the blanks
                 around it are ignored: ``"Sales"`` and ``"sales"`` are one name.
-        scope:  Lifetime scope.  Defaults to :attr:`~loom.etl.TempScope.ATTEMPT`.
+        scope:  Lifetime scope.  Defaults to :attr:`~loom.etl.temp.TempScope.ATTEMPT`.
         is_fan_in: When ``True``, multiple steps may write to this name; their
                    outputs are concatenated and exposed as one logical
                    intermediate.  All writers for a given name must agree on

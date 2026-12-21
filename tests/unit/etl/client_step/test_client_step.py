@@ -10,13 +10,13 @@ import pytest
 
 from loom.core.errors import InternalError, InvalidUse
 from loom.core.model.redaction import Dsn
-from loom.etl import ETLParams, ETLPipeline, ETLProcess
 from loom.etl.compiler import ETLCompiler
 from loom.etl.declarative.target._client import ClientSpec, IntoClient
 from loom.etl.engines.polars.targets._clickhouse import ClickHouseClientExecutor
 from loom.etl.executor import ETLExecutor
+from loom.etl.pipeline import ETLParams, ETLPipeline, ETLProcess
 from loom.etl.pipeline._step_client import ClientStep
-from loom.etl.ports.contracts import ClientCommandExecutor
+from loom.etl.ports import ClientCommandExecutor
 from loom.etl.testing import InMemorySourceReader, InMemoryTargetWriter
 
 # ---------------------------------------------------------------------------
@@ -80,7 +80,7 @@ class TestClientStepDefinition:
         assert isinstance(_ConcreteClientStep.target, IntoClient)
 
     def test_target_override_rejected_at_definition_time(self) -> None:
-        from loom.etl import IntoTable
+        from loom.etl.declarative.target import IntoTable
 
         table_target = IntoTable("some.table").replace()
 

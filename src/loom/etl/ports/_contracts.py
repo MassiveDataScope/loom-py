@@ -211,7 +211,7 @@ class ClientCommandExecutor(Protocol):
 
     Implemented by engine-specific executors (e.g. ClickHouseClientExecutor)
     and injected into :class:`~loom.etl.executor.ETLExecutor` as a separate
-    dependency.  Used exclusively to serve :class:`~loom.etl.ClientStep`
+    dependency.  Used exclusively to serve :class:`~loom.etl.pipeline.ClientStep`
     steps, which produce no DataFrame output and instead receive the raw
     engine client via a ``client`` keyword argument.
 
@@ -274,7 +274,7 @@ class AgentBatchRunner(Protocol):
     :class:`~loom.etl.executor.ETLExecutor` and
     :class:`~loom.etl.compiler.ETLCompiler` as a separate dependency, so the
     ETL pillar depends on this contract and never on the AI pillar. Used
-    exclusively to serve :class:`~loom.etl.WithAgent` declarations.
+    exclusively to serve :class:`~loom.etl.declarative.WithAgent` declarations.
     """
 
     def validate(

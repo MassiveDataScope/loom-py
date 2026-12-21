@@ -24,15 +24,10 @@ the Python version; on Python 3.13 or later these extras resolve without Spark.
 from datetime import date
 
 import polars as pl
-from loom.etl import (
-    ETLParams,
-    ETLStep,
-    ETLProcess,
-    ETLPipeline,
-    ETLRunner,
-    FromTable,
-    IntoTable,
-)
+from loom.etl.declarative.source import FromTable
+from loom.etl.declarative.target import IntoTable
+from loom.etl.pipeline import ETLParams, ETLStep, ETLProcess, ETLPipeline
+from loom.etl.runner import ETLRunner
 
 
 class DailyParams(ETLParams):
@@ -68,16 +63,10 @@ runner.run(DailyPipeline, DailyParams(run_date=date(2026, 3, 30)))
 
 ```python
 import polars as pl
-from loom.etl import (
-    ETLStep,
-    ETLProcess,
-    ETLPipeline,
-    FromFile,
-    FromTable,
-    IntoFile,
-    IntoTable,
-    Format,
-)
+from loom.etl.declarative import Format
+from loom.etl.declarative.source import FromFile, FromTable
+from loom.etl.declarative.target import IntoFile, IntoTable
+from loom.etl.pipeline import ETLStep, ETLProcess, ETLPipeline
 
 
 class Payload:
@@ -142,7 +131,10 @@ storage:
 Reference them in pipelines using the alias API:
 
 ```python
-from loom.etl import ETLStep, FromFile, IntoFile, Format
+from loom.etl.declarative import Format
+from loom.etl.declarative.source import FromFile
+from loom.etl.declarative.target import IntoFile
+from loom.etl.pipeline import ETLStep
 
 
 class LoadEvents(ETLStep[DailyParams]):
@@ -250,7 +242,7 @@ Hadoop's S3A, which takes it from `fs.s3a.server-side-encryption-*` on the
 session instead.
 
 ```python
-from loom.etl import ETLRunner
+from loom.etl.runner import ETLRunner
 
 runner = ETLRunner.from_yaml("config/etl.yaml")
 ```
@@ -268,7 +260,9 @@ nor stores it.
 import msgspec
 import polars as pl
 
-from loom.etl import ETLParams, ETLStep, FromConfig, IntoTemp
+from loom.etl.declarative.source import FromConfig
+from loom.etl.declarative.target import IntoTemp
+from loom.etl.pipeline import ETLParams, ETLStep
 
 
 class RespondioSettings(msgspec.Struct, kw_only=True):
@@ -366,7 +360,7 @@ declare `allow_empty=False`:
 target = IntoTable("silver.dim_dealer").replace(allow_empty=False)
 ```
 
-The writer then raises `EmptyReplaceError` (a `ValueError`, from `loom.etl`)
+The writer then raises `EmptyReplaceError` (a `ValueError`, from `loom.etl.declarative.target`)
 when the frame has no rows, before it creates or writes anything, and the
 step fails with the table as it was. Only `replace()` takes the option; any
 other write mode refuses it with a `TypeError` when the step is declared.
@@ -417,7 +411,7 @@ values come from run params. The equality predicate is resolved at runtime witho
 collecting from the frame.
 
 ```python
-from loom.etl import params
+from loom.etl.declarative.expr import params
 
 target = IntoTable("staging.orders").replace_partitions(
     values={"year": params.run_date.year, "month": params.run_date.month},
@@ -566,7 +560,7 @@ A compiled plan nests processes, steps and parallel groups. `processes` and
 For Databricks/Unity Catalog runtime:
 
 ```python
-from loom.etl import ETLRunner
+from loom.etl.runner import ETLRunner
 
 runner = ETLRunner.from_spark(spark)
 ```
@@ -609,7 +603,10 @@ storage:
 Reference them in pipelines:
 
 ```python
-from loom.etl import ETLStep, FromFile, IntoFile, Format
+from loom.etl.declarative import Format
+from loom.etl.declarative.source import FromFile
+from loom.etl.declarative.target import IntoFile
+from loom.etl.pipeline import ETLStep
 
 
 class LoadEvents(ETLStep[DailyParams]):
@@ -697,7 +694,9 @@ left-to-right so a later file overrides an earlier one:
 ```python
 from loom.core.config import ConfigContext
 
-config = ConfigContext.from_yaml("s3://my-bucket/config/base.yaml", "s3://my-bucket/config/prod.yaml")
+config = ConfigContext.from_yaml(
+    "s3://my-bucket/config/base.yaml", "s3://my-bucket/config/prod.yaml"
+)
 ```
 
 `ETLRunner.from_yaml()` takes a single file; use `includes` inside that file when

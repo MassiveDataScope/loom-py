@@ -68,13 +68,15 @@ _SourceEntry = "FromTable | FromFile | FromTemp | FromMongo | FromClickHouse"
 class FromTable:
     """Declare a Delta table as an ETL source.
 
-    Accepts a dotted logical reference, an explicit :class:`~loom.etl.TableRef` or a
+    Accepts a dotted logical reference, an explicit
+    :class:`~loom.etl.declarative.expr.TableRef` or a
     model, which names its table with ``__tablename__`` and gives the source its
     schema: ``FromTable(Order)`` is ``FromTable("order").with_schema(Order)``.
     Predicates are added via :meth:`where` using the standard operator DSL.
 
     Args:
-        ref: Logical table reference — ``str`` or :class:`~loom.etl.TableRef` — or a model.
+        ref: Logical table reference — ``str`` or
+            :class:`~loom.etl.declarative.expr.TableRef` — or a model.
 
     Example::
 
@@ -261,7 +263,7 @@ class FromFile:
 
     Args:
         path:   File path or template, e.g. ``"s3://raw/orders_{run_date}.csv"``.
-        format: :class:`~loom.etl.Format` of the file.
+        format: :class:`~loom.etl.declarative.Format` of the file.
 
     Example::
 
@@ -299,7 +301,7 @@ class FromFile:
         Args:
             name:   Logical file alias matching a ``storage.files[].name``
                     entry in the config YAML.
-            format: :class:`~loom.etl.Format` of the file.
+            format: :class:`~loom.etl.declarative.Format` of the file.
 
         Returns:
             New ``FromFile`` backed by a logical alias.
@@ -387,10 +389,10 @@ class FromFile:
 
         Args:
             options: Format-specific read options — use
-                     :class:`~loom.etl.CsvReadOptions`,
-                     :class:`~loom.etl.JsonReadOptions`,
-                     :class:`~loom.etl.ExcelReadOptions`, or
-                     :class:`~loom.etl.ParquetReadOptions`.
+                     :class:`~loom.etl.declarative.CsvReadOptions`,
+                     :class:`~loom.etl.declarative.JsonReadOptions`,
+                     :class:`~loom.etl.declarative.ExcelReadOptions`, or
+                     :class:`~loom.etl.declarative.ParquetReadOptions`.
 
         Returns:
             New ``FromFile`` with the options applied at read time.
@@ -450,7 +452,7 @@ class FromTemp:
     """Declare an intermediate result as an ETL source.
 
     The *name* must match the name of an
-    :class:`~loom.etl.IntoTemp` target that appears **before** this step in
+    :class:`~loom.etl.declarative.target.IntoTemp` target that appears **before** this step in
     the pipeline execution order.  The compiler validates this forward-
     reference at compile time.
 
@@ -461,7 +463,7 @@ class FromTemp:
 
     Args:
         name: Logical name of the intermediate to consume — must match the
-              corresponding :class:`~loom.etl.IntoTemp`. Both ignore upper case
+              corresponding :class:`~loom.etl.declarative.target.IntoTemp`. Both ignore upper case
               and the blanks around it.
 
     Example::

@@ -15,11 +15,13 @@ import polars as pl
 import pytest
 
 from loom.core.observability.observability import Observability
-from loom.etl import ETLStep, FromTable, IntoTable
 from loom.etl.compiler import ETLCompiler
 from loom.etl.declarative.expr._refs import TableRef
+from loom.etl.declarative.source import FromTable
+from loom.etl.declarative.target import IntoTable
 from loom.etl.executor import ETLExecutor
 from loom.etl.lineage._records import EventName, RunStatus
+from loom.etl.pipeline import ETLStep
 from loom.etl.schema._schema import LoomDtype
 from loom.etl.testing import RecordingRunObserver
 from tests.unit.etl.engines.doubles import NoParams, table_path

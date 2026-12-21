@@ -380,10 +380,10 @@ def validate_merge_spec(step_type: type[Any], spec: TargetSpec) -> None:
 def validate_historify_spec(step_type: type[Any], spec: TargetSpec) -> None:
     """Validate IntoHistory-specific constraints at compile time.
 
-    Belt-and-suspenders check: :class:`~loom.etl.IntoHistory` already
+    Belt-and-suspenders check: :class:`~loom.etl.declarative.target.IntoHistory` already
     validates these constraints at construction time, but this validator
     runs again at compile time to catch any directly-constructed
-    :class:`~loom.etl.HistorifySpec` instances that bypassed the builder.
+    :class:`~loom.etl.declarative.target.HistorifySpec` instances that bypassed the builder.
 
     Args:
         step_type: The step class being compiled (used in error messages).

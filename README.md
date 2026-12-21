@@ -511,7 +511,10 @@ Declare a pipeline — sources, targets, and transformation logic are explicit a
 ```python
 from datetime import date
 import polars as pl
-from loom.etl import ETLParams, ETLStep, ETLProcess, ETLPipeline, ETLRunner, FromTable, IntoTable
+from loom.etl.declarative.source import FromTable
+from loom.etl.declarative.target import IntoTable
+from loom.etl.pipeline import ETLParams, ETLStep, ETLProcess, ETLPipeline
+from loom.etl.runner import ETLRunner
 
 
 class DailyParams(ETLParams):
@@ -541,7 +544,7 @@ runner.run(DailyPipeline, DailyParams(run_date=date.today()))
 Write modes — `append`, `replace`, `replace_partitions`, `replace_by`, `replace_where`, `upsert`, `update` — are declared on the target, validated at compile time. Partition predicates use the `params` proxy so no values are hard-coded:
 
 ```python
-from loom.etl import params
+from loom.etl.declarative.expr import params
 
 target = IntoTable("staging.orders").replace_partitions(
     values={"year": params.run_date.year, "month": params.run_date.month},

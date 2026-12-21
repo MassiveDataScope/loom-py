@@ -8,19 +8,13 @@ from typing import Any
 import pytest
 
 from loom.core.errors import InvalidUse
-from loom.etl import (
-    ETLPipeline,
-    ETLProcess,
-    ETLStep,
-    FromTable,
-    FromTemp,
-    IntoTable,
-    IntoTemp,
-)
 from loom.etl.compiler import ETLCompilationError, ETLCompiler, ETLErrorCode
 from loom.etl.compiler._plan import PipelinePlan, StepPlan, TargetBinding
 from loom.etl.compiler._validators_plan import WrittenTemps
+from loom.etl.declarative.source import FromTable, FromTemp
+from loom.etl.declarative.target import IntoTable, IntoTemp
 from loom.etl.declarative.target._temp import TempFanInSpec, TempSpec
+from loom.etl.pipeline import ETLPipeline, ETLProcess, ETLStep
 from loom.etl.temp import TempScope
 from tests.unit.etl.doubles import RunDateETLParams
 

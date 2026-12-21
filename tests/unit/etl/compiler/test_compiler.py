@@ -7,15 +7,7 @@ from typing import Any
 
 import pytest
 
-from loom.etl import (
-    ETLParams,
-    ETLPipeline,
-    ETLProcess,
-    ETLStep,
-    FromTable,
-    IntoTable,
-    Sources,
-)
+from loom.core.schema import SchemaMode
 from loom.etl.compiler import (
     ETLCompilationError,
     ETLCompiler,
@@ -23,8 +15,10 @@ from loom.etl.compiler import (
     ParallelProcessGroup,
     ParallelStepGroup,
 )
-from loom.etl.declarative.target import SchemaMode
+from loom.etl.declarative.source import FromTable, Sources
+from loom.etl.declarative.target import IntoTable
 from loom.etl.event import ETLEvent, ETLKey
+from loom.etl.pipeline import ETLParams, ETLPipeline, ETLProcess, ETLStep
 from loom.etl.testing import InMemoryCatalog
 from tests.helpers.loggers import CapturedLog
 from tests.unit.etl.doubles import RunDateCountriesParams, RunDateIgnoredParams

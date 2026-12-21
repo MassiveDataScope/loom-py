@@ -14,18 +14,11 @@ import msgspec
 from prefect.settings import PREFECT_CLIENT_MAX_RETRIES
 from prefect.types import DateTime as PrefectDateTime
 
-from loom.etl import (
-    ETLParams,
-    ETLPipeline,
-    ETLProcess,
-    ETLStep,
-    FromTable,
-    FromTemp,
-    IntoTable,
-    IntoTemp,
-    TempScope,
-)
+from loom.etl.declarative.source import FromTable, FromTemp
+from loom.etl.declarative.target import IntoTable, IntoTemp
 from loom.etl.maintenance import MaintenanceStep
+from loom.etl.pipeline import ETLParams, ETLPipeline, ETLProcess, ETLStep
+from loom.etl.temp import TempScope
 from tests.helpers.aws import ACCOUNT, OTHER_REGION
 
 SNS_TOPIC_ARN = f"arn:aws:sns:{OTHER_REGION}:{ACCOUNT}:etl-failures"

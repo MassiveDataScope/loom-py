@@ -4,17 +4,10 @@ from __future__ import annotations
 
 import pytest
 
-from loom.etl import (
-    FromClickHouse,
-    FromFile,
-    FromTable,
-    IntoClickHouse,
-    IntoFile,
-    IntoTable,
-    IntoTemp,
-)
 from loom.etl.declarative._format import Format
 from loom.etl.declarative._located import LocatedSpec
+from loom.etl.declarative.source import FromClickHouse, FromFile, FromTable
+from loom.etl.declarative.target import IntoClickHouse, IntoFile, IntoTable, IntoTemp
 from loom.etl.declarative.target._client import IntoClient
 from loom.etl.event import ETLKey
 

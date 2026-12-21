@@ -9,9 +9,9 @@ from typing import Any
 import pytest
 
 from loom.core.observability.observability import Observability
-from loom.etl import ETLPipeline, ETLProcess, ETLStep, FromTable, IntoTable, RunAttempt
 from loom.etl.compiler import ETLCompiler
-from loom.etl.declarative.target import TableSpec
+from loom.etl.declarative.source import FromTable
+from loom.etl.declarative.target import IntoTable, TableSpec
 from loom.etl.executor import ETLExecutor, ThreadDispatcher
 from loom.etl.lineage._records import (
     EventName as LineageEventName,
@@ -19,6 +19,8 @@ from loom.etl.lineage._records import (
 from loom.etl.lineage._records import (
     RunStatus as LineageRunStatus,
 )
+from loom.etl.pipeline import ETLPipeline, ETLProcess, ETLStep
+from loom.etl.runner import RunAttempt
 from loom.etl.temp import TempStore
 from loom.etl.testing import InMemorySourceReader, InMemoryTargetWriter, RecordingRunObserver
 from tests.unit.etl.doubles import OrdersStagingAStep, RunDateIgnoredParams

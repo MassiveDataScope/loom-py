@@ -10,19 +10,11 @@ from typing import Any
 import pytest
 
 from loom.core.errors import InvalidType
-from loom.etl import (
-    ETLPipeline,
-    ETLProcess,
-    ETLRunner,
-    ETLStep,
-    FromTable,
-    FromTemp,
-    IntoTable,
-    IntoTemp,
-    RunAttempt,
-    TempScope,
-)
-from loom.etl.temp import TempIO, TempStore
+from loom.etl.declarative.source import FromTable, FromTemp
+from loom.etl.declarative.target import IntoTable, IntoTemp
+from loom.etl.pipeline import ETLPipeline, ETLProcess, ETLStep
+from loom.etl.runner import ETLRunner, RunAttempt
+from loom.etl.temp import TempIO, TempScope, TempStore
 from loom.etl.testing import InMemorySourceReader, InMemoryTargetWriter
 from loom.testing import make
 from tests.unit.etl.doubles import OrdersStagingAStep, RunDateIgnoredParams

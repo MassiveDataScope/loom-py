@@ -6,7 +6,6 @@ Builders (user-facing):
 * :class:`IntoFile`    — file target (CSV, JSON, XLSX, Parquet)
 * :class:`IntoTemp`    — intermediate store target
 * :class:`IntoHistory` — SCD Type 2 history target
-* :class:`SchemaMode`  — schema evolution strategy
 
 Spec types (internal — compiler, executor, and backend writers):
 
@@ -46,7 +45,7 @@ Write errors:
 * :class:`UnsupportedUpsertDeleteFlagError` — writer cannot apply ``delete_flag``
 """
 
-from loom.core.schema import SchemaMode
+from loom.etl.declarative.target._clickhouse import IntoClickHouse
 from loom.etl.declarative.target._client import ClientSpec, IntoClient
 from loom.etl.declarative.target._errors import (
     EmptyReplaceError,
@@ -101,9 +100,9 @@ on any target builder (:class:`IntoTable`, :class:`IntoFile`,
 .. note::
     :class:`ClientSpec` is included in this union because it is produced by
     :meth:`IntoClient._to_spec`, but it is **never** passed to
-    :meth:`~loom.etl.ports.contracts.TargetWriter.write`.  The executor
+    :meth:`~loom.etl.ports.TargetWriter.write`.  The executor
     intercepts it before the write path and routes it to
-    :class:`~loom.etl.ports.contracts.ClientCommandExecutor`.  Both
+    :class:`~loom.etl.ports.ClientCommandExecutor`.  Both
     :class:`~loom.etl.engines._write_policy.WritePolicy` and
     the ClickHouse writer reject it explicitly as a defensive guard.
 """
@@ -115,7 +114,7 @@ __all__ = [
     "IntoTemp",
     "IntoHistory",
     "IntoClient",
-    "SchemaMode",
+    "IntoClickHouse",
     "TargetSpec",
     "ClientSpec",
     "AppendSpec",

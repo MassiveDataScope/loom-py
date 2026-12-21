@@ -17,6 +17,7 @@ from functools import reduce
 from typing import TYPE_CHECKING, Any, Generic, Protocol, Self, TypeVar, cast
 
 from loom.core.errors import InternalError, InvalidType, InvalidValue
+from loom.core.schema import SchemaMode
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.expr._sql_dialect import SqlPredicateDialect
 from loom.etl.declarative.target import (
@@ -29,7 +30,6 @@ from loom.etl.declarative.target import (
     ReplacePartitionValuesSpec,
     ReplaceSpec,
     ReplaceWhereSpec,
-    SchemaMode,
     TableSpec,
     TargetSpec,
     TempFanInSpec,
@@ -43,7 +43,7 @@ from loom.etl.engines._historify import HistorifyOps, scd2_transform
 from loom.etl.engines._merge import MergePlan
 from loom.etl.event import ETLEvent, ETLKey
 from loom.etl.lineage._records import LineageRecord
-from loom.etl.ports.contracts import TargetWriter
+from loom.etl.ports import TargetWriter
 from loom.etl.schema._schema import ColumnSchema, SchemaNotFoundError, StructType
 from loom.etl.storage._config import AuditConfig, MissingTablePolicy
 from loom.etl.storage._file_locator import FileLocator, FileRoutes
@@ -606,7 +606,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
                              ``effective_date`` resolution.
 
         Returns:
-            A :class:`~loom.etl.HistorifyRepairReport` when a re-weave was
+            A :class:`~loom.etl.declarative.target.HistorifyRepairReport` when a re-weave was
             performed, or ``None`` for a normal forward-only run.
 
         Raises:

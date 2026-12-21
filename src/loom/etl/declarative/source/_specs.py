@@ -202,7 +202,7 @@ class FileSourceSpec(ProjectedSourceSpec):
         format:       I/O format (CSV, JSON, XLSX, Parquet).
         is_alias:     When ``True``, *path* is a logical alias resolved via
                       :class:`~loom.etl.storage.FileLocator` at runtime.
-                      Set automatically by :meth:`~loom.etl.FromFile.from_alias`.
+                      Set automatically by :meth:`~loom.etl.declarative.source.FromFile.from_alias`.
         read_options: Format-specific read options set via ``.with_options()``.
         columns:      Column names the step receives.  Lazy formats (CSV,
                       JSON, Parquet) push the selection to the scan; XLSX
@@ -248,7 +248,8 @@ class TempSourceSpec:
 
     Args:
         alias:     Name matching the ``execute()`` parameter.
-        temp_name: Logical intermediate name matching :class:`~loom.etl.IntoTemp`.
+        temp_name: Logical intermediate name matching
+                   :class:`~loom.etl.declarative.target.IntoTemp`.
         writers:   Names of the fan-in steps that run before the reader, set when the
                    pipeline is compiled. Empty for an intermediate of one step.
         scope:     How long the intermediate lives, set when the pipeline is compiled.
@@ -313,7 +314,7 @@ def validate_source_limit(limit: object) -> None:
 class MongoSourceSpec(ProjectedSourceSpec):
     """Normalized internal representation of a MongoDB ETL source.
 
-    Produced by :meth:`~loom.etl.FromMongo._to_spec`.
+    Produced by :meth:`~loom.etl.declarative.source.FromMongo._to_spec`.
     Consumed by the executor and the MongoDB reader of the engine.
 
     Args:

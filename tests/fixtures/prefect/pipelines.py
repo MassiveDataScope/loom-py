@@ -7,7 +7,7 @@ from typing import TypeVar
 
 import msgspec
 
-from loom.etl import ETLPipeline
+from loom.etl.pipeline import ETLPipeline
 
 ParamsT = TypeVar("ParamsT")
 

@@ -6,7 +6,9 @@ from datetime import date
 from typing import Any
 
 from loom.core.connections.aws import AwsClientConfig
-from loom.etl import ETLParams, ETLPipeline, ETLProcess, ETLStep, FromTable, IntoTable
+from loom.etl.declarative.source import FromTable
+from loom.etl.declarative.target import IntoTable
+from loom.etl.pipeline import ETLParams, ETLPipeline, ETLProcess, ETLStep
 
 
 class AcmeOrdersParams(ETLParams, frozen=True):  # type: ignore[misc]

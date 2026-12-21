@@ -14,9 +14,12 @@ import msgspec
 import pytest
 from prefect.runtime import flow_run as prefect_flow_run
 
-from loom.etl import ETLParams, ETLPipeline, ETLProcess, ETLRunner, ETLStep, FromTable, IntoTable
+from loom.etl.declarative.source import FromTable
+from loom.etl.declarative.target import IntoTable
 from loom.etl.maintenance._runner import MaintenanceReport
 from loom.etl.maintenance._step import MaintenanceStep
+from loom.etl.pipeline import ETLParams, ETLPipeline, ETLProcess, ETLStep
+from loom.etl.runner import ETLRunner
 from loom.prefect import backfill_flow, etl_flow
 from loom.prefect.event import PrefectEvent, PrefectKey
 from loom.prefect.flow import _backfill_body, _maintenance, _params

@@ -14,7 +14,7 @@ import pytest
 from pyspark.sql import types as T
 from pyspark.storagelevel import StorageLevel
 
-from loom.etl import EmptyReplaceError, IntoTable
+from loom.etl.declarative.target import EmptyReplaceError, IntoTable
 from loom.etl.engines.spark._writer import SparkTargetWriter
 from tests.unit.etl.doubles import lake
 

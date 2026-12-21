@@ -26,7 +26,7 @@ from loom.etl.declarative.source._specs import ClickHouseSourceSpec
 from loom.etl.engines.polars._clickhouse_connection import ClickHouseAccess
 from loom.etl.engines.polars._declared_read import PolarsDeclaredRead
 from loom.etl.event import ETLEvent, ETLKey
-from loom.etl.ports.contracts import ClientCommandExecutor, SourceReader
+from loom.etl.ports import ClientCommandExecutor, SourceReader
 
 _log = logging.getLogger(__name__)
 
@@ -48,10 +48,10 @@ class ClickHousePredicateDialect(SqlPredicateDialect):
 class ClickHouseSourceReader(SourceReader, ClientCommandExecutor):
     """Read ClickHouse sources and execute client commands via clickhouse-connect.
 
-    Implements both :class:`~loom.etl.ports.contracts.SourceReader` (DataFrame
-    reads) and :class:`~loom.etl.ports.contracts.ClientCommandExecutor`
+    Implements both :class:`~loom.etl.ports.SourceReader` (DataFrame
+    reads) and :class:`~loom.etl.ports.ClientCommandExecutor`
     (side-effect commands), so one instance can serve as both ``reader`` and
-    ``client_executor`` in :class:`~loom.etl.ETLRunner` — reusing a single
+    ``client_executor`` in :class:`~loom.etl.runner.ETLRunner` — reusing a single
     connection for both roles.
 
     Args:
@@ -146,7 +146,7 @@ class ClickHouseSourceReader(SourceReader, ClientCommandExecutor):
     def command(self, fn: Callable[[Any], None]) -> None:
         """Obtain the ClickHouse client and invoke *fn* with it.
 
-        Implements :class:`~loom.etl.ports.contracts.ClientCommandExecutor`
+        Implements :class:`~loom.etl.ports.ClientCommandExecutor`
         so the reader can be passed as ``client_executor`` to avoid opening
         a second connection when the runner already holds one.
 

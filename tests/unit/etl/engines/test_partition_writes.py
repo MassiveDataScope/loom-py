@@ -7,7 +7,7 @@ from datetime import date, datetime
 
 import pytest
 
-from loom.etl import col
+from loom.etl.declarative.expr import col
 from loom.etl.declarative.expr._params import params as p
 from loom.etl.declarative.target import IntoTable
 from loom.etl.event import ETLEvent, ETLKey

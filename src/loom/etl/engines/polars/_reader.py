@@ -24,7 +24,7 @@ from loom.etl.declarative.source._specs import (
     MongoSourceSpec,
 )
 from loom.etl.engines._format_registry import resolve_format_handler
-from loom.etl.ports.contracts import SourceReader
+from loom.etl.ports import SourceReader
 from loom.etl.storage._file_locator import FileLocator, FileRoutes
 from loom.etl.storage._locator import StorageLocator
 

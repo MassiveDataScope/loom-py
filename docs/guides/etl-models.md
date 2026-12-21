@@ -216,7 +216,7 @@ field and the type.
 Documents whose shape varies opt in per column:
 
 ```python
-from loom.etl import JsonMismatch
+from loom.etl.schema import JsonMismatch
 
 snapshots = FromTable("raw.snapshots").parse_json(
     "payload", Snapshot, on_mismatch=JsonMismatch.NULL

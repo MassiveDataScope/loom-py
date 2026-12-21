@@ -1,6 +1,6 @@
 """Client-mode target sentinel — no DataFrame is written.
 
-:class:`IntoClient` is the target declaration for :class:`~loom.etl.ClientStep`.
+:class:`IntoClient` is the target declaration for :class:`~loom.etl.pipeline.ClientStep`.
 It signals to the executor that this step has no frame output: instead, the
 step's ``execute()`` receives the engine client directly via a keyword argument.
 """
@@ -18,7 +18,7 @@ class ClientSpec(LocatedSpec):
 
     Produced by :meth:`IntoClient._to_spec`. Consumed by
     :class:`~loom.etl.executor.ETLExecutor` to route execution to
-    :class:`~loom.etl.ports.contracts.ClientCommandExecutor` instead of
+    :class:`~loom.etl.ports.ClientCommandExecutor` instead of
     the normal read → execute → write path.
 
     Never constructed directly in user code.
@@ -38,11 +38,11 @@ class ClientSpec(LocatedSpec):
 class IntoClient:
     """Declare that a step produces no DataFrame output.
 
-    Use as the ``target`` class variable on a :class:`~loom.etl.ClientStep`.
+    Use as the ``target`` class variable on a :class:`~loom.etl.pipeline.ClientStep`.
     The executor will inject the engine client (e.g. the ClickHouse native
     client) as a ``client`` keyword argument to ``execute()``.
 
-    This is the default ``target`` on :class:`~loom.etl.ClientStep`; you
+    This is the default ``target`` on :class:`~loom.etl.pipeline.ClientStep`; you
     rarely need to set it explicitly.
 
     Example::

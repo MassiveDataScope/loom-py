@@ -172,7 +172,7 @@ class DeclaredJsonColumn:
 
 @dataclass(frozen=True)
 class StepPlan:
-    """Compiled plan for a single :class:`~loom.etl.ETLStep`.
+    """Compiled plan for a single :class:`~loom.etl.pipeline.ETLStep`.
 
     Args:
         step_type:       The concrete ``ETLStep`` subclass.
@@ -248,7 +248,7 @@ ProcessStepNode = StepPlan | ParallelStepGroup
 
 @dataclass(frozen=True)
 class ProcessPlan:
-    """Compiled plan for an :class:`~loom.etl.ETLProcess`.
+    """Compiled plan for an :class:`~loom.etl.pipeline.ETLProcess`.
 
     Args:
         process_type: The concrete ``ETLProcess`` subclass.
@@ -312,7 +312,7 @@ PipelineProcessNode = ProcessPlan | ParallelProcessGroup
 
 @dataclass(frozen=True)
 class PipelinePlan:
-    """Compiled plan for an :class:`~loom.etl.ETLPipeline`.
+    """Compiled plan for an :class:`~loom.etl.pipeline.ETLPipeline`.
 
     Args:
         pipeline_type: The concrete ``ETLPipeline`` subclass.

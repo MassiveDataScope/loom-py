@@ -7,7 +7,7 @@ from typing import cast
 
 from loom.core.config import ConfigError
 from loom.core.plugins.entrypoints import EntryPointNotFoundError, InstalledEntryPoints
-from loom.etl.ports.contracts import ETLEngine
+from loom.etl.ports import ETLEngine
 
 _ENGINE_ENTRY_POINT_GROUP = "loom.etl.engines"
 

@@ -1,4 +1,4 @@
-"""The object a step receives for each of its :class:`~loom.etl.WithAgent` declarations."""
+"""The object a step receives for each of its :class:`~loom.etl.declarative.WithAgent`."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from loom.etl.compiler._plan import AgentBinding
-from loom.etl.ports.contracts import AgentBatchRunner
+from loom.etl.ports import AgentBatchRunner
 
 
 class AgentMapper:

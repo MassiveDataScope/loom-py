@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import tomllib
 from collections.abc import Callable
 from importlib.util import find_spec
@@ -51,10 +52,10 @@ class TestModuleReloadContracts:
     @pytest.mark.parametrize(
         "case",
         [
-            "loom.etl-FromTable",
+            "loom.etl.declarative.source-FromTable",
             "loom.etl.compiler-ETLCompiler",
             "loom.etl.executor-ETLExecutor",
-            "loom.etl.declarative-IntoTable",
+            "loom.etl.declarative.target-IntoTable",
             "loom.etl.pipeline-ETLStep",
             "loom.etl.runner-ETLRunner",
             "loom.etl.schema-ColumnSchema",
@@ -82,7 +83,7 @@ class TestModuleReloadContracts:
             "loom.core.observability.protocol-LifecycleObserver",
             "loom.etl.lineage.sinks._protocol-LineageStore",
             "loom.etl.pipeline._params-ETLParams",
-            "loom.etl.ports.contracts-TableDiscovery",
+            "loom.etl.ports._contracts-TableDiscovery",
             "loom.etl.lineage._config-ETLObservabilityConfig",
         ],
         ids=str,
@@ -127,14 +128,12 @@ class TestModuleReloadContracts:
         assert rendered == "col:a=lit:1"
         assert callable(predicate_utils.SqlPredicateDialect.render)
 
-    def test_invalid_stage_error_is_exported_only_by_loom_etl_and_the_compiler(self) -> None:
-        import loom.etl
+    def test_invalid_stage_error_is_exported_only_by_the_compiler(self) -> None:
         import loom.etl.compiler
         import loom.etl.runner
 
-        assert loom.etl.runner.__all__ == ["ETLRunner"]
+        assert loom.etl.runner.__all__ == ["ETLRunner", "RunAttempt"]
         assert find_spec("loom.etl.runner.errors") is None
-        assert loom.etl.InvalidStageError is loom.etl.compiler.InvalidStageError
         assert not hasattr(loom.etl.compiler, "filter_plan")
 
     def test_reload_source_and_target_modules_with_real_builder_calls(
@@ -189,7 +188,7 @@ class TestModuleReloadContracts:
         "case",
         [
             "loom.etl.declarative.target._history-IntoHistory",
-            "loom.etl.runner.core-ETLRunner",
+            "loom.etl.runner._core-ETLRunner",
             "loom.etl.runner._engines-ETLEngines",
             "loom.etl.runner.config_loader-_load_yaml",
             "loom.etl.storage._locator-StorageLocator",
@@ -249,7 +248,7 @@ class TestStableRuntimeContracts:
 
     def test_storage_protocols_runtime_checkable_contracts(self) -> None:
         from loom.etl.declarative.expr._refs import TableRef
-        from loom.etl.ports.contracts import (
+        from loom.etl.ports import (
             SourceReader,
             SQLExecutor,
             TableDiscovery,
@@ -319,11 +318,11 @@ class TestStableRuntimeContracts:
 
         assert not hasattr(owner, name)
 
-    def test_public_root_exports_are_importable(self) -> None:
-        import loom.etl as etl
+    def test_the_root_is_only_a_docstring(self) -> None:
+        tree = ast.parse(Path("src/loom/etl/__init__.py").read_text(encoding="utf-8"))
 
-        for name in ("FromTable", "IntoTable", "ETLRunner", "TableRef", "StepSQL"):
-            assert hasattr(etl, name)
+        assert len(tree.body) == 1
+        assert ast.get_docstring(tree)
 
 
 class TestTestingHelpersDeclareTheirPytestDependency:

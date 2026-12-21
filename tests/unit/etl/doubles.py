@@ -6,9 +6,10 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from loom.etl import ETLParams, ETLStep, FromTable, IntoTable
 from loom.etl.declarative.expr._refs import TableRef
-from loom.etl.declarative.target import UpdateSpec, UpsertSpec
+from loom.etl.declarative.source import FromTable
+from loom.etl.declarative.target import IntoTable, UpdateSpec, UpsertSpec
+from loom.etl.pipeline import ETLParams, ETLStep
 from loom.etl.storage import PathLocation, StorageLocator
 
 

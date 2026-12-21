@@ -19,7 +19,7 @@ class TempSpec(LocatedSpec):
 
     Args:
         temp_name:  Logical name identifying this intermediate.
-        temp_scope: Lifetime scope (:attr:`~loom.etl.TempScope.ATTEMPT` by default).
+        temp_scope: Lifetime scope (:attr:`~loom.etl.temp.TempScope.ATTEMPT` by default).
     """
 
     temp_name: str
