@@ -142,7 +142,7 @@ class FromMongo:
 
     def batch_size(self, n: int) -> FromMongo:
         """Override the pymongo cursor batch size (1–50 000)."""
-        if not isinstance(n, int) or not 1 <= n <= 50_000:
+        if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= 50_000:
             raise InvalidValue("batch_size must be an integer between 1 and 50000")
         return self._clone(_batch_size=n)
 

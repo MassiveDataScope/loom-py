@@ -344,7 +344,11 @@ class MongoSourceSpec(ProjectedSourceSpec):
     limit: int | None = None
 
     def __post_init__(self) -> None:
-        if not isinstance(self.batch_size, int) or not 1 <= self.batch_size <= 50_000:
+        if (
+            isinstance(self.batch_size, bool)
+            or not isinstance(self.batch_size, int)
+            or not 1 <= self.batch_size <= 50_000
+        ):
             raise InvalidValue("MongoSourceSpec.batch_size must be an integer between 1 and 50000")
         if self.limit is not None:
             validate_source_limit(self.limit)
@@ -406,7 +410,11 @@ class DynamoDBSourceSpec(ProjectedSourceSpec):
     total_segments: int | None = None
 
     def __post_init__(self) -> None:
-        if not isinstance(self.batch_size, int) or not 1 <= self.batch_size <= 10_000:
+        if (
+            isinstance(self.batch_size, bool)
+            or not isinstance(self.batch_size, int)
+            or not 1 <= self.batch_size <= 10_000
+        ):
             raise InvalidValue(
                 "DynamoDBSourceSpec.batch_size must be an integer between 1 and 10000"
             )

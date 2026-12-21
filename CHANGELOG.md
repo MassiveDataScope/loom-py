@@ -4,6 +4,10 @@
 
 ## 💥 Breaking
 
+- **ETL:** `FromMongo.batch_size`, `FromDynamoDB.batch_size` and their specs reject a value that is not an
+  integer (a float or a bool) with `InvalidValue` at declaration; the message reads
+  `batch_size must be an integer between 1 and <max>`.
+
 - **ETL:** `loom.etl` exports nothing; import each name from its sub-package. `loom.etl.declarative` and `loom.etl.pipeline` no longer re-export what `loom.etl.declarative.source`, `loom.etl.declarative.target` and `loom.etl.declarative.expr` export. Names that left the root:
   - `loom.etl.pipeline`: `ETLParams`, `ETLStep`, `StepSQL`, `ClientStep`, `ETLProcess`, `ETLPipeline`
   - `loom.core.config`: `OtelConfig`
@@ -2607,6 +2611,10 @@
 - **testing:** `InMemoryRepository` behaves like the SQLAlchemy store on two points. `create_many(IGNORE)` skips only the rows that collide on the IGNORE target, the business key when the model declares one and the primary key otherwise; a collision on any other unique key, a primary key that differs from the business key included, raises `Conflict` and stores nothing, where it used to overwrite the stored row and report both rows as inserted. `create` and `create_many` also refuse a repeated or stored business key, as its UNIQUE constraint does. A model with a composite primary key is accepted instead of raising `ConfigError`: rows are keyed by the tuple of key values, and `get_by_id`, `update` and `delete` take that tuple in key order, as `SQLAlchemyRepository` does. The id form is one `PrimaryKey` value (`loom.core.stores.repository.record`) the SQLAlchemy mixin now shares.
 
 ## 💥 Breaking
+
+- **ETL:** `FromMongo.batch_size`, `FromDynamoDB.batch_size` and their specs reject a value that is not an
+  integer (a float or a bool) with `InvalidValue` at declaration; the message reads
+  `batch_size must be an integer between 1 and <max>`.
 
 - **stores (sqlalchemy):** a store's migrations and schema tools connect with its `connect_args`, `connect_timeout` and `read_timeout`, as its runtime engine does: the shipped `env.py`, `check`, `create_schema`, `verify`, `ensure_range_partitions`, `detach_range_partitions`, `apply_bootstrap` and the `loom schema` commands. Before, they connected with the URL alone, so SSL, `server_settings` or `search_path` reached the application and not the migration, and a migration statement ran without the store's `read_timeout`. `SessionManager(url, *, echo=..., hide_parameters=..., connect_args=..., ...)` becomes `SessionManager(config: DatabaseConfig, ...)`, which takes those three from the section; `apply_bootstrap(superuser_url, ...)` takes the section at the superuser's URL; `loom schema audit drop-expired` and `ensure-partitions` read the configuration (`--config`, else `LOOM_CONFIG_DIR` or `./config`). A store section whose `connect_args` sets `user` or `password` is refused: the login is the URL's, or `username` and `password`.
   **Migration:** write `SessionManager(DatabaseConfig(url=Dsn(url)), ...)`, or pass the store's own section; move a login from `connect_args` into the URL or `username`/`password`; `apply_bootstrap(schema.database.with_url(superuser_url), schema.bootstrap, passwords)`; run the audit commands where the configuration is. A migration whose statements outlast the store's `read_timeout` runs from a configuration whose `read_timeout` is raised or unset, the one key that bounds it on the client.
