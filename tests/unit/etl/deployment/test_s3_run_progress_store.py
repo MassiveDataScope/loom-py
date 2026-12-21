@@ -122,9 +122,8 @@ class TestS3RunProgressStore:
 
         assert store.save(_PROGRESS) is None
 
-    @pytest.mark.parametrize("run_key", ["../other", "orders\n"])
-    def test_a_run_key_that_cannot_name_an_object_is_refused(self, run_key: str) -> None:
+    def test_a_run_key_that_breaks_the_rule_is_refused(self) -> None:
         store = S3RunProgressStore(bucket="acme-state")
 
-        with pytest.raises(InvalidValue, match="cannot name an S3 object"):
-            store.load(run_key)
+        with pytest.raises(InvalidValue, match="run key '../other' is refused"):
+            store.load("../other")

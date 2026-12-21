@@ -68,6 +68,7 @@ class TestRunProgress:
     ) -> None:
         stored = make(
             RunProgress,
+            run_key="orders",
             run_id="run-1",
             number=2,
             launches=("first",),

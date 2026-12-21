@@ -302,6 +302,10 @@ class TestRequest:
 
         assert coordinator(run_key_field=run_key_field).run(request).attempt.run_key == expected
 
+    def test_a_run_key_that_breaks_the_rule_is_refused(self) -> None:
+        with pytest.raises(InvalidValue, match="run key 'Sales' is refused"):
+            DeploymentRunRequest(run_key="Sales")
+
     @pytest.mark.parametrize("name", ["AcmeExtractProcess", "AcmeExtract"])
     def test_only_the_included_stages_run(self, coordinator: CoordinatorFactory, name: str) -> None:
         result = coordinator().run(msgspec.structs.replace(_FAILING_DAY, include=(name,)))

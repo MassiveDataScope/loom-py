@@ -1431,6 +1431,9 @@ one never skips the steps the other completed. A deployment named after its
 flow, or left unnamed, takes the flow name alone. When the name or the value
 has other characters than lower-case letters, digits, `-` and `_`, or the value
 has a `-`, the run key is written in those characters and ends in a digest.
+A run key given as it is, to `RunAttempt.first`, `DeploymentRunRequest` or a
+run-progress store, keeps the same rule: 1 to 255 lower-case ASCII letters,
+digits, `-` and `_`, or it is refused with `InvalidValue`.
 
 The names of a grouped deployment are words of letters and digits joined by
 single hyphens (`replay-model-by-day`), and the flow name must yield a Python

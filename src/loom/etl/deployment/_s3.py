@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from typing import Any, Final
 
 import msgspec
@@ -10,9 +9,9 @@ import msgspec
 from loom.connections.aws import AwsClients
 from loom.core.connections.aws import AwsClientConfig, AwsClientSource, aws_error_code
 from loom.core.errors import InvalidValue
+from loom.etl._run_attempt import _RunKey
 from loom.etl.deployment._progress import RunProgress
 
-_SAFE_RUN_KEY = re.compile(r"[a-zA-Z0-9_-]{1,256}")
 _NO_OBJECT: Final = "NoSuchKey"
 _SWAP_REFUSED: Final = frozenset({"PreconditionFailed", "ConditionalRequestConflict", _NO_OBJECT})
 
@@ -54,8 +53,8 @@ class S3RunProgressStore:
         """Return the stored progress with its revision, or ``None`` when the key has none.
 
         Raises:
-            InvalidValue: When *run_key* has characters that are unsafe in an S3 key, or
-                its object is not a run progress.
+            InvalidValue: When *run_key* breaks the rule of a run key, or its object
+                is not a run progress.
         """
         key = self._object_key(run_key)
         try:
@@ -81,7 +80,7 @@ class S3RunProgressStore:
             the one it was read from.
 
         Raises:
-            InvalidValue: When the run key has characters that are unsafe in an S3 key.
+            InvalidValue: When the run key breaks the rule of a run key.
         """
         read_from = (
             {"IfNoneMatch": "*"} if progress.revision is None else {"IfMatch": progress.revision}
@@ -107,12 +106,7 @@ class S3RunProgressStore:
         return self._clients.client("s3", self._config)
 
     def _object_key(self, run_key: str) -> str:
-        if not _SAFE_RUN_KEY.fullmatch(run_key):
-            raise InvalidValue(
-                f"run key {run_key!r} cannot name an S3 object: use up to 256 letters, digits, "
-                "hyphens and underscores."
-            )
-        return f"{self._prefix}/{run_key}.json"
+        return f"{self._prefix}/{_RunKey(run_key)}.json"
 
 
 __all__ = ["S3RunProgressStore"]

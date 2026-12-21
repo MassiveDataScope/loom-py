@@ -8,12 +8,11 @@ from typing import Self
 
 from loom.core.errors import InvalidValue
 from loom.core.model import LoomFrozenStruct
+from loom.etl._run_attempt import _RunKey
 
 _KEY_SEPARATOR = "__"
-_RUN_KEY_UNSAFE = re.compile(r"[^a-z0-9_-]")
 _RUN_KEY_DIGEST = re.compile(r"[0-9a-f]{12}")
 _RUN_KEY_DIGEST_LENGTH = 12
-_RUN_KEY_MAX_LENGTH = 255
 _GROUPED_NAME = re.compile(r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*")
 
 
@@ -110,12 +109,12 @@ class DeploymentIdentity(LoomFrozenStruct, frozen=True, kw_only=True):
             value: What tells this unit of work from the others of the deployment.
         """
         written = f"{self.key}-{value}"
-        plain = _RUN_KEY_UNSAFE.sub("_", written.lower())
+        plain = _RunKey.UNSAFE.sub("_", written.lower())
         ambiguous = "-" in value or _RUN_KEY_DIGEST.fullmatch(value)
-        if plain == written and not ambiguous and len(written) <= _RUN_KEY_MAX_LENGTH:
+        if plain == written and not ambiguous and len(written) <= _RunKey.MAX_LENGTH:
             return written
         digest = sha256(f"{self.key}/{value}".encode()).hexdigest()[:_RUN_KEY_DIGEST_LENGTH]
-        return f"{plain[: _RUN_KEY_MAX_LENGTH - len(digest) - 1]}-{digest}"
+        return f"{plain[: _RunKey.MAX_LENGTH - len(digest) - 1]}-{digest}"
 
     @property
     def label(self) -> str:
