@@ -2553,6 +2553,8 @@
 
 ## 🐛 Fixes
 
+- **Stores, streaming:** an address read with `${secrets:<name>}` reaches its driver. A relational store whose `url` is a secret used to fail to open with `ArgumentError: Could not parse SQLAlchemy URL`, since the plugin and the session manager parsed the masked text to find the backend and the pool class; they now ask the section's `backend_name` and `StoreEngine.default_pool_class()`. An `IntoTable` Delta `uri`, a Delta `storage_options` value and an inline SQLAlchemy `url` held as secrets used to become `***`, and a ClickHouse sink skipped its engine check on a store whose `url` is a secret. `Dsn.from_section` reads the address a resolved section holds, keeping a secret a reference.
+
 - **Prefect:** a flow YAML whose `environments` is not a mapping, even an empty list or `false`, raises a `ConfigError` that says so; a non-empty one used to fail with an `AttributeError`. An environment whose settings are neither a mapping nor null raises one too; it used to be skipped without a word.
 
 - **Prefect:** in a backfill or a maintenance flow, a parameter called `run_key` is an ordinary parameter; it no longer names the flow run.

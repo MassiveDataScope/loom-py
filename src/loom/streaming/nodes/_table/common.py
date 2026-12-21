@@ -100,7 +100,7 @@ from loom.core.errors import BoundaryValidationError, InvalidType, InvalidUse, I
 from loom.core.errors.codes import ErrorCode
 from loom.core.model.convert import to_column_value
 from loom.core.model.introspection import ModelDeclaration
-from loom.core.model.redaction import Dsn, RedactedMap
+from loom.core.model.redaction import Dsn, RedactedMap, SecretRef
 from loom.core.plugins.optional import import_optional
 from loom.core.stores.database import DatabaseConfig
 from loom.streaming.core._message import StreamPayload
@@ -387,8 +387,7 @@ class SqlAlchemySinkConfig:
         """
         table = str(config.get("table") or default_table).strip()
         store = str(config.get("store") or "").strip()
-        url_text = str(config.get("url") or "").strip()
-        url = Dsn(url_text) if url_text else None
+        url = Dsn.from_section(config.get("url"))
         known = (
             _SQLALCHEMY_SINK_KEYS
             if store
@@ -448,8 +447,8 @@ class DeltaSinkConfig:
         """
         _refuse_unknown_keys(config, _DELTA_SINK_KEYS, sink="Delta")
         table = str(config.get("table") or default_table).strip()
-        uri = str(config.get("uri") or "").strip()
-        if not uri:
+        uri = Dsn.from_section(config.get("uri"))
+        if uri is None:
             raise InvalidValue("Delta sink config requires a non-empty 'uri'.")
         raw_partition_by = config.get("partition_by") or []
         staging_config = _mapping_section(config, "staging")
@@ -461,11 +460,14 @@ class DeltaSinkConfig:
         )
         target_file_size_raw = config.get("target_file_size")
         return cls(
-            uri=Dsn(uri),
+            uri=uri,
             table=table,
             mode=_validate_delta_mode(config.get("mode", "append")),
             storage_options=RedactedMap(
-                {k: str(v) for k, v in (config.get("storage_options") or {}).items()}
+                {
+                    k: v if isinstance(v, SecretRef) else str(v)
+                    for k, v in (config.get("storage_options") or {}).items()
+                }
             ),
             partition_by=tuple(str(c) for c in raw_partition_by),
             target_file_size=int(target_file_size_raw)

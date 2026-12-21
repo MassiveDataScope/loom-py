@@ -6,11 +6,10 @@ from contextlib import asynccontextmanager
 from typing import Any, cast
 
 from sqlalchemy import MetaData, event
-from sqlalchemy.engine import URL, make_url
-from sqlalchemy.engine.default import DefaultDialect
+from sqlalchemy.engine import URL
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from sqlalchemy.orm import Session
-from sqlalchemy.pool import Pool, QueuePool
+from sqlalchemy.pool import QueuePool
 
 from loom.core.concurrency import run_to_completion
 from loom.core.di.container import LoomContainer
@@ -90,10 +89,8 @@ class SessionManager:
             TypeError: As :meth:`~loom.stores.sqlalchemy.engine.StoreEngine.create`,
                 when *engine_kwargs* names a keyword *config* decides.
         """
-        if session_settings is not None:
-            backend = make_url(str(config.url)).get_backend_name()
-            if backend != "postgresql":
-                raise InvalidValue("session_settings requires a postgresql URL")
+        if session_settings is not None and config.backend_name != "postgresql":
+            raise InvalidValue("session_settings requires a postgresql URL")
         engine_config: dict[str, object] = {
             "pool_pre_ping": pool_pre_ping,
             **engine_kwargs,
@@ -401,7 +398,7 @@ class SessionManager:
             A session manager whose engine has not opened any connection yet.
         """
         pool = config.pool.resolve(profile)
-        pool_class = manager_kwargs.get("poolclass") or _default_pool_class(str(config.url))
+        pool_class = manager_kwargs.get("poolclass") or StoreEngine(config).default_pool_class()
         queued = issubclass(pool_class, QueuePool)
         if not queued:
             _log.debug(SqlalchemyEvent.POOL_SIZING_OMITTED)
@@ -432,12 +429,6 @@ def bare_url(url: URL) -> str:
     return URL.create(
         url.drivername, host=url.host, port=url.port, database=url.database
     ).render_as_string()
-
-
-def _default_pool_class(url: str) -> type[Pool]:
-    parsed = make_url(url)
-    dialect = cast("type[DefaultDialect]", parsed.get_dialect())
-    return dialect.get_pool_class(parsed)
 
 
 def _refuse_an_expired_caller(_session: Session, transaction: Any, _connection: Any) -> None:

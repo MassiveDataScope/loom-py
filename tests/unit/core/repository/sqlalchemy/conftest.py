@@ -367,6 +367,23 @@ def watch_pool() -> Callable[[AsyncEngine], Counter[str]]:
     return watch
 
 
+class SecretStoreAt(Protocol):
+    def __call__(self, address: str, **store: object) -> ConfigContext: ...
+
+
+@pytest.fixture
+def secret_store_at() -> SecretStoreAt:
+    """The default store at ``${secrets:database_url}``, a ``value:`` secret holding *address*."""
+
+    def at(address: str, **store: object) -> ConfigContext:
+        return store_context(
+            {"backend": "sqlalchemy", "url": "${secrets:database_url}", **store},
+            secrets={"database_url": {"value": address}},
+        )
+
+    return at
+
+
 class SQLAlchemyWiringAt(Protocol):
     def __call__(self, url: str, *models: type[BaseModel], **schema: object) -> StoreWiring: ...
 

@@ -7,7 +7,7 @@ from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass
 from typing import Any, ClassVar, Final
 
-from sqlalchemy import MetaData, Time, inspect, make_url, text
+from sqlalchemy import MetaData, Time, inspect, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from loom.core.config import ConfigContext, ConfigError
@@ -93,7 +93,7 @@ class _Store:
         settings; its pooled connections are reset when they return. A
         connection-only store compiles no model, so it has no metadata of its own.
         """
-        postgres = make_url(str(config.url)).get_backend_name() == POSTGRES_DIALECT
+        postgres = config.backend_name == POSTGRES_DIALECT
         settings = (
             DeferredScopedSettings(config.schema.scopes, path=spec.path)
             if config.schema.mode == EXTERNAL and postgres

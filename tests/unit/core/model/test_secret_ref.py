@@ -8,7 +8,7 @@ import pickle
 import pytest
 
 from loom.core.config.convert import dump_config
-from loom.core.errors import SecretNotGranted
+from loom.core.errors import InvalidType, SecretNotGranted
 from loom.core.model import LoomFrozenStruct
 from loom.core.model.redaction import Dsn, RedactedMap, Secret, SecretRef
 from tests.unit.core.model.conftest import RecordingOpener
@@ -116,3 +116,36 @@ class TestSecretRefReveal:
 
         assert hash(options) == hash(RedactedMap({"auth": SecretRef("api_key")}))
         assert opener.opened == []
+
+
+class TestDsnFromSection:
+    def test_a_reference_stays_a_reference_read_on_reveal(self, opener: RecordingOpener) -> None:
+        address = Dsn.from_section(SecretRef("db_url").bound(opener))
+
+        assert opener.opened == []
+        assert address is not None
+        assert address.reveal() == "postgresql://app:pw@db:5432/app"
+
+    def test_an_address_with_a_password_passes_as_it_is(self) -> None:
+        written = Dsn("postgresql://app:pw@db:5432/app")
+
+        address = Dsn.from_section(written)
+
+        assert address is written
+        assert address.reveal() == "postgresql://app:pw@db:5432/app"
+
+    def test_text_is_read_stripped(self) -> None:
+        address = Dsn.from_section("  s3://lake/orders ")
+
+        assert address is not None
+        assert address.reveal() == "s3://lake/orders"
+
+    @pytest.mark.parametrize("value", [None, "", "   "])
+    def test_none_or_blank_text_holds_no_address(self, value: str | None) -> None:
+        assert Dsn.from_section(value) is None
+
+    def test_any_other_type_is_refused_naming_the_type_never_the_value(self) -> None:
+        with pytest.raises(InvalidType, match="got `int`") as raised:
+            Dsn.from_section(5432)
+
+        assert "5432" not in str(raised.value)
