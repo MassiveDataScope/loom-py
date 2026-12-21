@@ -2194,6 +2194,9 @@
 
 ## ✨ Features
 
+- **ETL:** `loom.etl.schema` exports `TimeUnit`, the units `DatetimeType` and `DurationType`
+  accept (`"ns"`, `"us"`, `"ms"`).
+
 - **ETL:** `DeploymentRunCoordinator` (`loom.etl.deployment`) runs a deployment from any
   launcher, such as a Lambda or an ECS task. It takes a `DeploymentRunRequest`, resolves its
   placeholders, continues a run that failed and returns a `DeploymentRunResult`. The Prefect
