@@ -513,7 +513,7 @@ single parameter, that parameter is named `component` (see "Applied" below).
 - `ETLCompilationError` keeps its constructor in 2.x and gains one
   `from_issue(issue)` classmethod. In 3.0 the constructor takes the issue
   directly.
-- Six ETL raises in `etl/compiler/_validators_step.py:462-543` share
+- Six ETL raises in `etl/compiler/_validators_step.py` share
   `INVALID_TARGET_TYPE` with six different messages, eight after #368. Each
   gets its own code (open question 4, decided).
 

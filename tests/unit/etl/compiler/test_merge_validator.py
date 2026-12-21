@@ -1,14 +1,16 @@
-"""Tests for validate_merge_spec: the checks an upsert() or update() target must pass."""
+"""Tests for check_merge_spec: the checks an upsert() or update() target must pass."""
 
 from __future__ import annotations
 
 from dataclasses import replace
+from functools import partial
 
 import pytest
 
 from loom.etl.compiler import ETLCompilationError
 from loom.etl.compiler._errors import ETLErrorCode
-from loom.etl.compiler._validators import validate_merge_spec
+from loom.etl.compiler._plan import TargetBinding
+from loom.etl.compiler._validators_step import StepCompilationContext
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.target import TargetSpec
 from loom.etl.declarative.target._table import AppendSpec
@@ -16,6 +18,9 @@ from tests.unit.etl.compiler.doubles import AppendOutStep
 from tests.unit.etl.doubles import UPDATE, UPSERT
 
 _REF = TableRef("t.out")
+_CONTEXT = partial(
+    StepCompilationContext, step_type=AppendOutStep, params_type=object, source_bindings=()
+)
 
 
 class TestValidateMergeSpec:
@@ -36,10 +41,10 @@ class TestValidateMergeSpec:
         ],
     )
     def test_a_valid_merge_spec_passes(self, spec: TargetSpec) -> None:
-        validate_merge_spec(AppendOutStep, spec)
+        _CONTEXT(target_binding=TargetBinding(spec=spec)).check_merge_spec()
 
     def test_a_spec_that_is_not_a_merge_passes_unchecked(self) -> None:
-        validate_merge_spec(AppendOutStep, AppendSpec(table_ref=_REF))
+        _CONTEXT(target_binding=TargetBinding(spec=AppendSpec(table_ref=_REF))).check_merge_spec()
 
     @pytest.mark.parametrize(
         ("spec", "code", "match"),
@@ -92,6 +97,6 @@ class TestValidateMergeSpec:
         self, spec: TargetSpec, code: ETLErrorCode, match: str
     ) -> None:
         with pytest.raises(ETLCompilationError, match=match) as refused:
-            validate_merge_spec(AppendOutStep, spec)
+            _CONTEXT(target_binding=TargetBinding(spec=spec)).check_merge_spec()
 
         assert refused.value.code is code

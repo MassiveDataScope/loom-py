@@ -19,14 +19,7 @@ from loom.etl.compiler._plan import (
     StepPlan,
     TargetBinding,
 )
-from loom.etl.compiler._validators import (
-    StepCompilationContext,
-    validate_execute_signature,
-    validate_merge_spec,
-    validate_param_exprs,
-    validate_params_compat,
-    validate_step,
-)
+from loom.etl.compiler._validators_step import StepCompilationContext
 
 __all__ = [
     "ETLCompiler",
@@ -45,9 +38,4 @@ __all__ = [
     "ParallelStepGroup",
     "ParallelProcessGroup",
     "StepCompilationContext",
-    "validate_execute_signature",
-    "validate_param_exprs",
-    "validate_params_compat",
-    "validate_step",
-    "validate_merge_spec",
 ]

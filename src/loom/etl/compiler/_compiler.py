@@ -45,15 +45,13 @@ from loom.etl.compiler._plan import (
     ProcessStepNode,
     StepPlan,
 )
-from loom.etl.compiler._validators import validate_params_compat
 from loom.etl.compiler._validators_agents import (
     validate_plan_agents,
     validate_process_agents,
     validate_step_agents,
 )
 from loom.etl.compiler._validators_plan import CatalogTables, WrittenTemps
-from loom.etl.compiler._validators_step import StepCompilationContext, validate_step
-from loom.etl.declarative.target import AppendSpec
+from loom.etl.compiler._validators_step import StepCompilationContext, validate_params_compat
 from loom.etl.event import ETLEvent, ETLKey
 from loom.etl.pipeline._pipeline import ETLPipeline, ETLProcess
 from loom.etl.pipeline._step import ETLStep
@@ -264,17 +262,16 @@ class ETLCompiler:
         target_binding = resolve_target_binding(step_type)
         config_bindings = resolve_config_bindings(step_type)
         agent_bindings = resolve_agent_bindings(step_type)
-        validate_step(
-            StepCompilationContext(
-                step_type=step_type,
-                params_type=params_type,
-                source_bindings=source_bindings,
-                target_binding=target_binding,
-                config_bindings=config_bindings,
-                agent_bindings=agent_bindings,
-            )
+        context = StepCompilationContext(
+            step_type=step_type,
+            params_type=params_type,
+            source_bindings=source_bindings,
+            target_binding=target_binding,
+            config_bindings=config_bindings,
+            agent_bindings=agent_bindings,
         )
-        _warn_append_target(step_type, target_binding.spec)
+        context.validate()
+        context.warn_append_target()
         _log.debug(ETLEvent.STEP_COMPILED, extra={ETLKey.STEP: step_type.__name__})
         return StepPlan(
             step_type=step_type,
@@ -310,11 +307,3 @@ def _require_params_type(cls: type[Any], kind: str) -> type[Any]:
             ETLErrorCode.MISSING_GENERIC_PARAM.issue(component=cls, kind=kind)
         )
     return cast(type[Any], pt)
-
-
-def _warn_append_target(step_type: type[Any], spec: object) -> None:
-    if isinstance(spec, AppendSpec):
-        _log.warning(
-            ETLEvent.APPEND_TARGET_COMPILED,
-            extra={ETLKey.STEP: step_type.__name__, ETLKey.TABLE: spec.table_ref.ref},
-        )

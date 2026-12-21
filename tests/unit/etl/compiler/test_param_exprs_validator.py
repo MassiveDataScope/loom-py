@@ -1,8 +1,9 @@
-"""Unit tests for compiler._validators ParamExpr field validation."""
+"""Unit tests for compiler._validators_step ParamExpr field validation."""
 
 from __future__ import annotations
 
 from datetime import date
+from functools import partial
 from typing import Any
 
 import pytest
@@ -10,7 +11,7 @@ import pytest
 from loom.etl.compiler import ETLCompilationError
 from loom.etl.compiler._errors import ETLErrorCode
 from loom.etl.compiler._plan import SourceBinding, TargetBinding
-from loom.etl.compiler._validators import validate_param_exprs
+from loom.etl.compiler._validators_step import StepCompilationContext
 from loom.etl.declarative.expr import col
 from loom.etl.declarative.expr._params import params as p
 from loom.etl.declarative.expr._refs import TableRef
@@ -22,6 +23,10 @@ from loom.etl.declarative.target._table import (
 )
 from loom.etl.pipeline import ETLParams
 from tests.unit.etl.compiler.doubles import AppendOutStep, RunDateCountryETLParams
+
+_CONTEXT = partial(
+    StepCompilationContext, step_type=AppendOutStep, params_type=RunDateCountryETLParams
+)
 
 
 def _append_target() -> TargetBinding:
@@ -44,52 +49,37 @@ def _source_binding(*predicates: Any) -> SourceBinding:
 
 
 class TestParamExprFields:
-    # ---------------------------------------------------------------------------
-    # No predicates — always valid
-    # ---------------------------------------------------------------------------
-
     def test_no_predicates_passes(self) -> None:
-        validate_param_exprs(AppendOutStep, RunDateCountryETLParams, (), _append_target())
-
-    # ---------------------------------------------------------------------------
-    # Valid field references
-    # ---------------------------------------------------------------------------
+        _CONTEXT(source_bindings=(), target_binding=_append_target()).check_param_exprs()
 
     def test_valid_source_predicate_passes(self) -> None:
-        pred = col("year") == p.run_date.year  # run_date is a declared field
-        validate_param_exprs(
-            AppendOutStep, RunDateCountryETLParams, (_source_binding(pred),), _append_target()
-        )
+        pred = col("year") == p.run_date.year
+        _CONTEXT(
+            source_bindings=(_source_binding(pred),), target_binding=_append_target()
+        ).check_param_exprs()
 
     def test_a_literal_partition_value_names_no_param(self) -> None:
         values: Any = (("country", "es"),)
         spec = ReplacePartitionValuesSpec(table_ref=TableRef("t.out"), values=values)
 
-        validate_param_exprs(AppendOutStep, RunDateCountryETLParams, (), TargetBinding(spec=spec))
+        _CONTEXT(source_bindings=(), target_binding=TargetBinding(spec=spec)).check_param_exprs()
 
     def test_valid_replace_where_predicate_passes(self) -> None:
-        pred = col("country") == p.country  # country is a declared field
-        validate_param_exprs(
-            AppendOutStep, RunDateCountryETLParams, (), _replace_where_target(pred)
-        )
+        pred = col("country") == p.country
+        _CONTEXT(source_bindings=(), target_binding=_replace_where_target(pred)).check_param_exprs()
 
     def test_nested_attribute_on_valid_field_passes(self) -> None:
-        # params.run_date.year — run_date is valid; .year is datetime.date attr, not validated
         pred = col("year") == p.run_date.year
-        validate_param_exprs(
-            AppendOutStep, RunDateCountryETLParams, (_source_binding(pred),), _append_target()
-        )
-
-    # ---------------------------------------------------------------------------
-    # Unknown field references raise ETLCompilationError
-    # ---------------------------------------------------------------------------
+        _CONTEXT(
+            source_bindings=(_source_binding(pred),), target_binding=_append_target()
+        ).check_param_exprs()
 
     def test_unknown_field_in_source_predicate_raises(self) -> None:
         pred = col("year") == p.bad_field
         bindings = (_source_binding(pred),)
         target = _append_target()
         with pytest.raises(ETLCompilationError) as exc_info:
-            validate_param_exprs(AppendOutStep, RunDateCountryETLParams, bindings, target)
+            _CONTEXT(source_bindings=bindings, target_binding=target).check_param_exprs()
         assert exc_info.value.code == ETLErrorCode.UNKNOWN_PARAM_FIELD
         assert exc_info.value.field == "bad_field"
 
@@ -111,20 +101,16 @@ class TestParamExprFields:
     )
     def test_an_unknown_field_in_a_replace_target_raises(self, target: TargetBinding) -> None:
         with pytest.raises(ETLCompilationError) as exc_info:
-            validate_param_exprs(AppendOutStep, RunDateCountryETLParams, (), target)
+            _CONTEXT(source_bindings=(), target_binding=target).check_param_exprs()
         assert exc_info.value.code == ETLErrorCode.UNKNOWN_PARAM_FIELD
         assert exc_info.value.field == "unknown_region"
-
-    # ---------------------------------------------------------------------------
-    # Compound predicates (AND / OR / NOT / IN) are traversed recursively
-    # ---------------------------------------------------------------------------
 
     def test_and_predicate_both_sides_traversed(self) -> None:
         pred = (col("year") == p.run_date.year) & (col("country") == p.bad_field)
         bindings = (_source_binding(pred),)
         target = _append_target()
         with pytest.raises(ETLCompilationError) as exc_info:
-            validate_param_exprs(AppendOutStep, RunDateCountryETLParams, bindings, target)
+            _CONTEXT(source_bindings=bindings, target_binding=target).check_param_exprs()
         assert exc_info.value.field == "bad_field"
 
     def test_or_predicate_traversed(self) -> None:
@@ -132,33 +118,28 @@ class TestParamExprFields:
         bindings = (_source_binding(pred),)
         target = _append_target()
         with pytest.raises(ETLCompilationError):
-            validate_param_exprs(AppendOutStep, RunDateCountryETLParams, bindings, target)
+            _CONTEXT(source_bindings=bindings, target_binding=target).check_param_exprs()
 
     def test_not_predicate_traversed(self) -> None:
         pred = ~(col("a") == p.missing)
         bindings = (_source_binding(pred),)
         target = _append_target()
         with pytest.raises(ETLCompilationError):
-            validate_param_exprs(AppendOutStep, RunDateCountryETLParams, bindings, target)
+            _CONTEXT(source_bindings=bindings, target_binding=target).check_param_exprs()
 
     def test_in_predicate_ref_traversed(self) -> None:
         pred = col("country").isin(p.country)  # type: ignore[arg-type]
-        validate_param_exprs(
-            AppendOutStep, RunDateCountryETLParams, (_source_binding(pred),), _append_target()
-        )
+        _CONTEXT(
+            source_bindings=(_source_binding(pred),), target_binding=_append_target()
+        ).check_param_exprs()
 
     def test_in_predicate_unknown_ref_raises(self) -> None:
         pred = col("x").isin(p.bad)  # type: ignore[arg-type]
         bindings = (_source_binding(pred),)
         target = _append_target()
         with pytest.raises(ETLCompilationError) as exc_info:
-            validate_param_exprs(AppendOutStep, RunDateCountryETLParams, bindings, target)
+            _CONTEXT(source_bindings=bindings, target_binding=target).check_param_exprs()
         assert exc_info.value.field == "bad"
-
-
-# ---------------------------------------------------------------------------
-# Non-msgspec params type is skipped gracefully
-# ---------------------------------------------------------------------------
 
 
 class _PlainParams:
@@ -168,14 +149,11 @@ class _PlainParams:
 class TestNonStructParams:
     def test_non_struct_params_skipped(self) -> None:
         pred = col("year") == p.anything_goes
-        validate_param_exprs(
-            AppendOutStep, _PlainParams, (_source_binding(pred),), _append_target()
-        )
-
-
-# ---------------------------------------------------------------------------
-# Read-only properties on the params class are known fields
-# ---------------------------------------------------------------------------
+        _CONTEXT(
+            params_type=_PlainParams,
+            source_bindings=(_source_binding(pred),),
+            target_binding=_append_target(),
+        ).check_param_exprs()
 
 
 class PartitionDayWithMethodParams(ETLParams):
@@ -192,22 +170,30 @@ class PartitionDayWithMethodParams(ETLParams):
 class TestParamExprProperties:
     def test_property_reference_passes(self) -> None:
         pred = col("day") == p.partition_day.year
-        validate_param_exprs(
-            AppendOutStep, PartitionDayWithMethodParams, (_source_binding(pred),), _append_target()
-        )
+        _CONTEXT(
+            params_type=PartitionDayWithMethodParams,
+            source_bindings=(_source_binding(pred),),
+            target_binding=_append_target(),
+        ).check_param_exprs()
 
     def test_property_reference_in_replace_where_passes(self) -> None:
         pred = col("day") == p.partition_day
-        validate_param_exprs(
-            AppendOutStep, PartitionDayWithMethodParams, (), _replace_where_target(pred)
-        )
+        _CONTEXT(
+            params_type=PartitionDayWithMethodParams,
+            source_bindings=(),
+            target_binding=_replace_where_target(pred),
+        ).check_param_exprs()
 
     def test_method_reference_still_raises(self) -> None:
         pred = col("day") == p.not_a_property
         sources = (_source_binding(pred),)
         target = _append_target()
         with pytest.raises(ETLCompilationError) as exc_info:
-            validate_param_exprs(AppendOutStep, PartitionDayWithMethodParams, sources, target)
+            _CONTEXT(
+                params_type=PartitionDayWithMethodParams,
+                source_bindings=sources,
+                target_binding=target,
+            ).check_param_exprs()
         assert exc_info.value.code == ETLErrorCode.UNKNOWN_PARAM_FIELD
         assert exc_info.value.field == "not_a_property"
 
@@ -216,6 +202,10 @@ class TestParamExprProperties:
         sources = (_source_binding(pred),)
         target = _append_target()
         with pytest.raises(ETLCompilationError) as exc_info:
-            validate_param_exprs(AppendOutStep, PartitionDayWithMethodParams, sources, target)
+            _CONTEXT(
+                params_type=PartitionDayWithMethodParams,
+                source_bindings=sources,
+                target_binding=target,
+            ).check_param_exprs()
         assert exc_info.value.code == ETLErrorCode.UNKNOWN_PARAM_FIELD
         assert exc_info.value.field == "bad_field"
