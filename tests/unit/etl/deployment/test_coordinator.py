@@ -306,6 +306,10 @@ class TestRequest:
         with pytest.raises(InvalidValue, match="run_key is refused"):
             DeploymentRunRequest(run_key="Sales")
 
+    def test_a_decoded_run_key_that_breaks_the_rule_is_refused(self) -> None:
+        with pytest.raises(msgspec.ValidationError, match="run_key is refused"):
+            msgspec.json.decode(b'{"run_key": "Sales"}', type=DeploymentRunRequest)
+
     @pytest.mark.parametrize("name", ["AcmeExtractProcess", "AcmeExtract"])
     def test_only_the_included_stages_run(self, coordinator: CoordinatorFactory, name: str) -> None:
         result = coordinator().run(msgspec.structs.replace(_FAILING_DAY, include=(name,)))

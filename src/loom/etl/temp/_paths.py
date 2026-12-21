@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from loom.core.errors import InvalidValue
 from loom.etl._folder_name import FolderName
-from loom.etl._run_attempt import RunAttempt
+from loom.etl._run_attempt import RunAttempt, _RunKey
 from loom.etl._uri import join_uri
 from loom.etl.declarative._temp_scope import TempScope
 
@@ -51,9 +51,9 @@ class TempRoot:
         """The folder shared by every attempt of *run_key*.
 
         Raises:
-            InvalidValue: When *run_key* cannot name a folder.
+            InvalidValue: When *run_key* breaks the rule of a run key.
         """
-        return self._child("run-keys", run_key)
+        return self._child("run-keys", _RunKey(run_key))
 
     def _child(self, parent: str, name: str) -> str:
         """The folder *name* of *parent*, refusing a name that could open another folder."""

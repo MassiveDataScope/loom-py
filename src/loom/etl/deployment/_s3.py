@@ -85,12 +85,13 @@ class S3RunProgressStore:
         read_from = (
             {"IfNoneMatch": "*"} if progress.revision is None else {"IfMatch": progress.revision}
         )
+        key = self._object_key(progress.run_key)
         fields = msgspec.to_builtins(progress)
         del fields["revision"]
         try:
             stored = self._s3.put_object(
                 Bucket=self._bucket,
-                Key=self._object_key(progress.run_key),
+                Key=key,
                 Body=msgspec.json.encode(fields),
                 ContentType="application/json",
                 **read_from,

@@ -57,8 +57,10 @@ class TestRunKey:
         ],
     )
     def test_a_key_that_breaks_the_rule_is_refused_with_the_rule(self, key: str) -> None:
-        with pytest.raises(
-            InvalidValue,
-            match="is refused: a run key is 1 to 255 lower-case ASCII letters, digits, '-' and '_'",
-        ):
+        with pytest.raises(InvalidValue) as refused:
             _RunKey(key)
+
+        assert str(refused.value) == (
+            "run_key is refused: a run key is 1 to 255 lower-case ASCII letters, digits, "
+            "'-' and '_'."
+        )

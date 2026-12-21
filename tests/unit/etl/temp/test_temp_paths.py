@@ -23,14 +23,20 @@ class TestTempRoot:
 
         assert TempRoot("s3://bucket/tmp/").folder(scope, attempt) == f"s3://bucket/tmp/{folder}"
 
-    @pytest.mark.parametrize("run_key", ["sales-2026_12", "sales.v2", "2026-12-19"])
+    @pytest.mark.parametrize("run_key", ["sales-2026_12", "2026-12-19"])
     def test_a_plain_run_key_names_its_folder(self, run_key: str) -> None:
         folder = TempRoot("s3://bucket/tmp").run_key(run_key)
 
         assert folder == f"s3://bucket/tmp/run-keys/{run_key}"
 
+    def test_a_run_key_that_breaks_the_rule_is_refused(self) -> None:
+        root = TempRoot("s3://bucket/tmp")
+
+        with pytest.raises(InvalidValue, match="run_key is refused"):
+            root.run_key("sales.v2")
+
     @pytest.mark.parametrize(
-        "run_key",
+        "attempt_id",
         [
             "",
             ".",
@@ -47,8 +53,8 @@ class TestTempRoot:
             "Sales",
         ],
     )
-    def test_a_run_key_that_could_reach_other_runs_is_refused(self, run_key: str) -> None:
-        root = TempRoot("s3://bucket/tmp")
+    def test_an_attempt_id_that_could_reach_other_runs_is_refused(self, attempt_id: str) -> None:
+        attempt = RunAttempt(run_id="run-1", attempt_id=attempt_id)
 
         with pytest.raises(InvalidValue, match="temp folder"):
-            root.run_key(run_key)
+            TempRoot("s3://bucket/tmp").folder(TempScope.ATTEMPT, attempt)

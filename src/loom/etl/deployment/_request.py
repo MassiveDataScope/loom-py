@@ -30,7 +30,8 @@ class DeploymentRunRequest(LoomFrozenStruct, frozen=True, kw_only=True, forbid_u
             process is in another one.
 
     Raises:
-        InvalidValue: When *run_key* breaks the rule of a run key.
+        InvalidValue: When *run_key* breaks the rule of a run key. Decoding a request
+            from JSON reports the same refusal as ``msgspec.ValidationError``.
     """
 
     params: dict[str, Any] = {}

@@ -6,6 +6,7 @@ import json
 from datetime import UTC, datetime
 from typing import Any
 
+import msgspec
 import pytest
 
 from loom.core.connections.aws import aws_error_code
@@ -18,7 +19,7 @@ from loom.etl.deployment import (
 )
 from loom.etl.lineage._records import RunStatus
 from loom.testing import make
-from tests.unit.etl.deployment.doubles import BusyS3
+from tests.unit.etl.deployment.doubles import BusyS3, UnreachableS3
 
 _OBJECT = {"Bucket": "acme-state", "Key": "loom/run-progress/orders-2024-01-01.json"}
 _PROGRESS = make(
@@ -122,8 +123,15 @@ class TestS3RunProgressStore:
 
         assert store.save(_PROGRESS) is None
 
-    def test_a_run_key_that_breaks_the_rule_is_refused(self) -> None:
-        store = S3RunProgressStore(bucket="acme-state")
+    @pytest.mark.parametrize("operation", ["load", "save"])
+    def test_a_run_key_that_breaks_the_rule_is_refused_before_s3_is_asked(
+        self, operation: str
+    ) -> None:
+        store = S3RunProgressStore(bucket="acme-state", clients=UnreachableS3())
+        argument = {
+            "load": "../other",
+            "save": msgspec.structs.replace(_PROGRESS, run_key="../other"),
+        }[operation]
 
         with pytest.raises(InvalidValue, match="run_key is refused"):
-            store.load("../other")
+            getattr(store, operation)(argument)
