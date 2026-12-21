@@ -42,19 +42,13 @@ from loom.core.log_names import LogField
 from loom.core.model import ModelDeclaration, is_pydantic_model, loom_type, msgspec_type
 from loom.core.model._json_schema import DEFS, DEFS_PREFIX, REF, definition, is_scalar, without_null
 from loom.core.model.inference import Annotation
+from loom.core.stores.repository import PaginationMode
 from loom.core.stores.repository.cursor import cursor_carries
 from loom.core.stores.repository.query import CursorResult, PageResult, QuerySpec
 from loom.core.use_case.field_ref import FieldRef
 from loom.rest.constants import LIMIT_DEFAULT, QueryParam
 from loom.rest.event import RestEvent
-from loom.rest.model import (
-    ALL,
-    DeclaredFields,
-    PaginationMode,
-    RestApiDefaults,
-    RestInterface,
-    RestRoute,
-)
+from loom.rest.model import ALL, DeclaredFields, RestApiDefaults, RestInterface, RestRoute
 from loom.rest.selection import (
     InterfaceCompilationError,
     KeyedRoute,

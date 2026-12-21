@@ -318,8 +318,9 @@ class RestockWorkflowUseCase(UseCase[Product, RestockWorkflowResponse]):
 ### 8. Declare REST interfaces
 
 ```python
+from loom.core.stores.repository import PaginationMode
 from loom.rest.autocrud import GeneratedCrud
-from loom.rest.model import PaginationMode, RestInterface, RestRoute
+from loom.rest.model import RestInterface, RestRoute
 
 
 class ProductRestInterface(RestInterface[Product]):

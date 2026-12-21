@@ -4,6 +4,13 @@
 
 ## 💥 Breaking
 
+- **HTTP:** every REST and auth name has one import path, the module that defines it:
+  `AuthenticationUnavailable` and `InvalidCredentials` from `loom.http.auth.errors` (no longer
+  `loom.http.auth.abc`); `JwtAlgorithm`, `JwtPublicKey` and `SUPPORTED_ALGORITHMS` from
+  `loom.http.auth.keys` (no longer `loom.http.auth.config`); `JwtIssuer` from
+  `loom.http.auth.issuer` (no longer `loom.http.auth.jwt`); `PaginationMode` from
+  `loom.core.stores.repository` (no longer `loom.rest.model`).
+
 - **ETL:** one rule decides a valid run key: 1 to 255 lower-case ASCII letters, digits, `-` and
   `_`. `RunAttempt`, `DeploymentRunRequest`, `S3RunProgressStore.load`/`save` and
   `ETLRunner.cleanup_run_key` refuse any other key, such as `Sales` or `orders.2024`, with

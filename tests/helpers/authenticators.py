@@ -5,7 +5,8 @@ from __future__ import annotations
 from typing import cast
 
 from loom.core.identity import Identity
-from loom.http.auth.abc import Authenticator, InvalidCredentials, RequestCredentials
+from loom.http.auth.abc import Authenticator, RequestCredentials
+from loom.http.auth.errors import InvalidCredentials
 from loom.testing import make
 
 SUBJECT_HEADER = "x-subject"
