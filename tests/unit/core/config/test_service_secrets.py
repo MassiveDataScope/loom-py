@@ -9,7 +9,7 @@ import pickle
 import msgspec
 import pytest
 
-from loom.core.config import ConfigError
+from loom.core.config import ConfigContext, ConfigError
 from loom.core.config.convert import dump_config
 from loom.core.config.errors import SecretFieldError
 from loom.core.config.event import ConfigEvent
@@ -19,7 +19,7 @@ from loom.core.model.redaction import Dsn, RedactedMap, Secret, SecretRef
 from tests.helpers.aws_island import FakeAwsIsland
 from tests.helpers.loggers import CapturedLog
 from tests.unit.core.config.conftest import SHOP_SECRETS, ShopConfig
-from tests.unit.core.config.doubles import RecordingFileSystem
+from tests.unit.core.config.doubles import FixedSecretReader, RecordingFileSystem, YamlTree
 
 
 class PaymentsConfig(LoomFrozenStruct, frozen=True, kw_only=True):
@@ -44,6 +44,15 @@ class PaymentKeys(msgspec.Struct, kw_only=True):
 
 class DriverOptions(LoomFrozenStruct, frozen=True, kw_only=True):
     options: RedactedMap
+
+
+class AddressedPayments(LoomFrozenStruct, frozen=True, kw_only=True):
+    api_key: Secret[str]
+    url: Dsn
+
+
+class PortConfig(LoomFrozenStruct, frozen=True, kw_only=True):
+    port: Secret[int]
 
 
 class StoreAddress(LoomFrozenStruct, frozen=True, kw_only=True):
@@ -227,6 +236,41 @@ class TestNothingReadBeforeReveal:
             ["ssm"],
             ["/keys/mail.txt"],
         )
+
+
+class TestRevealedType:
+    @pytest.fixture
+    def numeric_secret(self, yaml_tree: YamlTree) -> ConfigContext:
+        document = {
+            "secrets": {"api_key": {"ssm": "/shop/api-key"}},
+            "payments": {"api_key": "${secrets:api_key}", "url": "${secrets:api_key}"},
+        }
+        return ConfigContext.from_yaml(
+            yaml_tree.document(document), secret_reader=FixedSecretReader(4242)
+        )
+
+    def test_a_secret_of_another_type_than_its_field_fails_at_reveal(
+        self, numeric_secret: ConfigContext
+    ) -> None:
+        payments = numeric_secret.section("payments", AddressedPayments)
+
+        with pytest.raises(ConfigError, match="secret 'api_key' is not a valid str") as refused:
+            payments.api_key.reveal()
+        assert "4242" not in str(refused.value)
+
+    def test_an_address_of_another_type_than_text_fails_at_reveal(
+        self, numeric_secret: ConfigContext
+    ) -> None:
+        payments = numeric_secret.section("payments", AddressedPayments)
+
+        with pytest.raises(ConfigError, match="secret 'api_key' is not a valid str"):
+            payments.url.reveal()
+
+    def test_a_secret_is_read_as_the_type_of_its_field(self, yaml_tree: YamlTree) -> None:
+        document = {"secrets": {"port": {"value": "5432"}}, "db": {"port": "${secrets:port}"}}
+        config = ConfigContext.from_yaml(yaml_tree.document(document))
+
+        assert config.section("db", PortConfig).port.reveal() == 5432
 
 
 class TestWhoOpensASecret:

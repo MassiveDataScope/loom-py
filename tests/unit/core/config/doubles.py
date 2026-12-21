@@ -86,3 +86,13 @@ class RecordingFileSystem(MemoryFileSystem):
         if "r" in mode:
             self.opened.append(path)
         return super()._open(path, mode, *args, **kwargs)
+
+
+class FixedSecretReader:
+    """A secret reader that answers every fetch with *value*, as a JSON key could."""
+
+    def __init__(self, value: object) -> None:
+        self._value = value
+
+    def read(self, source: Any, config: Any) -> object:
+        return self._value

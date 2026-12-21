@@ -59,7 +59,8 @@ class _Decoder:
     @staticmethod
     def _reference(typ: Any, origin: Any, value: SecretRef) -> Secret[Any] | Dsn:
         if origin is Secret:
-            return value
+            args = get_args(typ)
+            return value.typed(args[0] if args else str)
         if typ is Dsn:
             return value.as_dsn()
         raise InvalidType(f"Expected `{getattr(typ, '__name__', typ)}`, got a secret")

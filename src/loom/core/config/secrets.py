@@ -19,6 +19,8 @@ from dataclasses import dataclass
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, Final, Protocol, cast
 
+import msgspec
+
 from loom.core.config.errors import ConfigError
 from loom.core.config.file import read_file
 from loom.core.config.keys import FASTAPI_ENTRY, INTERPOLATION, ConfigSection
@@ -56,7 +58,8 @@ class SecretSource(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_f
     @property
     def path(self) -> str | None:
         """The parameter, secret, file or object it is read from; ``None`` for a value."""
-        return next((path for path in (self.ssm, self.secretsmanager, self.file) if path), None)
+        origin = self.origin
+        return None if origin is SecretOrigin.VALUE else cast("str", getattr(self, origin))
 
     @classmethod
     def from_written(cls, name: str, written: object) -> SecretSource:
@@ -76,15 +79,16 @@ class SecretSource(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_f
         if written is None:
             raise ConfigError(f"{ConfigSection.SECRETS} declares no secret {name!r}")
         source = convert_section(written, path, cls)
-        keys = [origin for origin in SecretOrigin if getattr(source, origin) is not None]
-        if len(keys) != 1:
+        origins = [origin for origin in SecretOrigin if getattr(source, origin) is not None]
+        if len(origins) != 1:
             raise ConfigError(f"{path} must write one of {', '.join(SecretOrigin)}")
-        text = source.value.reveal() if source.value is not None else str(source.path)
+        (origin,) = origins
+        text = source.value.reveal() if source.value is not None else getattr(source, origin)
         if not text.strip():
-            raise ConfigError(f"{path}.{source.origin} must not be empty")
+            raise ConfigError(f"{path}.{origin} must not be empty")
         if INTERPOLATION in text:
             raise ConfigError(
-                f"{path}.{source.origin} must be written as it is, with no ${{...}} placeholder: "
+                f"{path}.{origin} must be written as it is, with no ${{...}} placeholder: "
                 "write the whole name in the file of each environment, or %VAR% for a variable"
             )
         return source
@@ -329,20 +333,28 @@ class GrantedSecrets:
             self._config, grant, self.catalog, reader=self._reader, opened=self._opened
         )
 
-    def open(self, name: str) -> object:
-        """The value of secret *name*, read once per process.
+    def open(self, name: str, kind: Any = Any) -> Any:
+        """The value of secret *name*, read once per process, as *kind*.
 
         Raises:
             SecretNotGranted: When the grant does not admit *name*, before
                 anything is read.
             ConfigError: When ``secrets`` does not declare *name*, it is kept
-                where no reader fetches from, or reading it fails.
+                where no reader fetches from, reading it fails, or its value
+                is not a *kind*; the message names the secret, never the value.
         """
         if not self.grant.admits(name):
             raise SecretNotGranted(name)
         if name not in self._opened:
             self._opened[name] = self._read(name, self.catalog.source(name))
-        return self._opened[name]
+        if kind is Any:
+            return self._opened[name]
+        try:
+            return msgspec.convert(self._opened[name], kind, strict=False)
+        except msgspec.ValidationError:
+            raise ConfigError(
+                f"secret {name!r} is not a valid {getattr(kind, '__name__', kind)}"
+            ) from None
 
     def _read(self, name: str, source: SecretSource) -> object:
         """The value of secret *name*, read from where *source* writes.

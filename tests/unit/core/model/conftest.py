@@ -28,7 +28,7 @@ class RecordingOpener:
         self._values = values
         self.opened: list[str] = []
 
-    def open(self, name: str) -> Any:
+    def open(self, name: str, kind: Any = Any) -> Any:
         self.opened.append(name)
         return self._values[name]
 

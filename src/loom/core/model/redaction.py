@@ -138,8 +138,8 @@ class Dsn:
 class SecretOpener(Protocol):
     """What opens a secret by its name: the secrets of one configuration context."""
 
-    def open(self, name: str) -> Any:
-        """The value of secret *name*.
+    def open(self, name: str, kind: Any = Any) -> Any:
+        """The value of secret *name*, read as *kind*.
 
         Raises:
             SecretNotGranted: When the context does not open *name*.
@@ -162,17 +162,24 @@ class SecretRef(Secret[Any]):
     Args:
         name: The secret, by its name under ``secrets``.
         opener: The secrets of the context that read it, or ``None`` before any did.
+        kind: The type its value is read as: the inner type of the ``Secret``
+            field that holds it, ``str`` for a ``Dsn``, ``Any`` elsewhere.
     """
 
-    __slots__ = ("_opener", "name")
+    __slots__ = ("_kind", "_opener", "name")
 
-    def __init__(self, name: str, opener: SecretOpener | None = None) -> None:
+    def __init__(self, name: str, opener: SecretOpener | None = None, kind: Any = Any) -> None:
         self.name = name
         self._opener = opener
+        self._kind = kind
 
     def bound(self, opener: SecretOpener) -> SecretRef:
         """This reference, read through *opener*."""
-        return SecretRef(self.name, opener)
+        return SecretRef(self.name, opener, self._kind)
+
+    def typed(self, kind: Any) -> SecretRef:
+        """This reference, its value read as *kind*."""
+        return SecretRef(self.name, self._opener, kind)
 
     def reveal(self) -> Any:
         """Return the secret's value, read by the secrets the reference is bound to.
@@ -180,14 +187,16 @@ class SecretRef(Secret[Any]):
         Raises:
             SecretNotGranted: When the reference is bound to no secrets, or
                 they do not open it.
+            ConfigError: When the value is not of the type it is read as,
+                naming the secret, never the value.
         """
         if self._opener is None:
             raise SecretNotGranted(self.name)
-        return self._opener.open(self.name)
+        return self._opener.open(self.name, self._kind)
 
     def as_dsn(self) -> DsnRef:
-        """This secret, read into a :class:`Dsn` field."""
-        return DsnRef(self)
+        """This secret, read into a :class:`Dsn` field as text."""
+        return DsnRef(self.typed(str))
 
     def __str__(self) -> str:
         if self._opener is None:
@@ -233,7 +242,7 @@ class DsnRef(Dsn):
 
         Raises:
             SecretNotGranted: As :meth:`SecretRef.reveal`.
-            InvalidType: When the secret is not text.
+            ConfigError: When the secret is not text, as :meth:`SecretRef.reveal`.
             InvalidValue: When the address carries an empty password.
         """
         return self._address().reveal()
