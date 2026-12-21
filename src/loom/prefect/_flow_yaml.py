@@ -77,7 +77,8 @@ def extract_pool_config(raw_cfg: Mapping[str, Any]) -> dict[Environment, dict[st
         ``environments`` block.
 
     Raises:
-        ConfigError: When ``environments`` or one of its values is not a mapping, or
+        ConfigError: When ``environments`` is not a mapping, or one of its values is
+            neither a mapping nor null, or
             a key of ``environments`` names no
             :class:`~loom.core.environment.Environment`, or two keys name
             the same one, as ``dev`` and ``development`` do.
