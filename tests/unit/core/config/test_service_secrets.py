@@ -34,6 +34,11 @@ class PlainPaymentsConfig(msgspec.Struct, kw_only=True):
     timeout_s: int
 
 
+class LoosePaymentsConfig(msgspec.Struct, kw_only=True):
+    api_key: object
+    timeout_s: int
+
+
 class PaymentKeys(msgspec.Struct, kw_only=True):
     keys: list[str]
 
@@ -131,6 +136,15 @@ class TestClosedSecret:
         expected = "payments.api_key holds secret 'payment_api_key'"
         with pytest.raises(SecretNotGranted, match=expected):
             config.section("payments", PlainPaymentsConfig)
+
+    def test_a_closed_secret_read_into_an_object_field_names_the_key(
+        self, shop_config: ShopConfig
+    ) -> None:
+        config = shop_config(app=_SERVING_ORDERS)
+
+        expected = "payments.api_key holds secret 'payment_api_key'"
+        with pytest.raises(SecretNotGranted, match=expected):
+            config.section("payments", LoosePaymentsConfig)
 
     def test_a_closed_secret_inside_a_list_of_text_names_its_index(
         self, shop_config: ShopConfig

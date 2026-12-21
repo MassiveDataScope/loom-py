@@ -39,11 +39,11 @@ class _Decoder:
         self._strict = strict
 
     def __call__(self, typ: Any, value: Any) -> Any:
-        if typ is object or typ is Any:
-            return value
         origin = get_origin(typ) or typ
         if isinstance(value, ClosedSecret):
             return self._closed(typ, origin, value)
+        if typ is object or typ is Any:
+            return value
         if origin is Secret:
             return self._secret(typ, value)
         if typ is EntryPointGroup:
