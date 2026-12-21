@@ -1,4 +1,4 @@
-"""Unit tests for compiler._structural — execute signature and params compat."""
+"""Unit tests for compiler._validators_step — execute signature and params compat."""
 
 from __future__ import annotations
 

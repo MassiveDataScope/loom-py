@@ -61,27 +61,27 @@ class ExecuteSignature:
         return list(inspect.signature(self.step_type.execute).parameters.values())
 
     @cached_property
-    def kw_only(self) -> dict[str, inspect.Parameter]:
+    def _kw_only(self) -> dict[str, inspect.Parameter]:
         """Keyword-only parameters of ``execute`` by name."""
         return {p.name: p for p in self._parameters if p.kind is inspect.Parameter.KEYWORD_ONLY}
 
     @property
-    def is_sql(self) -> bool:
+    def _is_sql(self) -> bool:
         """Whether the step is a SQL step."""
         return issubclass(self.step_type, StepSQL)
 
     @property
-    def is_client(self) -> bool:
+    def _is_client(self) -> bool:
         """Whether the step is a client step."""
         return issubclass(self.step_type, ClientStep)
 
     def check(self) -> None:
         """Validate execute() params and keyword-only source, config and agent bindings."""
         self._check_params_arg()
-        if self.is_sql:
+        if self._is_sql:
             self._check_no_injected_values()
             return
-        if self.is_client:
+        if self._is_client:
             self._check_injected_params(taken=frozenset({"client"}))
             return
         self._check_injected_params(taken=self.source_aliases)
@@ -136,7 +136,7 @@ class ExecuteSignature:
                     component=self.step_type, marker=marker, aliases=str(sorted(conflict))
                 )
             )
-        missing = aliases - set(self.kw_only)
+        missing = aliases - set(self._kw_only)
         if missing:
             raise ETLCompilationError.from_issue(
                 ETLErrorCode.MISSING_CONFIG_PARAMS.issue(
@@ -145,7 +145,7 @@ class ExecuteSignature:
             )
 
     def _check_missing_frames(self) -> None:
-        missing = self.source_aliases - set(self.kw_only)
+        missing = self.source_aliases - set(self._kw_only)
         if missing:
             raise ETLCompilationError.from_issue(
                 ETLErrorCode.MISSING_SOURCE_PARAMS.issue(
@@ -155,7 +155,7 @@ class ExecuteSignature:
 
     def _check_extra_frames(self) -> None:
         allowed = self.source_aliases | self.config_aliases | self.agent_aliases
-        extra = set(self.kw_only) - allowed
+        extra = set(self._kw_only) - allowed
         if extra:
             raise ETLCompilationError.from_issue(
                 ETLErrorCode.EXTRA_SOURCE_PARAMS.issue(
@@ -171,8 +171,8 @@ class HistorifyRules:
     step_type: type[Any]
     spec: _HistorifySpecLike
 
-    @classmethod
-    def applies_to(cls, spec: object) -> bool:
+    @staticmethod
+    def applies_to(spec: object) -> bool:
         """Whether *spec* is a historify spec these rules can check."""
         return (
             isinstance(getattr(spec, "keys", None), tuple)

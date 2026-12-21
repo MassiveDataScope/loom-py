@@ -78,7 +78,7 @@ def _no_sources() -> tuple[SourceBinding, ...]:
     return ()
 
 
-class TestValidateHistorifySpecSkipsOtherSpecs:
+class TestHistorifyRulesSkipsOtherSpecs:
     def test_append_spec_skipped(self) -> None:
         spec = AppendSpec(table_ref=TableRef("t.out"))
         _CONTEXT(source_bindings=(), target_binding=_target(spec)).check_historify()
@@ -88,7 +88,7 @@ class TestValidateHistorifySpecSkipsOtherSpecs:
         _CONTEXT(source_bindings=(), target_binding=_target(spec)).check_historify()
 
 
-class TestValidateHistorifySpecValid:
+class TestHistorifyRulesValid:
     def test_valid_spec_passes(self) -> None:
         _CONTEXT(source_bindings=(), target_binding=_target(_history_spec())).check_historify()
 
@@ -107,7 +107,7 @@ class TestValidateHistorifySpecValid:
         ).check_historify()
 
 
-class TestValidateHistorifySpecEmptyKeys:
+class TestHistorifyRulesEmptyKeys:
     def test_empty_keys_raises_with_expected_error(self) -> None:
         spec = HistorifySpec(
             table_ref=TableRef("wh.dim"),
@@ -121,7 +121,7 @@ class TestValidateHistorifySpecEmptyKeys:
         assert exc_info.value.field == "keys"
 
 
-class TestValidateHistorifySpecTrackOverlap:
+class TestHistorifyRulesTrackOverlap:
     def test_overlap_raises_with_expected_error(self) -> None:
         spec = HistorifySpec(
             table_ref=TableRef("wh.dim"),
@@ -137,7 +137,7 @@ class TestValidateHistorifySpecTrackOverlap:
         assert "team_id" in str(exc_info.value)
 
 
-class TestValidateHistorifySpecEffectiveDateInTrack:
+class TestHistorifyRulesEffectiveDateInTrack:
     def test_raises_when_effective_date_col_in_track(self) -> None:
         spec = _history_spec(effective_date="event_date", track=("event_date", "plan"))
         with pytest.raises(ETLCompilationError) as exc_info:
@@ -156,7 +156,7 @@ class TestValidateHistorifySpecEffectiveDateInTrack:
         _CONTEXT(source_bindings=(), target_binding=_target(spec)).check_historify()
 
 
-class TestValidateHistorifySpecBoundaryColsDisjoint:
+class TestHistorifyRulesBoundaryColsDisjoint:
     def test_valid_from_in_keys_raises(self) -> None:
         spec = HistorifySpec(
             table_ref=TableRef("wh.dim"),
@@ -196,7 +196,7 @@ class TestValidateHistorifySpecBoundaryColsDisjoint:
         assert exc_info.value.field == "valid_from"
 
 
-class TestValidateHistorifySpecLogModeParamExpr:
+class TestHistorifyRulesLogModeParamExpr:
     def test_log_mode_param_expr_raises(self) -> None:
         spec = _history_spec(
             effective_date=p.run_date,
@@ -217,7 +217,7 @@ class TestValidateHistorifySpecLogModeParamExpr:
         _CONTEXT(source_bindings=(), target_binding=_target(spec)).check_historify()
 
 
-class TestValidateHistorifySpecDeleteMarker:
+class TestHistorifyRulesDeleteMarker:
     def _spec(self, mode: HistorifyInputMode, delete_marker: str) -> HistorifySpec:
         return HistorifySpec(
             table_ref=TableRef("wh.dim"),
@@ -251,7 +251,7 @@ class TestValidateHistorifySpecDeleteMarker:
         assert exc_info.value.field == "delete_marker"
 
 
-class TestValidateHistorifySpecWarnNoPartitionScope:
+class TestHistorifyRulesWarnNoPartitionScope:
     def test_emits_warning_when_partition_scope_none(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
@@ -267,7 +267,7 @@ class TestValidateHistorifySpecWarnNoPartitionScope:
         assert ETLEvent.HISTORIFY_SCOPE_MISSING not in CapturedLog(caplog).messages
 
 
-class TestValidateHistorifySpecWarnRerunWithoutScope:
+class TestHistorifyRulesWarnRerunWithoutScope:
     def test_emits_warning_when_rerun_without_scope(self, caplog: pytest.LogCaptureFixture) -> None:
         spec = _history_spec(allow_temporal_rerun=True, partition_scope=None)
         with caplog.at_level(logging.WARNING, logger="loom.etl.compiler._validators_step"):
@@ -281,7 +281,7 @@ class TestValidateHistorifySpecWarnRerunWithoutScope:
         assert ETLEvent.HISTORIFY_RERUN_UNSCOPED not in CapturedLog(caplog).messages
 
 
-class TestValidateHistorifySpecWarnTrackNone:
+class TestHistorifyRulesWarnTrackNone:
     def test_emits_warning_when_track_none(self, caplog: pytest.LogCaptureFixture) -> None:
         spec = _history_spec(track=None)
         with caplog.at_level(logging.WARNING, logger="loom.etl.compiler._validators_step"):
@@ -295,7 +295,7 @@ class TestValidateHistorifySpecWarnTrackNone:
         assert ETLEvent.HISTORIFY_TRACK_INFERRED not in CapturedLog(caplog).messages
 
 
-class TestValidateParamExprsHistorify:
+class TestCheckParamExprsOnHistorify:
     """check_param_exprs must extract effective_date from HistorifySpec."""
 
     def test_valid_param_expr_passes(self) -> None:
@@ -385,7 +385,7 @@ class _LogModeStep(ETLStep[_DailyParams]):
         return None
 
 
-class TestValidateStepIntegration:
+class TestCompiledHistorifyStep:
     """A compiled step with a valid IntoHistory declaration validates."""
 
     def test_player_dim_step_compiles(self) -> None:
