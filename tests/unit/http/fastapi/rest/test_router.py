@@ -77,10 +77,19 @@ class CreateItemCmd(Command, frozen=True):
     tenant_id: Internal[int] = 0
 
 
+class StrictCreateItemCmd(CreateItemCmd, frozen=True, forbid_unknown_fields=True):
+    pass
+
+
 class CreateItemUseCase(UseCase[Any, dict[str, Any]]):
     async def execute(self, cmd: CreateItemCmd = Input()) -> dict[str, Any]:
         await asyncio.sleep(0)
-        return {"full_name": cmd.full_name}
+        return {"full_name": cmd.full_name, "tenant_id": cmd.tenant_id}
+
+
+class StrictCreateItemUseCase(UseCase[Any, None]):
+    async def execute(self, cmd: StrictCreateItemCmd = Input()) -> None:
+        await asyncio.sleep(0)
 
 
 class ItemModel(pydantic.BaseModel):
@@ -585,6 +594,15 @@ class TestMountInterfacesRequestBody:
 
         assert (response.status_code, response.json()) == (200, {"status": "received"})
 
+    @pytest.mark.parametrize("key", ["tenant_id", "tenantId"])
+    def test_body_cannot_set_an_internal_field(self, rest_client: RestClient, key: str) -> None:
+        response = rest_client(CreateItemInterface).post("/items/", json={"fullName": "a", key: 42})
+
+        assert (response.status_code, response.json()) == (
+            200,
+            {"full_name": "a", "tenant_id": 0},
+        )
+
     def test_mount_interfaces_empty_body_no_payload(self, rest_client: RestClient) -> None:
         assert rest_client(PingInterface).get("/ping/").status_code == 200
 
@@ -969,6 +987,20 @@ class TestMountInterfacesBoundaryValidation:
             422,
             "boundary_validation",
             [violation],
+        )
+
+    def test_a_strict_command_refuses_an_internal_field_as_unknown(
+        self, rest_client: RestClient, interface_for: InterfaceFor
+    ) -> None:
+        interface = interface_for(StrictCreateItemUseCase, method="POST")
+
+        response = rest_client(interface).post("/items/", json={"fullName": "a", "tenantId": 42})
+
+        detail = response.json()["detail"]
+        assert (response.status_code, detail["code"], detail["violations"]) == (
+            422,
+            "boundary_validation",
+            [{"field": "tenantId", "message": "Object contains unknown field `tenantId`"}],
         )
 
 

@@ -77,7 +77,7 @@ class TurnCallbacks:
         """Build the command a use case of the run receives, filtered to its Input's names.
 
         Args:
-            accepted: Internal names the Input declares.
+            accepted: Input names the Input declares.
             **extra: Names offered beside the run context.
 
         Returns:
@@ -98,7 +98,7 @@ class TurnCallbacks:
 
         Args:
             final: Terminal event of the run, carrying its output and messages.
-            accepted: Internal names the Input declares.
+            accepted: Input names the Input declares.
 
         Returns:
             The payload ``from_payload`` will decode; the output is nested

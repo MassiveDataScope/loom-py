@@ -702,7 +702,8 @@ class UseCaseTest(Generic[ResultT]):
         """Set a pre-built Command instance as the execution payload.
 
         Serializes the command via ``msgspec.to_builtins`` so it is
-        compatible with the standard ``from_payload`` pipeline.
+        compatible with the standard ``from_payload`` pipeline. Internal and
+        calculated values on *cmd* are not carried, as in production.
 
         Args:
             cmd: A ``Command`` (msgspec.Struct) instance.

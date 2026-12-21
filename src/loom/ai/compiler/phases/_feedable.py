@@ -40,14 +40,16 @@ def is_granted(capabilities: Sequence[object], key: str) -> bool:
 def feedable_input(
     use_case: type[Compilable], offered: frozenset[str]
 ) -> tuple[frozenset[str], str | None]:
-    """Return the Input's declared names, or the reason the Input is unfeedable.
+    """Return the Input's input names, or the reason the Input is unfeedable.
 
     Args:
         use_case: Compiled use case whose Input the run must feed.
         offered: Names the host offers to that Input.
 
     Returns:
-        The declared names and ``None``; an empty set and the reason otherwise.
+        The names a payload may set and ``None``; an empty set and the reason
+        otherwise. Internal and calculated names are left out: the Input
+        drops them, or refuses them when it forbids unknown fields.
     """
     execution = use_case.__execution_plan__
     if execution is None:
@@ -69,7 +71,7 @@ def feedable_input(
             f"Input requires {', '.join(sorted(extra))} but the run offers only "
             f"{', '.join(sorted(offered))}"
         )
-    return frozenset(declared), None
+    return frozenset(declared.keys() - excluded), None
 
 
 def _binding_reason(execution: ExecutionPlan) -> str | None:

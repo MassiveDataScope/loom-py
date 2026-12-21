@@ -244,7 +244,7 @@ class _SchemaComponents:
     def _public_command_struct(command_type: type[Any]) -> type[Any]:
         struct_fields = {field.name: field for field in msgspec.structs.fields(command_type)}
         fields = CommandFields.of(command_type)
-        excluded = fields.internal.keys() | fields.calculated.keys()
+        excluded = fields.by_name.keys() - fields.input.keys()
         patch_fields = fields.patch
 
         definitions: list[tuple[Any, ...]] = []

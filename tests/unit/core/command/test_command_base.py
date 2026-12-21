@@ -19,6 +19,10 @@ class CreateWithInternal(Command, frozen=True):
     is_adult: Computed[bool] = False
 
 
+class StrictCreateWithInternal(CreateWithInternal, frozen=True, forbid_unknown_fields=True):
+    pass
+
+
 class UpdateUserCamel(Command, frozen=True, rename="camel"):
     full_name: Patch[str | None]
 
@@ -33,8 +37,12 @@ class TestCommandCreation:
 
 
 class TestCommandFromPayload:
-    @pytest.mark.parametrize("key", ["orderId", "order_id"], ids=["encoded", "python"])
-    def test_tracks_child_field_after_warming_parent(self, key: str) -> None:
+    @pytest.mark.parametrize(
+        "payload",
+        [{"orderId": 7}, {"order_id": 7}, {"order_id": 7, "token": "t"}],
+        ids=["encoded", "python", "supplied-internal"],
+    )
+    def test_tracks_child_field_after_warming_parent(self, payload: dict[str, int | str]) -> None:
         class Parent(Command):
             token: Internal[str]
 
@@ -46,7 +54,7 @@ class TestCommandFromPayload:
 
         Parent.from_payload({})
 
-        assert Child.from_payload({key: 7}) == (
+        assert Child.from_payload(payload) == (
             make(Child, order_id=7, token=None),
             frozenset({"order_id"}),
         )
@@ -74,6 +82,21 @@ class TestCommandFromPayload:
     def test_fields_set_tracks_payload_keys(self) -> None:
         _, fields_set = CreateWithInternal.from_payload({"email": "a@b.com"})
         assert fields_set == frozenset({"email"})
+
+    @pytest.mark.parametrize("key", ["tenant_id", "tenantId", "is_adult", "isAdult"])
+    def test_drops_fields_a_payload_cannot_set(self, key: str) -> None:
+        assert CreateWithInternal.from_payload({"email": "a@b.com", key: 42}) == (
+            make(CreateWithInternal, email="a@b.com", tenant_id=0, is_adult=False),
+            frozenset({"email"}),
+        )
+
+    @pytest.mark.parametrize("key", ["tenantId", "nope"], ids=["internal", "undeclared"])
+    def test_strict_command_refuses_a_field_a_payload_cannot_set_as_unknown(self, key: str) -> None:
+        with pytest.raises(BoundaryValidationError) as raised:
+            StrictCreateWithInternal.from_payload({"email": "a@b.com", key: 42})
+
+        message = f"Object contains unknown field `{key}`"
+        assert raised.value.violations == ((key, message),)
 
     def test_fields_set_maps_camelcase_keys_to_internal_names(self) -> None:
         cmd, fields_set = UpdateUserCamel.from_payload({"fullName": "Alice"})

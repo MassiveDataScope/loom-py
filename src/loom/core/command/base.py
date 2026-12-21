@@ -9,7 +9,7 @@ import msgspec
 
 from loom.core.command.field import CommandField
 from loom.core.command.introspection import CommandFields
-from loom.core.errors import InvalidType
+from loom.core.errors import BoundaryValidationError, InvalidType
 from loom.core.model import loom_type_of
 from loom.core.model.class_store import stored_on_class
 from loom.core.model.inference import ClassAnnotations
@@ -102,21 +102,39 @@ class Command(
 
     @classmethod
     def from_payload(cls, payload: dict[str, Any]) -> tuple[Self, frozenset[str]]:
-        """Build a command and report which internal field names the payload supplied."""
+        """Build a command and report which input fields the payload supplied.
+
+        A key that names an internal or calculated field is treated as an
+        unknown key: ignored, or refused when the command forbids unknown
+        fields. Only a ``Compute`` step sets such a field.
+
+        Args:
+            payload: Builtin values keyed by Python or wire field name.
+
+        Returns:
+            The command and the Python names of the input fields supplied.
+
+        Raises:
+            BoundaryValidationError: The payload fails validation, or the
+                command forbids unknown fields and a key names one it does
+                not know or one the payload cannot set.
+        """
         mapping = _PayloadMapping.of(cls)
         normalized, seen = mapping.normalize(payload)
         fields_set = frozenset(seen)
-        mapping.fill_required_defaults(normalized, seen, CommandFields.of(cls))
+        mapping.fill_required_defaults(normalized)
         return loom_type_of(cls).from_builtins(normalized), fields_set
 
 
 @dataclass(frozen=True, slots=True)
 class _PayloadMapping:
-    """A command's struct fields and their internal and external names."""
+    """A command's struct fields, their internal and external names, and its input fields."""
 
     struct_fields: Mapping[str, msgspec.structs.FieldInfo]
     to_external: Mapping[str, str]
     to_internal: Mapping[str, str]
+    input_names: frozenset[str]
+    forbids_unknown: bool
 
     @staticmethod
     @stored_on_class("__loom_payload_mapping__")
@@ -132,38 +150,43 @@ class _PayloadMapping:
             for field in struct_fields.values()
             if field.encode_name and field.encode_name != field.name
         }
-        return _PayloadMapping(struct_fields, to_external, to_internal)
+        fields = CommandFields.of(command_type)
+        input_names = frozenset(
+            name for name in struct_fields if name not in fields.by_name or name in fields.input
+        )
+        config = cast("type[Command]", command_type).__struct_config__
+        return _PayloadMapping(
+            struct_fields, to_external, to_internal, input_names, config.forbid_unknown_fields
+        )
 
     def normalize(self, payload: dict[str, Any]) -> tuple[dict[str, Any], set[str]]:
-        """Translate known keys to encoded names and record the supplied fields."""
+        """Translate input keys to encoded names and record the supplied input fields.
+
+        A key naming a field outside the input is dropped like an unknown key,
+        or refused with the unknown-key error when the command forbids unknown
+        fields.
+        """
         normalized: dict[str, Any] = {}
         seen_internal_keys: set[str] = set()
 
         for raw_key, value in payload.items():
-            if raw_key in self.to_internal:
+            name = self.to_internal.get(raw_key, raw_key)
+            if name not in self.struct_fields:
                 normalized[raw_key] = value
-                seen_internal_keys.add(self.to_internal[raw_key])
                 continue
-            if raw_key in self.struct_fields:
-                normalized[self.to_external[raw_key]] = value
-                seen_internal_keys.add(raw_key)
+            if name in self.input_names:
+                normalized[self.to_external[name]] = value
+                seen_internal_keys.add(name)
                 continue
-            normalized[raw_key] = value
+            if self.forbids_unknown:
+                message = f"Object contains unknown field `{raw_key}`"
+                raise BoundaryValidationError(message, ((raw_key, message),))
 
         return normalized, seen_internal_keys
 
-    def fill_required_defaults(
-        self, normalized: dict[str, Any], seen_internal_keys: set[str], fields: CommandFields
-    ) -> None:
-        """Supply None for omitted internal and calculated fields without defaults."""
-        for name, meta in fields.by_name.items():
-            if name in seen_internal_keys:
-                continue
-            field = self.struct_fields.get(name)
-            if field is None:
-                continue
-            if field.default is not msgspec.NODEFAULT:
-                continue
-            if not (meta.internal or meta.calculated):
+    def fill_required_defaults(self, normalized: dict[str, Any]) -> None:
+        """Supply None for internal and calculated fields without defaults."""
+        for name, field in self.struct_fields.items():
+            if name in self.input_names or field.default is not msgspec.NODEFAULT:
                 continue
             normalized[self.to_external[name]] = None
