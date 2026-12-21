@@ -63,7 +63,6 @@ event loom.composition.application_close_failed
 event loom.composition.application_composed
 event loom.composition.inline_jobs_held_in_memory
 event loom.config.keys_overridden
-event loom.config.resolver_default_skipped
 event loom.config.resolver_fetched
 event loom.discovery.no_jobs_discovered
 event loom.dynamodb.readiness_probe_failed

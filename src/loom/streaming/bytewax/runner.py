@@ -13,7 +13,7 @@ from bytewax.dataflow import Dataflow
 from bytewax.recovery import RecoveryConfig
 from bytewax.run import cli_main
 
-from loom.connections.resolvers import with_built_in_resolvers
+from loom.connections.aws import AwsSecretReader
 from loom.core.async_bridge import AsyncBridge, build_backend_options
 from loom.core.checks import CheckRun, CheckScope
 from loom.core.config import (
@@ -484,7 +484,7 @@ def _load_yaml(
 ) -> ConfigContext:
     """Load *path*, a file or a config directory, with *resolvers* ahead of the defaults."""
     return LoadedConfig.from_sources(
-        path, environment=environment, resolvers=with_built_in_resolvers(resolvers)
+        path, environment=environment, resolvers=resolvers, secret_reader=AwsSecretReader()
     ).config
 
 

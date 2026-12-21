@@ -7,19 +7,21 @@ hook a dump of a secret, an address or a redacted mapping fails closed.
 
 from __future__ import annotations
 
-from typing import Any, TypeVar, cast, get_args, get_origin
+import re
+from typing import Any, Final, TypeVar, cast, get_args, get_origin
 
 import msgspec
 
 from loom.core.config.entry_points import EntryPointGroup
-from loom.core.errors import InvalidType, InvalidValue, SecretNotGranted
+from loom.core.config.errors import SecretFieldError
+from loom.core.errors import InvalidType, InvalidValue
 from loom.core.model.inference import Annotation
 from loom.core.model.redaction import (
     MASK,
-    ClosedSecret,
     Dsn,
     RedactedMap,
     Secret,
+    SecretRef,
     mask_structure,
 )
 
@@ -29,8 +31,8 @@ T = TypeVar("T")
 class _Decoder:
     """Build a ``Secret``, ``Dsn``, ``RedactedMap`` or ``EntryPointGroup`` while decoding config.
 
-    A :class:`~loom.core.model.redaction.ClosedSecret` stays closed in a
-    ``Secret`` or ``Dsn`` field; any other type refuses it.
+    A :class:`~loom.core.model.redaction.SecretRef` stays a reference in a
+    ``Secret``, ``Dsn`` or ``object`` field; any other type refuses it.
     """
 
     __slots__ = ("_strict",)
@@ -40,10 +42,10 @@ class _Decoder:
 
     def __call__(self, typ: Any, value: Any) -> Any:
         origin = get_origin(typ) or typ
-        if isinstance(value, ClosedSecret):
-            return self._closed(typ, origin, value)
         if typ is object or typ is Any:
             return value
+        if isinstance(value, SecretRef):
+            return self._reference(typ, origin, value)
         if origin is Secret:
             return self._secret(typ, value)
         if typ is EntryPointGroup:
@@ -55,7 +57,7 @@ class _Decoder:
         )
 
     @staticmethod
-    def _closed(typ: Any, origin: Any, value: ClosedSecret) -> Secret[Any] | Dsn:
+    def _reference(typ: Any, origin: Any, value: SecretRef) -> Secret[Any] | Dsn:
         if origin is Secret:
             return value
         if typ is Dsn:
@@ -117,8 +119,9 @@ def convert_config(data: object, target: type[T], *, strict: bool) -> T:
 
     Raises:
         msgspec.ValidationError: When *data* does not match *target*.
-        SecretNotGranted: When a secret the service does not declare reaches
-            a field that is neither ``Secret`` nor ``Dsn``, naming its key.
+        SecretFieldError: When a secret reaches a field that is not
+            ``Secret``, ``Dsn``, ``RedactedMap`` or ``Any``/``object``,
+            naming its key.
     """
     try:
         return msgspec.convert(
@@ -128,44 +131,51 @@ def convert_config(data: object, target: type[T], *, strict: bool) -> T:
             dec_hook=_Decoder(strict),
         )
     except msgspec.ValidationError as exc:
-        _ClosedSecrets.found_in(data).refuse(exc)
+        _SecretRefs.found_in(data).refuse(exc)
         raise
 
 
-class _ClosedSecrets:
-    """The closed secrets of resolved configuration, by the path a msgspec error names."""
+class _SecretRefs:
+    """The secret references of resolved configuration, by the keys that hold them."""
 
-    __slots__ = ("_by_path",)
+    __slots__ = ("_by_steps",)
 
-    def __init__(self, by_path: dict[str, ClosedSecret]) -> None:
-        self._by_path = by_path
+    _STEP: Final = re.compile(r"\.([^.\[]+)|\[([^\]]*)\]")
+
+    def __init__(self, by_steps: dict[tuple[str, ...], SecretRef]) -> None:
+        self._by_steps = by_steps
 
     @classmethod
-    def found_in(cls, data: object) -> _ClosedSecrets:
-        """Every closed secret of *data*."""
-        found: dict[str, ClosedSecret] = {}
-        pending: list[tuple[str, object]] = [("$", data)]
+    def found_in(cls, data: object) -> _SecretRefs:
+        """Every secret reference of *data*, by the keys and indexes that reach it."""
+        found: dict[tuple[str, ...], SecretRef] = {}
+        pending: list[tuple[tuple[str, ...], object]] = [((), data)]
         while pending:
-            path, value = pending.pop()
-            if isinstance(value, ClosedSecret):
-                found[path] = value
+            steps, value = pending.pop()
+            if isinstance(value, SecretRef):
+                found[steps] = value
             elif isinstance(value, dict):
-                pending.extend((f"{path}.{key}", item) for key, item in value.items())
+                pending.extend(((*steps, str(key)), item) for key, item in value.items())
             elif isinstance(value, list):
-                pending.extend((f"{path}[{index}]", item) for index, item in enumerate(value))
+                pending.extend(((*steps, str(index)), item) for index, item in enumerate(value))
         return cls(found)
 
     def refuse(self, error: msgspec.ValidationError) -> None:
-        """Raise :class:`SecretNotGranted` when *error* is about a closed secret.
+        """Raise :class:`SecretFieldError` when *error* is about a secret reference.
+
+        msgspec names a struct field ``.field``, an index ``[n]`` and a
+        mapping entry ``[...]``, which stands for any key.
 
         Raises:
-            SecretNotGranted: Naming the secret and its key, relative to the data.
+            SecretFieldError: Naming the secret and its key, relative to the data.
         """
-        _message, _separator, written = str(error).rpartition(" - at `")
-        path = written.removesuffix("`")
-        closed = self._by_path.get(path)
-        if closed is not None:
-            raise SecretNotGranted(closed.name, path.removeprefix("$").removeprefix(".")) from None
+        _message, _separator, written = str(error).rpartition(" - at `$")
+        named = [field or entry for field, entry in self._STEP.findall(written.removesuffix("`"))]
+        for steps, reference in self._by_steps.items():
+            if len(steps) == len(named) and all(
+                name in (step, "...") for step, name in zip(steps, named, strict=True)
+            ):
+                raise SecretFieldError(reference.name, ".".join(steps)) from None
 
 
 def _blank_optional(data: object, target: Any) -> object:

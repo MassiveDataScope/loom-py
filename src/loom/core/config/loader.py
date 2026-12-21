@@ -99,10 +99,9 @@ from loom.core.config._includes import (
 )
 from loom.core.config._interpolations import config_strings as config_strings
 from loom.core.config.convert import convert_config
-from loom.core.config.errors import ConfigError
+from loom.core.config.errors import ConfigError, SecretFieldError
 from loom.core.config.keys import INTERPOLATION, ConfigSection
-from loom.core.config.secret_reads import INCLUDES_KEY, SecretReads
-from loom.core.errors import SecretNotGranted
+from loom.core.config.secret_reads import INCLUDES_KEY, SECRET_NAMES, SecretReads
 
 if TYPE_CHECKING:
     from omegaconf import DictConfig
@@ -466,10 +465,16 @@ class _LoadState:
                 implementations.
         """
         for resolver in resolvers:
+            if resolver.name == SECRET_NAMES.name:
+                raise ConfigError(
+                    f"a resolver may not be named {SECRET_NAMES.name!r}: ${{secrets:<name>}} "
+                    f"reads a secret declared under {SECRET_NAMES.name}, by its name"
+                )
             has_root = "_root_" in inspect.signature(resolver.resolve).parameters
             self.omega_conf.register_new_resolver(
                 resolver.name, resolver.resolve, replace=True, use_cache=not has_root
             )
+        SECRET_NAMES.register()
 
     @staticmethod
     def require_omegaconf() -> Any:
@@ -659,6 +664,18 @@ def section(cfg: DictConfig, key: str, target_type: type[T]) -> T:
         config = ConfigContext.from_yaml("config.yaml")
         db = config.section("database", DatabaseConfig)
     """
+    return convert_section(resolved_node(cfg, key), key, target_type)
+
+
+def resolved_node(cfg: DictConfig, key: str) -> Any:
+    """The value at the dotted *key* of *cfg*, its interpolations resolved, as builtins.
+
+    A ``${secrets:<name>}`` resolves to an unbound
+    :class:`~loom.core.model.redaction.SecretRef`.
+
+    Raises:
+        ConfigError: If the key is absent or the section cannot be resolved.
+    """
     omega_conf = _LoadState.require_omegaconf()
 
     node: Any = cfg
@@ -671,16 +688,14 @@ def section(cfg: DictConfig, key: str, target_type: type[T]) -> T:
             ) from exc
 
     if not omega_conf.is_config(node):
-        return convert_section(node, key, target_type)
+        return node
     try:
-        data = omega_conf.to_container(node, resolve=True)
+        return omega_conf.to_container(node, resolve=True)
     except Exception as exc:
         raise ConfigError(
             f"Failed to resolve config section {key!r} "
             f"(check ${{oc.env:VAR}} interpolations): {exc}"
         ) from exc
-
-    return convert_section(data, key, target_type)
 
 
 def convert_section(data: Any, key: str, target_type: type[T]) -> T:
@@ -688,12 +703,12 @@ def convert_section(data: Any, key: str, target_type: type[T]) -> T:
 
     Raises:
         ConfigError: When ``msgspec`` validation fails.
-        SecretNotGranted: When a secret the service does not declare reaches
-            a field that is neither ``Secret`` nor ``Dsn``, naming its key.
+        SecretFieldError: When a secret reaches a field that would hold it as
+            plain text, naming its key.
     """
     try:
         return convert_config(data, target_type, strict=False)
-    except SecretNotGranted as exc:
+    except SecretFieldError as exc:
         raise exc.under(key) from None
     except msgspec.ValidationError as exc:
         raise ConfigError(

@@ -8,13 +8,13 @@ import pytest
 
 from loom.composition.project import Project
 from loom.core.config import ConfigError
-from loom.core.config.application import AppConfig
+from loom.core.config.errors import SecretFieldError
 from loom.core.errors import SecretNotGranted
 from loom.core.model import LoomFrozenStruct
 from loom.core.model.redaction import Secret
 from loom.prometheus.lifecycle import PrometheusLifecycleObserver
 from loom.serverless.aws.lambda_ import LambdaRuntime
-from tests.unit.composition.conftest import PaymentsApp, PaymentsProject
+from tests.unit.composition.conftest import DeployedPayments, PaymentsApp, PaymentsProject
 from tests.unit.composition.doubles import ServiceServing
 
 
@@ -84,33 +84,57 @@ class TestServiceSecrets:
             project.compose(LambdaRuntime(service="notify"))
 
 
-class TestPinnedService:
-    def test_a_service_pinned_in_code_reads_the_app_section_under_its_grant(
+class TestSecretInAppSection:
+    def test_a_service_pinned_in_code_refuses_a_secret_read_into_the_app_name(
         self, payments_app: PaymentsApp
     ) -> None:
-        with pytest.raises(SecretNotGranted, match=r"app\.name holds secret 'payment_api_key'"):
-            payments_app(LambdaRuntime(service="notify"))
+        with pytest.raises(SecretFieldError, match=r"app\.name reads secret 'payment_api_key'"):
+            payments_app(LambdaRuntime(service="worker"))
+
+    def test_loading_a_project_refuses_a_secret_read_into_the_app_name(
+        self, project_named_by_secret: Callable[[], Project]
+    ) -> None:
+        with pytest.raises(SecretFieldError, match=r"app\.name reads secret 'payment_api_key'"):
+            project_named_by_secret()
+
+
+class TestStartUpOpening:
+    def test_composing_a_deployed_service_opens_its_secrets_at_start_up(
+        self, deployed_payments: DeployedPayments
+    ) -> None:
+        deployed_payments.keep_key()
+
+        deployed_payments.load().compose(ServiceServing("worker"))
+
+        assert [service for service, _config in deployed_payments.island.built] == ["ssm"]
+
+    def test_a_deployed_service_whose_secret_cannot_be_read_fails_at_start_up(
+        self, deployed_payments: DeployedPayments
+    ) -> None:
+        project = deployed_payments.load()
+
+        with pytest.raises(ConfigError, match="Failed to fetch SSM parameter"):
+            project.compose(ServiceServing("worker"))
+
+    def test_a_deployed_service_listing_no_secret_opens_none(
+        self, deployed_payments: DeployedPayments
+    ) -> None:
+        deployed_payments.load().compose(ServiceServing("notify"))
+
+        assert deployed_payments.island.built == []
+
+    def test_loading_and_composing_outside_a_deployed_environment_reads_no_secret(
+        self, deployed_payments: DeployedPayments
+    ) -> None:
+        deployed_payments.keep_key()
+
+        application = deployed_payments.load("test").compose(ServiceServing("worker"))
+        application.config.section("payments", PaymentsConfig)
+
+        assert deployed_payments.island.built == []
 
 
 class TestServedProject:
-    def test_composing_a_service_rereads_the_app_section_under_its_grant(
-        self, project_named_by_secret: Callable[[], Project]
-    ) -> None:
-        project = project_named_by_secret()
-        assert project.app.name == "local-key"
-
-        with pytest.raises(SecretNotGranted, match=r"app\.name holds secret 'payment_api_key'"):
-            project.compose(LambdaRuntime(service="notify"))
-
-    def test_composing_a_service_opening_the_secret_reads_the_app_section(
-        self, project_named_by_secret: Callable[[], Project]
-    ) -> None:
-        project = project_named_by_secret()
-
-        application = project.compose(LambdaRuntime(service="worker"))
-
-        assert AppConfig.from_config(application.config).name == "local-key"
-
     def test_composing_a_service_rebuilds_observers_under_its_grant(
         self, pushgateway_project: Project
     ) -> None:

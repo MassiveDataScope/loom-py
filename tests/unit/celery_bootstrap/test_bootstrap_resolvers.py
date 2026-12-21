@@ -63,17 +63,13 @@ class TestBootstrapResolvers:
         assert result.celery_app.conf.broker_url == "memory://"
         assert island.sessions == []
 
-    def test_user_secrets_resolver_wins_over_the_default(
-        self, tmp_path: Path, absent_boto3: None
-    ) -> None:
-        config_path = _write_worker_yaml(tmp_path, "${secrets:broker}")
+    def test_a_user_resolver_named_secrets_is_refused(self, tmp_path: Path) -> None:
+        config_path = _write_worker_yaml(tmp_path, "memory://")
 
-        result = bootstrap_worker(
-            config_path,
-            resolvers=[MappingResolver("secrets", {"broker": "memory://"})],
-        )
-
-        assert result.celery_app.conf.broker_url == "memory://"
+        with pytest.raises(ConfigError, match="a resolver may not be named 'secrets'"):
+            bootstrap_worker(
+                config_path, resolvers=[MappingResolver("secrets", {"broker": "memory://"})]
+            )
 
 
 class TestBootstrapWorkerDefaultConfig:

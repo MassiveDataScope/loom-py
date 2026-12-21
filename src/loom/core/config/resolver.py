@@ -20,24 +20,18 @@ rotation takes effect on the next run without redeployment.
 
 Built-in resolvers
 ------------------
-:class:`~loom.connections.aws.secret.SecretResolver` reads ``${secrets:<name>}``,
-a secret declared under ``secrets`` with where it is kept: an SSM parameter or
-a Secrets Manager secret. loom's entry points register it. A secret is read
-by its name and no other way, so a service is given only the secrets it opens
-(see :mod:`loom.core.config.secret_reads`).
+``${secrets:<name>}`` is loom's own: it reads a secret declared under
+``secrets`` by its name, as a reference revealed only where it is used (see
+:mod:`loom.core.config.secret_reads`). Every load registers it, and no other
+resolver may take the name ``secrets``.
 """
 
 from __future__ import annotations
 
-import logging
-from collections.abc import Sequence
 from typing import Protocol, runtime_checkable
 
 from loom.core.config._interpolations import referenced
-from loom.core.config.event import ConfigEvent, ConfigKey
 from loom.core.config.resolution import _split_resolver_key
-
-logger = logging.getLogger(__name__)
 
 
 @runtime_checkable
@@ -47,9 +41,7 @@ class ConfigResolver(Protocol):
     Implementors provide a *name* (used as the OmegaConf placeholder prefix)
     and a *resolve* callable that fetches the actual value at parse time.
 
-    See :class:`~loom.connections.aws.secret.SecretResolver` for the bundled
-    ``secrets`` resolver.  Custom resolvers only need to satisfy this two-member
-    protocol::
+    Custom resolvers only need to satisfy this two-member protocol::
 
         class RegionResolver:
             @property
@@ -70,7 +62,7 @@ class ConfigResolver(Protocol):
         Must be unique across all registered resolvers.
 
         Returns:
-            Resolver name string (e.g. ``"secrets"``, ``"region"``).
+            Resolver name string (e.g. ``"region"``).
         """
         ...
 
@@ -92,40 +84,6 @@ class ConfigResolver(Protocol):
         ...
 
 
-def merge_resolvers(
-    explicit: Sequence[ConfigResolver], defaults: Sequence[ConfigResolver]
-) -> tuple[ConfigResolver, ...]:
-    """Return *explicit* followed by the *defaults* whose names are still free.
-
-    A default is dropped when an explicit resolver takes its name or when a
-    resolver with that name is already registered in OmegaConf; the latter
-    is logged at DEBUG level.
-
-    Args:
-        explicit: Resolvers that keep their position and always win their
-            name.
-        defaults: Candidate resolvers appended after ``explicit`` when their
-            name is not taken.
-
-    Returns:
-        ``explicit`` in order, followed by the kept ``defaults`` in order.
-    """
-    from omegaconf import OmegaConf
-
-    taken = {resolver.name for resolver in explicit}
-    kept: list[ConfigResolver] = []
-    for resolver in defaults:
-        if resolver.name in taken:
-            continue
-        if OmegaConf.has_resolver(resolver.name):
-            logger.debug(
-                ConfigEvent.RESOLVER_DEFAULT_SKIPPED, extra={ConfigKey.RESOLVER: resolver.name}
-            )
-            continue
-        kept.append(resolver)
-    return (*explicit, *kept)
-
-
 def fetched_name(key: str) -> str:
     """The secret or parameter a resolver *key* fetches: no JSON tail, ``%VAR%`` unexpanded.
 
@@ -138,6 +96,5 @@ def fetched_name(key: str) -> str:
 __all__ = [
     "ConfigResolver",
     "fetched_name",
-    "merge_resolvers",
     "referenced",
 ]

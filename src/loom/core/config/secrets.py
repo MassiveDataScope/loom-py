@@ -5,26 +5,29 @@ kept: an SSM parameter (``ssm``), a Secrets Manager secret
 (``secretsmanager``), a local file or cloud object whose text it is (``file``)
 or, outside a deployed environment, the text itself (``value``). Each is
 written as it is, with no ``${...}`` placeholder. A value reads it by its
-name, ``${secrets:<name>}``. A process serving a service opens the secrets the
-service lists under ``services.<service>.secrets`` and those the stores it
-opens read; a process serving none opens every one.
+name, ``${secrets:<name>}``, which resolves to a reference and never to the
+value. A process serving a service opens the secrets the service lists under
+``services.<service>.secrets`` and those the stores it opens read; a process
+serving none opens every one. :class:`GrantedSecrets` is the one place a
+value is read, when a reference is revealed.
 """
 
 from __future__ import annotations
 
-import threading
-import weakref
 from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import cached_property
-from typing import TYPE_CHECKING, Any, Final, cast
+from typing import TYPE_CHECKING, Any, Final, Protocol, cast
 
 from loom.core.config.errors import ConfigError
+from loom.core.config.file import read_file
 from loom.core.config.keys import FASTAPI_ENTRY, INTERPOLATION, ConfigSection
 from loom.core.config.loader import convert_section
+from loom.core.config.resolution import expand_env_vars
 from loom.core.config.secret_reads import SECRET_NAME, SecretOrigin, SecretReads
+from loom.core.errors import SecretNotGranted
 from loom.core.model import LoomFrozenStruct
-from loom.core.model.redaction import Secret
+from loom.core.model.redaction import Secret, SecretRef
 from loom.core.store_key import SETTINGS_KEY
 
 if TYPE_CHECKING:
@@ -244,77 +247,163 @@ class ServiceSecrets:
         return self.grant(entry)
 
 
-_SCOPES: dict[int, SecretScope] = {}
-_SCOPES_LOCK: Final = threading.RLock()
+class SecretReader(Protocol):
+    """Fetches a secret kept outside the configuration, in SSM or Secrets Manager.
 
-
-class SecretScope:
-    """The secrets of one configuration root: the grant they open under, and their catalog.
-
-    OmegaConf registers a resolver once per process and hands it only the root
-    it resolves, and its resolver cache can be cleared by anyone. So each root's
-    scope is kept here, by the root's identity, from the first time loom meets
-    the root until the root is collected, and its grant never changes. The
-    catalog is read from the root as written when the scope opens.
-
-    Args:
-        root: The configuration root.
-        grant: The secrets the root opens.
-
-    Raises:
-        ConfigError: As :meth:`SecretCatalog.from_document`.
+    Only :meth:`GrantedSecrets.open` calls it, after the grant admits the
+    secret, and keeps what it returns for the process.
     """
 
-    __slots__ = ("catalog", "grant")
+    def read(self, source: SecretSource, config: DictConfig) -> object:
+        """The value of the secret kept where *source* writes.
 
-    def __init__(self, root: DictConfig, grant: SecretGrant) -> None:
-        self.catalog = SecretCatalog.from_document(self._written(root))
+        Args:
+            source: Where the secret is kept, an ``ssm`` or ``secretsmanager`` entry.
+            config: The configuration that declares it, whose ``aws`` section,
+                as written, configures the client.
+
+        Raises:
+            ConfigError: When fetching it fails.
+        """
+        ...
+
+
+class GrantedSecrets:
+    """The secrets one configuration context opens: its grant, the catalog and their reader.
+
+    It is the one place a secret's value is read. :meth:`open` checks the
+    grant first, then the values already read, then reads from where the
+    secret is kept: a ``value`` as written, a ``file`` with ``%VAR%``
+    expanded, an ``ssm`` or ``secretsmanager`` entry through the reader. The
+    grant never changes; :meth:`serving` gives the secrets of another grant,
+    sharing the catalog, the reader and the values read.
+
+    Args:
+        config: The configuration the secrets are declared in.
+        grant: The secrets it opens.
+        catalog: The secrets ``secrets`` declares.
+        reader: Fetches the ``ssm`` and ``secretsmanager`` entries; without
+            one, opening such an entry fails.
+        opened: The values already read, shared with the secrets of other grants.
+    """
+
+    __slots__ = ("_config", "_opened", "_reader", "catalog", "grant")
+
+    def __init__(
+        self,
+        config: DictConfig,
+        grant: SecretGrant,
+        catalog: SecretCatalog,
+        *,
+        reader: SecretReader | None = None,
+        opened: dict[str, object] | None = None,
+    ) -> None:
+        self._config = config
         self.grant = grant
+        self.catalog = catalog
+        self._reader = reader
+        self._opened = {} if opened is None else opened
 
     @classmethod
-    def fix(cls, root: DictConfig, grant: SecretGrant) -> SecretScope:
-        """Open the secrets of *root* under *grant*, for as long as *root* lives.
+    def for_service(
+        cls, config: DictConfig, service: str | None, *, reader: SecretReader | None = None
+    ) -> GrantedSecrets:
+        """The secrets *config* opens for *service* (:meth:`ServiceSecrets.serving`).
 
         Raises:
-            ConfigError: When the secrets of *root* already open under a grant,
-                or as :meth:`SecretCatalog.from_document`.
+            ConfigError: When ``secrets`` is invalid or ``app.entry`` is a placeholder.
         """
-        with _SCOPES_LOCK:
-            if id(root) in _SCOPES:
-                raise ConfigError("the secrets of this configuration already open under a grant")
-            scope = cls(root, grant)
-            _SCOPES[id(root)] = scope
-        weakref.finalize(root, _SCOPES.pop, id(root), None)
-        return scope
-
-    @classmethod
-    def serving(cls, root: DictConfig, service: str | None) -> SecretScope:
-        """Open the secrets of *root* under the grant of *service* (:meth:`ServiceSecrets.serving`).
-
-        Raises:
-            ConfigError: When the secrets of *root* already open under a grant.
-        """
-        return cls.fix(root, ServiceSecrets(cls._written(root)).serving(service))
-
-    @classmethod
-    def of(cls, root: DictConfig) -> SecretScope:
-        """The scope of *root*; a root met for the first time opens as ``app.entry`` names."""
-        with _SCOPES_LOCK:
-            return _SCOPES.get(id(root)) or cls.serving(root, None)
-
-    @staticmethod
-    def _written(root: DictConfig) -> dict[str, Any]:
         from omegaconf import OmegaConf
 
-        return cast("dict[str, Any]", OmegaConf.to_container(root, resolve=False))
+        written = cast("dict[str, Any]", OmegaConf.to_container(config, resolve=False))
+        return cls(
+            config,
+            ServiceSecrets(written).serving(service),
+            SecretCatalog.from_document(written),
+            reader=reader,
+        )
+
+    def serving(self, grant: SecretGrant) -> GrantedSecrets:
+        """The same secrets opened under *grant*, sharing the values already read."""
+        return GrantedSecrets(
+            self._config, grant, self.catalog, reader=self._reader, opened=self._opened
+        )
+
+    def open(self, name: str) -> object:
+        """The value of secret *name*, read once per process.
+
+        Raises:
+            SecretNotGranted: When the grant does not admit *name*, before
+                anything is read.
+            ConfigError: When ``secrets`` does not declare *name*, it is kept
+                where no reader fetches from, or reading it fails.
+        """
+        if not self.grant.admits(name):
+            raise SecretNotGranted(name)
+        if name not in self._opened:
+            self._opened[name] = self._read(name, self.catalog.source(name))
+        return self._opened[name]
+
+    def _read(self, name: str, source: SecretSource) -> object:
+        """The value of secret *name*, read from where *source* writes.
+
+        Raises:
+            ConfigError: Naming the secret and where it is kept, when reading fails.
+        """
+        try:
+            return self._read_source(name, source)
+        except Exception as exc:
+            raise ConfigError(
+                f"secret {name!r} could not be read from {source.origin}: {exc}"
+            ) from exc
+
+    def open_granted(self) -> None:
+        """Open now every secret the grant names, so one missing permission fails here.
+
+        A grant of every secret names none, so nothing opens.
+
+        Raises:
+            ConfigError: As :meth:`open`.
+        """
+        for name in sorted(self.grant.names or ()):
+            self.open(name)
+
+    def bound(self, value: object) -> object:
+        """*value* with every secret reference read through these secrets; containers are copies.
+
+        Raises:
+            ConfigError: When ``secrets`` does not declare a secret *value* reads.
+        """
+        if isinstance(value, SecretRef):
+            self.catalog.source(value.name)
+            return value.bound(self)
+        if isinstance(value, dict):
+            return {key: self.bound(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [self.bound(item) for item in value]
+        return value
+
+    def _read_source(self, name: str, source: SecretSource) -> object:
+        if source.value is not None:
+            return source.value.reveal()
+        if source.file is not None:
+            return read_file(expand_env_vars(source.file), setting=f"secret {name!r}")
+        if self._reader is None:
+            raise ConfigError(
+                f"secret {name!r} is kept in {source.origin}, and this configuration was "
+                "loaded with no reader for it: load it through loom's entry points, or pass "
+                "secret_reader=AwsSecretReader()"
+            )
+        return self._reader.read(source, self._config)
 
 
 __all__ = [
     "SERVICE_DEFAULTS",
+    "GrantedSecrets",
     "SecretCatalog",
     "SecretGrant",
     "SecretOrigin",
-    "SecretScope",
+    "SecretReader",
     "SecretSource",
     "ServiceSecrets",
 ]

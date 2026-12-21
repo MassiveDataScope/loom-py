@@ -1,4 +1,4 @@
-"""The resolver of ``${secrets:<name>}``: a secret declared under ``secrets``, read by its name.
+"""The reader of the secrets ``secrets`` declares kept in SSM or Secrets Manager.
 
 Example::
 
@@ -12,33 +12,29 @@ Example::
 
 from __future__ import annotations
 
-from typing import Any, cast
+from typing import TYPE_CHECKING
 
 from loom.connections.aws.secrets import SecretsManagerResolver
 from loom.connections.aws.ssm import SsmResolver
-from loom.core.config.errors import ConfigError
-from loom.core.config.file import read_file
-from loom.core.config.resolution import expand_env_vars
-from loom.core.config.secret_reads import SECRETS_RESOLVER, SecretOrigin
-from loom.core.config.secrets import SecretScope
-from loom.core.model.redaction import ClosedSecret
+from loom.core.config.secret_reads import SecretOrigin
+
+if TYPE_CHECKING:
+    from omegaconf import DictConfig
+
+    from loom.core.config.secrets import SecretSource
 
 
-class SecretResolver:
-    """Resolve a secret by its name under ``secrets``, when the process opens it.
+class AwsSecretReader:
+    """Fetch a secret kept as an SSM parameter or in Secrets Manager, when it is revealed.
 
-    A secret the grant of the configuration's
-    :class:`~loom.core.config.secrets.SecretScope` admits is fetched from where
-    ``secrets`` writes it is kept, by the SSM or Secrets Manager reader, with
-    its client and its cache; a ``file`` is read as stored, with ``%VAR%``
-    expanded, once per configuration; a ``value`` is returned as written. One it does
-    not admit resolves to a :class:`~loom.core.model.redaction.ClosedSecret`
-    before anything is read or fetched.
-
-    Pass one built with readers of your own to set their region or clients::
+    The :class:`~loom.core.config.secrets.SecretReader` of loom's entry points.
+    Each origin is fetched by its reader, with its client; ``%VAR%`` in the
+    path is expanded. Pass one built with readers of your own to set their
+    region or clients::
 
         ConfigContext.from_yaml(
-            "config/production.yaml", resolvers=[SecretResolver(ssm=SsmResolver("eu-west-1"))]
+            "config/production.yaml",
+            secret_reader=AwsSecretReader(ssm=SsmResolver("eu-west-1")),
         )
 
     Args:
@@ -58,51 +54,18 @@ class SecretResolver:
             SecretOrigin.SECRETS_MANAGER: secrets_manager or SecretsManagerResolver(),
         }
 
-    @property
-    def name(self) -> str:
-        """Resolver name used as the OmegaConf placeholder prefix.
-
-        Returns:
-            The string ``"secrets"``.
-        """
-        return SECRETS_RESOLVER
-
-    def resolve(self, key: str, _root_: Any = None) -> object:
-        """Resolve the secret named *key*.
+    def read(self, source: SecretSource, config: DictConfig) -> object:
+        """The value of the secret kept where *source* writes.
 
         Args:
-            key: The secret's name under ``secrets``.
-            _root_: The configuration being resolved, whose scope declares the
-                secret and holds the grant.
-
-        Returns:
-            The secret's value, or a closed secret when the process does not open it.
+            source: An ``ssm`` or ``secretsmanager`` entry of ``secrets``.
+            config: The configuration that declares it, whose ``aws`` section,
+                as written, configures the client.
 
         Raises:
-            ConfigError: When there is no configuration, ``secrets`` does not
-                declare *key*, its entry is invalid, or fetching it fails.
+            ConfigError: When fetching it fails.
         """
-        if _root_ is None:
-            raise ConfigError(f"${{{SECRETS_RESOLVER}:{key}}} resolves only inside a configuration")
-        scope = SecretScope.of(_root_)
-        if not scope.grant.admits(key):
-            return ClosedSecret(key)
-        source = scope.catalog.source(key)
-        if source.value is not None:
-            return source.value.reveal()
-        if source.file is not None:
-            return self._read_file(key, source.file, _root_)
-        return self._readers[source.origin].resolve(str(source.path), _root_)
-
-    @staticmethod
-    def _read_file(name: str, location: str, root: Any) -> str:
-        """The text of the file of secret *name*, read once per configuration, as fetches are."""
-        from omegaconf import OmegaConf
-
-        cache = OmegaConf.get_cache(root)[SecretOrigin.FILE]
-        if name not in cache:
-            cache[name] = read_file(expand_env_vars(location), setting=f"secret {name!r}")
-        return cast("str", cache[name])
+        return self._readers[source.origin].resolve(str(source.path), config)
 
 
-__all__ = ["SecretResolver"]
+__all__ = ["AwsSecretReader"]

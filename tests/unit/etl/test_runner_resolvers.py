@@ -67,12 +67,9 @@ class TestStorageResolvers:
         assert _lake_uri(config) == "/lake"
         assert island.sessions == []
 
-    def test_user_secrets_resolver_wins_over_the_default(
-        self, tmp_path: Path, absent_boto3: None
-    ) -> None:
-        config_path = _write_etl_yaml(tmp_path, "${secrets:lake}")
+    def test_a_user_resolver_named_secrets_is_refused(self, tmp_path: Path) -> None:
+        config_path = _write_etl_yaml(tmp_path, "/lake")
         vault = MappingResolver("secrets", {"lake": "s3://lake/vault"})
 
-        config = _captured_config(lambda: ETLRunner.from_yaml(config_path, resolvers=[vault]))
-
-        assert _lake_uri(config) == "s3://lake/vault"
+        with pytest.raises(ConfigError, match="a resolver may not be named 'secrets'"):
+            ETLRunner.from_yaml(config_path, resolvers=[vault])

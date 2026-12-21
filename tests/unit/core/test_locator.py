@@ -354,7 +354,7 @@ class TestLocatorEnvironmentOverlay:
 
         application = StoreSchema.from_config()
 
-        assert application.database.url == STAGE_URL
+        assert application.database.url.reveal() == STAGE_URL
 
 
 @pytest.mark.usefixtures("clear_builtin_resolvers")
@@ -380,7 +380,7 @@ class TestConfigFiles:
 
         application = StoreSchema.from_config(base, _write(tmp_path, "deploy.yaml", overlay))
 
-        assert application.database.url == STAGE_URL
+        assert application.database.url.reveal() == STAGE_URL
 
 
 class TestAddCodePath:

@@ -8,7 +8,7 @@ from dataclasses import dataclass
 
 import pytest
 
-from loom.connections.resolvers import with_built_in_resolvers
+from loom.connections.aws import AwsSecretReader
 from loom.core.config import ConfigContext, ConfigError
 from tests.integration.aws.conftest import AwsClientFactory, ConfigWriter, unique
 
@@ -59,7 +59,7 @@ def stored(request: pytest.FixtureRequest, aws: AwsClientFactory) -> Iterator[_S
 
 def _load(write_config: ConfigWriter, entry: dict[str, str]) -> ConfigContext:
     path = write_config({"secrets": {"stored": entry}, _SECTION: {"resolved": "${secrets:stored}"}})
-    return ConfigContext.from_yaml(str(path), resolvers=with_built_in_resolvers())
+    return ConfigContext.from_yaml(str(path), secret_reader=AwsSecretReader())
 
 
 class TestResolvers:

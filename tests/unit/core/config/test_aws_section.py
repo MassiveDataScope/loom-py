@@ -11,11 +11,10 @@ import msgspec
 import pytest
 from typing_extensions import ReadOnly
 
-from loom.connections.aws import SecretResolver, SsmResolver
+from loom.connections.aws import AwsSecretReader, SsmResolver
 from loom.core.config import ConfigContext, ConfigError
-from loom.core.config.loader import load_config
 from loom.core.connections.aws import AwsClientConfig, AwsInheritance
-from loom.core.model.redaction import reveal_for_driver
+from loom.core.model.redaction import Secret, reveal_for_driver
 from loom.core.stores.profile import SERVER_PROFILE
 from loom.etl.runner.config_loader import ETLConfig
 from loom.prefect.notify._sns import SnsNotifier
@@ -54,9 +53,8 @@ def _ssm(
     island = FakeAwsIsland(setup=_answer_with_a_parameter).install(monkeypatch)
     path = tmp_path / "config.yaml"
     path.write_text(yaml + _READS_TOKEN, encoding="utf-8")
-    ConfigContext(load_config(str(path), resolvers=[SecretResolver(ssm=resolver)])).section(
-        "app", dict
-    )
+    reader = AwsSecretReader(ssm=resolver)
+    ConfigContext.from_yaml(str(path), secret_reader=reader).section("app", dict)["token"].reveal()
     return _Built(island)
 
 
@@ -186,9 +184,9 @@ class TestResolversReadAws:
         island = FakeAwsIsland(setup=_answer_with_a_parameter).install(monkeypatch)
         path = tmp_path / "config.yaml"
         path.write_text(_READS_K + "b: ${secrets:k}\n", encoding="utf-8")
-        ctx = ConfigContext(load_config(str(path), resolvers=[SecretResolver()]))
-        ctx.section("a", str)
-        ctx.section("b", str)
+        ctx = ConfigContext.from_yaml(str(path), secret_reader=AwsSecretReader())
+        ctx.section("a", Secret[str]).reveal()
+        ctx.section("b", Secret[str]).reveal()
 
         island.created[0].get_parameter.assert_called_once()
 
@@ -202,7 +200,7 @@ class TestResolversReadAws:
     def test_one_resolver_builds_a_client_per_configuration(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        resolver = SecretResolver()
+        reader = AwsSecretReader()
         first = tmp_path / "first.yaml"
         second = tmp_path / "second.yaml"
         first.write_text(f"aws:\n  region: {OTHER_REGION}\n{_READS_K}", encoding="utf-8")
@@ -212,7 +210,9 @@ class TestResolversReadAws:
         )
         island = FakeAwsIsland(setup=_answer_with_a_parameter).install(monkeypatch)
         for path in (first, second):
-            ConfigContext(load_config(str(path), resolvers=[resolver])).section("a", str)
+            ConfigContext.from_yaml(str(path), secret_reader=reader).section(
+                "a", Secret[str]
+            ).reveal()
         clients = _Built(island)
 
         assert clients.calls == [("ssm", OTHER_REGION), ("ssm", REGION)]

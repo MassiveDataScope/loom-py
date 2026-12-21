@@ -9,7 +9,6 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519
 
-from loom.connections.resolvers import with_built_in_resolvers
 from loom.core.config import ConfigContext
 from loom.core.config.errors import ConfigError
 from loom.core.config.file import read_file
@@ -75,9 +74,7 @@ class TestFileSecret:
             "signing": {"key": "${secrets:signing_key}"},
         }
 
-        config = ConfigContext.from_yaml(
-            yaml_tree.document(document), resolvers=with_built_in_resolvers()
-        )
+        config = ConfigContext.from_yaml(yaml_tree.document(document))
 
         assert config.section("signing", SigningConfig).key.reveal() == "material\n"
 
@@ -91,9 +88,7 @@ class TestFileSecret:
             "signing": {"key": "${secrets:signing_key}"},
         }
 
-        config = ConfigContext.from_yaml(
-            yaml_tree.document(document), resolvers=with_built_in_resolvers()
-        )
+        config = ConfigContext.from_yaml(yaml_tree.document(document))
 
         assert config.section("signing", SigningConfig).key.reveal() == "staging-key"
 
@@ -106,14 +101,12 @@ class TestFileSecret:
             "signing": {"key": "${secrets:signing_key}"},
         }
 
-        config = ConfigContext.from_yaml(
-            yaml_tree.document(document), resolvers=with_built_in_resolvers()
-        )
+        config = ConfigContext.from_yaml(yaml_tree.document(document))
 
         assert config.section("signing", SigningConfig).key.reveal() == "object-key"
         assert recording_files.opened == ["/keys/signing.pem"]
 
-    def test_a_file_secret_is_read_once_for_every_section_read(
+    def test_reading_a_section_opens_no_file(
         self, yaml_tree: YamlTree, recording_files: RecordingFileSystem
     ) -> None:
         recording_files.pipe("/keys/signing.pem", b"object-key")
@@ -121,12 +114,24 @@ class TestFileSecret:
             "secrets": {"signing_key": {"file": "memory:///keys/signing.pem"}},
             "signing": {"key": "${secrets:signing_key}"},
         }
-        config = ConfigContext.from_yaml(
-            yaml_tree.document(document), resolvers=with_built_in_resolvers()
-        )
+        config = ConfigContext.from_yaml(yaml_tree.document(document))
 
         config.section("signing", SigningConfig)
-        config.section("signing", SigningConfig)
+
+        assert recording_files.opened == []
+
+    def test_a_file_secret_is_read_once_for_every_reveal(
+        self, yaml_tree: YamlTree, recording_files: RecordingFileSystem
+    ) -> None:
+        recording_files.pipe("/keys/signing.pem", b"object-key")
+        document = {
+            "secrets": {"signing_key": {"file": "memory:///keys/signing.pem"}},
+            "signing": {"key": "${secrets:signing_key}"},
+        }
+        config = ConfigContext.from_yaml(yaml_tree.document(document))
+
+        config.section("signing", SigningConfig).key.reveal()
+        config.serving(None).section("signing", SigningConfig).key.reveal()
 
         assert recording_files.opened == ["/keys/signing.pem"]
 
@@ -139,9 +144,7 @@ class TestFileSecret:
             "secrets": {"signing_key": {"file": "memory:///keys/signing.pem"}},
             "signing": {"key": "${secrets:signing_key}"},
         }
-        config = ConfigContext.from_yaml(
-            yaml_tree.document(document), resolvers=with_built_in_resolvers()
-        )
+        config = ConfigContext.from_yaml(yaml_tree.document(document))
 
         signing = config.section("signing", SigningConfig)
 
@@ -174,9 +177,7 @@ class TestFileSecret:
             },
         }
 
-        config = ConfigContext.from_yaml(
-            yaml_tree.document(document), resolvers=with_built_in_resolvers()
-        )
+        config = ConfigContext.from_yaml(yaml_tree.document(document))
         issuer = config.section("jwt_issuer", JwtIssuerConfig)
 
         assert issuer.signing_key.reveal() == private

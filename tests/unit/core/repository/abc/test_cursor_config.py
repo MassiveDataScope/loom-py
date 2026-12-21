@@ -8,10 +8,10 @@ from typing import Literal
 import pytest
 import yaml
 
-from loom.connections.resolvers import with_built_in_resolvers
+from loom.connections.aws import AwsSecretReader
 from loom.core.config import ConfigContext, ConfigError
 from loom.core.errors import SecretNotGranted, UnsupportedQuery
-from loom.core.model.redaction import ClosedSecret, Secret
+from loom.core.model.redaction import Secret, SecretRef
 from loom.core.stores.repository import (
     Cursor,
     CursorCodec,
@@ -119,7 +119,7 @@ class TestKeySecrets:
         assert secret not in str(excinfo.value)
 
     def test_a_key_the_service_does_not_open_names_the_key_and_its_secret(self) -> None:
-        config = CursorConfig(current_key_id="k1", keys={"k1": ClosedSecret("cursor_k1")})
+        config = CursorConfig(current_key_id="k1", keys={"k1": SecretRef("cursor_k1")})
 
         expected = r"stores\.settings\.cursors\.keys\.k1 holds secret 'cursor_k1'"
         with pytest.raises(SecretNotGranted, match=expected):
@@ -144,7 +144,7 @@ class TestKeySecrets:
             ),
             encoding="utf-8",
         )
-        ctx = ConfigContext.from_yaml(str(written), resolvers=with_built_in_resolvers())
+        ctx = ConfigContext.from_yaml(str(written), secret_reader=AwsSecretReader())
 
         assert _round_trip(CursorCodec.from_context(ctx), _signed(secret)) == _POSITION
 
@@ -178,7 +178,7 @@ class TestOptOuts:
         assert any(record.levelname == "WARNING" for record in caplog.records)
 
     def test_an_opt_out_does_not_read_the_configured_keys(self) -> None:
-        config = CursorConfig(signing="ephemeral", keys={"k1": ClosedSecret("cursor_k1")})
+        config = CursorConfig(signing="ephemeral", keys={"k1": SecretRef("cursor_k1")})
 
         codec = CursorCodec.from_config(config)
 

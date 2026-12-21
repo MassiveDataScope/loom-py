@@ -2,25 +2,24 @@
 
 from __future__ import annotations
 
+import copy
 import logging
 import pickle
-from concurrent.futures import ThreadPoolExecutor
-from threading import Barrier
 
 import msgspec
 import pytest
-from omegaconf import DictConfig, OmegaConf
 
-from loom.core.config import ConfigContext, ConfigError
+from loom.core.config import ConfigError
 from loom.core.config.convert import dump_config
+from loom.core.config.errors import SecretFieldError
 from loom.core.config.event import ConfigEvent
-from loom.core.config.secrets import SecretScope
 from loom.core.errors import SecretNotGranted
 from loom.core.model import LoomFrozenStruct
-from loom.core.model.redaction import Dsn, Secret
+from loom.core.model.redaction import Dsn, RedactedMap, Secret, SecretRef
 from tests.helpers.aws_island import FakeAwsIsland
 from tests.helpers.loggers import CapturedLog
 from tests.unit.core.config.conftest import SHOP_SECRETS, ShopConfig
+from tests.unit.core.config.doubles import RecordingFileSystem
 
 
 class PaymentsConfig(LoomFrozenStruct, frozen=True, kw_only=True):
@@ -41,6 +40,10 @@ class LoosePaymentsConfig(msgspec.Struct, kw_only=True):
 
 class PaymentKeys(msgspec.Struct, kw_only=True):
     keys: list[str]
+
+
+class DriverOptions(LoomFrozenStruct, frozen=True, kw_only=True):
+    options: RedactedMap
 
 
 class StoreAddress(LoomFrozenStruct, frozen=True, kw_only=True):
@@ -76,8 +79,8 @@ class TestGrantedSecret:
         config = shop_config(app=_SERVING_STOREFRONT)
 
         with caplog.at_level(logging.INFO, logger="loom.core.config.ssm"):
-            config.section("payments", PaymentsConfig)
-            config.section("payments", PaymentsConfig)
+            config.section("payments", PaymentsConfig).api_key.reveal()
+            config.section("payments", PaymentsConfig).api_key.reveal()
 
         fetched = CapturedLog(caplog, "loom.core.config.ssm").events
         assert [event for event, _fields in fetched] == [ConfigEvent.RESOLVER_FETCHED]
@@ -88,7 +91,7 @@ class TestGrantedSecret:
         assert config.section("mail.token", Secret[str]).reveal() == "local-mail-token"
 
 
-class TestClosedSecret:
+class TestReferenceWithoutGrant:
     def test_a_service_reads_a_section_holding_a_secret_it_does_not_list(
         self, shop_config: ShopConfig
     ) -> None:
@@ -99,73 +102,131 @@ class TestClosedSecret:
     def test_nothing_is_fetched_for_a_secret_the_service_does_not_list(
         self, shop_config: ShopConfig, secret_island: FakeAwsIsland
     ) -> None:
-        config = shop_config(app=_SERVING_ORDERS)
+        payments = shop_config(app=_SERVING_ORDERS).section("payments", PaymentsConfig)
 
-        config.section("payments", PaymentsConfig)
-
+        with pytest.raises(SecretNotGranted):
+            payments.api_key.reveal()
         assert secret_island.built == []
 
     def test_revealing_a_secret_the_service_does_not_list_names_it(
         self, shop_config: ShopConfig
     ) -> None:
-        config = shop_config(app=_SERVING_ORDERS)
-        payments = config.section("payments", PaymentsConfig)
+        payments = shop_config(app=_SERVING_ORDERS).section("payments", PaymentsConfig)
 
         with pytest.raises(SecretNotGranted, match="add 'payment_api_key' to the secrets"):
             payments.api_key.reveal()
 
-    def test_an_address_held_in_a_closed_secret_refuses_every_part(
+    def test_an_address_held_in_a_secret_not_granted_refuses_every_part(
         self, shop_config: ShopConfig
     ) -> None:
-        config = shop_config(app=_SERVING_ORDERS)
-        url = config.section("payments", PaymentsConfig).url
+        url = shop_config(app=_SERVING_ORDERS).section("payments", PaymentsConfig).url
 
         with pytest.raises(SecretNotGranted, match="'payment_url'"):
             _ = url.scheme
 
-    def test_a_closed_secret_is_masked_in_a_dump(self, shop_config: ShopConfig) -> None:
+    def test_a_reference_is_masked_in_a_dump(self, shop_config: ShopConfig) -> None:
         config = shop_config(app=_SERVING_ORDERS)
 
         dumped = dump_config(config.section("payments", PaymentsConfig))
 
         assert dumped == {"api_key": "***", "url": "***", "timeout_s": 5}
 
-    def test_a_closed_secret_read_into_text_names_the_key(self, shop_config: ShopConfig) -> None:
-        config = shop_config(app=_SERVING_ORDERS)
 
-        expected = "payments.api_key holds secret 'payment_api_key'"
-        with pytest.raises(SecretNotGranted, match=expected):
+class TestReferenceField:
+    @pytest.mark.parametrize(
+        "app", [_SERVING_ORDERS, _SERVING_STOREFRONT], ids=["not-granted", "granted"]
+    )
+    def test_a_secret_read_into_text_names_the_key(
+        self, shop_config: ShopConfig, secret_island: FakeAwsIsland, app: dict[str, str]
+    ) -> None:
+        config = shop_config(app=app)
+
+        expected = "payments.api_key reads secret 'payment_api_key'"
+        with pytest.raises(SecretFieldError, match=expected):
             config.section("payments", PlainPaymentsConfig)
+        assert secret_island.built == []
 
-    def test_a_closed_secret_read_into_an_object_field_names_the_key(
-        self, shop_config: ShopConfig
-    ) -> None:
-        config = shop_config(app=_SERVING_ORDERS)
-
-        expected = "payments.api_key holds secret 'payment_api_key'"
-        with pytest.raises(SecretNotGranted, match=expected):
-            config.section("payments", LoosePaymentsConfig)
-
-    def test_a_closed_secret_inside_a_list_of_text_names_its_index(
-        self, shop_config: ShopConfig
-    ) -> None:
+    def test_a_secret_inside_a_list_of_text_names_its_index(self, shop_config: ShopConfig) -> None:
         config = shop_config(
-            app=_SERVING_ORDERS, rotation={"keys": ["old-key", "${secrets:payment_api_key}"]}
+            app=_SERVING_STOREFRONT, rotation={"keys": ["old-key", "${secrets:payment_api_key}"]}
         )
 
-        with pytest.raises(SecretNotGranted, match=r"rotation\.keys\[1\] holds secret"):
+        with pytest.raises(SecretFieldError, match=r"rotation\.keys\.1 reads secret"):
             config.section("rotation", PaymentKeys)
 
-    def test_a_closed_secret_written_inside_a_longer_text_fails_the_read(
-        self, shop_config: ShopConfig
-    ) -> None:
+    def test_a_secret_inside_a_mapping_of_text_names_its_key(self, shop_config: ShopConfig) -> None:
+        config = shop_config(headers={"x-api-key": "${secrets:mail_token}"})
+
+        with pytest.raises(SecretFieldError, match=r"headers\.x-api-key reads secret"):
+            config.section("headers", dict[str, str])
+
+    def test_an_object_field_holds_the_reference(self, shop_config: ShopConfig) -> None:
+        loose = shop_config(app=_SERVING_STOREFRONT).section("payments", LoosePaymentsConfig)
+
+        assert loose.api_key == SecretRef("payment_api_key")
+        assert isinstance(loose.api_key, SecretRef)
+        assert loose.api_key.reveal() == "fetched-key"
+
+    def test_a_free_mapping_reveals_the_secrets_it_holds(self, shop_config: ShopConfig) -> None:
         config = shop_config(
-            app=_SERVING_ORDERS,
-            links={"pay": "https://pay.example/?key=${secrets:payment_api_key}"},
+            app=_SERVING_STOREFRONT,
+            driver={"options": {"auth": {"token": "${secrets:payment_api_key}"}, "retries": 3}},
         )
 
-        with pytest.raises(ConfigError, match="'payment_api_key' is not granted"):
-            config.section("links", dict)
+        options = config.section("driver", DriverOptions).options
+
+        assert options.reveal() == {"auth": {"token": "fetched-key"}, "retries": 3}
+
+    def test_a_section_read_as_a_mapping_keeps_the_reference(
+        self, shop_config: ShopConfig, secret_island: FakeAwsIsland
+    ) -> None:
+        payments = shop_config(app=_SERVING_ORDERS).section("payments", dict)
+
+        assert payments["api_key"] == SecretRef("payment_api_key")
+        assert secret_island.built == []
+
+
+class TestNothingReadBeforeReveal:
+    def test_loading_reading_and_copying_read_no_secret(
+        self,
+        shop_config: ShopConfig,
+        secret_island: FakeAwsIsland,
+        recording_files: RecordingFileSystem,
+    ) -> None:
+        recording_files.pipe("/keys/mail.txt", b"mail-token")
+        config = shop_config(
+            secrets={**SHOP_SECRETS["secrets"], "mail_token": {"file": "memory:///keys/mail.txt"}},
+            mail={"token": "${secrets:mail_token}"},
+        )
+
+        payments = config.section("payments", PaymentsConfig)
+        copy.deepcopy(payments)
+        config.section("mail.token", Secret[str])
+        config.section_optional("payments", dict)
+        (config.has("payments.api_key"), config.raw("payments"), config.document())
+        config.serving("orders").section("payments", PaymentsConfig)
+
+        assert (secret_island.built, recording_files.opened) == ([], [])
+
+    def test_revealing_reads_each_secret_where_it_is_kept(
+        self,
+        shop_config: ShopConfig,
+        secret_island: FakeAwsIsland,
+        recording_files: RecordingFileSystem,
+    ) -> None:
+        recording_files.pipe("/keys/mail.txt", b"mail-token")
+        config = shop_config(
+            secrets={**SHOP_SECRETS["secrets"], "mail_token": {"file": "memory:///keys/mail.txt"}},
+            mail={"token": "${secrets:mail_token}"},
+        )
+
+        config.section("payments", PaymentsConfig).api_key.reveal()
+        config.section("mail.token", Secret[str]).reveal()
+
+        assert ([service for service, _ in secret_island.built], recording_files.opened) == (
+            ["ssm"],
+            ["/keys/mail.txt"],
+        )
 
 
 class TestWhoOpensASecret:
@@ -224,33 +285,7 @@ class TestWhoOpensASecret:
             config.section("mail", dict)
 
 
-class TestFixedGrant:
-    def test_clearing_the_resolver_cache_keeps_a_closed_secret_closed(
-        self, shop_root: DictConfig
-    ) -> None:
-        SecretScope.serving(shop_root, "orders")
-        config = ConfigContext(shop_root)
-        OmegaConf.clear_cache(shop_root)
-        payments = config.section("payments", PaymentsConfig)
-
-        with pytest.raises(SecretNotGranted):
-            payments.api_key.reveal()
-
-    def test_threads_meeting_a_root_together_share_one_scope(
-        self, crowded_root: DictConfig
-    ) -> None:
-        threads = 16
-        barrier = Barrier(threads)
-
-        def first_meeting() -> SecretScope:
-            barrier.wait()
-            return SecretScope.of(crowded_root)
-
-        with ThreadPoolExecutor(threads) as pool:
-            scopes = list(pool.map(lambda _index: first_meeting(), range(threads)))
-
-        assert len({id(scope) for scope in scopes}) == 1
-
+class TestServingGrant:
     def test_a_configuration_serving_another_service_opens_its_secrets(
         self, shop_config: ShopConfig
     ) -> None:
@@ -278,7 +313,7 @@ class TestFixedGrant:
 
         assert served.section("payments", PaymentsConfig).timeout_s == 5
 
-    def test_serving_another_service_after_a_cached_aws_read_keeps_its_secret_closed(
+    def test_serving_another_service_after_a_cached_aws_read_keeps_its_secret_refused(
         self, shop_config: ShopConfig
     ) -> None:
         config = shop_config(app=_SERVING_STOREFRONT)

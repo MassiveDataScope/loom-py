@@ -9,7 +9,7 @@ from typing import Any, Self
 
 import msgspec
 
-from loom.connections.resolvers import with_built_in_resolvers
+from loom.connections.aws import AwsSecretReader
 from loom.core.config import (
     ConfigContext,
     ConfigError,
@@ -67,7 +67,8 @@ class ETLConfig:
         loaded = LoadedConfig.from_sources(
             path,
             environment=environment,
-            resolvers=with_built_in_resolvers(resolvers),
+            resolvers=resolvers,
+            secret_reader=AwsSecretReader(),
             keyed_collections=STORAGE_KEYED_COLLECTIONS,
         )
         return cls(loaded.config)

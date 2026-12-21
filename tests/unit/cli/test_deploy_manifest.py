@@ -177,7 +177,7 @@ class TestDeployManifest:
         admin_auth = {
             "jwt": {
                 "algorithms": ["HS256"],
-                "audience": "${secrets:admin_audience}",
+                "audience": "shop-admin",
                 "issuer": "shop-idp",
                 "secret": "***",
             }
@@ -1062,12 +1062,12 @@ class TestDeployVerify:
         assert result.stdout.splitlines() == []
         assert "observability.otel.export_logs requires" in result.stderr
 
-    def test_an_unresolvable_placeholder_is_named_by_its_key(self, project: Project) -> None:
+    def test_a_secret_that_cannot_be_read_is_named_at_start_up(self, project: Project) -> None:
         result = self._verify(project())
 
         assert result.exit_code == 1
         assert result.stdout.splitlines() == []
-        assert _JWT_SECRET in result.stderr
+        assert "secret 'admin_audience' could not be read from ssm" in result.stderr
 
     @pytest.mark.parametrize(
         ("edit", "options", "refusal", "failing", "composed"),

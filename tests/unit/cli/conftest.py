@@ -187,7 +187,7 @@ def _config(package: str) -> dict[str, Any]:
     admin_auth = {
         "jwt": {
             "secret": "${secrets:admin_key}",
-            "audience": "${secrets:admin_audience}",
+            "audience": "shop-admin",
             "issuer": "shop-idp",
             "algorithms": ["HS256"],
         }

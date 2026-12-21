@@ -639,7 +639,7 @@ def payments_project(catalogue_config: str, installed: InstalledEntryPoints) -> 
 def project_named_by_secret(
     catalogue_config: str, installed: InstalledEntryPoints
 ) -> Callable[[], Project]:
-    """Load the catalogue application, whose ``app.name`` only ``worker`` opens, serving none."""
+    """Load the catalogue application, whose ``app.name`` reads a secret ``worker`` opens."""
     path = Path(catalogue_config)
     document = yaml.safe_load(path.read_text(encoding="utf-8"))
     document["secrets"] = {"payment_api_key": {"value": "local-key"}}
@@ -651,6 +651,47 @@ def project_named_by_secret(
         return Project.load(catalogue_config, environment="test", installed=installed)
 
     return load
+
+
+class DeployedPayments:
+    """The catalogue application in a deployed environment, its payment key kept in moto's SSM.
+
+    Only ``worker`` lists the key; every client built is recorded on ``island``.
+    """
+
+    def __init__(self, catalogue_config: str, installed: InstalledEntryPoints) -> None:
+        self._config = catalogue_config
+        self._installed = installed
+        self.island = FakeAwsIsland(make_client=lambda service, _config: moto_client(service))
+
+    def keep_key(self) -> None:
+        """Store the payment key in SSM, where the configuration says it is kept."""
+        moto_client("ssm").put_parameter(
+            Name="/catalogue/payment-api-key", Value="ssm-key", Type="SecureString"
+        )
+
+    def load(self, environment: str = "development") -> Project:
+        """Load the application in *environment*, by default ``development``, a deployed one."""
+        path = Path(self._config)
+        document = yaml.safe_load(path.read_text(encoding="utf-8"))
+        document["secrets"] = {"payment_api_key": {"ssm": "/catalogue/payment-api-key"}}
+        document["payments"] = {"api_key": "${secrets:payment_api_key}", "timeout_s": 5}
+        document["services"]["worker"]["secrets"] = ["payment_api_key"]
+        path.write_text(yaml.safe_dump(document), encoding="utf-8")
+        return Project.load(self._config, environment=environment, installed=self._installed)
+
+
+@pytest.fixture
+def deployed_payments(
+    catalogue_config: str,
+    installed: InstalledEntryPoints,
+    mocked_aws: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> DeployedPayments:
+    del mocked_aws
+    deployed = DeployedPayments(catalogue_config, installed)
+    deployed.island.install(monkeypatch)
+    return deployed
 
 
 @pytest.fixture

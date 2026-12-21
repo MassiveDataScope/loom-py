@@ -7,7 +7,7 @@ from typing import Literal, TypeAlias
 
 import msgspec
 
-from loom.connections.resolvers import with_built_in_resolvers
+from loom.connections.aws import AwsSecretReader
 from loom.core.config import ConfigResolver
 from loom.core.config.application import LoadedConfig
 from loom.core.errors import InvalidValue
@@ -299,7 +299,9 @@ def load_kafka_settings(
             is missing, or the section fails validation.
     """
 
-    loaded = LoadedConfig.from_sources(*config_files, resolvers=with_built_in_resolvers(resolvers))
+    loaded = LoadedConfig.from_sources(
+        *config_files, resolvers=resolvers, secret_reader=AwsSecretReader()
+    )
     return loaded.config.section(section_name, KafkaSettings)
 
 

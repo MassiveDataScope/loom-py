@@ -14,7 +14,7 @@ from loom.composition.application import Application
 from loom.composition.event import CompositionEvent, CompositionKey
 from loom.composition.phases import Composition, PhaseClock
 from loom.composition.recipe import ServiceRuntime
-from loom.connections.resolvers import with_built_in_resolvers
+from loom.connections.aws import AwsSecretReader
 from loom.core.authz.policy import AUTHZ_ENTRY_POINT_GROUP, AuthzPolicy
 from loom.core.checks import CheckRun, CheckScope, DeployReport
 from loom.core.config import ConfigContext, ConfigError, ConfigResolver, ConfigSection
@@ -187,7 +187,8 @@ class Project:
         loaded = LoadedConfig.from_sources(
             *select_config_sources(config_paths, config_dir, caller=caller),
             environment=environment,
-            resolvers=with_built_in_resolvers(resolvers),
+            resolvers=resolvers,
+            secret_reader=AwsSecretReader(),
             service=service,
         )
         declaration = _Declaration.decode(loaded, code_path=code_path)
@@ -255,7 +256,7 @@ class Project:
         loaded = LoadedConfig.from_sources(
             *select_config_sources(config_paths, config_dir, caller="loom check"),
             environment=environment,
-            resolvers=with_built_in_resolvers(),
+            secret_reader=AwsSecretReader(),
         )
         ctx = loaded.config
         AppConfig.reject_misdeclared(ctx)
@@ -459,15 +460,18 @@ class Project:
         ``app`` and ``observability`` decode again from the served
         configuration, and the observers and tracer are built again from it
         (:meth:`Observability.serving`), so no value read under another grant
-        stays behind.
+        stays behind. In a deployed environment every secret the service
+        names opens now, so a missing permission fails at start-up.
 
         Raises:
-            ConfigError: As :meth:`ConfigContext.serving`, or when either
-                section is invalid.
-            SecretNotGranted: When either section reads, into a field that is
-                no ``Secret``, a secret *service* does not open.
+            ConfigError: As :meth:`ConfigContext.serving`, when either
+                section is invalid, or when a secret of the service cannot be read.
+            SecretFieldError: When either section reads a secret into a field
+                that would hold it as plain text.
         """
         config = self.config.serving(service)
+        if self.environment.is_deployed:
+            config.open_granted_secrets()
         if config is self.config:
             return self
         observability_config = ObservabilityConfig.from_context(config)

@@ -25,21 +25,16 @@ class TestUserResolver:
 
         assert app.title == "Resolved API"
 
-    def test_user_secrets_resolver_wins_over_the_default(
-        self, tmp_path: Path, absent_boto3: None
-    ) -> None:
-        config_path = write_project(tmp_path, rest={"title": "${secrets:title}"})
+    def test_a_user_resolver_named_secrets_is_refused(self, tmp_path: Path) -> None:
+        config_path = write_project(tmp_path)
 
-        app = create_app(
-            config_path, resolvers=[MappingResolver("secrets", {"title": "From vault"})]
-        )
-
-        assert app.title == "From vault"
+        with pytest.raises(ConfigError, match="a resolver may not be named 'secrets'"):
+            create_app(config_path, resolvers=[MappingResolver("secrets", {"title": "vault"})])
 
 
 class TestSecretsPlaceholder:
-    def test_secrets_placeholder_without_boto3_names_the_extra(
-        self, tmp_path: Path, absent_boto3: None
+    def test_a_secret_read_into_the_title_is_refused_without_fetching_it(
+        self, tmp_path: Path, island: FakeAwsIsland
     ) -> None:
         config_path = write_project(
             tmp_path,
@@ -47,8 +42,9 @@ class TestSecretsPlaceholder:
             sections={"secrets": {"title": {"secretsmanager": "/api/title"}}},
         )
 
-        with pytest.raises(ConfigError, match=r"loom-kernel\[aws\]"):
+        with pytest.raises(ConfigError, match=r"app\.rest\.title reads secret 'title'"):
             create_app(config_path)
+        assert island.sessions == []
 
     def test_no_aws_client_without_placeholders(
         self, tmp_path: Path, island: FakeAwsIsland

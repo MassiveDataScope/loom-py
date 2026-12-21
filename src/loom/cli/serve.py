@@ -14,7 +14,7 @@ from typing import Annotated, Final
 import typer
 
 from loom.cli.check import EnvOption
-from loom.connections.resolvers import with_built_in_resolvers
+from loom.connections.aws import AwsSecretReader
 from loom.core.config.application import LoadedConfig
 from loom.core.config.errors import ConfigError
 from loom.core.environment import process_variables
@@ -107,7 +107,7 @@ def warn_when_workers_split_metrics(workers: int) -> None:
     if workers <= 1:
         return
     try:
-        loaded = LoadedConfig.from_sources(resolvers=with_built_in_resolvers())
+        loaded = LoadedConfig.from_sources(secret_reader=AwsSecretReader())
         metrics_enabled = ObservabilityConfig.from_context(loaded.config).prometheus.enabled
     except ConfigError:
         return

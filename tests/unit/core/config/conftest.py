@@ -8,11 +8,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
 import pytest
-from omegaconf import DictConfig, OmegaConf
+from omegaconf import OmegaConf
 
-from loom.connections.resolvers import with_built_in_resolvers
+from loom.connections.aws import AwsSecretReader
 from loom.core.config import ConfigContext
-from loom.core.config.loader import load_config
 from loom.core.config.secrets import SecretCatalog
 from loom.core.environment import Environment
 from loom.core.stores.profile import SERVER_PROFILE
@@ -204,30 +203,14 @@ def secret_island(mocked_aws: None, monkeypatch: pytest.MonkeyPatch) -> FakeAwsI
 
 
 @pytest.fixture
-def shop_root(yaml_tree: YamlTree, secret_island: FakeAwsIsland) -> DictConfig:
-    """The shop's secrets loaded with loom's resolvers, no configuration context built on them."""
-    del secret_island
-    return load_config(yaml_tree.document(SHOP_SECRETS), resolvers=with_built_in_resolvers())
-
-
-@pytest.fixture
-def crowded_root() -> DictConfig:
-    """The shop's secrets beside enough values that deciding a grant takes a while."""
-    from omegaconf import OmegaConf
-
-    crowded = {**SHOP_SECRETS, "catalog": {f"item_{index}": index for index in range(200_000)}}
-    return OmegaConf.create(crowded)
-
-
-@pytest.fixture
 def shop_config(yaml_tree: YamlTree, secret_island: FakeAwsIsland) -> ShopConfig:
-    """Load the shop's secrets, merged with the edits of the test, with loom's resolvers."""
+    """Load the shop's secrets, merged with the edits of the test, with loom's AWS reader."""
     del secret_island
 
     def load(**sections: Any) -> ConfigContext:
         document = {**SHOP_SECRETS, **sections}
         return ConfigContext.from_yaml(
-            yaml_tree.document(document), resolvers=with_built_in_resolvers()
+            yaml_tree.document(document), secret_reader=AwsSecretReader()
         )
 
     return load
