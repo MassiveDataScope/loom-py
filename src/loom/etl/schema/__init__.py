@@ -26,6 +26,7 @@ from ._schema import (
     SchemaNotFoundError,
     StructField,
     StructType,
+    TimeUnit,
 )
 
 __all__ = [
@@ -48,6 +49,7 @@ __all__ = [
     "DecimalType",
     "DatetimeType",
     "DurationType",
+    "TimeUnit",
     "CategoricalType",
     "EnumType",
     "ModelTable",
