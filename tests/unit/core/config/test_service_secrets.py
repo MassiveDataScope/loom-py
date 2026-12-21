@@ -159,6 +159,25 @@ class TestWhoOpensASecret:
         with pytest.raises(SecretNotGranted):
             payments.api_key.reveal()
 
+    def test_an_app_entry_naming_no_declared_service_opens_no_secret(
+        self, shop_config: ShopConfig, secret_island: FakeAwsIsland
+    ) -> None:
+        config = shop_config(app={"name": "shop", "entry": "oders"})
+
+        payments = config.section("payments", PaymentsConfig)
+
+        with pytest.raises(SecretNotGranted):
+            payments.api_key.reveal()
+        assert secret_island.built == []
+
+    def test_an_app_entry_written_as_a_placeholder_is_refused(
+        self, shop_config: ShopConfig
+    ) -> None:
+        app = {"name": "shop", "entry": "${selected}"}
+
+        with pytest.raises(ConfigError, match="app.entry is '\\$\\{selected\\}'"):
+            shop_config(app=app, selected="orders")
+
     def test_reading_a_secret_secrets_does_not_declare_is_refused(
         self, shop_config: ShopConfig
     ) -> None:

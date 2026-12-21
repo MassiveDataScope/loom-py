@@ -189,16 +189,30 @@ class SecretGrant:
         """The secrets *service* lists in *document*, as written.
 
         Without *service*, the service ``app.entry`` names, as a deployment sets
-        it with ``LOOM__APP__ENTRY``; an ``app.entry`` that names no service
-        grants every secret. A *service* that is not declared grants none.
+        it with ``LOOM__APP__ENTRY``. Without ``app.entry``, or without services,
+        every secret opens. A *service*, or an ``app.entry``, that names no
+        declared service grants none.
+
+        Raises:
+            ConfigError: When ``app.entry`` is a placeholder, whose service no
+                reading as written can know.
         """
         services = document.get(ConfigSection.SERVICES)
-        declared = services if isinstance(services, Mapping) else {}
+        declared = {
+            name: written
+            for name, written in (services.items() if isinstance(services, Mapping) else ())
+            if name != SERVICE_DEFAULTS
+        }
         if service is None:
             app = document.get(ConfigSection.APP)
             entry = app.get("entry") if isinstance(app, Mapping) else None
-            if not isinstance(entry, str) or entry == SERVICE_DEFAULTS or entry not in declared:
+            if not isinstance(entry, str) or not declared:
                 return cls()
+            if INTERPOLATION in entry:
+                raise ConfigError(
+                    f"app.entry is {entry!r}: write the service it names, or set it with "
+                    "LOOM__APP__ENTRY"
+                )
             service = entry
         written = declared.get(service)
         names = written.get(ConfigSection.SECRETS) if isinstance(written, Mapping) else None

@@ -94,9 +94,9 @@ will not list it for every service: declare it under `secrets` instead.
 `${secrets.payment_api_key.ssm}`, and the same key read through `oc.select` or
 `oc.deprecated`, fail at startup and in `loom check`: a copy would carry where
 a secret is kept to a key no service lists. Read the secret by its name. As
-with stores, the rule reads the configuration as written: it does not see a
-copy made by a resolver of your own, or by one whose name is itself a
-placeholder.
+with stores, the rule reads the configuration as written, so a placeholder
+that names the section copied from, or the resolver called, is refused too. It
+does not see a copy made by a resolver of your own.
 
 ## What `loom check --deploy` reports
 
@@ -110,6 +110,10 @@ placeholder.
 
 ## Limits
 
+- When services are declared, `app.entry` decides which secrets open before
+  any section is read. It is written as it is, or set with `LOOM__APP__ENTRY`:
+  a placeholder fails, and a name that is no declared service opens none.
+  Without `app.entry`, as a local command or a test runs, every secret opens.
 - A secret written as a `value` is plain text in a local file, so it is not
   closed to a service that does not list it: `raw`, `document` and a dump of
   the configuration show it. Only a local command or a test reads one, since
