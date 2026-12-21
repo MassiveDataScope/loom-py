@@ -23,7 +23,7 @@ from loom.etl.declarative._declared_table import ModelBoundSpec
 from loom.etl.declarative._path_template import PathTemplate
 from loom.etl.declarative.expr._params import ParamExpr
 from loom.etl.declarative.source import FileSourceSpec
-from loom.etl.declarative.target import MergeSpec
+from loom.etl.declarative.target import AppendSpec, MergeSpec
 from loom.etl.declarative.target._file import FileSpec
 from loom.etl.event import ETLEvent, ETLKey
 from loom.etl.pipeline._step_client import ClientStep
@@ -334,6 +334,15 @@ class StepCompilationContext:
             if isinstance(member, property) and not name.startswith("_")
         )
         return fields | properties
+
+    def warn_append_target(self) -> None:
+        """Log a warning when the step appends to its target table."""
+        spec = self.target_binding.spec
+        if isinstance(spec, AppendSpec):
+            _log.warning(
+                ETLEvent.APPEND_TARGET_COMPILED,
+                extra={ETLKey.STEP: self.step_type.__name__, ETLKey.TABLE: spec.table_ref.ref},
+            )
 
     def validate(self) -> None:
         """Validate signature, models, merge, history, param expressions, then file paths."""

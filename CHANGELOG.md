@@ -25,7 +25,7 @@
   `loom.etl.ports` (which also exports `ETLEngine`, `RunBackends`, `StreamingSourceReader` and
   `JsonDecodeFailureRecognizer`) and from `loom.etl.runner`.
 
-- **ETL:** the step validators of `loom.etl.compiler` are methods of their owners. `validate_step`, `validate_merge_spec`, `validate_param_exprs` and `validate_execute_signature` leave `loom.etl.compiler`: call `StepCompilationContext.validate()`, or one of its `check_merge_spec()`, `check_param_exprs()`, `check_file_path_templates()`, `check_historify()` and `execute_signature.check()`. `validate_params_compat` stays.
+- **ETL:** the step validators of `loom.etl.compiler` are methods of their owners. `validate_step`, `validate_merge_spec`, `validate_param_exprs`, `validate_execute_signature` and `validate_params_compat` leave `loom.etl.compiler`: call `StepCompilationContext.validate()`, or one of its `check_merge_spec()`, `check_param_exprs()`, `check_file_path_templates()`, `check_historify()` and `execute_signature.check()`.
 
 - **ETL:** the acronym is spelled `ETL` in every class name (PEP 8). Rename: `EtlEngine` to
   `ETLEngine`, `EtlEngines` to `ETLEngines`, `PolarsEtlEngine` to `PolarsETLEngine`,

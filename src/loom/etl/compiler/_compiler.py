@@ -53,7 +53,6 @@ from loom.etl.compiler._validators_agents import (
 )
 from loom.etl.compiler._validators_plan import CatalogTables, WrittenTemps
 from loom.etl.compiler._validators_step import StepCompilationContext
-from loom.etl.declarative.target import AppendSpec
 from loom.etl.event import ETLEvent, ETLKey
 from loom.etl.pipeline._pipeline import ETLPipeline, ETLProcess
 from loom.etl.pipeline._step import ETLStep
@@ -264,15 +263,16 @@ class ETLCompiler:
         target_binding = resolve_target_binding(step_type)
         config_bindings = resolve_config_bindings(step_type)
         agent_bindings = resolve_agent_bindings(step_type)
-        StepCompilationContext(
+        context = StepCompilationContext(
             step_type=step_type,
             params_type=params_type,
             source_bindings=source_bindings,
             target_binding=target_binding,
             config_bindings=config_bindings,
             agent_bindings=agent_bindings,
-        ).validate()
-        _warn_append_target(step_type, target_binding.spec)
+        )
+        context.validate()
+        context.warn_append_target()
         _log.debug(ETLEvent.STEP_COMPILED, extra={ETLKey.STEP: step_type.__name__})
         return StepPlan(
             step_type=step_type,
@@ -308,11 +308,3 @@ def _require_params_type(cls: type[Any], kind: str) -> type[Any]:
             ETLErrorCode.MISSING_GENERIC_PARAM.issue(component=cls, kind=kind)
         )
     return cast(type[Any], pt)
-
-
-def _warn_append_target(step_type: type[Any], spec: object) -> None:
-    if isinstance(spec, AppendSpec):
-        _log.warning(
-            ETLEvent.APPEND_TARGET_COMPILED,
-            extra={ETLKey.STEP: step_type.__name__, ETLKey.TABLE: spec.table_ref.ref},
-        )
