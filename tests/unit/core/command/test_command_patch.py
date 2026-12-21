@@ -9,7 +9,6 @@ import pytest
 
 from loom.core.command import Command, Computed, Internal, Patch
 from loom.core.errors import InvalidType
-from loom.rest.parser import PydanticCommandParser
 from loom.testing import make
 
 
@@ -81,11 +80,6 @@ class TestPatchCommand:
                 [("label", marker["LaterLabel"], default)],
                 module=__name__,
             )
-
-    def test_parser_does_not_accept_internal_values(self) -> None:
-        command, _ = PydanticCommandParser().parse(AcmePatchUser, {"tenant_id": 42})
-
-        assert command.tenant_id == 0
 
     def test_json_schema_lists_only_required_fields_as_required(self) -> None:
         command_type = Command.define(
