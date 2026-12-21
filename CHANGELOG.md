@@ -4,12 +4,15 @@
 
 ## 💥 Breaking
 
-- **HTTP:** every REST and auth name has one import path, the module that defines it:
-  `AuthenticationUnavailable` and `InvalidCredentials` from `loom.http.auth.errors` (no longer
-  `loom.http.auth.abc`); `JwtAlgorithm`, `JwtPublicKey` and `SUPPORTED_ALGORITHMS` from
-  `loom.http.auth.keys` (no longer `loom.http.auth.config`); `JwtIssuer` from
-  `loom.http.auth.issuer` (no longer `loom.http.auth.jwt`); `PaginationMode` from
-  `loom.core.stores.repository` (no longer `loom.rest.model`).
+- **HTTP:** every REST and auth name has one public import path, the module that defines it, and
+  only that module lists it in `__all__`: `AuthenticationUnavailable` and `InvalidCredentials` from
+  `loom.http.auth.errors` (no longer exported by `loom.http.auth.abc`); `JwtAlgorithm`,
+  `JwtPublicKey` and `SUPPORTED_ALGORITHMS` from `loom.http.auth.keys` (no longer exported by
+  `loom.http.auth.config`); `JwtIssuer` from `loom.http.auth.issuer` (no longer importable from
+  `loom.http.auth.jwt`); `PaginationMode` from `loom.core.stores.repository` (no longer exported by
+  `loom.rest.model`). A module that uses one of these names still binds it; that binding is not
+  part of the API. `loom.http.auth.keys` now declares `__all__`, so `from loom.http.auth.keys
+  import *` brings only `JwtAlgorithm`, `JwtPublicKey` and `SUPPORTED_ALGORITHMS`.
 
 - **ETL:** one rule decides a valid run key: 1 to 255 lower-case ASCII letters, digits, `-` and
   `_`. `RunAttempt`, `DeploymentRunRequest`, `S3RunProgressStore.load`/`save` and
