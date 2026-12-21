@@ -103,13 +103,22 @@ class Dsn:
     def from_section(value: object) -> Dsn | None:
         """The address a resolved configuration section holds, or ``None`` when it holds none.
 
-        A ``${secrets:<name>}`` reference stays a reference, read when the
-        driver reveals it. Any other value is read as text, stripped; ``None``
-        and blank text hold no address.
+        - A ``${secrets:<name>}`` reference stays a reference, read when the
+          driver reveals it.
+        - A :class:`Dsn` is returned as it is.
+        - Text is stripped; blank text holds no address.
+        - ``None`` holds no address.
+
+        Raises:
+            InvalidType: When *value* is of any other type, naming the type, never the value.
         """
         if isinstance(value, SecretRef):
             return value.as_dsn()
-        written = "" if value is None else str(value).strip()
+        if isinstance(value, Dsn) or value is None:
+            return value
+        if not isinstance(value, str):
+            raise InvalidType(f"Expected an address as `str`, got `{type(value).__name__}`")
+        written = value.strip()
         return Dsn(written) if written else None
 
     @property

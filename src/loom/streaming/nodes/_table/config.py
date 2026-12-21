@@ -202,9 +202,8 @@ class ClickHouseSinkStore:
         if "http_url" in raw:
             raise ConfigError(f"{self.spec.path}.http_url was renamed to url; rename the key")
         address = Dsn.from_section(raw.get("url"))
-        url = "" if address is None else address.reveal()
-        scheme = url.split("://", 1)[0].lower() if "://" in url else ""
-        if scheme and scheme.split("+", 1)[0] not in _CLICKHOUSE_SCHEMES:
+        engine = None if address is None else address.scheme.lower().partition("+")[0]
+        if engine is not None and engine not in _CLICKHOUSE_SCHEMES:
             raise ConfigError(
                 f"{self.spec.path} holds a database of another engine, but a ClickHouse sink "
                 "needs a ClickHouse connection (a clickhouse:// or http(s):// url)"
