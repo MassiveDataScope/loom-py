@@ -335,7 +335,7 @@ class TestCompileStep:
     def test_compile_step_emits_warning_for_append_target(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
-        with caplog.at_level(logging.WARNING, logger="loom.etl.compiler._compiler"):
+        with caplog.at_level(logging.WARNING, logger="loom.etl.compiler"):
             ETLCompiler().compile_step(AppendWarningStep)
         [fields] = CapturedLog(caplog).named(ETLEvent.APPEND_TARGET_COMPILED)
         assert (fields[ETLKey.STEP], fields[ETLKey.TABLE]) == (
@@ -347,7 +347,7 @@ class TestCompileStep:
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
         compiler = ETLCompiler()
-        with caplog.at_level(logging.WARNING, logger="loom.etl.compiler._compiler"):
+        with caplog.at_level(logging.WARNING, logger="loom.etl.compiler"):
             compiler.compile_step(AppendWarningStep)
             compiler.compile_step(AppendWarningStep)
 

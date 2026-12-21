@@ -9,7 +9,7 @@ import pytest
 
 from loom.etl.compiler import ETLCompilationError
 from loom.etl.compiler._errors import ETLErrorCode
-from loom.etl.compiler._validators import ExecuteSignature, validate_params_compat
+from loom.etl.compiler._validators_step import ExecuteSignature, validate_params_compat
 from loom.etl.declarative.source import FromTable
 from loom.etl.declarative.target import IntoTable
 from loom.etl.pipeline import ETLParams, ETLStep

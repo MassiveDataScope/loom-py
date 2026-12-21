@@ -10,7 +10,7 @@ import pytest
 from loom.etl.compiler import ETLCompilationError
 from loom.etl.compiler._errors import ETLErrorCode
 from loom.etl.compiler._plan import SourceBinding, TargetBinding
-from loom.etl.compiler._validators import StepCompilationContext
+from loom.etl.compiler._validators_step import StepCompilationContext
 from loom.etl.declarative._format import Format
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.source import FileSourceSpec

@@ -19,7 +19,7 @@ from loom.etl.compiler._plan import (
     StepPlan,
     TargetBinding,
 )
-from loom.etl.compiler._validators import StepCompilationContext
+from loom.etl.compiler._validators_step import StepCompilationContext
 
 __all__ = [
     "ETLCompiler",

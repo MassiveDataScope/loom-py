@@ -1,4 +1,4 @@
-"""Unit tests for compiler._validators ParamExpr field validation."""
+"""Unit tests for compiler._validators_step ParamExpr field validation."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ import pytest
 from loom.etl.compiler import ETLCompilationError
 from loom.etl.compiler._errors import ETLErrorCode
 from loom.etl.compiler._plan import SourceBinding, TargetBinding
-from loom.etl.compiler._validators import StepCompilationContext
+from loom.etl.compiler._validators_step import StepCompilationContext
 from loom.etl.declarative.expr import col
 from loom.etl.declarative.expr._params import params as p
 from loom.etl.declarative.expr._refs import TableRef

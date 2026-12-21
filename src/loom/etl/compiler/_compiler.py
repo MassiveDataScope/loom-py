@@ -45,14 +45,13 @@ from loom.etl.compiler._plan import (
     ProcessStepNode,
     StepPlan,
 )
-from loom.etl.compiler._validators import validate_params_compat
 from loom.etl.compiler._validators_agents import (
     validate_plan_agents,
     validate_process_agents,
     validate_step_agents,
 )
 from loom.etl.compiler._validators_plan import CatalogTables, WrittenTemps
-from loom.etl.compiler._validators_step import StepCompilationContext
+from loom.etl.compiler._validators_step import StepCompilationContext, validate_params_compat
 from loom.etl.event import ETLEvent, ETLKey
 from loom.etl.pipeline._pipeline import ETLPipeline, ETLProcess
 from loom.etl.pipeline._step import ETLStep
