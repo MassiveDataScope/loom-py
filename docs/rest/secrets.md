@@ -47,7 +47,7 @@ secrets:
 
 ```python
 class PaymentsConfig(LoomFrozenStruct, frozen=True, kw_only=True):
-    api_key: Secret[str]      # a secret goes in a Secret[...] or Dsn field, never str
+    api_key: Secret[str]      # a secret goes in a Secret[...], Dsn or RedactedMap field, never str
     timeout_s: PositiveSeconds
 ```
 
@@ -68,8 +68,9 @@ Each entry of `secrets` writes exactly one key:
 Each key is written as it is: it holds no `${...}` placeholder and is never
 resolved. Write the whole name in the file of each environment, such as
 `/shop/production/payment-api-key` in `production.yaml`, or a `%VAR%`
-variable: `/shop/%LOOM_ENV%/payment-api-key`. A dotted JSON tail works too:
-`/shop/db.host` fetches `/shop/db` and reads its `host`. A secret is named by
+variable: `/shop/%LOOM_ENV%/payment-api-key`. A dotted JSON tail works too in
+`ssm` and `secretsmanager`: `/shop/db.host` fetches `/shop/db` and reads its
+`host`. A secret is named by
 letters, digits and underscores, not starting with a digit. No
 `config.overridable` entry may open `secrets` or `services.*.secrets`.
 
@@ -91,7 +92,14 @@ value:
   as written can know;
 - is an `includes` entry that copies a key or calls a resolver other than
   `${oc.env:VAR}`: includes load before any service's secrets open, so an
-  entry is a path, with variables at most.
+  entry is a path, with variables at most;
+- writes `${secrets:<name>}` inside a longer text, such as
+  `https://pay.example/?key=${secrets:payment_api_key}`: a secret is the whole
+  value of its key. Keep the whole text in the secret, or split it into keys
+  of their own.
+
+`secrets` is loom's own resolver: a resolver of yours named `secrets` is
+refused.
 
 A later file replaces the whole entry of a secret it declares again: a
 `value` in `local.yaml` replaces the `ssm` of `base.yaml`, never joins it.
@@ -99,7 +107,36 @@ A later file replaces the whole entry of a secret it declares again: a
 A name is letters, digits and underscores, not starting with a digit; anything
 else in `${secrets:...}`, a slash, a dot, a hyphen, a nested placeholder or a
 second argument, is read as a loom 11 path and refused. A name `secrets` does
-not declare fails when it is read, and in `loom check --deploy`.
+not declare fails when its section is read, and in `loom check --deploy`.
+
+## A reference until `reveal()`
+
+`${secrets:<name>}` never fetches anything and never puts the value in the
+configuration: it resolves to a reference to the secret, by its name, shown as
+`***`. Loading the configuration, reading a section, copying what it decodes
+and composing an application read no secret and call no AWS API. Only
+`reveal()` reads the value, and it is the one place the grant is checked:
+
+- for a secret the service opens, the value is read from where `secrets`
+  keeps it the first time it is revealed and kept for the process;
+- for any other, `reveal()` fails with `SecretNotGranted`, naming the secret,
+  before anything is read.
+
+Components reveal their secrets when they are built: the database engine, the
+JWT verifier and issuer, the clients. A few sections check a secret when they
+are read, such as a database URL's driver options; they read it through
+`reveal()` too, under the same grant.
+
+A reference may sit in a field of type `Secret[...]`, `Dsn`, `RedactedMap`
+(`connect_args`, `storage_options`, Kafka's `extra`, ...) or `Any`/`object`,
+which keeps it closed. `RedactedMap.reveal()` reveals every reference it
+nests. In a field of any other type, such as `str` or a list of `str`, reading
+the section fails with `SecretFieldError`, naming the key, whether or not the
+service opens the secret: a secret read as text ends up in logs.
+
+Two references to the same secret are equal and hash alike; comparing,
+hashing or copying one never reads the value. A reference is not pickled: a
+secret never leaves the process that opens it.
 
 Copying a key of `secrets`, as `${secrets.payment_api_key.ssm}`, gives the
 path where the secret is kept, never the secret: it opens nothing.
@@ -112,23 +149,31 @@ path where the secret is kept, never the secret: it opens nothing.
   opens reads directly in `stores.<store>`. `stores.settings`, shared by every
   store, opens nothing, and neither does a value a store copies from another
   key. The service is fixed when the configuration loads, before any section
-  is read, and never changes, so `app` and `observability` are read under it
-  too. Each secret is fetched the first time it is read, once per
-  configuration.
-- A secret the service does not open is never fetched. In a `Secret[...]` or
-  `Dsn` field it stays closed: the section reads, so `orders` can load
-  `payments` for `timeout_s`, and only `reveal()`, or any part of a `Dsn`, fails
-  with `SecretNotGranted`, naming the secret. In a field of any other type, the
-  section read fails with `SecretNotGranted`, naming the key: a secret read as
-  `str` ends up in logs.
+  is read, and never changes.
+- A secret the service does not open is never read. Its section still reads,
+  so `orders` can load `payments` for `timeout_s`; only `reveal()`, or any part
+  of a `Dsn`, fails with `SecretNotGranted`, naming the secret.
 - A process that serves no service (the `loom` commands, a FastAPI entry point,
   tests) opens every secret.
+- Starting a service in a deployed environment opens every secret it opens at
+  once, so a missing IAM permission fails the start, naming the secret, not
+  the first request.
 - Composing another service from the same project, as `loom deploy verify`
-  does, gives its application a copy of the configuration as written, with no
-  value a resolver cached, that opens that service's secrets; the project and
-  every application composed before keep their own.
+  does, reads the same configuration under that service's grant; `app` and
+  `observability` are decoded again and the observers built again under it.
+  The project and every application composed before keep their own grant.
 
 Starting a service that lists a secret `secrets` does not declare fails.
+
+### What the grant is for
+
+IAM is the security boundary: in AWS each Lambda reads only the secrets the
+manifest gives it. The grant inside loom checks that the declaration is
+right, so a forgotten secret fails in the start-up tests instead of as an
+`AccessDenied` in AWS. Several services composed in one process, as
+`loom deploy verify` or a test does, share the values read and the components
+already built; isolating them from each other inside one process is not a
+goal.
 
 ## What `loom check --deploy` reports
 
@@ -150,16 +195,20 @@ Starting a service that lists a secret `secrets` does not declare fails.
   closed to a service that does not open it: `raw`, `document` and a dump of
   the configuration show it. Only a local command or a test reads one, since
   `loom.secrets.E004` refuses a `value` in every deployed environment.
-- Written inside a longer text, a secret the service does not open fails the
-  read of its section with a `ConfigError` naming it, since the text cannot be
-  built without it.
 - `create_app` learns a service pinned in code from the runtime: a
   `LambdaRuntime(service=...)`, or any runtime with a `service` property (see
   `loom.composition.ServiceRuntime`). `Project.load(service=...)` takes it
   directly.
-- The SSM and Secrets Manager clients are configured from `aws:`. To set a
-  region or clients of your own, pass
-  `SecretResolver(ssm=SsmResolver(region), secrets_manager=SecretsManagerResolver(region))`
-  from `loom.connections.aws` as a resolver: it takes the name `secrets`.
+- The SSM and Secrets Manager clients are configured from `aws:`. loom's entry
+  points read through `loom.connections.aws.AwsSecretReader`. To set a region
+  or clients of your own, pass
+  `secret_reader=AwsSecretReader(ssm=SsmResolver(region), secrets_manager=SecretsManagerResolver(region))`
+  to `ConfigContext.from_yaml` or `LoadedConfig.from_sources`. A configuration
+  loaded without a reader reveals `value` and `file` secrets and fails on
+  `ssm` and `secretsmanager` ones.
+- The values read are kept by the configuration that loaded them, for the
+  process; a rotated secret takes a restart.
+- Environment variables (`${oc.env:...}`, `credentials_ref`) are outside this
+  rule: a deployment sets them per service.
 - The rule knows loom's own resolvers. A resolver of your own that fetches a
   secret by its path is not refused, and every service it reaches reads it.

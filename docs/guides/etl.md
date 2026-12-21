@@ -1164,37 +1164,24 @@ A secret read by a resolver of your own is not closed by service: every
 service that reads the key reads the secret, and the deploy manifest does not
 list it (see [Secrets by service](../rest/secrets.md)).
 
-Precedence is by name:
-
-- A resolver you pass with the same name as a built-in (`secrets`, `file`) is
-  the one used. Pin a region that way instead of relying on the default chain:
-
-  ```python
-  from loom.connections.aws import SecretResolver, SsmResolver
-
-  runner = ETLRunner.from_yaml(
-      "config/etl.yaml", resolvers=[SecretResolver(ssm=SsmResolver(region="eu-west-1"))]
-  )
-  ```
-
-- A built-in default never replaces a resolver already registered in the
-  process, whether by an earlier factory call or by `ConfigContext.from_yaml`. Calling the
-  factory repeatedly in one process is safe.
-- Resolvers passed explicitly, to a factory or to `ConfigContext.from_yaml`, replace an
-  earlier registration of the same name.
-
-`ConfigContext.from_yaml` itself registers no defaults. When you load YAML by hand, pass
-the resolvers you need; `built_in_resolvers()` returns loom's built-ins (`secrets` and
-`file`):
+Resolvers passed to a factory or to `ConfigContext.from_yaml` replace an
+earlier registration of the same name. `secrets` is loom's own: every load
+registers it, and a resolver of yours named `secrets` is refused. A secret
+kept in SSM or Secrets Manager is fetched, when it is revealed, by the secret
+reader loom's entry points pass, `loom.connections.aws.AwsSecretReader`. When
+you load YAML by hand, pass one to reveal such secrets, pinning a region if
+you need to:
 
 ```python
-from loom.connections.resolvers import built_in_resolvers
+from loom.connections.aws import AwsSecretReader, SsmResolver
 from loom.core.config import ConfigContext
 
-config = ConfigContext.from_yaml("config/etl.yaml", resolvers=built_in_resolvers())
+config = ConfigContext.from_yaml(
+    "config/etl.yaml", secret_reader=AwsSecretReader(ssm=SsmResolver(region="eu-west-1"))
+)
 ```
 
-The same `resolvers=` parameter, with the same defaults and precedence, is on
+The same `resolvers=` parameter is on
 the REST and Celery `create_app` and on `StreamingRunner.from_yaml`.
 
 ---

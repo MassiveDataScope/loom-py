@@ -732,28 +732,32 @@ performs **no duplicate check**. See the ETL guide for the mapping form of
 
 ## Pluggable config resolvers
 
-Extend the YAML loader with custom `${prefix:key}` placeholders to fetch secrets
-from external stores (AWS SSM, Azure Key Vault, …) at parse time:
+Extend the YAML loader with custom `${prefix:key}` placeholders that read
+values from other sources at parse time:
 
 ```python
 from loom.core.config import ConfigContext
 
 
-class SsmResolver:
-    name = "ssm"
-
-    def __init__(self, region: str) -> None:
-        self._region = region
+class RegionResolver:
+    name = "region"
 
     def resolve(self, key: str) -> str:
-        import boto3
+        return regions.lookup(key)
 
-        client = boto3.client("ssm", region_name=self._region)
-        return client.get_parameter(Name=key, WithDecryption=True)["Parameter"]["Value"]
 
+config = ConfigContext.from_yaml("config/etl.yaml", resolvers=[RegionResolver()])
+```
+
+A secret is not read by a resolver: `secrets` is loom's own name and no
+resolver may take it. The SSM and Secrets Manager reads go through the
+secret reader, which you configure to pin a region:
+
+```python
+from loom.connections.aws import AwsSecretReader, SsmResolver
 
 config = ConfigContext.from_yaml(
-    "config/etl.yaml", resolvers=[SecretResolver(ssm=SsmResolver("eu-west-1"))]
+    "config/etl.yaml", secret_reader=AwsSecretReader(ssm=SsmResolver("eu-west-1"))
 )
 ```
 
