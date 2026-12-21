@@ -67,7 +67,7 @@ class _MissingFrameStep(ETLStep[RunDateETLParams]):
     orders = FromTable("raw.orders")
     target = IntoTable("staging.out").replace()
 
-    def execute(self, params: RunDateETLParams) -> Any:  # missing *, orders
+    def execute(self, params: RunDateETLParams) -> Any:
         return None
 
 
@@ -82,7 +82,7 @@ class TestMissingSourceParam:
 class _ExtraFrameStep(ETLStep[RunDateETLParams]):
     target = IntoTable("staging.out").replace()
 
-    def execute(self, params: RunDateETLParams, *, ghost: Any) -> Any:  # no source named ghost
+    def execute(self, params: RunDateETLParams, *, ghost: Any) -> Any:
         return None
 
 
@@ -97,7 +97,7 @@ class TestExtraSourceParam:
 class _WrongParamNameStep(ETLStep[RunDateETLParams]):
     target = IntoTable("staging.out").replace()
 
-    def execute(self, context: RunDateETLParams) -> Any:  # named 'context' not 'params'
+    def execute(self, context: RunDateETLParams) -> Any:
         return None
 
 

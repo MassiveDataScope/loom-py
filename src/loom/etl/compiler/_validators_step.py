@@ -60,7 +60,7 @@ class ExecuteSignature:
     def _parameters(self) -> list[inspect.Parameter]:
         return list(inspect.signature(self.step_type.execute).parameters.values())
 
-    @property
+    @cached_property
     def kw_only(self) -> dict[str, inspect.Parameter]:
         """Keyword-only parameters of ``execute`` by name."""
         return {p.name: p for p in self._parameters if p.kind is inspect.Parameter.KEYWORD_ONLY}

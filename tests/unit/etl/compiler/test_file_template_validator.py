@@ -20,7 +20,7 @@ from loom.etl.pipeline import ETLParams
 from tests.unit.etl.compiler.doubles import AppendOutStep
 from tests.unit.etl.doubles import RunDateETLParams
 
-_CONTEXT = partial(StepCompilationContext, AppendOutStep, RunDateETLParams)
+_CONTEXT = partial(StepCompilationContext, step_type=AppendOutStep, params_type=RunDateETLParams)
 
 
 def _file_source(path: str, *, is_alias: bool = False) -> SourceBinding:
@@ -37,7 +37,8 @@ def _table_target() -> TargetBinding:
 class TestLiteralFilePathTemplates:
     def test_known_field_in_source_path_passes(self) -> None:
         _CONTEXT(
-            (_file_source("s3://raw/{run_date:%Y%m%d}.csv"),), _table_target()
+            source_bindings=(_file_source("s3://raw/{run_date:%Y%m%d}.csv"),),
+            target_binding=_table_target(),
         ).check_file_path_templates()
 
     def test_unknown_field_in_source_path_raises(self) -> None:
@@ -45,26 +46,28 @@ class TestLiteralFilePathTemplates:
         target = _table_target()
 
         with pytest.raises(ETLCompilationError) as excinfo:
-            _CONTEXT(sources, target).check_file_path_templates()
+            _CONTEXT(source_bindings=sources, target_binding=target).check_file_path_templates()
         assert excinfo.value.code is ETLErrorCode.UNKNOWN_TEMPLATE_FIELD
         assert excinfo.value.field == "nope"
 
     def test_unknown_field_in_target_path_raises(self) -> None:
         target = TargetBinding(spec=FileSpec(path="s3://out/{nope}.csv", format=Format.CSV))
         with pytest.raises(ETLCompilationError) as excinfo:
-            _CONTEXT((), target).check_file_path_templates()
+            _CONTEXT(source_bindings=(), target_binding=target).check_file_path_templates()
         assert excinfo.value.code is ETLErrorCode.UNKNOWN_TEMPLATE_FIELD
 
     def test_known_field_in_target_path_passes(self) -> None:
         target = TargetBinding(spec=FileSpec(path="s3://out/{run_date}.csv", format=Format.CSV))
-        _CONTEXT((), target).check_file_path_templates()
+        _CONTEXT(source_bindings=(), target_binding=target).check_file_path_templates()
 
     def test_alias_paths_are_not_validated_at_compile_time(self) -> None:
         """Alias URIs live in storage config; template check happens at runtime."""
         target = TargetBinding(
             spec=FileSpec(path="exports_daily", format=Format.CSV, is_alias=True)
         )
-        _CONTEXT((_file_source("events_raw", is_alias=True),), target).check_file_path_templates()
+        _CONTEXT(
+            source_bindings=(_file_source("events_raw", is_alias=True),), target_binding=target
+        ).check_file_path_templates()
 
 
 class PartitionDayParams(ETLParams):
@@ -77,11 +80,10 @@ class PartitionDayParams(ETLParams):
 
 class TestPropertyFilePathTemplates:
     def test_property_in_source_path_passes(self) -> None:
-        StepCompilationContext(
-            AppendOutStep,
-            PartitionDayParams,
-            (_file_source("s3://raw/{partition_day}.csv"),),
-            _table_target(),
+        _CONTEXT(
+            params_type=PartitionDayParams,
+            source_bindings=(_file_source("s3://raw/{partition_day}.csv"),),
+            target_binding=_table_target(),
         ).check_file_path_templates()
 
     def test_unknown_field_still_raises_with_property_params(self) -> None:
@@ -89,8 +91,8 @@ class TestPropertyFilePathTemplates:
         target = _table_target()
 
         with pytest.raises(ETLCompilationError) as excinfo:
-            StepCompilationContext(
-                AppendOutStep, PartitionDayParams, sources, target
+            _CONTEXT(
+                params_type=PartitionDayParams, source_bindings=sources, target_binding=target
             ).check_file_path_templates()
         assert excinfo.value.code is ETLErrorCode.UNKNOWN_TEMPLATE_FIELD
         assert excinfo.value.field == "nope"
