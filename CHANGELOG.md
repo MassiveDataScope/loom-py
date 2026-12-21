@@ -139,6 +139,9 @@
   `resolve(key, _root_)` becomes `read(key, config)`, `name` is gone, and they keep no value;
   the secrets of a configuration keep what they read, once per process. Stores read
   their credentials by name too: `url: ${secrets:db_url}`.
+- **Streaming (Kafka):** `resolve_producer_topic(ref, settings)` and
+  `resolve_consumer_topics(ref, settings)` are removed from `loom.streaming.kafka`: call
+  `ProducerSettings.topic_for(ref)` and `ConsumerSettings.topics_for(ref)`.
 - **Auth:** `JwtPublicKey.pem` is a `Secret[str]`: build it with `pem=Secret(text)`. A
   `public_keys` entry written as bare PEM text cannot read a secret; write `{alg, pem}`.
 - **Auth:** `JwtAuthConfig.secret_path` is removed: it read a key file outside `secrets`, open to
