@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from functools import partial
 
 import pytest
 
@@ -17,10 +18,7 @@ from tests.unit.etl.compiler.doubles import AppendOutStep
 from tests.unit.etl.doubles import UPDATE, UPSERT
 
 _REF = TableRef("t.out")
-
-
-def _check_merge(spec: TargetSpec) -> None:
-    StepCompilationContext(AppendOutStep, object, (), TargetBinding(spec=spec)).check_merge_spec()
+_CONTEXT = partial(StepCompilationContext, AppendOutStep, object, ())
 
 
 class TestValidateMergeSpec:
@@ -41,10 +39,10 @@ class TestValidateMergeSpec:
         ],
     )
     def test_a_valid_merge_spec_passes(self, spec: TargetSpec) -> None:
-        _check_merge(spec)
+        _CONTEXT(TargetBinding(spec=spec)).check_merge_spec()
 
     def test_a_spec_that_is_not_a_merge_passes_unchecked(self) -> None:
-        _check_merge(AppendSpec(table_ref=_REF))
+        _CONTEXT(TargetBinding(spec=AppendSpec(table_ref=_REF))).check_merge_spec()
 
     @pytest.mark.parametrize(
         ("spec", "code", "match"),
@@ -97,6 +95,6 @@ class TestValidateMergeSpec:
         self, spec: TargetSpec, code: ETLErrorCode, match: str
     ) -> None:
         with pytest.raises(ETLCompilationError, match=match) as refused:
-            _check_merge(spec)
+            _CONTEXT(TargetBinding(spec=spec)).check_merge_spec()
 
         assert refused.value.code is code

@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
+from functools import partial
 from typing import Any
 
 import pytest
 
 from loom.etl.compiler import ETLCompilationError
 from loom.etl.compiler._errors import ETLErrorCode
-from loom.etl.compiler._plan import SourceBinding
 from loom.etl.compiler._validators import ExecuteSignature, validate_params_compat
 from loom.etl.declarative.source import FromTable
 from loom.etl.declarative.target import IntoTable
@@ -16,9 +16,7 @@ from loom.etl.pipeline import ETLParams, ETLStep
 from tests.unit.etl.compiler.doubles import RunDateCountryETLParams
 from tests.unit.etl.doubles import RunDateETLParams
 
-# ---------------------------------------------------------------------------
-# Params fixtures
-# ---------------------------------------------------------------------------
+_SIGNATURE = partial(ExecuteSignature, params_type=RunDateETLParams)
 
 
 class OnlyFieldParams(ETLParams):
@@ -26,15 +24,10 @@ class OnlyFieldParams(ETLParams):
 
 
 class TestParamsCompat:
-    # ---------------------------------------------------------------------------
-    # validate_params_compat
-    # ---------------------------------------------------------------------------
-
     def test_params_compat_same_type_passes(self) -> None:
         validate_params_compat(object, RunDateETLParams, RunDateETLParams)
 
     def test_params_compat_subclass_passes(self) -> None:
-        # RunDateCountryETLParams is structurally compatible — has all RunDateETLParams fields
         validate_params_compat(object, RunDateETLParams, RunDateCountryETLParams)
 
     def test_params_compat_missing_field_raises_naming_the_field_and_the_type(self) -> None:
@@ -45,11 +38,6 @@ class TestParamsCompat:
         assert "OnlyFieldParams" in str(exc_info.value)
 
 
-# ---------------------------------------------------------------------------
-# ExecuteSignature.check — valid cases
-# ---------------------------------------------------------------------------
-
-
 class _ValidStep(ETLStep[RunDateETLParams]):
     orders = FromTable("raw.orders")
     target = IntoTable("staging.out").replace()
@@ -58,21 +46,9 @@ class _ValidStep(ETLStep[RunDateETLParams]):
         return orders
 
 
-def _bindings_for(step_type: type[ETLStep[Any]]) -> tuple[SourceBinding, ...]:
-    """Build minimal source bindings by reading inline sources from the step."""
-    return tuple(
-        SourceBinding(alias=alias, spec=src._to_spec(alias))
-        for alias, src in step_type._inline_sources.items()
-    )
-
-
-def _check_signature(step_type: type[ETLStep[Any]], bindings: tuple[SourceBinding, ...]) -> None:
-    ExecuteSignature(step_type, RunDateETLParams, frozenset(b.alias for b in bindings)).check()
-
-
 class TestValidExecuteSignature:
     def test_valid_execute_signature_passes(self) -> None:
-        _check_signature(_ValidStep, _bindings_for(_ValidStep))
+        _SIGNATURE(_ValidStep, source_aliases=frozenset({"orders"})).check()
 
 
 class EmptyNoSourceStep(ETLStep[RunDateETLParams]):
@@ -84,12 +60,7 @@ class EmptyNoSourceStep(ETLStep[RunDateETLParams]):
 
 class TestNoSourceExecuteSignature:
     def test_no_source_step_passes(self) -> None:
-        _check_signature(EmptyNoSourceStep, ())
-
-
-# ---------------------------------------------------------------------------
-# ExecuteSignature.check — error cases
-# ---------------------------------------------------------------------------
+        _SIGNATURE(EmptyNoSourceStep).check()
 
 
 class _MissingFrameStep(ETLStep[RunDateETLParams]):
@@ -102,9 +73,8 @@ class _MissingFrameStep(ETLStep[RunDateETLParams]):
 
 class TestMissingSourceParam:
     def test_missing_frame_raises(self) -> None:
-        bindings = _bindings_for(_MissingFrameStep)
         with pytest.raises(ETLCompilationError, match="orders") as exc_info:
-            _check_signature(_MissingFrameStep, bindings)
+            _SIGNATURE(_MissingFrameStep, source_aliases=frozenset({"orders"})).check()
 
         assert exc_info.value.code is ETLErrorCode.MISSING_SOURCE_PARAMS
 
@@ -119,7 +89,7 @@ class _ExtraFrameStep(ETLStep[RunDateETLParams]):
 class TestExtraSourceParam:
     def test_extra_frame_raises(self) -> None:
         with pytest.raises(ETLCompilationError, match="ghost") as exc_info:
-            _check_signature(_ExtraFrameStep, ())
+            _SIGNATURE(_ExtraFrameStep).check()
 
         assert exc_info.value.code is ETLErrorCode.EXTRA_SOURCE_PARAMS
 
@@ -134,6 +104,6 @@ class _WrongParamNameStep(ETLStep[RunDateETLParams]):
 class TestWrongParamsName:
     def test_wrong_params_name_raises(self) -> None:
         with pytest.raises(ETLCompilationError, match="named 'params'") as exc_info:
-            _check_signature(_WrongParamNameStep, ())
+            _SIGNATURE(_WrongParamNameStep).check()
 
         assert exc_info.value.code is ETLErrorCode.INVALID_PARAMS_NAME

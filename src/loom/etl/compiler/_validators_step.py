@@ -52,7 +52,7 @@ class ExecuteSignature:
 
     step_type: type[Any]
     params_type: type[Any]
-    source_aliases: frozenset[str]
+    source_aliases: frozenset[str] = frozenset()
     config_aliases: frozenset[str] = frozenset()
     agent_aliases: frozenset[str] = frozenset()
 

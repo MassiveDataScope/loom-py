@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 from datetime import date
+from functools import partial
 from typing import Any
 
 import pytest
@@ -34,10 +35,6 @@ from loom.etl.event import ETLEvent
 from loom.etl.pipeline import ETLParams, ETLStep
 from tests.helpers.loggers import CapturedLog
 
-# ---------------------------------------------------------------------------
-# Params types for use in tests
-# ---------------------------------------------------------------------------
-
 
 class _DailyParams(ETLParams):
     run_date: date
@@ -48,9 +45,7 @@ class _MinimalParams(ETLParams):
     pass
 
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
+_CONTEXT = partial(StepCompilationContext, object, _DailyParams)
 
 
 def _history_spec(
@@ -83,48 +78,29 @@ def _no_sources() -> tuple[SourceBinding, ...]:
     return ()
 
 
-def _check_historify(spec: Any) -> None:
-    StepCompilationContext(object, _MinimalParams, (), _target(spec)).check_historify()
-
-
-# ---------------------------------------------------------------------------
-# check_historify — non-historify specs skipped
-# ---------------------------------------------------------------------------
-
-
 class TestValidateHistorifySpecSkipsOtherSpecs:
     def test_append_spec_skipped(self) -> None:
         spec = AppendSpec(table_ref=TableRef("t.out"))
-        _check_historify(spec)
+        _CONTEXT((), _target(spec)).check_historify()
 
     def test_into_table_upsert_skipped(self) -> None:
         spec = IntoTable("t.out").upsert(keys=("id",))._to_spec()
-        _check_historify(spec)
-
-
-# ---------------------------------------------------------------------------
-# check_historify — valid specs pass
-# ---------------------------------------------------------------------------
+        _CONTEXT((), _target(spec)).check_historify()
 
 
 class TestValidateHistorifySpecValid:
     def test_valid_spec_passes(self) -> None:
-        _check_historify(_history_spec())
+        _CONTEXT((), _target(_history_spec())).check_historify()
 
     def test_multiple_keys_pass(self) -> None:
         spec = _history_spec(keys=("player_id", "league_id"), track=("team_id",))
-        _check_historify(spec)
+        _CONTEXT((), _target(spec)).check_historify()
 
     def test_track_none_passes(self) -> None:
-        _check_historify(_history_spec(track=None))
+        _CONTEXT((), _target(_history_spec(track=None))).check_historify()
 
     def test_string_effective_date_passes(self) -> None:
-        _check_historify(_history_spec(effective_date="event_date"))
-
-
-# ---------------------------------------------------------------------------
-# check_historify — error: empty keys
-# ---------------------------------------------------------------------------
+        _CONTEXT((), _target(_history_spec(effective_date="event_date"))).check_historify()
 
 
 class TestValidateHistorifySpecEmptyKeys:
@@ -136,14 +112,9 @@ class TestValidateHistorifySpecEmptyKeys:
             mode=HistorifyInputMode.SNAPSHOT,
         )
         with pytest.raises(ETLCompilationError) as exc_info:
-            _check_historify(spec)
+            _CONTEXT((), _target(spec)).check_historify()
         assert exc_info.value.code is ETLErrorCode.HISTORIFY_KEYS_EMPTY
         assert exc_info.value.field == "keys"
-
-
-# ---------------------------------------------------------------------------
-# check_historify — error: keys / track overlap
-# ---------------------------------------------------------------------------
 
 
 class TestValidateHistorifySpecTrackOverlap:
@@ -156,39 +127,29 @@ class TestValidateHistorifySpecTrackOverlap:
             mode=HistorifyInputMode.SNAPSHOT,
         )
         with pytest.raises(ETLCompilationError) as exc_info:
-            _check_historify(spec)
+            _CONTEXT((), _target(spec)).check_historify()
         assert exc_info.value.code is ETLErrorCode.HISTORIFY_KEYS_TRACK_OVERLAP
         assert exc_info.value.field == "track"
         assert "team_id" in str(exc_info.value)
-
-
-# ---------------------------------------------------------------------------
-# check_historify — error: effective_date in track
-# ---------------------------------------------------------------------------
 
 
 class TestValidateHistorifySpecEffectiveDateInTrack:
     def test_raises_when_effective_date_col_in_track(self) -> None:
         spec = _history_spec(effective_date="event_date", track=("event_date", "plan"))
         with pytest.raises(ETLCompilationError) as exc_info:
-            _check_historify(spec)
+            _CONTEXT((), _target(spec)).check_historify()
         assert exc_info.value.code is ETLErrorCode.HISTORIFY_EFFECTIVE_DATE_IN_TRACK
         assert exc_info.value.field == "effective_date"
 
     def test_param_expr_effective_date_not_checked(self) -> None:
         """ParamExpr is not a str — the check is skipped; no error raised."""
         spec = _history_spec(effective_date=p.run_date, track=("run_date",))
-        _check_historify(spec)
+        _CONTEXT((), _target(spec)).check_historify()
 
     def test_track_none_not_checked(self) -> None:
         """track=None means no tracking columns — check is skipped."""
         spec = _history_spec(effective_date="event_date", track=None)
-        _check_historify(spec)
-
-
-# ---------------------------------------------------------------------------
-# check_historify — error: boundary cols overlap keys or track
-# ---------------------------------------------------------------------------
+        _CONTEXT((), _target(spec)).check_historify()
 
 
 class TestValidateHistorifySpecBoundaryColsDisjoint:
@@ -200,7 +161,7 @@ class TestValidateHistorifySpecBoundaryColsDisjoint:
             mode=HistorifyInputMode.SNAPSHOT,
         )
         with pytest.raises(ETLCompilationError) as exc_info:
-            _check_historify(spec)
+            _CONTEXT((), _target(spec)).check_historify()
         assert exc_info.value.code is ETLErrorCode.HISTORIFY_BOUNDARY_IN_KEYS
         assert exc_info.value.field == "valid_from"
 
@@ -213,7 +174,7 @@ class TestValidateHistorifySpecBoundaryColsDisjoint:
             mode=HistorifyInputMode.SNAPSHOT,
         )
         with pytest.raises(ETLCompilationError) as exc_info:
-            _check_historify(spec)
+            _CONTEXT((), _target(spec)).check_historify()
         assert exc_info.value.code is ETLErrorCode.HISTORIFY_BOUNDARY_IN_TRACK
         assert exc_info.value.field == "track"
 
@@ -226,14 +187,9 @@ class TestValidateHistorifySpecBoundaryColsDisjoint:
             valid_from="period_start",
         )
         with pytest.raises(ETLCompilationError) as exc_info:
-            _check_historify(spec)
+            _CONTEXT((), _target(spec)).check_historify()
         assert exc_info.value.code is ETLErrorCode.HISTORIFY_BOUNDARY_IN_KEYS
         assert exc_info.value.field == "valid_from"
-
-
-# ---------------------------------------------------------------------------
-# check_historify — error: LOG mode with ParamExpr effective_date
-# ---------------------------------------------------------------------------
 
 
 class TestValidateHistorifySpecLogModeParamExpr:
@@ -244,22 +200,17 @@ class TestValidateHistorifySpecLogModeParamExpr:
             track=("plan",),
         )
         with pytest.raises(ETLCompilationError) as exc_info:
-            _check_historify(spec)
+            _CONTEXT((), _target(spec)).check_historify()
         assert exc_info.value.code is ETLErrorCode.HISTORIFY_LOG_EFFECTIVE_DATE_NOT_COLUMN
         assert exc_info.value.field == "effective_date"
 
     def test_log_mode_string_effective_date_passes(self) -> None:
         spec = _history_spec(effective_date="event_date", mode=HistorifyInputMode.LOG)
-        _check_historify(spec)
+        _CONTEXT((), _target(spec)).check_historify()
 
     def test_snapshot_mode_param_expr_passes(self) -> None:
         spec = _history_spec(effective_date=p.run_date, mode=HistorifyInputMode.SNAPSHOT)
-        _check_historify(spec)
-
-
-# ---------------------------------------------------------------------------
-# check_historify — error: delete_marker misuse
-# ---------------------------------------------------------------------------
+        _CONTEXT((), _target(spec)).check_historify()
 
 
 class TestValidateHistorifySpecDeleteMarker:
@@ -275,12 +226,12 @@ class TestValidateHistorifySpecDeleteMarker:
         )
 
     def test_log_mode_marker_passes(self) -> None:
-        _check_historify(self._spec(HistorifyInputMode.LOG, "is_deleted"))
+        _CONTEXT((), _target(self._spec(HistorifyInputMode.LOG, "is_deleted"))).check_historify()
 
     def test_snapshot_mode_marker_raises(self) -> None:
         spec = self._spec(HistorifyInputMode.SNAPSHOT, "is_deleted")
         with pytest.raises(ETLCompilationError) as exc_info:
-            _check_historify(spec)
+            _CONTEXT((), _target(spec)).check_historify()
         assert exc_info.value.code is ETLErrorCode.HISTORIFY_DELETE_MARKER_REQUIRES_LOG
         assert exc_info.value.field == "delete_marker"
 
@@ -288,14 +239,9 @@ class TestValidateHistorifySpecDeleteMarker:
     def test_marker_colliding_with_declared_column_raises(self, marker: str) -> None:
         spec = self._spec(HistorifyInputMode.LOG, marker)
         with pytest.raises(ETLCompilationError) as exc_info:
-            _check_historify(spec)
+            _CONTEXT((), _target(spec)).check_historify()
         assert exc_info.value.code is ETLErrorCode.HISTORIFY_DELETE_MARKER_DECLARED_COLUMN
         assert exc_info.value.field == "delete_marker"
-
-
-# ---------------------------------------------------------------------------
-# check_historify — warning: no partition_scope
-# ---------------------------------------------------------------------------
 
 
 class TestValidateHistorifySpecWarnNoPartitionScope:
@@ -304,57 +250,42 @@ class TestValidateHistorifySpecWarnNoPartitionScope:
     ) -> None:
         spec = _history_spec(partition_scope=None)
         with caplog.at_level(logging.WARNING, logger="loom.etl.compiler._validators_step"):
-            _check_historify(spec)
+            _CONTEXT((), _target(spec)).check_historify()
         assert ETLEvent.HISTORIFY_SCOPE_MISSING in CapturedLog(caplog).messages
 
     def test_no_warning_when_partition_scope_set(self, caplog: pytest.LogCaptureFixture) -> None:
         spec = _history_spec(partition_scope=("season",))
         with caplog.at_level(logging.WARNING, logger="loom.etl.compiler._validators_step"):
-            _check_historify(spec)
+            _CONTEXT((), _target(spec)).check_historify()
         assert ETLEvent.HISTORIFY_SCOPE_MISSING not in CapturedLog(caplog).messages
-
-
-# ---------------------------------------------------------------------------
-# check_historify — warning: allow_temporal_rerun without scope
-# ---------------------------------------------------------------------------
 
 
 class TestValidateHistorifySpecWarnRerunWithoutScope:
     def test_emits_warning_when_rerun_without_scope(self, caplog: pytest.LogCaptureFixture) -> None:
         spec = _history_spec(allow_temporal_rerun=True, partition_scope=None)
         with caplog.at_level(logging.WARNING, logger="loom.etl.compiler._validators_step"):
-            _check_historify(spec)
+            _CONTEXT((), _target(spec)).check_historify()
         assert ETLEvent.HISTORIFY_RERUN_UNSCOPED in CapturedLog(caplog).messages
 
     def test_no_rerun_warning_when_scope_is_set(self, caplog: pytest.LogCaptureFixture) -> None:
         spec = _history_spec(allow_temporal_rerun=True, partition_scope=("season",))
         with caplog.at_level(logging.WARNING, logger="loom.etl.compiler._validators_step"):
-            _check_historify(spec)
+            _CONTEXT((), _target(spec)).check_historify()
         assert ETLEvent.HISTORIFY_RERUN_UNSCOPED not in CapturedLog(caplog).messages
-
-
-# ---------------------------------------------------------------------------
-# check_historify — warning: track=None
-# ---------------------------------------------------------------------------
 
 
 class TestValidateHistorifySpecWarnTrackNone:
     def test_emits_warning_when_track_none(self, caplog: pytest.LogCaptureFixture) -> None:
         spec = _history_spec(track=None)
         with caplog.at_level(logging.WARNING, logger="loom.etl.compiler._validators_step"):
-            _check_historify(spec)
+            _CONTEXT((), _target(spec)).check_historify()
         assert ETLEvent.HISTORIFY_TRACK_INFERRED in CapturedLog(caplog).messages
 
     def test_no_track_warning_when_track_is_set(self, caplog: pytest.LogCaptureFixture) -> None:
         spec = _history_spec(track=("team_id",), partition_scope=("season",))
         with caplog.at_level(logging.WARNING, logger="loom.etl.compiler._validators_step"):
-            _check_historify(spec)
+            _CONTEXT((), _target(spec)).check_historify()
         assert ETLEvent.HISTORIFY_TRACK_INFERRED not in CapturedLog(caplog).messages
-
-
-# ---------------------------------------------------------------------------
-# check_param_exprs — effective_date as ParamExpr
-# ---------------------------------------------------------------------------
 
 
 class TestValidateParamExprsHistorify:
@@ -362,16 +293,14 @@ class TestValidateParamExprsHistorify:
 
     def test_valid_param_expr_passes(self) -> None:
         spec = _history_spec(effective_date=p.run_date)
-        StepCompilationContext(
-            object, _DailyParams, _no_sources(), _target(spec)
-        ).check_param_exprs()  # type: ignore[arg-type]
+        _CONTEXT(_no_sources(), _target(spec)).check_param_exprs()  # type: ignore[arg-type]
 
     def test_unknown_param_field_raises(self) -> None:
         spec = _history_spec(effective_date=p.snapshot_date)  # not in _DailyParams
         sources = _no_sources()
         target = _target(spec)
         with pytest.raises(ETLCompilationError) as exc_info:
-            StepCompilationContext(object, _DailyParams, sources, target).check_param_exprs()  # type: ignore[arg-type]
+            _CONTEXT(sources, target).check_param_exprs()  # type: ignore[arg-type]
         assert exc_info.value.code == ETLErrorCode.UNKNOWN_PARAM_FIELD
         assert exc_info.value.field == "snapshot_date"
 
@@ -385,9 +314,7 @@ class TestValidateParamExprsHistorify:
     def test_nested_param_expr_path_validates_root(self) -> None:
         """params.run_date.year — root field 'run_date' is validated."""
         spec = _history_spec(effective_date=p.run_date.year)
-        StepCompilationContext(
-            object, _DailyParams, _no_sources(), _target(spec)
-        ).check_param_exprs()  # type: ignore[arg-type]
+        _CONTEXT(_no_sources(), _target(spec)).check_param_exprs()  # type: ignore[arg-type]
 
     def test_non_struct_params_skips_validation(self) -> None:
         """Non-msgspec params type → validation is skipped gracefully."""
@@ -403,14 +330,7 @@ class TestValidateParamExprsHistorify:
     def test_non_historify_spec_not_affected(self) -> None:
         """Existing specs are unaffected by the new historify branch."""
         append_spec = AppendSpec(table_ref=TableRef("t.out"))
-        StepCompilationContext(
-            object, _DailyParams, _no_sources(), _target(append_spec)
-        ).check_param_exprs()  # type: ignore[arg-type]
-
-
-# ---------------------------------------------------------------------------
-# Full validate_step integration (via ETLStep declaration)
-# ---------------------------------------------------------------------------
+        _CONTEXT(_no_sources(), _target(append_spec)).check_param_exprs()  # type: ignore[arg-type]
 
 
 class _PlayerDimStep(ETLStep[_DailyParams]):

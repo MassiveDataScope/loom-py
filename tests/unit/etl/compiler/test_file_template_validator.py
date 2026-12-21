@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import date
+from functools import partial
 
 import pytest
 
@@ -19,6 +20,8 @@ from loom.etl.pipeline import ETLParams
 from tests.unit.etl.compiler.doubles import AppendOutStep
 from tests.unit.etl.doubles import RunDateETLParams
 
+_CONTEXT = partial(StepCompilationContext, AppendOutStep, RunDateETLParams)
+
 
 def _file_source(path: str, *, is_alias: bool = False) -> SourceBinding:
     return SourceBinding(
@@ -33,11 +36,8 @@ def _table_target() -> TargetBinding:
 
 class TestLiteralFilePathTemplates:
     def test_known_field_in_source_path_passes(self) -> None:
-        StepCompilationContext(
-            AppendOutStep,
-            RunDateETLParams,
-            (_file_source("s3://raw/{run_date:%Y%m%d}.csv"),),
-            _table_target(),
+        _CONTEXT(
+            (_file_source("s3://raw/{run_date:%Y%m%d}.csv"),), _table_target()
         ).check_file_path_templates()
 
     def test_unknown_field_in_source_path_raises(self) -> None:
@@ -45,39 +45,26 @@ class TestLiteralFilePathTemplates:
         target = _table_target()
 
         with pytest.raises(ETLCompilationError) as excinfo:
-            StepCompilationContext(
-                AppendOutStep, RunDateETLParams, sources, target
-            ).check_file_path_templates()
+            _CONTEXT(sources, target).check_file_path_templates()
         assert excinfo.value.code is ETLErrorCode.UNKNOWN_TEMPLATE_FIELD
         assert excinfo.value.field == "nope"
 
     def test_unknown_field_in_target_path_raises(self) -> None:
         target = TargetBinding(spec=FileSpec(path="s3://out/{nope}.csv", format=Format.CSV))
         with pytest.raises(ETLCompilationError) as excinfo:
-            StepCompilationContext(
-                AppendOutStep, RunDateETLParams, (), target
-            ).check_file_path_templates()
+            _CONTEXT((), target).check_file_path_templates()
         assert excinfo.value.code is ETLErrorCode.UNKNOWN_TEMPLATE_FIELD
 
     def test_known_field_in_target_path_passes(self) -> None:
         target = TargetBinding(spec=FileSpec(path="s3://out/{run_date}.csv", format=Format.CSV))
-        StepCompilationContext(
-            AppendOutStep, RunDateETLParams, (), target
-        ).check_file_path_templates()
+        _CONTEXT((), target).check_file_path_templates()
 
     def test_alias_paths_are_not_validated_at_compile_time(self) -> None:
         """Alias URIs live in storage config; template check happens at runtime."""
         target = TargetBinding(
             spec=FileSpec(path="exports_daily", format=Format.CSV, is_alias=True)
         )
-        StepCompilationContext(
-            AppendOutStep, RunDateETLParams, (_file_source("events_raw", is_alias=True),), target
-        ).check_file_path_templates()
-
-
-# ---------------------------------------------------------------------------
-# Read-only properties on the params class are known template fields
-# ---------------------------------------------------------------------------
+        _CONTEXT((_file_source("events_raw", is_alias=True),), target).check_file_path_templates()
 
 
 class PartitionDayParams(ETLParams):
