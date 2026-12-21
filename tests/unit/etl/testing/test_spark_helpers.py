@@ -38,8 +38,7 @@ class TestDeltaJars:
         environment: dict[str, str],
         expected: Path | None,
     ) -> None:
-        monkeypatch.delenv("LOOM_SPARK_IVY_DIR", raising=False)
-        monkeypatch.setattr(os, "environ", os.environ.copy() | environment)
+        monkeypatch.setattr(os, "environ", environment)
 
         jars = spark_testing._DeltaJars.from_environment(ivy_dir)
 
@@ -53,8 +52,7 @@ class TestDeltaJars:
     def test_reads_the_offline_flag(
         self, monkeypatch: pytest.MonkeyPatch, environment: dict[str, str], expected: bool
     ) -> None:
-        monkeypatch.delenv("LOOM_SPARK_OFFLINE", raising=False)
-        monkeypatch.setattr(os, "environ", os.environ.copy() | environment)
+        monkeypatch.setattr(os, "environ", environment)
 
         jars = spark_testing._DeltaJars.from_environment()
 
