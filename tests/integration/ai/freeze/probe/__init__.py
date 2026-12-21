@@ -34,6 +34,9 @@ when the ``tests`` package is shipped), 1024 MB, and the environment:
   deployed application signs its cursors);
 * ``A3_DIRECTORY``: where the configuration is written (default ``/tmp/a3``).
 
+The JWT secret and the cursor key are kept in files under ``secrets/`` in that
+directory, readable by the owner only, and read by name as ``file`` secrets.
+
 The routes are ``POST /a3/marker`` and ``POST /a3/agent``, with a body
 ``{"arguments": {...}}`` handed to the tool, and a bearer token.
 """
@@ -70,6 +73,10 @@ ISSUER: Final = "a3-harness"
 """The issuer of the probe's JWTs; a deployed ``jwt`` section must name one."""
 CURSOR_KEY_VARIABLE: Final = "A3_CURSOR_KEY"
 """The environment variable the cursor signing key is read from (base64, >= 32 bytes)."""
+JWT_SECRET_VARIABLE: Final = "A3_JWT_SECRET"
+"""The environment variable the HS256 secret of the callers' tokens is read from."""
+SECRET_VARIABLES: Final = {"jwt": JWT_SECRET_VARIABLE, "cursor_key": CURSOR_KEY_VARIABLE}
+"""The probe's secrets by name, each with the environment variable it is read from."""
 RECORD_PREFIX: Final = "A3_PROBE "
 """Starts every record's log line, followed by the record as JSON."""
 
@@ -238,6 +245,14 @@ def project(directory: Path, url: str, *, auth: Mapping[str, Any] | None = None)
         auth: The MCP server's ``auth`` block, if it needs one.
     """
     directory.mkdir(parents=True, exist_ok=True)
+    kept = directory / "secrets"
+    kept.mkdir(mode=0o700, exist_ok=True)
+    secrets: dict[str, Any] = {}
+    for name, variable in SECRET_VARIABLES.items():
+        file = kept / name
+        file.touch(mode=0o600)
+        file.write_text(os.environ[variable], encoding="utf-8")
+        secrets[name] = {"file": str(file)}
     agents = directory / "agents"
     agents.mkdir(parents=True, exist_ok=True)
     spec = {
@@ -261,6 +276,7 @@ def project(directory: Path, url: str, *, auth: Mapping[str, Any] | None = None)
     if auth is not None:
         server["auth"] = dict(auth)
     config = {
+        "secrets": secrets,
         "app": {
             "name": "a3-probe",
             "code_path": str(directory),
@@ -269,8 +285,7 @@ def project(directory: Path, url: str, *, auth: Mapping[str, Any] | None = None)
             "rest": {
                 "auth": {
                     "jwt": {
-                        # Read from the environment, never written to disk.
-                        "secret": "${oc.env:A3_JWT_SECRET}",
+                        "secret": "${secrets:jwt}",
                         "algorithms": ["HS256"],
                         "audience": AUDIENCE,
                         "issuer": ISSUER,
@@ -288,7 +303,7 @@ def project(directory: Path, url: str, *, auth: Mapping[str, Any] | None = None)
         "stores": {
             "default": {"backend": "sqlalchemy", "url": "sqlite+aiosqlite:///"},
             "settings": {
-                "cursors": {"current_key_id": "a3", "keys": {"a3": {"env": CURSOR_KEY_VARIABLE}}}
+                "cursors": {"current_key_id": "a3", "keys": {"a3": "${secrets:cursor_key}"}}
             },
         },
     }
