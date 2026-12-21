@@ -52,7 +52,7 @@ from loom.etl.compiler._validators_agents import (
     validate_step_agents,
 )
 from loom.etl.compiler._validators_plan import CatalogTables, WrittenTemps
-from loom.etl.compiler._validators_step import StepCompilationContext, validate_step
+from loom.etl.compiler._validators_step import StepCompilationContext
 from loom.etl.declarative.target import AppendSpec
 from loom.etl.event import ETLEvent, ETLKey
 from loom.etl.pipeline._pipeline import ETLPipeline, ETLProcess
@@ -264,16 +264,14 @@ class ETLCompiler:
         target_binding = resolve_target_binding(step_type)
         config_bindings = resolve_config_bindings(step_type)
         agent_bindings = resolve_agent_bindings(step_type)
-        validate_step(
-            StepCompilationContext(
-                step_type=step_type,
-                params_type=params_type,
-                source_bindings=source_bindings,
-                target_binding=target_binding,
-                config_bindings=config_bindings,
-                agent_bindings=agent_bindings,
-            )
-        )
+        StepCompilationContext(
+            step_type=step_type,
+            params_type=params_type,
+            source_bindings=source_bindings,
+            target_binding=target_binding,
+            config_bindings=config_bindings,
+            agent_bindings=agent_bindings,
+        ).validate()
         _warn_append_target(step_type, target_binding.spec)
         _log.debug(ETLEvent.STEP_COMPILED, extra={ETLKey.STEP: step_type.__name__})
         return StepPlan(

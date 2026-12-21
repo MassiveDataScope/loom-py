@@ -9,10 +9,7 @@ import pytest
 from loom.etl.compiler import ETLCompilationError
 from loom.etl.compiler._errors import ETLErrorCode
 from loom.etl.compiler._plan import SourceBinding
-from loom.etl.compiler._validators import (
-    validate_execute_signature,
-    validate_params_compat,
-)
+from loom.etl.compiler._validators import ExecuteSignature, validate_params_compat
 from loom.etl.declarative.source import FromTable
 from loom.etl.declarative.target import IntoTable
 from loom.etl.pipeline import ETLParams, ETLStep
@@ -49,7 +46,7 @@ class TestParamsCompat:
 
 
 # ---------------------------------------------------------------------------
-# validate_execute_signature — valid cases
+# ExecuteSignature.check — valid cases
 # ---------------------------------------------------------------------------
 
 
@@ -69,9 +66,13 @@ def _bindings_for(step_type: type[ETLStep[Any]]) -> tuple[SourceBinding, ...]:
     )
 
 
+def _check_signature(step_type: type[ETLStep[Any]], bindings: tuple[SourceBinding, ...]) -> None:
+    ExecuteSignature(step_type, RunDateETLParams, frozenset(b.alias for b in bindings)).check()
+
+
 class TestValidExecuteSignature:
     def test_valid_execute_signature_passes(self) -> None:
-        validate_execute_signature(_ValidStep, RunDateETLParams, _bindings_for(_ValidStep))
+        _check_signature(_ValidStep, _bindings_for(_ValidStep))
 
 
 class EmptyNoSourceStep(ETLStep[RunDateETLParams]):
@@ -83,11 +84,11 @@ class EmptyNoSourceStep(ETLStep[RunDateETLParams]):
 
 class TestNoSourceExecuteSignature:
     def test_no_source_step_passes(self) -> None:
-        validate_execute_signature(EmptyNoSourceStep, RunDateETLParams, ())
+        _check_signature(EmptyNoSourceStep, ())
 
 
 # ---------------------------------------------------------------------------
-# validate_execute_signature — error cases
+# ExecuteSignature.check — error cases
 # ---------------------------------------------------------------------------
 
 
@@ -103,7 +104,7 @@ class TestMissingSourceParam:
     def test_missing_frame_raises(self) -> None:
         bindings = _bindings_for(_MissingFrameStep)
         with pytest.raises(ETLCompilationError, match="orders") as exc_info:
-            validate_execute_signature(_MissingFrameStep, RunDateETLParams, bindings)
+            _check_signature(_MissingFrameStep, bindings)
 
         assert exc_info.value.code is ETLErrorCode.MISSING_SOURCE_PARAMS
 
@@ -118,7 +119,7 @@ class _ExtraFrameStep(ETLStep[RunDateETLParams]):
 class TestExtraSourceParam:
     def test_extra_frame_raises(self) -> None:
         with pytest.raises(ETLCompilationError, match="ghost") as exc_info:
-            validate_execute_signature(_ExtraFrameStep, RunDateETLParams, ())
+            _check_signature(_ExtraFrameStep, ())
 
         assert exc_info.value.code is ETLErrorCode.EXTRA_SOURCE_PARAMS
 
@@ -133,6 +134,6 @@ class _WrongParamNameStep(ETLStep[RunDateETLParams]):
 class TestWrongParamsName:
     def test_wrong_params_name_raises(self) -> None:
         with pytest.raises(ETLCompilationError, match="named 'params'") as exc_info:
-            validate_execute_signature(_WrongParamNameStep, RunDateETLParams, ())
+            _check_signature(_WrongParamNameStep, ())
 
         assert exc_info.value.code is ETLErrorCode.INVALID_PARAMS_NAME

@@ -1,4 +1,4 @@
-"""Tests for compiler._validators.validate_step."""
+"""Tests for StepCompilationContext."""
 
 from __future__ import annotations
 
@@ -6,7 +6,6 @@ from dataclasses import FrozenInstanceError
 
 import pytest
 
-from loom.etl.compiler import _validators
 from loom.etl.compiler import _validators_step as step_validator
 from loom.etl.compiler._plan import ConfigValueBinding, SourceBinding, TargetBinding
 from loom.etl.declarative.expr._refs import TableRef
@@ -14,7 +13,6 @@ from loom.etl.declarative.source import TableSourceSpec
 from loom.etl.declarative.target._table import ReplaceSpec
 
 StepCompilationContext = step_validator.StepCompilationContext
-validate_step = step_validator.validate_step
 
 
 def _build_context() -> StepCompilationContext:
@@ -31,10 +29,7 @@ def _build_context() -> StepCompilationContext:
     )
 
 
-class TestValidateStep:
-    def test_validate_step_has_one_implementation(self) -> None:
-        assert _validators.validate_step is step_validator.validate_step
-
+class TestStepCompilationContext:
     def test_step_compilation_context_is_frozen(self) -> None:
         ctx = _build_context()
 
