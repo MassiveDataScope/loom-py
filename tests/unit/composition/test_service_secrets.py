@@ -12,8 +12,10 @@ from loom.core.config.application import AppConfig
 from loom.core.errors import SecretNotGranted
 from loom.core.model import LoomFrozenStruct
 from loom.core.model.redaction import Secret
+from loom.prometheus.lifecycle import PrometheusLifecycleObserver
 from loom.serverless.aws.lambda_ import LambdaRuntime
 from tests.unit.composition.conftest import PaymentsApp, PaymentsProject
+from tests.unit.composition.doubles import ServiceServing
 
 
 class PaymentsConfig(LoomFrozenStruct, frozen=True, kw_only=True):
@@ -108,3 +110,16 @@ class TestServedProject:
         application = project.compose(LambdaRuntime(service="worker"))
 
         assert AppConfig.from_config(application.config).name == "local-key"
+
+    def test_composing_a_service_rebuilds_observers_under_its_grant(
+        self, pushgateway_project: Project
+    ) -> None:
+        application = pushgateway_project.compose(ServiceServing("notify"))
+
+        (observer,) = (
+            observer
+            for observer in application.observability.observers
+            if isinstance(observer, PrometheusLifecycleObserver)
+        )
+        with pytest.raises(SecretNotGranted, match="'pushgateway_url'"):
+            observer.flush()

@@ -457,7 +457,9 @@ class Project:
         """This project with the configuration *service* opens its secrets in; one scan for both.
 
         ``app`` and ``observability`` decode again from the served
-        configuration, so no value read under another grant stays behind.
+        configuration, and the observers and tracer are built again from it
+        (:meth:`Observability.serving`), so no value read under another grant
+        stays behind.
 
         Raises:
             ConfigError: As :meth:`ConfigContext.serving`, or when either
@@ -468,11 +470,13 @@ class Project:
         config = self.config.serving(service)
         if config is self.config:
             return self
+        observability_config = ObservabilityConfig.from_context(config)
         served = dataclasses.replace(
             self,
             config=config,
             app=AppConfig.from_config(config),
-            observability_config=ObservabilityConfig.from_context(config),
+            observability=self.observability.serving(observability_config),
+            observability_config=observability_config,
         )
         vars(served)["discovered"] = self.discovered
         return served

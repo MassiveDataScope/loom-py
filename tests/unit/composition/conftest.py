@@ -24,6 +24,8 @@ from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.core.stores import StorePluginContext
 from loom.rest.model import RestInterface
 from loom.testing import LambdaTestClient, make
+from tests.helpers.aws import moto_client
+from tests.helpers.aws_island import FakeAwsIsland
 from tests.helpers.composition import (
     SQLITE_STORE,
     ProjectFactory,
@@ -649,6 +651,33 @@ def project_named_by_secret(
         return Project.load(catalogue_config, environment="test", installed=installed)
 
     return load
+
+
+@pytest.fixture
+def pushgateway_project(
+    catalogue_config: str,
+    installed: InstalledEntryPoints,
+    mocked_aws: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Project:
+    """The catalogue application pushing metrics to a URL in SSM that only ``worker`` opens.
+
+    Loaded serving no service, so every secret opens and the URL is fetched.
+    """
+    del mocked_aws
+    moto_client("ssm").put_parameter(
+        Name="/catalogue/pushgateway-url", Value="http://push.example:9091", Type="SecureString"
+    )
+    FakeAwsIsland(make_client=lambda service, _config: moto_client(service)).install(monkeypatch)
+    path = Path(catalogue_config)
+    document = yaml.safe_load(path.read_text(encoding="utf-8"))
+    document["secrets"] = {"pushgateway_url": {"ssm": "/catalogue/pushgateway-url"}}
+    document["observability"] = {
+        "prometheus": {"enabled": True, "pushgateway_url": "${secrets:pushgateway_url}"}
+    }
+    document["services"]["worker"]["secrets"] = ["pushgateway_url"]
+    path.write_text(yaml.safe_dump(document), encoding="utf-8")
+    return Project.load(catalogue_config, environment="test", installed=installed)
 
 
 @pytest.fixture

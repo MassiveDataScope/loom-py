@@ -178,3 +178,11 @@ class PerStoreRuntime(Serving):
 class LedgerEntries(RestInterface[AcmeLedgerStoreEntry]):
     prefix = "/entries"
     auto = True
+
+
+class ServiceServing(Serving):
+    """Compose nothing for *service*, as a runtime naming the service it serves."""
+
+    def __init__(self, service: str) -> None:
+        super().__init__(lenient=True)
+        self.service = service
