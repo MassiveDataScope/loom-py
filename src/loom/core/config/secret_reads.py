@@ -72,9 +72,10 @@ class SecretReads:
             ConfigError: Naming the key of a value that fetches by a path
                 (``${ssm:...}``, ``${secretsmanager:...}``, ``${secrets:/path}``)
                 and how to declare it instead, of one that names its resolver
-                with a placeholder, or of an ``includes`` entry that is no path
-                (see :meth:`_require_path`).
+                with a placeholder, or of an ``includes`` entry that is no text
+                or no path (see :meth:`_require_path`).
         """
+        self._require_text_includes()
         for at, text in config_strings(self.written):
             key = ".".join(at)
             for call in resolver_calls(text):
@@ -103,6 +104,16 @@ class SecretReads:
                 f"every service: declare {ConfigSection.SECRETS}.<name>: {{{fetched}: <path>}} "
                 f"and read ${{{SECRETS_RESOLVER}:<name>}}"
             )
+
+    def _require_text_includes(self) -> None:
+        """Fail on an ``includes`` entry that is not text: no path is written that way."""
+        includes = self.written.get(INCLUDES_KEY) if isinstance(self.written, dict) else None
+        for index, entry in enumerate(includes if isinstance(includes, list) else ()):
+            if not isinstance(entry, str):
+                raise ConfigError(
+                    f"{INCLUDES_KEY}.{index} is a {type(entry).__name__}, not a path: "
+                    "write the file's path as text"
+                )
 
     @staticmethod
     def _require_path(key: str, text: str, at: tuple[str, ...]) -> None:

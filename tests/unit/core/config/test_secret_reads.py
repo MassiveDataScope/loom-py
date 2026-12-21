@@ -113,6 +113,17 @@ class TestSecretInIncludesRefused:
 
         assert secret_island.built == []
 
+    @pytest.mark.parametrize(
+        ("entry", "kind"), [(123, "int"), ({"x": "shared.yaml"}, "dict")], ids=["int", "mapping"]
+    )
+    def test_an_include_entry_that_is_not_text_is_refused(
+        self, yaml_tree: YamlTree, entry: object, kind: str
+    ) -> None:
+        document = {**SHOP_SECRETS, "includes": [entry]}
+
+        with pytest.raises(ConfigError, match=rf"includes\.0 is a {kind}, not a path"):
+            load_config(yaml_tree.document(document), resolvers=with_built_in_resolvers())
+
     def test_an_include_reading_a_variable_still_loads(
         self, shop_file: ShopFile, monkeypatch: pytest.MonkeyPatch
     ) -> None:
