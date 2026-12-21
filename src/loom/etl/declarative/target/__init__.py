@@ -6,7 +6,6 @@ Builders (user-facing):
 * :class:`IntoFile`    — file target (CSV, JSON, XLSX, Parquet)
 * :class:`IntoTemp`    — intermediate store target
 * :class:`IntoHistory` — SCD Type 2 history target
-* :class:`SchemaMode`  — schema evolution strategy
 
 Spec types (internal — compiler, executor, and backend writers):
 
@@ -46,7 +45,6 @@ Write errors:
 * :class:`UnsupportedUpsertDeleteFlagError` — writer cannot apply ``delete_flag``
 """
 
-from loom.core.schema import SchemaMode
 from loom.etl.declarative.target._clickhouse import IntoClickHouse
 from loom.etl.declarative.target._client import ClientSpec, IntoClient
 from loom.etl.declarative.target._errors import (
@@ -117,7 +115,6 @@ __all__ = [
     "IntoHistory",
     "IntoClient",
     "IntoClickHouse",
-    "SchemaMode",
     "TargetSpec",
     "ClientSpec",
     "AppendSpec",

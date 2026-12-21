@@ -13,6 +13,7 @@ from pyspark.sql.column import Column
 from pyspark.storagelevel import StorageLevel
 
 from loom.core.errors import InvalidValue
+from loom.core.schema import SchemaMode
 from loom.etl.declarative._format import Format
 from loom.etl.declarative._write_options import (
     CsvWriteOptions,
@@ -20,11 +21,7 @@ from loom.etl.declarative._write_options import (
     ParquetWriteOptions,
 )
 from loom.etl.declarative.expr._refs import TableRef
-from loom.etl.declarative.target import (
-    AppendSpec,
-    MergeSpec,
-    SchemaMode,
-)
+from loom.etl.declarative.target import AppendSpec, MergeSpec
 from loom.etl.declarative.target._file import FileSpec
 from loom.etl.declarative.target._history import HistorifySpec
 from loom.etl.engines._format_registry import resolve_format_handler, write_options_or_default

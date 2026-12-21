@@ -35,6 +35,8 @@ Execution Infrastructure
    loom.etl.storage
    loom.etl.temp
    loom.etl.lineage
+   loom.etl.lineage.sinks
+   loom.etl.event
    loom.etl.maintenance
 
 Backends

@@ -7,8 +7,9 @@ from collections.abc import Callable
 import pytest
 
 from loom.core.errors import InvalidType
+from loom.core.schema import SchemaMode
 from loom.etl.declarative.expr._refs import TableRef
-from loom.etl.declarative.target import IntoTable, SchemaMode
+from loom.etl.declarative.target import IntoTable
 from loom.etl.declarative.target._table import (
     AppendSpec,
     ReplaceBySpec,

@@ -7,9 +7,10 @@ from typing import Any
 
 import polars as pl
 
+from loom.core.schema import SchemaMode
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.source import TableSourceSpec
-from loom.etl.declarative.target import MergeSpec, ReplaceSpec, SchemaMode, TargetSpec
+from loom.etl.declarative.target import MergeSpec, ReplaceSpec, TargetSpec
 from loom.etl.engines.polars._reader import PolarsSourceReader
 from loom.etl.engines.polars._schema import DeltaCommit, PolarsPhysicalTable
 from loom.etl.engines.polars._writer import PolarsTargetWriter

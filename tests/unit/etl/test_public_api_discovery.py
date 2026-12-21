@@ -25,15 +25,19 @@ class TestPublicApiDiscovery:
     @pytest.mark.parametrize(
         "module_name",
         [
-            "loom.etl",
             "loom.etl.compiler",
+            "loom.etl.deployment",
+            "loom.etl.event",
             "loom.etl.executor",
             "loom.etl.lineage",
             "loom.etl.lineage.sinks",
             "loom.etl.maintenance",
             "loom.etl.declarative",
+            "loom.etl.declarative.expr",
+            "loom.etl.declarative.source",
             "loom.etl.declarative.target",
             "loom.etl.pipeline",
+            "loom.etl.ports",
             "loom.etl.runner",
             "loom.etl.schema",
             "loom.etl.storage",
@@ -53,13 +57,7 @@ class TestPublicApiDiscovery:
         with pytest.raises(AttributeError, match="has no attribute"):
             _ = pipeline_module.DOES_NOT_EXIST
 
-    def test_the_root_exports_nothing(self) -> None:
-        etl = importlib.import_module("loom.etl")
-
-        for symbol in ("ETLStep", "ETLRunner", "FromTable", "IntoTable", "TableRef"):
-            assert not hasattr(etl, symbol)
-
-    def test_the_facade_and_the_runner_import_without_any_engine(self) -> None:
+    def test_the_root_and_the_runner_import_without_any_engine(self) -> None:
         done = subprocess.run(
             [sys.executable, "-c", _WITHOUT_ENGINES], capture_output=True, text=True, check=False
         )

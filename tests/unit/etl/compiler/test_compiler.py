@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 
+from loom.core.schema import SchemaMode
 from loom.etl.compiler import (
     ETLCompilationError,
     ETLCompiler,
@@ -15,7 +16,7 @@ from loom.etl.compiler import (
     ParallelStepGroup,
 )
 from loom.etl.declarative.source import FromTable, Sources
-from loom.etl.declarative.target import IntoTable, SchemaMode
+from loom.etl.declarative.target import IntoTable
 from loom.etl.event import ETLEvent, ETLKey
 from loom.etl.pipeline import ETLParams, ETLPipeline, ETLProcess, ETLStep
 from loom.etl.testing import InMemoryCatalog

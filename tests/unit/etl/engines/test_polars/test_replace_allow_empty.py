@@ -9,8 +9,9 @@ import polars as pl
 import pytest
 from deltalake import DeltaTable, write_deltalake
 
+from loom.core.schema import SchemaMode
 from loom.etl.declarative.expr._refs import TableRef
-from loom.etl.declarative.target import EmptyReplaceError, IntoTable, SchemaMode
+from loom.etl.declarative.target import EmptyReplaceError, IntoTable
 from loom.etl.engines.polars._writer import PolarsTargetWriter
 from loom.etl.schema import SchemaError
 from loom.etl.storage._config import MissingTablePolicy

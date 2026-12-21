@@ -15,13 +15,14 @@ from deltalake import DeltaTable, write_deltalake
 from deltalake.exceptions import TableNotFoundError
 
 from loom.core.config import ConfigError
+from loom.core.schema import SchemaMode
 from loom.etl.declarative._format import Format
 from loom.etl.declarative.expr import col
 from loom.etl.declarative.expr._params import params as p
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.source import FileSourceSpec, TableSourceSpec
 from loom.etl.declarative.source._specs import ClickHouseSourceSpec
-from loom.etl.declarative.target import IntoTable, SchemaMode
+from loom.etl.declarative.target import IntoTable
 from loom.etl.declarative.target._file import FileSpec
 from loom.etl.declarative.target._table import AppendSpec, ReplaceSpec
 from loom.etl.engines.polars import _schema as polars_schema_module

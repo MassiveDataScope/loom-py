@@ -6,11 +6,12 @@ from dataclasses import replace
 
 import pytest
 
+from loom.core.schema import SchemaMode
 from loom.etl.declarative._format import Format
 from loom.etl.declarative.expr import col
 from loom.etl.declarative.expr._params import params
 from loom.etl.declarative.expr._refs import TableRef
-from loom.etl.declarative.target import SchemaMode, TargetSpec
+from loom.etl.declarative.target import TargetSpec
 from loom.etl.declarative.target._file import FileSpec
 from loom.etl.declarative.target._table import (
     AppendSpec,

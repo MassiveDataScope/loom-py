@@ -1,4 +1,4 @@
-"""User-facing alias for ETL pipeline declaration primitives."""
+"""ETL pipeline declaration primitives."""
 
 from __future__ import annotations
 

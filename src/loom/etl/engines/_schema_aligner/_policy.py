@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Generic, TypeVar
 
-from loom.etl.declarative.target import SchemaMode
+from loom.core.schema import SchemaMode
 from loom.etl.engines._schema_aligner._aligner import SchemaAligner
 
 FrameT = TypeVar("FrameT")

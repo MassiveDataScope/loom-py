@@ -12,10 +12,10 @@ import pytest
 
 from loom.core.log_names import LogField
 from loom.core.observability.event import LifecycleEvent, LifecycleStatus, Scope
-from loom.etl._run_attempt import RunAttempt
 from loom.etl.deployment import RunKeyBusy, RunKeyTakenOver, RunProgress
 from loom.etl.deployment._claim import RunClaim
 from loom.etl.event import ETLEvent
+from loom.etl.runner import RunAttempt
 from loom.testing import make
 from tests.helpers.run_progress import InMemoryProgressStore
 

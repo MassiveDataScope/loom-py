@@ -8,8 +8,9 @@ from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 from pyspark.sql import types as T
 
+from loom.core.schema import SchemaMode
 from loom.etl.declarative.source import FromTable
-from loom.etl.declarative.target import IntoTable, SchemaMode
+from loom.etl.declarative.target import IntoTable
 from loom.etl.engines.spark._schema import SparkPhysicalSchema
 from loom.etl.pipeline import ETLParams, ETLStep
 from loom.etl.testing import ETLScenario

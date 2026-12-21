@@ -9,6 +9,7 @@ import pytest
 
 from loom.core.errors import InvalidType
 from loom.core.routing import LogicalRef
+from loom.core.schema import SchemaMode
 from loom.etl.declarative._format import Format
 from loom.etl.declarative.expr import col
 from loom.etl.declarative.expr._params import params
@@ -17,7 +18,6 @@ from loom.etl.declarative.target import (
     IntoFile,
     IntoTable,
     IntoTemp,
-    SchemaMode,
     UpsertDeleteFlagError,
 )
 from loom.etl.declarative.target._file import FileSpec

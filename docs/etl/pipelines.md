@@ -360,7 +360,7 @@ declare `allow_empty=False`:
 target = IntoTable("silver.dim_dealer").replace(allow_empty=False)
 ```
 
-The writer then raises `EmptyReplaceError` (a `ValueError`, from `loom.etl`)
+The writer then raises `EmptyReplaceError` (a `ValueError`, from `loom.etl.declarative.target`)
 when the frame has no rows, before it creates or writes anything, and the
 step fails with the table as it was. Only `replace()` takes the option; any
 other write mode refuses it with a `TypeError` when the step is declared.
@@ -694,7 +694,9 @@ left-to-right so a later file overrides an earlier one:
 ```python
 from loom.core.config import ConfigContext
 
-config = ConfigContext.from_yaml("s3://my-bucket/config/base.yaml", "s3://my-bucket/config/prod.yaml")
+config = ConfigContext.from_yaml(
+    "s3://my-bucket/config/base.yaml", "s3://my-bucket/config/prod.yaml"
+)
 ```
 
 `ETLRunner.from_yaml()` takes a single file; use `includes` inside that file when

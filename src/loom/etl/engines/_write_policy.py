@@ -17,6 +17,7 @@ from functools import reduce
 from typing import TYPE_CHECKING, Any, Generic, Protocol, Self, TypeVar, cast
 
 from loom.core.errors import InternalError, InvalidType, InvalidValue
+from loom.core.schema import SchemaMode
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.expr._sql_dialect import SqlPredicateDialect
 from loom.etl.declarative.target import (
@@ -29,7 +30,6 @@ from loom.etl.declarative.target import (
     ReplacePartitionValuesSpec,
     ReplaceSpec,
     ReplaceWhereSpec,
-    SchemaMode,
     TableSpec,
     TargetSpec,
     TempFanInSpec,

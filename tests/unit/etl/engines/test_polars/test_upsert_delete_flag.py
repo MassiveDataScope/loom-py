@@ -18,8 +18,9 @@ from deltalake import DeltaTable, write_deltalake
 from deltalake.exceptions import DeltaError
 from deltalake.table import TableMerger
 
+from loom.core.schema import SchemaMode
 from loom.etl.declarative.expr._refs import TableRef
-from loom.etl.declarative.target import SchemaMode, UpsertDeleteFlagError, UpsertSpec
+from loom.etl.declarative.target import UpsertDeleteFlagError, UpsertSpec
 from loom.etl.event import ETLEvent
 from loom.etl.schema._schema import SchemaNotFoundError
 from loom.etl.storage._config import MissingTablePolicy
