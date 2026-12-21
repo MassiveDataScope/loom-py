@@ -37,7 +37,7 @@ class _RunKey(str):
     def __new__(cls, key: str) -> Self:
         if not key or len(key) > cls.MAX_LENGTH or cls.UNSAFE.search(key):
             raise InvalidValue(
-                f"run key {key!r} is refused: a run key is 1 to {cls.MAX_LENGTH} "
+                f"run_key is refused: a run key is 1 to {cls.MAX_LENGTH} "
                 "lower-case ASCII letters, digits, '-' and '_'."
             )
         return super().__new__(cls, key)

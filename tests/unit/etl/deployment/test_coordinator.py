@@ -303,7 +303,7 @@ class TestRequest:
         assert coordinator(run_key_field=run_key_field).run(request).attempt.run_key == expected
 
     def test_a_run_key_that_breaks_the_rule_is_refused(self) -> None:
-        with pytest.raises(InvalidValue, match="run key 'Sales' is refused"):
+        with pytest.raises(InvalidValue, match="run_key is refused"):
             DeploymentRunRequest(run_key="Sales")
 
     @pytest.mark.parametrize("name", ["AcmeExtractProcess", "AcmeExtract"])

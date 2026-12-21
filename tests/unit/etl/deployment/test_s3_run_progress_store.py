@@ -125,5 +125,5 @@ class TestS3RunProgressStore:
     def test_a_run_key_that_breaks_the_rule_is_refused(self) -> None:
         store = S3RunProgressStore(bucket="acme-state")
 
-        with pytest.raises(InvalidValue, match="run key '../other' is refused"):
+        with pytest.raises(InvalidValue, match="run_key is refused"):
             store.load("../other")

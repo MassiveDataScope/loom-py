@@ -7,7 +7,7 @@
 - **ETL:** one rule decides a valid run key: 1 to 255 lower-case ASCII letters, digits, `-` and
   `_`. `RunAttempt`, `DeploymentRunRequest` and `S3RunProgressStore.load`/`save` refuse any other
   key, such as `Sales` or `orders.2024`, with `InvalidValue` instead of rewriting it; the message
-  reads `run key '<key>' is refused: a run key is 1 to 255 lower-case ASCII letters, digits, '-'
+  reads `run_key is refused: a run key is 1 to 255 lower-case ASCII letters, digits, '-'
   and '_'.` `S3RunProgressStore` no longer accepts upper case or 256 characters, and a temp folder
   is no longer the first place to refuse a key with `.`.
 

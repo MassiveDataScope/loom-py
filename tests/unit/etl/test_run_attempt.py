@@ -29,7 +29,7 @@ class TestRunAttempt:
         assert second.number == 2
 
     def test_a_run_key_that_breaks_the_rule_is_refused(self) -> None:
-        with pytest.raises(InvalidValue, match="run key 'Sales' is refused"):
+        with pytest.raises(InvalidValue, match="run_key is refused"):
             RunAttempt.first(run_key="Sales")
 
 
