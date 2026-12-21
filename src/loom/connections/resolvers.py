@@ -1,4 +1,4 @@
-"""The resolvers loom registers for a configuration: the AWS ones and the core's own."""
+"""The resolvers loom registers for a configuration: ``secrets``."""
 
 from __future__ import annotations
 
@@ -6,18 +6,18 @@ from collections.abc import Sequence
 
 from loom.connections.aws import SecretResolver
 from loom.core.config import ConfigResolver
-from loom.core.config.resolver import default_resolvers, merge_resolvers
+from loom.core.config.resolver import merge_resolvers
 
 
 def built_in_resolvers() -> tuple[ConfigResolver, ...]:
-    """Return ``secrets`` and the core's default resolvers, freshly built.
+    """Return ``secrets``, freshly built.
 
-    ``secrets`` reads a secret by its name under ``secrets``, from SSM or
-    Secrets Manager. Its readers build their client lazily on the first fetch,
+    ``secrets`` reads a secret by its name under ``secrets``, from SSM,
+    Secrets Manager or a file. Its readers build their client lazily on the first fetch,
     from the ``aws:`` section of the configuration they resolve, as written, and
     the AWS SDK's default credential chain.
     """
-    return (SecretResolver(), *default_resolvers())
+    return (SecretResolver(),)
 
 
 def with_built_in_resolvers(

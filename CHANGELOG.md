@@ -106,18 +106,20 @@
 
 - **Config:** every secret lives under `secrets`, and anywhere else a value reads it only by its
   name, `${secrets:<name>}`. Each entry of `secrets.<name>` writes the one place it is kept,
-  as it is, with no `${...}` placeholder: `ssm`, `secretsmanager`, or a `value` outside a
+  as it is, with no `${...}` placeholder: `ssm`, `secretsmanager`, `file` (a local file or
+  cloud object whose text is the secret, such as a PEM key), or a `value` outside a
   deployed environment; write the whole path per environment, or `%VAR%`. A secret is named by
   letters, digits and underscores. `loom.core.config` holds every file, as written and before
   anything resolves, to this rule in every environment and every entry point (API, Lambda,
   `loom serve`, Celery, ETL, Prefect, Kafka, Bytewax, Alembic): loading fails on a
-  `${ssm:...}`, a `${secretsmanager:...}`, a `${secrets:...}` that holds no single name (loom
+  `${ssm:...}`, a `${secretsmanager:...}`, a `${file:...}`, a `${secrets:...}` that holds no single name (loom
   11's `${secrets:/shop/jwt}`), a resolver named by a placeholder, and an `includes` entry that
   is not text or copies a key or calls a resolver other than `${oc.env:VAR}`. A keyed collection is read as
   written: one given by a placeholder fails. A later file replaces the whole entry of a
   secret it declares again. The error names the file and the key and says how to move it: declare
-  `secrets.<name>: {ssm: /path}` and read `${secrets:<name>}`. The `ssm` and Secrets Manager
-  resolvers are no longer registered: `SsmResolver` and `SecretsManagerResolver` are the readers
+  `secrets.<name>: {ssm: /path}` and read `${secrets:<name>}`. The `ssm`, Secrets Manager and `file`
+  resolvers are no longer registered (`FileResolver`, `default_resolvers` and
+  `with_default_resolvers` are removed; `read_file` stays): `SsmResolver` and `SecretsManagerResolver` are the readers
   of `SecretResolver`, the `secrets` resolver, which takes them to set a region
   (`SecretResolver(ssm=SsmResolver("eu-west-1"))`); `SecretsManagerResolver.name` is
   `secretsmanager`. Stores read their credentials by name too: `url: ${secrets:db_url}`.
@@ -133,8 +135,9 @@
   `service` property (`ServiceRuntime`, such as `LambdaRuntime(service=...)`), and
   `Project.load(service=...)` directly; composing another service gives its application a copy
   of the configuration as written, with no value a resolver cached. The deploy manifest lists
-  in each service where `secrets` keeps each secret it opens, `secretsmanager` under `secrets`
-  and `ssm` under `ssm_parameters`, and reads no placeholder. `loom check --deploy` reports
+  in each service where `secrets` keeps each secret it opens, `secretsmanager` under `secrets`,
+  `ssm` under `ssm_parameters` and an `s3://` `file` under the new `s3_objects`, and reads no
+  placeholder. `loom check --deploy` reports
   `loom.secrets.E002` to `E004` and `W001`. No `config.overridable` entry may open `secrets` or
   `services.*.secrets`. A local `value` is plain text in a local file: `raw`, `document` and a
   dump show it to every service.

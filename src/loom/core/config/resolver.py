@@ -92,20 +92,6 @@ class ConfigResolver(Protocol):
         ...
 
 
-def default_resolvers() -> tuple[ConfigResolver, ...]:
-    """Return the core's own resolvers, which need no technology: ``file``.
-
-    The ``secrets`` resolver belongs to :mod:`loom.connections.aws`;
-    :func:`loom.connections.resolvers.built_in_resolvers` adds it to these.
-
-    Returns:
-        A :class:`~loom.core.config.file.FileResolver`, freshly built.
-    """
-    from loom.core.config.file import FileResolver
-
-    return (FileResolver(),)
-
-
 def merge_resolvers(
     explicit: Sequence[ConfigResolver], defaults: Sequence[ConfigResolver]
 ) -> tuple[ConfigResolver, ...]:
@@ -140,24 +126,6 @@ def merge_resolvers(
     return (*explicit, *kept)
 
 
-def with_default_resolvers(explicit: Sequence[ConfigResolver] = ()) -> tuple[ConfigResolver, ...]:
-    """Return *explicit* followed by the core's default resolvers whose names are free.
-
-    Equivalent to ``merge_resolvers(explicit, default_resolvers())``; the factories
-    register the AWS resolvers too, through
-    :func:`loom.connections.resolvers.with_built_in_resolvers`.
-
-    Args:
-        explicit: User resolvers that keep their position and always win
-            their name.
-
-    Returns:
-        ``explicit`` in order, followed by the built-in resolvers whose
-        name is neither taken by ``explicit`` nor already registered.
-    """
-    return merge_resolvers(explicit, default_resolvers())
-
-
 def fetched_name(key: str) -> str:
     """The secret or parameter a resolver *key* fetches: no JSON tail, ``%VAR%`` unexpanded.
 
@@ -169,9 +137,7 @@ def fetched_name(key: str) -> str:
 
 __all__ = [
     "ConfigResolver",
-    "default_resolvers",
     "fetched_name",
     "merge_resolvers",
     "referenced",
-    "with_default_resolvers",
 ]

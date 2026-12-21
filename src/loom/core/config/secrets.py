@@ -2,11 +2,12 @@
 
 A secret is declared once, under ``secrets.<name>``, with the one place it is
 kept: an SSM parameter (``ssm``), a Secrets Manager secret
-(``secretsmanager``) or, outside a deployed environment, the text itself
-(``value``). Each is written as it is, with no ``${...}`` placeholder. A value
-reads it by its name, ``${secrets:<name>}``. A process serving a service opens
-the secrets the service lists under ``services.<service>.secrets`` and those
-the stores it opens read; a process serving none opens every one.
+(``secretsmanager``), a local file or cloud object whose text it is (``file``)
+or, outside a deployed environment, the text itself (``value``). Each is
+written as it is, with no ``${...}`` placeholder. A value reads it by its
+name, ``${secrets:<name>}``. A process serving a service opens the secrets the
+service lists under ``services.<service>.secrets`` and those the stores it
+opens read; a process serving none opens every one.
 """
 
 from __future__ import annotations
@@ -41,6 +42,7 @@ class SecretSource(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_f
 
     ssm: str | None = None
     secretsmanager: str | None = None
+    file: str | None = None
     value: Secret[str] | None = None
 
     @property
@@ -50,8 +52,8 @@ class SecretSource(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_f
 
     @property
     def path(self) -> str | None:
-        """The SSM parameter or Secrets Manager secret it is fetched from; ``None`` for a value."""
-        return self.ssm if self.ssm is not None else self.secretsmanager
+        """The parameter, secret, file or object it is read from; ``None`` for a value."""
+        return next((path for path in (self.ssm, self.secretsmanager, self.file) if path), None)
 
     @classmethod
     def from_written(cls, name: str, written: object) -> SecretSource:

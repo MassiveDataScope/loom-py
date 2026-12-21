@@ -20,7 +20,7 @@ from loom.core.config.convert import dump_config
 from loom.core.config.keys import INTERPOLATION
 from loom.core.config.resolver import fetched_name
 from loom.core.config.secret_reads import SecretOrigin
-from loom.core.config.secrets import ServiceSecrets
+from loom.core.config.secrets import SecretSource, ServiceSecrets
 from loom.core.model import LoomFrozenStruct
 from loom.core.stores.catalog import (
     BACKEND_KEY,
@@ -51,6 +51,7 @@ from loom.serverless.aws.lambda_.trigger_jobs import ServiceJobs
 _HANDLER: Final = re.compile(r"[A-Za-z_][\w.]*\.\w+", re.ASCII)
 _CONFIG_REFERENCE: Final = re.compile(r"\$\{\s*([A-Za-z_][\w-]*(?:\.[\w-]+)*)\s*\}", re.ASCII)
 _MAPPING_KEYS: Final = ("batch_size", "batching_window_s", "max_concurrency")
+_S3_SCHEME: Final = "s3://"
 
 
 class RuntimeManifest(LoomFrozenStruct, frozen=True, kw_only=True):
@@ -77,6 +78,7 @@ class ServiceManifest(LoomFrozenStruct, frozen=True, kw_only=True):
     output_queues: tuple[str, ...]
     secrets: tuple[str, ...]
     ssm_parameters: tuple[str, ...]
+    s3_objects: tuple[str, ...]
 
 
 class StoreManifest(LoomFrozenStruct, frozen=True, kw_only=True):
@@ -239,7 +241,7 @@ class _ManifestBuilder:
         else:
             event = self._queue_event(trigger)
         jobs = self._jobs.by_service[name]
-        secrets, parameters = self._references(name)
+        references = self._references(name)
         return ServiceManifest(
             runtime=RuntimeManifest(
                 kind=service.runtime.kind,
@@ -252,8 +254,9 @@ class _ManifestBuilder:
             stores=tuple(sorted(service.stores)),
             jobs=jobs.names,
             output_queues=jobs.output_queues,
-            secrets=secrets,
-            ssm_parameters=parameters,
+            secrets=references[SecretOrigin.SECRETS_MANAGER],
+            ssm_parameters=references[SecretOrigin.SSM],
+            s3_objects=references[SecretOrigin.FILE],
         )
 
     def _queue_event(self, trigger: JobsTrigger | EventTrigger) -> dict[str, Any]:
@@ -319,12 +322,13 @@ class _ManifestBuilder:
             "auth": dump_config(served.written_auth(self._project.config)),
         }
 
-    def _references(self, name: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
-        """The Secrets Manager secrets and SSM parameters service *name* opens.
+    def _references(self, name: str) -> dict[SecretOrigin, tuple[str, ...]]:
+        """The Secrets Manager secrets, SSM parameters and S3 objects service *name* opens.
 
         Those are where ``secrets`` keeps the secrets it opens (see
-        :class:`~loom.core.config.secrets.ServiceSecrets`). A secret kept as a
-        ``value`` has no name to give access to.
+        :class:`~loom.core.config.secrets.ServiceSecrets`), by origin. A
+        ``file`` gives access only as an ``s3://`` object; a local file, a
+        file in another cloud and a ``value`` have no AWS name to give access to.
 
         Raises:
             ConfigError: When the service opens a secret that ``secrets`` does
@@ -333,21 +337,26 @@ class _ManifestBuilder:
         found: dict[SecretOrigin, set[str]] = {
             SecretOrigin.SECRETS_MANAGER: set(),
             SecretOrigin.SSM: set(),
+            SecretOrigin.FILE: set(),
         }
         for secret in sorted(ServiceSecrets(self._document).serving(name).names or ()):
             source = self._project.secrets.source(secret)
-            if source.path is None:
+            reference = self._aws_name(source)
+            if reference is None:
                 continue
-            reference = fetched_name(source.path)
             if "*" in reference or "?" in reference:
                 raise ConfigError(
-                    f"the secret or parameter {reference!r} holds a wildcard, '*' or '?'"
+                    f"the secret, parameter or object {reference!r} holds a wildcard, '*' or '?'"
                 )
             found[source.origin].add(reference)
-        return (
-            tuple(sorted(found[SecretOrigin.SECRETS_MANAGER])),
-            tuple(sorted(found[SecretOrigin.SSM])),
-        )
+        return {origin: tuple(sorted(names)) for origin, names in found.items()}
+
+    @staticmethod
+    def _aws_name(source: SecretSource) -> str | None:
+        """The AWS name a deployment grants for *source*; ``None`` when it has none."""
+        if source.file is not None:
+            return source.file if source.file.startswith(_S3_SCHEME) else None
+        return None if source.path is None else fetched_name(source.path)
 
 
 def _literal(key: str, value: str) -> str:

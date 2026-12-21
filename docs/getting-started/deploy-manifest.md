@@ -195,7 +195,8 @@ be delivered again while it still runs.
       "jobs": ["ImportInvoice"],
       "output_queues": [],
       "secrets": [],
-      "ssm_parameters": ["/shop/db-url"]
+      "ssm_parameters": ["/shop/db-url"],
+      "s3_objects": []
     },
     "invoices_in": {
       "runtime": {
@@ -218,7 +219,8 @@ be delivered again while it still runs.
       "jobs": ["ImportInvoice"],
       "output_queues": [],
       "secrets": [],
-      "ssm_parameters": ["/shop/db-url"]
+      "ssm_parameters": ["/shop/db-url"],
+      "s3_objects": []
     },
     "public_api": {
       "runtime": {
@@ -244,7 +246,8 @@ be delivered again while it still runs.
       "jobs": [],
       "output_queues": [],
       "secrets": ["/shop/jwt"],
-      "ssm_parameters": ["/shop/db-url"]
+      "ssm_parameters": ["/shop/db-url"],
+      "s3_objects": []
     },
     "worker": {
       "runtime": {
@@ -270,7 +273,8 @@ be delivered again while it still runs.
       "jobs": ["ChargeOrder"],
       "output_queues": ["alerts"],
       "secrets": [],
-      "ssm_parameters": ["/shop/db-url"]
+      "ssm_parameters": ["/shop/db-url"],
+      "s3_objects": []
     }
   }
 }
@@ -294,7 +298,7 @@ be delivered again while it still runs.
 | `stores` | The service's `stores`, sorted: the only ones it opens. loom does not compare it with the `__store__` of the models the service uses: a store left out fails the use case or job that uses it, not the manifest, and one listed need not be used. |
 | `jobs` | The jobs the service runs: for a `jobs` service, every discovered job whose input queue is the one it consumes; for an event trigger, its `job`; none for an HTTP service. A job moved to another queue only at dispatch, with `queue=`, is not listed under the service that reads that queue, nor are its output queues. The manifest does not see the entry point either: a service whose code passes `LambdaRuntime(jobs=[...])` may run fewer jobs than listed, so its grants may be wider than it needs. `loom check --deploy` warns of a discovered job that no service runs. |
 | `output_queues` | The `__output_queues__` of those `jobs`, joined. Each must be a key of `sqs.queues`. The service's own queue is left out unless a job names it: consuming it already needs permission to send to it. An HTTP service lists none, because a use case has nowhere to declare them: grant what its use cases send to by hand. loom does not compare the declaration with what the code sends. |
-| `secrets`, `ssm_parameters` | The Secrets Manager secrets and SSM parameters the service reads: where `secrets` keeps each secret it opens, those of its `secrets` and the `${secrets:<name>}` of the stores it opens. A secret kept as a `value` has nothing to grant. A dotted JSON tail is dropped, so `/shop/jwt.path` lists the secret `/shop/jwt`. `%VAR%` tokens stay as written. |
+| `secrets`, `ssm_parameters`, `s3_objects` | The Secrets Manager secrets, SSM parameters and S3 objects (`s3://bucket/key`, from a `file` secret) the service reads: where `secrets` keeps each secret it opens, those of its `secrets` and the `${secrets:<name>}` of the stores it opens. A secret kept as a `value`, or as a `file` outside S3, has nothing to grant. A dotted JSON tail is dropped, so `/shop/jwt.path` lists the secret `/shop/jwt`. `%VAR%` tokens stay as written. |
 
 The deployment sets `LOOM_ENV` to `environment` and `LOOM__APP__ENTRY` to
 the service's key.
@@ -388,5 +392,6 @@ the code is published.
   appear in the configuration, so the manifest cannot list it. Declare the key under
   `secrets` and list it in the service to have it listed, or add it to the role in
   the deployment.
-- A `${file:...}` placeholder is not listed: reading an `s3://` object needs
-  `s3:GetObject` on it, added to the role in the deployment.
+- A `file` secret in a local path or in a cloud other than AWS gives the
+  service nothing to grant: the deployment mounts the file or grants the other
+  cloud's access itself.

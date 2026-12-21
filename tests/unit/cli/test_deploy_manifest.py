@@ -90,7 +90,7 @@ class SettleInvoice(Job[None]):
 """
 
 _SENTINEL = "resolved-secret-value"
-_JOB_SECRETS: dict[str, list[str]] = {"secrets": [], "ssm_parameters": []}
+_JOB_SECRETS: dict[str, list[str]] = {"secrets": [], "ssm_parameters": [], "s3_objects": []}
 
 _SENDING_JOBS_SOURCE = """\
 from loom.core.job.job import Job
@@ -209,6 +209,7 @@ class TestDeployManifest:
                     },
                     "secrets": ["/shop/admin-key", "/shop/jwt"],
                     "ssm_parameters": ["/shop/admin-audience"],
+                    "s3_objects": [],
                 },
                 "alerts": {
                     "source": "sns",
@@ -266,6 +267,7 @@ class TestDeployManifest:
                     },
                     "secrets": ["/shop/jwt"],
                     "ssm_parameters": [],
+                    "s3_objects": [],
                 },
                 # The worker reads the app section, app.rest.auth's secret left closed.
                 "worker": {
@@ -463,6 +465,37 @@ class TestDeployManifest:
         assert result.exit_code == 0, result.stderr
         assert json.loads(result.stdout)["services"]["public"]["secrets"] == []
 
+    def test_a_file_secret_in_s3_gives_its_services_read_access_to_the_object(
+        self, project: Project
+    ) -> None:
+        path = project(
+            SetKey("secrets.jwt", {"file": "s3://shop-keys/%LOOM_ENV%/jwt.pem"}),
+            SetKey("services.worker.secrets", ["jwt"]),
+        )
+
+        result = self._manifest(path, *_WORKER_ONLY)
+
+        assert result.exit_code == 0, result.stderr
+        worker = json.loads(result.stdout)["services"]["worker"]
+        assert (worker["secrets"], worker["s3_objects"]) == (
+            [],
+            ["s3://shop-keys/%LOOM_ENV%/jwt.pem"],
+        )
+
+    def test_a_local_file_secret_gives_no_service_access_to_anything(
+        self, project: Project
+    ) -> None:
+        path = project(
+            SetKey("secrets.jwt", {"file": "/run/secrets/jwt.pem"}),
+            SetKey("services.worker.secrets", ["jwt"]),
+        )
+
+        result = self._manifest(path, *_WORKER_ONLY)
+
+        assert result.exit_code == 0, result.stderr
+        worker = json.loads(result.stdout)["services"]["worker"]
+        assert (worker["secrets"], worker["s3_objects"]) == ([], [])
+
     @pytest.mark.parametrize(
         "key", ["shop.webhook", "stores.settings.cursors.key", "stores.default.url"]
     )
@@ -519,6 +552,7 @@ class TestDeployManifest:
             **expected,
             "stores": ["default", "reports"],
             "ssm_parameters": ["/shop/db-url"],
+            "s3_objects": [],
             "event": {**expected["event"], "exposure": "internet"},
         }
 

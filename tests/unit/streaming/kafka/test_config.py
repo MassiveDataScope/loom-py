@@ -84,14 +84,14 @@ streaming:
         assert settings.producer is not None
         assert settings.producer.brokers == ("kafka:9092",)
 
-    def test_a_file_placeholder_resolves_through_the_built_in_resolvers(
-        self, tmp_path: Path
-    ) -> None:
+    def test_a_file_secret_resolves_through_the_built_in_resolvers(self, tmp_path: Path) -> None:
         broker_file = tmp_path / "broker.txt"
         broker_file.write_text("kafka:9092", encoding="utf-8")
         path = tmp_path / "loom.yaml"
         path.write_text(
-            f'kafka:\n  producer:\n    brokers: ["${{file:{broker_file}}}"]\n', encoding="utf-8"
+            f"secrets:\n  broker: {{file: {broker_file}}}\n"
+            'kafka:\n  producer:\n    brokers: ["${secrets:broker}"]\n',
+            encoding="utf-8",
         )
 
         settings = load_kafka_settings(str(path))

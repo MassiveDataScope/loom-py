@@ -62,6 +62,7 @@ Each entry of `secrets` writes exactly one key:
 |---|---|
 | `ssm` | An SSM parameter, by its name. A `SecureString` is decrypted. |
 | `secretsmanager` | A Secrets Manager secret, by its name or short ARN. |
+| `file` | The text of a local file or a cloud object (`s3://`, `gs://`, `abfss://`), such as a PEM key, read as stored. A service that opens an `s3://` one is given read access to that object in the manifest (`s3_objects`). |
 | `value` | The text itself, for `local.yaml` and tests. `loom check --deploy` refuses it in a deployed environment (`loom.secrets.E004`). |
 
 Each key is written as it is: it holds no `${...}` placeholder and is never
@@ -81,10 +82,10 @@ Celery, ETL, Prefect, Kafka, Bytewax, Alembic), which all load through
 `loom.core.config`. Loading a file fails, naming the file and the key, when a
 value:
 
-- fetches by a path: `${ssm:...}`, `${secretsmanager:...}`, or a
-  `${secrets:...}` that does not hold a single name, such as loom 11's
+- fetches by a path: `${ssm:...}`, `${secretsmanager:...}`, `${file:...}`, or
+  a `${secrets:...}` that does not hold a single name, such as loom 11's
   `${secrets:/shop/jwt}`. The message says how to move it: declare
-  `secrets.<name>: {ssm: /path}` (or `secretsmanager`) and read
+  `secrets.<name>: {ssm: /path}` (or `secretsmanager`, or `file`) and read
   `${secrets:<name>}`;
 - names its resolver with a placeholder, `${${which}:...}`, which no reading
   as written can know;

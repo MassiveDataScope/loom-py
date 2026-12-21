@@ -529,7 +529,7 @@ app:
 
 | Key | Meaning |
 |---|---|
-| `secret` | HS secret, resolved by a placeholder (`${file:...}`, `${secrets:<name>}`). `secret_path` is the released form. |
+| `secret` | HS secret, resolved by a placeholder (`${secrets:<name>}`). `secret_path` is the released form. |
 | `algorithms` | The one HS algorithm, or the algorithms shared by PEM-text public keys; `none` always rejected. |
 | `audience` | Required by any `sql_endpoint` with `auth: identity`. |
 | `issuer` | Checked against `iss` when set; a deployed API must set it (deploy check `loom.rest.E003`). |

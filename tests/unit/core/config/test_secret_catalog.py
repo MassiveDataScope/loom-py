@@ -33,9 +33,10 @@ class TestSecretEntries:
         [
             ({"ssm": "/shop/key"}, SecretOrigin.SSM),
             ({"secretsmanager": "shop/key"}, SecretOrigin.SECRETS_MANAGER),
+            ({"file": "/run/secrets/key.pem"}, SecretOrigin.FILE),
             ({"value": "local-key"}, SecretOrigin.VALUE),
         ],
-        ids=["ssm", "secretsmanager", "value"],
+        ids=["ssm", "secretsmanager", "file", "value"],
     )
     def test_each_secret_is_kept_in_the_one_place_it_writes(
         self, catalog_of: CatalogOf, entry: dict[str, str], origin: SecretOrigin
@@ -45,18 +46,28 @@ class TestSecretEntries:
     @pytest.mark.parametrize(
         ("entry", "message"),
         [
-            ({}, "secrets.key must write one of ssm, secretsmanager, value"),
+            ({}, "secrets.key must write one of ssm, secretsmanager, file, value"),
             (
                 {"ssm": "/a", "secretsmanager": "b"},
-                "secrets.key must write one of ssm, secretsmanager, value",
+                "secrets.key must write one of ssm, secretsmanager, file, value",
             ),
             ({"vault": "/a"}, "secrets.key"),
             ({"ssm": " "}, "secrets.key.ssm must not be empty"),
             ({"ssm": "${ssm:/a}"}, "secrets.key.ssm must be written as it is"),
             ({"ssm": "/shop/${env}/key"}, "secrets.key.ssm must be written as it is"),
             ({"value": "${secrets:other}"}, "secrets.key.value must be written as it is"),
+            ({"file": "${oc.env:KEY_FILE}"}, "secrets.key.file must be written as it is"),
         ],
-        ids=["no-origin", "two-origins", "unknown-origin", "blank", "resolver", "key", "value"],
+        ids=[
+            "no-origin",
+            "two-origins",
+            "unknown-origin",
+            "blank",
+            "resolver",
+            "key",
+            "value",
+            "file",
+        ],
     )
     def test_an_entry_that_names_no_single_place_is_refused(
         self, catalog_of: CatalogOf, entry: dict[str, str], message: str

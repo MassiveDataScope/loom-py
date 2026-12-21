@@ -41,6 +41,7 @@ class SecretOrigin(StrEnum):
 
     SSM = "ssm"
     SECRETS_MANAGER = "secretsmanager"
+    FILE = "file"
     VALUE = "value"
 
 
@@ -48,6 +49,7 @@ _FETCHED_BY: Final = {
     SECRETS_RESOLVER: SecretOrigin.SECRETS_MANAGER,
     SecretOrigin.SSM: SecretOrigin.SSM,
     SecretOrigin.SECRETS_MANAGER: SecretOrigin.SECRETS_MANAGER,
+    SecretOrigin.FILE: SecretOrigin.FILE,
 }
 """The resolvers that fetch by a path, as loom 11 wrote them, by where that secret is kept.
 

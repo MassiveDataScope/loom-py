@@ -10,7 +10,7 @@ from loom.core.config.loader import load_config
 from loom.core.config.secret_reads import SecretReads
 from tests.helpers.aws_island import FakeAwsIsland
 from tests.unit.core.config.conftest import SHOP_SECRETS, ShopFile
-from tests.unit.core.config.doubles import YamlTree
+from tests.unit.core.config.doubles import RecordingFileSystem, YamlTree
 
 _PLACES = pytest.mark.parametrize(
     "key", ["app.name", "includes", "stores.settings.cursors.key"], ids=str
@@ -25,8 +25,9 @@ class TestFetchByPathRefused:
             ("${ssm:/shop/storefront/payment-api-key}", "ssm", "ssm"),
             ("${secretsmanager:/shop/storefront/payment-url}", "secretsmanager", "secretsmanager"),
             ("${secrets:/shop/storefront/payment-url}", "secrets", "secretsmanager"),
+            ("${file:/run/secrets/payment-key.pem}", "file", "file"),
         ],
-        ids=["ssm", "secretsmanager", "secrets-path"],
+        ids=["ssm", "secretsmanager", "secrets-path", "file"],
     )
     def test_a_value_fetching_by_a_path_fails_naming_how_to_declare_it(
         self, shop_file: ShopFile, key: str, text: str, resolver: str, origin: str
@@ -79,6 +80,20 @@ class TestResolverNamedByPlaceholderRefused:
             load_config(path, resolvers=with_built_in_resolvers())
 
         assert secret_island.built == []
+
+
+class TestFileReadRefused:
+    @_PLACES
+    def test_a_file_read_by_its_path_is_never_opened(
+        self, shop_file: ShopFile, recording_files: RecordingFileSystem, key: str
+    ) -> None:
+        recording_files.pipe("/shop/payment-key.pem", b"key")
+        path = shop_file(key, "${file:memory:///shop/payment-key.pem}")
+
+        with pytest.raises(ConfigError, match="declare secrets"):
+            load_config(path, resolvers=with_built_in_resolvers())
+
+        assert recording_files.opened == []
 
 
 class TestSecretInIncludesRefused:

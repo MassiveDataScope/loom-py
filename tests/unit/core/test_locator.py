@@ -360,13 +360,23 @@ class TestLocatorEnvironmentOverlay:
 @pytest.mark.usefixtures("clear_builtin_resolvers")
 class TestConfigFiles:
     @pytest.mark.parametrize(
-        "written", [STAGE_URL, "${{file:{secret}}}"], ids=["url", "file-resolver"]
+        ("written", "secrets"),
+        [(STAGE_URL, {}), ("${secrets:stage_url}", {"stage_url": {"file": "{secret}"}})],
+        ids=["url", "file-secret"],
     )
-    def test_the_last_file_wins(self, tmp_path: Path, written: str) -> None:
+    def test_the_last_file_wins(
+        self, tmp_path: Path, written: str, secrets: dict[str, dict[str, str]]
+    ) -> None:
         secret = tmp_path / "url"
         secret.write_text(STAGE_URL)
         base = _write(tmp_path, "base.yaml", _config(PLAIN_MODULE, mode="create_all"))
-        overlay = {"stores": {"default": {"url": written.format(secret=secret)}}}
+        overlay = {
+            "secrets": {
+                name: {"file": entry["file"].format(secret=secret)}
+                for name, entry in secrets.items()
+            },
+            "stores": {"default": {"url": written}},
+        }
 
         application = StoreSchema.from_config(base, _write(tmp_path, "deploy.yaml", overlay))
 

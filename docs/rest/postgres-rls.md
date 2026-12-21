@@ -904,7 +904,7 @@ target_metadata = StoreSchema.from_config(store="default").metadata
 
 {meth}`~loom.stores.sqlalchemy.alembic.StoreSchema.from_config` takes configuration files or
 directories, else the default config directory, and loads them as the application's runtime does:
-merged left to right, a later file winning, with `${secrets:<name>}` and `${file:...}`
+merged left to right, a later file winning, with `${secrets:<name>}`
 resolved. It holds the models of the store named: those `app.packages` scans and the store serves. A store that is not declared
 with the SQLAlchemy backend is a `ConfigError` naming its section.
 

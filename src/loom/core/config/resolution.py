@@ -36,7 +36,7 @@ def resolve_cached(
     if not key:
         raise ConfigError(f"{label} key must not be empty")
     base, json_keys = _split_resolver_key(key)
-    path = _expand_env_vars(base)
+    path = expand_env_vars(base)
     if _CLIENT not in cache:
         cache[_CLIENT] = client()
     raw = fetch(cache[_CLIENT], path, label=key)
@@ -50,7 +50,7 @@ def resolve_cached(
 _ENV_VAR_PATTERN = re.compile(r"%([A-Z][A-Z0-9_]*)%")
 
 
-def _expand_env_vars(key: str) -> str:
+def expand_env_vars(key: str) -> str:
     """Expand ``%VAR_NAME%`` placeholders in *key* using environment variables.
 
     Only uppercase identifiers matching ``[A-Z][A-Z0-9_]*`` are expanded.
@@ -152,4 +152,4 @@ def _navigate_json(raw: str, keys: list[str], path: str) -> object:
     return current
 
 
-__all__ = ["_expand_env_vars", "_navigate_json", "_split_resolver_key", "resolve_cached"]
+__all__ = ["_navigate_json", "_split_resolver_key", "expand_env_vars", "resolve_cached"]

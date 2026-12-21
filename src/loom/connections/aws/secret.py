@@ -17,6 +17,8 @@ from typing import Any
 from loom.connections.aws.secrets import SecretsManagerResolver
 from loom.connections.aws.ssm import SsmResolver
 from loom.core.config.errors import ConfigError
+from loom.core.config.file import read_file
+from loom.core.config.resolution import expand_env_vars
 from loom.core.config.secret_reads import SECRETS_RESOLVER, SecretOrigin
 from loom.core.config.secrets import SecretScope
 from loom.core.model.redaction import ClosedSecret
@@ -28,7 +30,8 @@ class SecretResolver:
     A secret the grant of the configuration's
     :class:`~loom.core.config.secrets.SecretScope` admits is fetched from where
     ``secrets`` writes it is kept, by the SSM or Secrets Manager reader, with
-    its client and its cache; a ``value`` is returned as written. One it does
+    its client and its cache; a ``file`` is read as stored, with ``%VAR%``
+    expanded; a ``value`` is returned as written. One it does
     not admit resolves to a :class:`~loom.core.model.redaction.ClosedSecret`
     before anything is read or fetched.
 
@@ -87,6 +90,8 @@ class SecretResolver:
         source = scope.catalog.source(key)
         if source.value is not None:
             return source.value.reveal()
+        if source.file is not None:
+            return read_file(expand_env_vars(source.file), setting=f"secret {key!r}")
         return self._readers[source.origin].resolve(str(source.path), _root_)
 
 

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import copy
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -22,7 +22,7 @@ from tests.helpers.aws_island import FakeAwsIsland
 from tests.helpers.call_counts import CallCounter
 from tests.helpers.deploy_checks import DeployReportFactory
 from tests.helpers.persistence import build_backend
-from tests.unit.core.config.doubles import DEPLOYED_DOCUMENT, YamlTree
+from tests.unit.core.config.doubles import DEPLOYED_DOCUMENT, RecordingFileSystem, YamlTree
 
 if TYPE_CHECKING:
     from tests.unit.core.config.test_aws_section import _Built
@@ -265,3 +265,15 @@ def shop_file(yaml_tree: YamlTree, secret_island: FakeAwsIsland) -> ShopFile:
 def include_dir(monkeypatch: pytest.MonkeyPatch) -> None:
     """Point ``${oc.env:LOOM_TEST_INCLUDE_DIR}`` at the directory ``SENTINEL``."""
     monkeypatch.setenv("LOOM_TEST_INCLUDE_DIR", "SENTINEL")
+
+
+@pytest.fixture
+def recording_files() -> Iterator[RecordingFileSystem]:
+    """``memory://`` files, each one read listed in ``opened``; none read yet."""
+    import fsspec
+    from fsspec.implementations.memory import MemoryFileSystem
+
+    fsspec.register_implementation("memory", RecordingFileSystem, clobber=True)
+    RecordingFileSystem.opened.clear()
+    yield RecordingFileSystem(skip_instance_cache=True)
+    fsspec.register_implementation("memory", MemoryFileSystem, clobber=True)

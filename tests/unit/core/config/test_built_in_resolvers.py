@@ -14,7 +14,7 @@ from loom.connections.resolvers import built_in_resolvers, with_built_in_resolve
 from loom.core.config import ConfigResolver
 from loom.core.config.event import ConfigEvent, ConfigKey
 from loom.core.config.loader import load_config
-from loom.core.config.resolver import default_resolvers, merge_resolvers, with_default_resolvers
+from loom.core.config.resolver import merge_resolvers
 from tests.helpers.aws_island import FakeAwsIsland
 from tests.helpers.loggers import CapturedLog
 
@@ -56,14 +56,14 @@ class TestDefaultResolvers:
         merged = merge_resolvers([vault], built_in_resolvers())
 
         assert merged[0] is vault
-        assert self._names(merged) == ("secrets", "file")
+        assert self._names(merged) == ("secrets",)
 
     def test_merge_resolvers_drops_default_already_registered(self, secrets_yaml: str) -> None:
         load_config(secrets_yaml, resolvers=[StubResolver("secrets", "vault")])
 
         merged = merge_resolvers((), built_in_resolvers())
 
-        assert self._names(merged) == ("file",)
+        assert merged == ()
         assert load_config(secrets_yaml, resolvers=merged).token == "vault:k"
 
     def test_merge_resolvers_logs_skipped_default_already_registered(
@@ -93,12 +93,8 @@ class TestDefaultResolvers:
         merged = with_built_in_resolvers([vault])
 
         assert merged[0] is vault
-        assert self._names(merged) == ("secrets", "file")
-        assert self._names(with_built_in_resolvers()) == ("secrets", "file")
-
-    def test_the_core_defaults_need_no_technology(self) -> None:
-        assert self._names(default_resolvers()) == ("file",)
-        assert self._names(with_default_resolvers()) == ("file",)
+        assert self._names(merged) == ("secrets",)
+        assert self._names(with_built_in_resolvers()) == ("secrets",)
 
     def test_importing_config_package_does_not_import_omegaconf(self) -> None:
         script = "import sys; import loom.core.config; print('omegaconf' in sys.modules)"
@@ -118,7 +114,7 @@ class TestDefaultResolvers:
     def test_built_in_resolvers_construct_without_boto3(self, absent_boto3: None) -> None:
         resolvers = built_in_resolvers()
 
-        assert self._names(resolvers) == ("secrets", "file")
+        assert self._names(resolvers) == ("secrets",)
 
     def test_no_client_created_without_placeholders(
         self, plain_yaml: str, island: FakeAwsIsland
