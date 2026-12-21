@@ -344,14 +344,26 @@ class TestBackfillFlow:
 
     @pytest.mark.parametrize(
         ("config", "key"),
-        [("retry: {}\n", "retry"), ("run_key_field: run_date\n", "run_key_field")],
-        ids=["retry", "run_key_field"],
+        [
+            ("retry: {}\n", "retry"),
+            ("run_key_field: run_date\n", "run_key_field"),
+            ("includes: [base.yaml]\n", "retry"),
+        ],
+        ids=["retry", "run_key_field", "retry-from-includes"],
     )
     def test_factory_refuses_a_setting_it_does_not_take(
         self, tmp_path: Path, config: str, key: str
     ) -> None:
+        (tmp_path / "base.yaml").write_text("retry: {}\n", encoding="utf-8")
+
         with pytest.raises(ConfigError, match=f"backfill flows do not take {key}"):
             _build_flow(tmp_path, config=config)
+
+    @pytest.mark.usefixtures("in_run")
+    def test_a_run_key_parameter_does_not_name_the_run(self, tmp_path: Path) -> None:
+        run_name = _build_flow(tmp_path).flow_run_name
+
+        assert run_name(run_key="orders") == "2026-09-22T23:30"
 
     def test_factory_rejects_unknown_per_chunk_process(self, tmp_path: Path) -> None:
         with pytest.raises(ValueError, match="per_chunk_processes"):
