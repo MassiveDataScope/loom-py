@@ -72,6 +72,15 @@ class TestDeltaJars:
 
         assert jars.delta_version is None
 
+    def test_looks_for_downloaded_jars_in_the_home_ivy_directory(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("HOME", str(tmp_path))
+
+        jars = spark_testing._DeltaJars.from_environment()
+
+        assert jars.downloaded_dir == tmp_path / ".ivy2" / "jars"
+
     def test_returns_none_when_the_jar_directory_is_missing(self, tmp_path: Path) -> None:
         jars = make(spark_testing._DeltaJars, downloaded_dir=tmp_path / "jars")
 
