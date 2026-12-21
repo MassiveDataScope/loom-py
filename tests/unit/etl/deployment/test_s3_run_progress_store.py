@@ -123,15 +123,19 @@ class TestS3RunProgressStore:
 
         assert store.save(_PROGRESS) is None
 
-    @pytest.mark.parametrize("operation", ["load", "save"])
-    def test_a_run_key_that_breaks_the_rule_is_refused_before_s3_is_asked(
-        self, operation: str
+    def test_a_load_with_a_run_key_that_breaks_the_rule_is_refused_before_s3_is_asked(
+        self,
     ) -> None:
         store = S3RunProgressStore(bucket="acme-state", clients=UnreachableS3())
-        argument = {
-            "load": "../other",
-            "save": msgspec.structs.replace(_PROGRESS, run_key="../other"),
-        }[operation]
 
         with pytest.raises(InvalidValue, match="run_key is refused"):
-            getattr(store, operation)(argument)
+            store.load("../other")
+
+    def test_a_save_with_a_run_key_that_breaks_the_rule_is_refused_before_s3_is_asked(
+        self,
+    ) -> None:
+        store = S3RunProgressStore(bucket="acme-state", clients=UnreachableS3())
+        progress = msgspec.structs.replace(_PROGRESS, run_key="../other")
+
+        with pytest.raises(InvalidValue, match="run_key is refused"):
+            store.save(progress)
