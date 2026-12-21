@@ -24,11 +24,10 @@ from loom.etl.engines.polars.dtype import frame_type_to_polars
 from loom.etl.engines.polars.sources._mongo import MongoSourceReader
 from loom.etl.engines.polars.sources._mongo_batch import (
     DocumentReadSchema,
+    InferredReadSchema,
     MongoBatchProcessor,
-    _pre_serialize_value,
-    _safe_dumps,
+    _document_json,
     _SchemaPlan,
-    _serialize_fields,
 )
 from loom.etl.engines.polars.sources._mongo_bson import normalize_bson_doc
 from loom.etl.engines.polars.sources._serialization import _serialization_stats
@@ -962,8 +961,6 @@ class TestJsonDefaultFallback:
         its 24-char hex string in the JSON output, not as '<ObjectId>'."""
         import json
 
-        from loom.etl.engines.polars.sources._mongo_batch import MongoBatchProcessor
-
         oid = ObjectId("507f1f77bcf86cd799439011")
         batch = [
             {"id": 1, "ref": {"_id": oid, "name": "foo"}},  # dict — conflict with row below
@@ -977,14 +974,12 @@ class TestJsonDefaultFallback:
         assert parsed["_id"] == "507f1f77bcf86cd799439011"
         assert parsed["name"] == "foo"
 
-    def test_unknown_bson_type_in_safe_dumps_uses_str(self) -> None:
-        """_safe_dumps must not produce '<ClassName>' placeholders for BSON types."""
+    def test_unknown_bson_type_in_document_json_uses_str(self) -> None:
+        """Document JSON text must not produce '<ClassName>' placeholders for BSON types."""
         import json
 
-        from loom.etl.engines.polars.sources._mongo_batch import _safe_dumps
-
         oid = ObjectId("507f1f77bcf86cd799439011")
-        result = _safe_dumps({"_id": oid})
+        result = _document_json.text_of({"_id": oid})
         assert result is not None
         parsed = json.loads(result)
         assert parsed["_id"] == "507f1f77bcf86cd799439011"
@@ -1134,17 +1129,17 @@ class TestExtendedJsonLiterals:
 _DEEPER_THAN_ANY_RECURSION_LIMIT = 200_000
 
 
-class TestSafeDumpsDegradation:
+class TestDocumentJsonDegradation:
     def test_circular_reference_returns_null_and_counts(self) -> None:
         mark = _serialization_stats.failures
         circular: dict = {}
         circular["self"] = circular
-        assert _safe_dumps(circular) is None
+        assert _document_json.text_of(circular) is None
         assert _serialization_stats.failures == mark + 1
 
     def test_non_str_key_returns_null_instead_of_raising(self) -> None:
         mark = _serialization_stats.failures
-        assert _safe_dumps({("a", "b"): 1}) is None
+        assert _document_json.text_of({("a", "b"): 1}) is None
         assert _serialization_stats.failures == mark + 1
 
     def test_raising_str_returns_null_instead_of_raising(self) -> None:
@@ -1153,7 +1148,7 @@ class TestSafeDumpsDegradation:
                 raise ZeroDivisionError
 
         mark = _serialization_stats.failures
-        assert _safe_dumps({"field": Evil()}) is None
+        assert _document_json.text_of({"field": Evil()}) is None
         assert _serialization_stats.failures == mark + 1
 
     def test_recursion_error_returns_null(self) -> None:
@@ -1166,7 +1161,7 @@ class TestSafeDumpsDegradation:
         for _ in range(_DEEPER_THAN_ANY_RECURSION_LIMIT):
             cursor.append([])
             cursor = cursor[0]
-        assert _safe_dumps(deep) is None
+        assert _document_json.text_of(deep) is None
 
     def test_serialize_conflicted_degrades_per_doc(self) -> None:
         good = {"payload": {"a": 1}}
@@ -1174,15 +1169,15 @@ class TestSafeDumpsDegradation:
         circular["self"] = circular
         bad = {"payload": circular}
         batch = [good, bad]
-        _serialize_fields(batch, {"payload"})
+        _document_json.serialize_fields(batch, {"payload"})
         assert batch[0]["payload"] == '{"a": 1}'
         assert batch[1]["payload"] is None
 
-    def test_pre_serialize_value_degrades_to_null_and_counts_once(self) -> None:
+    def test_declared_text_degrades_to_null_and_counts_once(self) -> None:
         circular: dict = {}
         circular["self"] = circular
         mark = _serialization_stats.failures
-        assert _pre_serialize_value([circular]) is None
+        assert _document_json.declared_text_of([circular]) is None
         assert _serialization_stats.failures == mark + 1
 
     def test_scan_counts_and_warns_on_serialization_failures(
@@ -1235,8 +1230,6 @@ class TestNullTypeSafeguard:
         _resolve_conflicts serialises 'ad' to string → pl.from_dicts fails with
         schema mismatch → fallback used → without fix, task.user ends up Null.
         """
-        from loom.etl.engines.polars.sources._mongo_batch import _build_frame_fallback
-
         task_dtype = pl.List(
             pl.Struct({"name": pl.String, "status": pl.Boolean, "user": pl.String})
         )
@@ -1247,7 +1240,7 @@ class TestNullTypeSafeguard:
         ]
         schema_overrides = {"id": pl.Int64, "task": task_dtype}
 
-        df = _build_frame_fallback(batch, schema_overrides)
+        df = _SchemaPlan.from_dtypes(schema_overrides).build_frame_by_column(batch)
 
         assert df["task"].dtype == task_dtype
         assert "Null" not in str(df["task"].dtype)
@@ -1293,8 +1286,6 @@ class TestSchemaDrift:
     def test_new_field_in_second_batch_emits_warning(
         self, caplog: pytest.LogCaptureFixture, drifted_columns: Callable[[SchemaDrift], list[str]]
     ) -> None:
-        from loom.etl.engines.polars.sources._mongo_batch import MongoBatchProcessor
-
         processor = MongoBatchProcessor()
         batch1 = [{"id": 1, "name": "a"}]
         batch2 = [{"id": 2, "name": "b", "extra": "new"}]
@@ -1308,8 +1299,6 @@ class TestSchemaDrift:
     def test_dropped_field_in_second_batch_emits_warning(
         self, caplog: pytest.LogCaptureFixture, drifted_columns: Callable[[SchemaDrift], list[str]]
     ) -> None:
-        from loom.etl.engines.polars.sources._mongo_batch import MongoBatchProcessor
-
         processor = MongoBatchProcessor()
         batch1 = [{"id": 1, "name": "a", "score": 10}]
         batch2 = [{"id": 2, "name": "b"}]
@@ -1323,8 +1312,6 @@ class TestSchemaDrift:
     def test_dropped_field_warning_persists_in_subsequent_batches(
         self, caplog: pytest.LogCaptureFixture, drifted_columns: Callable[[SchemaDrift], list[str]]
     ) -> None:
-        from loom.etl.engines.polars.sources._mongo_batch import MongoBatchProcessor
-
         processor = MongoBatchProcessor()
         processor.build_frame([{"id": 1, "score": 10}])
         processor.build_frame([{"id": 2}])  # score disappears
@@ -1337,16 +1324,14 @@ class TestSchemaDrift:
     def test_a_column_outside_the_inferred_schema_is_dropped_and_logged(
         self, caplog: pytest.LogCaptureFixture, drifted_columns: Callable[[SchemaDrift], list[str]]
     ) -> None:
-        from loom.etl.engines.polars.sources._mongo_batch import align_to_schema
+        schema = make(InferredReadSchema, registered={"id": pl.Int64()}, table="orders")
 
         with caplog.at_level(logging.WARNING):
-            align_to_schema(pl.DataFrame([{"id": 1, "late": "x"}]), {"id": pl.Int64()}, "orders")
+            schema.apply(pl.DataFrame([{"id": 1, "late": "x"}]))
 
         assert drifted_columns(SchemaDrift.FIELDS_DROPPED) == ["late"]
 
     def test_stable_schema_emits_no_drift_warning(self, caplog: pytest.LogCaptureFixture) -> None:
-        from loom.etl.engines.polars.sources._mongo_batch import MongoBatchProcessor
-
         processor = MongoBatchProcessor()
         with caplog.at_level(logging.WARNING):
             processor.build_frame([{"id": 1, "name": "a"}])
@@ -1376,15 +1361,13 @@ class TestPhase2Improvements:
         assert dtypes.plan_reads == 1
 
     # ------------------------------------------------------------------
-    # T12 — _build_frame_fallback logs cast failures at DEBUG
+    # T12 — building a frame by column logs cast failures at DEBUG
     # ------------------------------------------------------------------
 
-    def test_build_frame_fallback_logs_debug_on_cast_failure(
+    def test_build_frame_by_column_logs_debug_on_cast_failure(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
         from unittest.mock import patch
-
-        from loom.etl.engines.polars.sources._mongo_batch import _build_frame_fallback
 
         original_cast = pl.Series.cast
 
@@ -1398,7 +1381,7 @@ class TestPhase2Improvements:
             patch.object(pl.Series, "cast", _failing_cast),
             caplog.at_level(logging.DEBUG, logger="loom.etl.engines.polars.sources._mongo_batch"),
         ):
-            _build_frame_fallback(batch, {"score": pl.Int64})
+            _SchemaPlan.from_dtypes({"score": pl.Int64}).build_frame_by_column(batch)
 
         assert [
             (r.levelno, r.exc_info is not None)
@@ -1422,7 +1405,7 @@ class TestPhase2Improvements:
         assert batch[0]["y"] == "untouched"
 
     def test_canonicalize_batch_empty_plan_returns_batch_unchanged(self) -> None:
-        plan = make(_SchemaPlan, columns={})
+        plan = _SchemaPlan.from_dtypes({})
         batch = [{"x": "hello"}]
 
         plan.canonicalize(batch, "orders")
@@ -1651,18 +1634,16 @@ class TestBsonNormalizationFallback:
         """
         import json
 
-        from loom.etl.engines.polars.sources._mongo_batch import _json_dumps
-
         fake_bson = self._make_bson_type(
             "FakeBsonDoc",
             items_dict={"key": "value"},
         )
 
-        raw = _json_dumps(fake_bson)
+        raw = _document_json.text_of(fake_bson)
         decoded = json.loads(raw)
 
         assert isinstance(decoded, dict), (
-            f"_json_dumps of a bson dict-like type yielded {decoded!r} "
+            f"document JSON text of a bson dict-like type yielded {decoded!r} "
             "(type {type(decoded).__name__}); expected a dict — "
             "_json_default must delegate to deep_normalize_for_json for bson-origin types"
         )
