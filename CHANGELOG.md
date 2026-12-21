@@ -6,13 +6,15 @@
 
 - **HTTP:** every REST and auth name has one public import path, the module that defines it, and
   only that module lists it in `__all__`: `AuthenticationUnavailable` and `InvalidCredentials` from
-  `loom.http.auth.errors` (no longer exported by `loom.http.auth.abc`); `JwtAlgorithm`,
-  `JwtPublicKey` and `SUPPORTED_ALGORITHMS` from `loom.http.auth.keys` (no longer exported by
-  `loom.http.auth.config`); `JwtIssuer` from `loom.http.auth.issuer` (no longer importable from
-  `loom.http.auth.jwt`); `PaginationMode` from `loom.core.stores.repository` (no longer exported by
+  `loom.http.auth.errors` (no longer exported by `loom.http.auth.abc`); `JwtAlgorithm` and
+  `JwtPublicKey` from `loom.http.auth.keys` (no longer exported by `loom.http.auth.config`);
+  `JwtIssuer` from `loom.http.auth.issuer` (no longer importable from `loom.http.auth.jwt`); `PaginationMode` from `loom.core.stores.repository` (no longer exported by
   `loom.rest.model`). A module that uses one of these names still binds it; that binding is not
-  part of the API. `loom.http.auth.keys` now declares `__all__`, so `from loom.http.auth.keys
-  import *` brings only `JwtAlgorithm`, `JwtPublicKey` and `SUPPORTED_ALGORITHMS`.
+  part of the API. Every public module of `loom.rest` and `loom.http` now declares `__all__`, so
+  `import *` brings only the names listed there. `RestAuthConfig`, `SUPPORTED_ALGORITHMS`,
+  `RESERVED_CLAIMS`, `MAX_LEEWAY_SECONDS` and `MAX_ISSUER_TTL_SECONDS` are no longer part of the
+  API; write the `app.rest.auth` section in YAML instead of building `RestAuthConfig`.
+  `loom.rest.autocrud.CRUD_OP_CAPABILITY` is now private and has no replacement.
 
 - **ETL:** one rule decides a valid run key: 1 to 255 lower-case ASCII letters, digits, `-` and
   `_`. `RunAttempt`, `DeploymentRunRequest`, `S3RunProgressStore.load`/`save` and

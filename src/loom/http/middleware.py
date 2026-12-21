@@ -16,6 +16,8 @@ if TYPE_CHECKING:
 
     from loom.core.di.container import LoomContainer
 
+__all__ = ["RequestMiddleware"]
+
 MIDDLEWARE_KEY: Final = f"{ConfigSection.APP_REST}.middleware"
 
 

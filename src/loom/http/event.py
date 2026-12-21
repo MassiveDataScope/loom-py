@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from loom.core.log_names import LogEvent, LogKey, ValueKind
 
+__all__ = ["HttpEvent", "HttpKey"]
+
 
 class HttpEvent(LogEvent):
     """The authentication, error and SQL endpoint events the HTTP layer logs."""

@@ -27,6 +27,8 @@ from loom.http.auth.abc import Authenticator, RequestCredentials
 from loom.http.auth.errors import AuthenticationUnavailable, InvalidCredentials, is_challenge
 from loom.http.event import HttpEvent
 
+__all__ = ["RequestCaller"]
+
 _Scope = MutableMapping[str, Any]
 _Message = MutableMapping[str, Any]
 _Receive = Callable[[], Awaitable[_Message]]
