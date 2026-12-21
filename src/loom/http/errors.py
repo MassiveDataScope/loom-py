@@ -29,6 +29,8 @@ from loom.http.asgi import (
 from loom.http.auth.errors import InvalidCredentials
 from loom.http.event import HttpEvent, HttpKey
 
+__all__ = ["HttpErrorMapper"]
+
 _DESCRIPTION_MAX_LENGTH = 256
 INTERNAL_ERROR_MESSAGE = "An unexpected error occurred"
 """The fixed text of a ``5xx`` that does not opt into showing its own."""

@@ -476,4 +476,4 @@ def load_pyjwt() -> ModuleType:
     return jwt
 
 
-__all__ = ["SUPPORTED_ALGORITHMS", "JwtAlgorithm", "JwtPublicKey"]
+__all__ = ["JwtAlgorithm", "JwtPublicKey"]

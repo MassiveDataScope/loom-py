@@ -62,6 +62,8 @@ if TYPE_CHECKING:
     from loom.rest.discovery import InterfaceSelector
     from loom.rest.model import RestInterface
 
+__all__ = ["CHECKS"]
+
 _AREA: Final = "loom.rest"
 
 AUTHENTICATION_CHECK: Final = f"{_AREA}.E001"

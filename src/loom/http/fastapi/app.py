@@ -26,6 +26,8 @@ from loom.http.fastapi.runtime import FastAPIRuntime
 if TYPE_CHECKING:
     from prometheus_client import CollectorRegistry
 
+__all__ = ["create_app"]
+
 
 def create_app(
     *config_paths: str,

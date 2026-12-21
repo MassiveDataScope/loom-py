@@ -44,7 +44,7 @@ from loom.core.use_case.keys import set_use_case_key
 from loom.core.use_case.markers import Input
 from loom.core.use_case.use_case import UseCase
 
-__all__ = ["CRUD_OP_CAPABILITY", "GeneratedCrud"]
+__all__ = ["GeneratedCrud"]
 
 
 _ALL_OPS: tuple[CrudOp, ...] = tuple(CrudOp)
@@ -67,7 +67,7 @@ _OP_PATH: dict[str, str] = {
 _OP_STATUS: dict[str, int] = {CrudOp.CREATE: 201}
 _BY_ID_OPS = frozenset({CrudOp.GET, CrudOp.UPDATE, CrudOp.DELETE})
 
-CRUD_OP_CAPABILITY: dict[CrudOp, type] = {
+_CRUD_OP_CAPABILITY: dict[CrudOp, type] = {
     CrudOp.CREATE: Creatable,
     CrudOp.GET: Readable,
     CrudOp.LIST: Listable,
@@ -170,7 +170,7 @@ class GeneratedCrud:
         model = self._model
 
         class AutoCreate(
-            UseCase[model, model, CRUD_OP_CAPABILITY[CrudOp.CREATE][model]]  # type: ignore[valid-type,misc]  # ty: ignore[invalid-type-form]
+            UseCase[model, model, _CRUD_OP_CAPABILITY[CrudOp.CREATE][model]]  # type: ignore[valid-type,misc]  # ty: ignore[invalid-type-form]
         ):
             async def execute(self, cmd: create_input = Input()) -> model:  # type: ignore[valid-type]  # ty: ignore[invalid-type-form]
                 return await GeneratedCrud._write_response(self.main_repo.create(cmd))  # type: ignore[no-any-return]
@@ -198,7 +198,7 @@ class GeneratedCrud:
         model = self._model
 
         class AutoGet(
-            UseCase[model, model, CRUD_OP_CAPABILITY[CrudOp.GET][model]]  # type: ignore[valid-type,misc]  # ty: ignore[invalid-type-form]
+            UseCase[model, model, _CRUD_OP_CAPABILITY[CrudOp.GET][model]]  # type: ignore[valid-type,misc]  # ty: ignore[invalid-type-form]
         ):
             async def execute(
                 self,
@@ -226,7 +226,7 @@ class GeneratedCrud:
         model = self._model
 
         class AutoList(
-            UseCase[model, model, CRUD_OP_CAPABILITY[CrudOp.LIST][model]]  # type: ignore[valid-type,misc]  # ty: ignore[invalid-type-form]
+            UseCase[model, model, _CRUD_OP_CAPABILITY[CrudOp.LIST][model]]  # type: ignore[valid-type,misc]  # ty: ignore[invalid-type-form]
         ):
             async def execute(
                 self,
@@ -261,7 +261,7 @@ class GeneratedCrud:
         model = self._model
 
         class AutoUpdate(
-            UseCase[model, model, CRUD_OP_CAPABILITY[CrudOp.UPDATE][model]]  # type: ignore[valid-type,misc]  # ty: ignore[invalid-type-form]
+            UseCase[model, model, _CRUD_OP_CAPABILITY[CrudOp.UPDATE][model]]  # type: ignore[valid-type,misc]  # ty: ignore[invalid-type-form]
         ):
             async def execute(
                 self,
@@ -298,7 +298,7 @@ class GeneratedCrud:
         model = self._model
 
         class AutoDelete(
-            UseCase[model, model, CRUD_OP_CAPABILITY[CrudOp.DELETE][model]]  # type: ignore[valid-type,misc]  # ty: ignore[invalid-type-form]
+            UseCase[model, model, _CRUD_OP_CAPABILITY[CrudOp.DELETE][model]]  # type: ignore[valid-type,misc]  # ty: ignore[invalid-type-form]
         ):
             async def execute(self, id: id_type) -> bool:  # pyright: ignore[reportInvalidTypeForm]
                 return await self.main_repo.delete(coerce(id))  # type: ignore[no-any-return]

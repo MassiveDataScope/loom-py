@@ -27,6 +27,8 @@ from loom.http.auth.config import ATTRIBUTE_CLAIM_PREFIX, JwtIssuerConfig
 from loom.http.auth.keys import load_pyjwt
 from loom.http.event import HttpEvent
 
+__all__ = ["JwtIssuer"]
+
 _logger = logging.getLogger(__name__)
 
 _JTI_BYTES = 16

@@ -70,6 +70,8 @@ if TYPE_CHECKING:
 
     from loom.prometheus import PrometheusExecutionObserver
 
+__all__ = ["FastAPIRuntime"]
+
 _logger = logging.getLogger(__name__)
 
 
