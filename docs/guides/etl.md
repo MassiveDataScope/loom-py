@@ -1173,11 +1173,11 @@ you load YAML by hand, pass one to reveal such secrets, pinning a region if
 you need to:
 
 ```python
-from loom.connections.aws import AwsSecretReader, SsmResolver
+from loom.connections.aws import AwsSecretReader, SsmParameterReader
 from loom.core.config import ConfigContext
 
 config = ConfigContext.from_yaml(
-    "config/etl.yaml", secret_reader=AwsSecretReader(ssm=SsmResolver(region="eu-west-1"))
+    "config/etl.yaml", secret_reader=AwsSecretReader(ssm=SsmParameterReader(region="eu-west-1"))
 )
 ```
 

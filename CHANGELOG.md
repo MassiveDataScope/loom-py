@@ -131,10 +131,13 @@
   `read_file` stays), and neither are `loom.connections.resolvers`, `built_in_resolvers`,
   `with_built_in_resolvers`, `merge_resolvers` and the `loom.config.resolver_default_skipped`
   event. `loom.connections.aws.AwsSecretReader` fetches the `ssm` and `secretsmanager` secrets
-  through `SsmResolver` and `SecretsManagerResolver`, which take a region
-  (`AwsSecretReader(ssm=SsmResolver("eu-west-1"))`); loom's entry points pass it, and
+  through `SsmParameterReader` and `SecretsManagerReader`, which take a region
+  (`AwsSecretReader(ssm=SsmParameterReader("eu-west-1"))`); loom's entry points pass it, and
   `ConfigContext.from_yaml`, `ConfigContext.for_application` and `LoadedConfig.from_sources`
-  take it as `secret_reader=`. `SecretsManagerResolver.name` is `secretsmanager`. Stores read
+  take it as `secret_reader=`. `SsmResolver` and `SecretsManagerResolver` are renamed
+  `SsmParameterReader` and `SecretsManagerReader`: they are no configuration resolvers, so
+  `resolve(key, _root_)` becomes `read(key, config)`, `name` is gone, and they keep no value;
+  the secrets of a configuration keep what they read, once per process. Stores read
   their credentials by name too: `url: ${secrets:db_url}`.
 - **Auth:** `JwtPublicKey.pem` is a `Secret[str]`: build it with `pem=Secret(text)`. A
   `public_keys` entry written as bare PEM text cannot read a secret; write `{alg, pem}`.

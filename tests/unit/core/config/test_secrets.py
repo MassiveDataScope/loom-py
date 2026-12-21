@@ -1,4 +1,4 @@
-"""Unit tests for SecretsManagerResolver.
+"""Unit tests for SecretsManagerReader.
 
 The AWS island serves a mock client; a few tests read moto's Secrets Manager instead.
 """
@@ -11,9 +11,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from loom.connections.aws.secrets import SecretsManagerResolver
+from loom.connections.aws.secrets import SecretsManagerReader
 from loom.core.config.errors import ConfigError
-from loom.core.config.resolver import ConfigResolver
 from tests.helpers.aws import OTHER_REGION, moto_client
 from tests.helpers.aws_island import FakeAwsIsland
 from tests.helpers.loggers import CapturedLog
@@ -37,39 +36,26 @@ def island(mock_client: MagicMock, monkeypatch: pytest.MonkeyPatch) -> FakeAwsIs
 # ---------------------------------------------------------------------------
 
 
-class TestSecretsManagerResolverIdentity:
-    def test_name_returns_secretsmanager(self) -> None:
-        assert SecretsManagerResolver().name == "secretsmanager"
-
-    def test_implements_config_resolver_protocol(self) -> None:
-        assert isinstance(SecretsManagerResolver(), ConfigResolver)
-
-
-# ---------------------------------------------------------------------------
-# Basic resolve
-# ---------------------------------------------------------------------------
-
-
-class TestSecretsManagerResolverResolve:
+class TestSecretsManagerReaderRead:
     def test_returns_secret_string_value(
         self, mock_client: MagicMock, island: FakeAwsIsland
     ) -> None:
-        result = SecretsManagerResolver().resolve("/prod/token")
+        result = SecretsManagerReader().read("/prod/token")
         assert result == "mysecret"
 
     def test_calls_secretsmanager_with_secret_id(
         self, mock_client: MagicMock, island: FakeAwsIsland
     ) -> None:
-        SecretsManagerResolver().resolve("/prod/token")
+        SecretsManagerReader().read("/prod/token")
         mock_client.get_secret_value.assert_called_once_with(SecretId="/prod/token")
 
     def test_raises_config_error_on_binary_secret(
         self, mock_client: MagicMock, island: FakeAwsIsland
     ) -> None:
         mock_client.get_secret_value.return_value = {"SecretBinary": b"bytes"}
-        resolver = SecretsManagerResolver()
+        reader = SecretsManagerReader()
         with pytest.raises(ConfigError):
-            resolver.resolve("/prod/token")
+            reader.read("/prod/token")
 
 
 # ---------------------------------------------------------------------------
@@ -77,52 +63,34 @@ class TestSecretsManagerResolverResolve:
 # ---------------------------------------------------------------------------
 
 
-class TestSecretsManagerResolverEnvVarExpansion:
+class TestSecretsManagerReaderEnvVarExpansion:
     def test_expands_env_var_in_path(
         self, mock_client: MagicMock, monkeypatch: pytest.MonkeyPatch, island: FakeAwsIsland
     ) -> None:
         monkeypatch.setenv("ENVIRONMENT", "prod")
-        SecretsManagerResolver().resolve("/myapp/%ENVIRONMENT%/token")
+        SecretsManagerReader().read("/myapp/%ENVIRONMENT%/token")
         mock_client.get_secret_value.assert_called_once_with(SecretId="/myapp/prod/token")
 
     def test_raises_on_missing_env_var(
         self, monkeypatch: pytest.MonkeyPatch, island: FakeAwsIsland
     ) -> None:
         monkeypatch.delenv("MISSING_VAR", raising=False)
-        resolver = SecretsManagerResolver()
+        reader = SecretsManagerReader()
         with pytest.raises(ConfigError):
-            resolver.resolve("/path/%MISSING_VAR%/token")
-
-    def test_percent_syntax_parses_from_omegaconf_yaml(
-        self, mock_client: MagicMock, monkeypatch: pytest.MonkeyPatch, island: FakeAwsIsland
-    ) -> None:
-        """Regression: {VAR} syntax broke OmegaConf ANTLR grammar; %VAR% must not."""
-        from omegaconf import OmegaConf
-
-        monkeypatch.setenv("ENV", "prod")
-        resolver = SecretsManagerResolver()
-        OmegaConf.register_new_resolver("secrets", resolver.resolve, replace=True)
-        cfg = OmegaConf.create({"val": "${secrets:/app/%ENV%/token}"})
-        _ = cfg.val
-        mock_client.get_secret_value.assert_called_once_with(SecretId="/app/prod/token")
+            reader.read("/path/%MISSING_VAR%/token")
 
 
-# ---------------------------------------------------------------------------
-# Dot notation (JSON key navigation)
-# ---------------------------------------------------------------------------
-
-
-class TestSecretsManagerResolverDotNotation:
+class TestSecretsManagerReaderDotNotation:
     def test_plain_path_returns_string(self, mock_client: MagicMock, island: FakeAwsIsland) -> None:
         mock_client.get_secret_value.return_value = {"SecretString": "mysecret"}
-        result = SecretsManagerResolver().resolve("/prod/token")
+        result = SecretsManagerReader().read("/prod/token")
         assert result == "mysecret"
 
     def test_single_key_navigation(self, mock_client: MagicMock, island: FakeAwsIsland) -> None:
         mock_client.get_secret_value.return_value = {
             "SecretString": json.dumps({"host": "db.internal"})
         }
-        result = SecretsManagerResolver().resolve("/prod/db.host")
+        result = SecretsManagerReader().read("/prod/db.host")
         assert result == "db.internal"
         mock_client.get_secret_value.assert_called_once_with(SecretId="/prod/db")
 
@@ -130,22 +98,22 @@ class TestSecretsManagerResolverDotNotation:
         mock_client.get_secret_value.return_value = {
             "SecretString": json.dumps({"conn": {"host": "internal"}})
         }
-        result = SecretsManagerResolver().resolve("/prod/cfg.conn.host")
+        result = SecretsManagerReader().read("/prod/cfg.conn.host")
         assert result == "internal"
 
     def test_raises_on_invalid_json(self, mock_client: MagicMock, island: FakeAwsIsland) -> None:
         mock_client.get_secret_value.return_value = {"SecretString": "not-json-at-all"}
-        resolver = SecretsManagerResolver()
+        reader = SecretsManagerReader()
         with pytest.raises(ConfigError):
-            resolver.resolve("/prod/db.host")
+            reader.read("/prod/db.host")
 
     def test_raises_on_missing_json_key(
         self, mock_client: MagicMock, island: FakeAwsIsland
     ) -> None:
         mock_client.get_secret_value.return_value = {"SecretString": json.dumps({"host": "db"})}
-        resolver = SecretsManagerResolver()
+        reader = SecretsManagerReader()
         with pytest.raises(ConfigError):
-            resolver.resolve("/prod/db.missing_key")
+            reader.read("/prod/db.missing_key")
 
     def test_env_var_expansion_then_dot_navigation(
         self, mock_client: MagicMock, monkeypatch: pytest.MonkeyPatch, island: FakeAwsIsland
@@ -154,7 +122,7 @@ class TestSecretsManagerResolverDotNotation:
         mock_client.get_secret_value.return_value = {
             "SecretString": json.dumps({"host": "prod-db"})
         }
-        result = SecretsManagerResolver().resolve("/app/%ENV%/db.host")
+        result = SecretsManagerReader().read("/app/%ENV%/db.host")
         assert result == "prod-db"
         mock_client.get_secret_value.assert_called_once_with(SecretId="/app/prod/db")
 
@@ -164,23 +132,23 @@ class TestSecretsManagerResolverDotNotation:
 # ---------------------------------------------------------------------------
 
 
-class TestSecretsManagerResolverClientLifecycle:
-    def test_client_created_once_across_multiple_resolves(
+class TestSecretsManagerReaderClientLifecycle:
+    def test_client_created_once_across_multiple_reads(
         self, mock_client: MagicMock, island: FakeAwsIsland
     ) -> None:
-        resolver = SecretsManagerResolver()
-        resolver.resolve("/key/one")
-        resolver.resolve("/key/two")
+        reader = SecretsManagerReader()
+        reader.read("/key/one")
+        reader.read("/key/two")
         assert len(island.built) == 1
 
-    def test_the_resolver_region_is_the_region_of_its_client(
+    def test_the_reader_region_is_the_region_of_its_client(
         self, mock_client: MagicMock, island: FakeAwsIsland
     ) -> None:
-        SecretsManagerResolver(OTHER_REGION).resolve("/some/secret")
+        SecretsManagerReader(OTHER_REGION).read("/some/secret")
         assert island.regions_built == [("secretsmanager", OTHER_REGION)]
 
     def test_region_none_by_default(self, mock_client: MagicMock, island: FakeAwsIsland) -> None:
-        SecretsManagerResolver().resolve("/some/secret")
+        SecretsManagerReader().read("/some/secret")
         assert island.regions_built == [("secretsmanager", None)]
 
 
@@ -189,7 +157,7 @@ class TestSecretsManagerResolverClientLifecycle:
 # ---------------------------------------------------------------------------
 
 
-class TestSecretsManagerResolverLogging:
+class TestSecretsManagerReaderLogging:
     def test_info_log_emitted_with_path(
         self, mock_client: MagicMock, caplog: pytest.LogCaptureFixture, island: FakeAwsIsland
     ) -> None:
@@ -197,7 +165,7 @@ class TestSecretsManagerResolverLogging:
             "SecretString": json.dumps({"host": "db.internal"})
         }
         with caplog.at_level(logging.INFO, logger="loom.connections.aws.secrets"):
-            SecretsManagerResolver().resolve("/prod/db.host")
+            SecretsManagerReader().read("/prod/db.host")
         messages = CapturedLog(caplog).rendered()
         assert any("/prod/db" in msg for msg in messages), (
             f"Expected a log record containing '/prod/db', got: {messages}"
@@ -208,7 +176,7 @@ class TestSecretsManagerResolverLogging:
     ) -> None:
         mock_client.get_secret_value.return_value = {"SecretString": "mysecret"}
         with caplog.at_level(logging.INFO, logger="loom.connections.aws.secrets"):
-            SecretsManagerResolver().resolve("/prod/token")
+            SecretsManagerReader().read("/prod/token")
         messages = CapturedLog(caplog).rendered()
         assert all("mysecret" not in msg for msg in messages), (
             f"Log must not contain the secret value 'mysecret', got: {messages}"
@@ -223,7 +191,7 @@ class TestSecretsManagerResolverLogging:
     ) -> None:
         monkeypatch.setenv("STAGE", "prod")
         with caplog.at_level(logging.INFO, logger="loom.connections.aws.secrets"):
-            SecretsManagerResolver().resolve("/app/%STAGE%/db")
+            SecretsManagerReader().read("/app/%STAGE%/db")
         messages = CapturedLog(caplog).rendered()
         assert any("/app/%STAGE%/db" in msg for msg in messages), messages
         assert all("/app/prod/db" not in msg for msg in messages), messages
@@ -234,7 +202,7 @@ class TestSecretsManagerResolverLogging:
 # ---------------------------------------------------------------------------
 
 
-class TestSecretsManagerResolverUnexpandedKey:
+class TestSecretsManagerReaderUnexpandedKey:
     """AC7: logs and ConfigError text carry the key as written, never the env value."""
 
     KEY = "/app/%MY_ENV%/db"
@@ -248,7 +216,7 @@ class TestSecretsManagerResolverUnexpandedKey:
         island: FakeAwsIsland,
     ) -> None:
         with caplog.at_level(logging.INFO, logger="loom.connections.aws.secrets"):
-            SecretsManagerResolver().resolve(self.KEY)
+            SecretsManagerReader().read(self.KEY)
         messages = CapturedLog(caplog).rendered()
         assert all("super-secret" not in msg for msg in messages), messages
         assert any(self.KEY in msg for msg in messages), messages
@@ -259,9 +227,9 @@ class TestSecretsManagerResolverUnexpandedKey:
     ) -> None:
         cause = Exception(f"ResourceNotFoundException: {self.EXPANDED}")
         mock_client.get_secret_value.side_effect = cause
-        resolver = SecretsManagerResolver()
+        reader = SecretsManagerReader()
         with pytest.raises(ConfigError) as info:
-            resolver.resolve(self.KEY)
+            reader.read(self.KEY)
         text = str(info.value)
         assert self.KEY in text
         assert "super-secret" not in text
@@ -271,9 +239,9 @@ class TestSecretsManagerResolverUnexpandedKey:
         self, my_env: None, mock_client: MagicMock, island: FakeAwsIsland
     ) -> None:
         mock_client.get_secret_value.return_value = {"SecretBinary": b"bytes"}
-        resolver = SecretsManagerResolver()
+        reader = SecretsManagerReader()
         with pytest.raises(ConfigError) as info:
-            resolver.resolve(self.KEY)
+            reader.read(self.KEY)
         text = str(info.value)
         assert self.KEY in text
         assert "super-secret" not in text
@@ -289,7 +257,7 @@ class TestSecretsManagerResolverUnexpandedKey:
         monkeypatch.setenv("DOTTED_ENV", "db.prod-secret")
         mock_client.get_secret_value.return_value = {"SecretString": json.dumps({"host": "db"})}
         with caplog.at_level(logging.INFO, logger="loom.connections.aws.secrets"):
-            value = SecretsManagerResolver().resolve("/app/svc/%DOTTED_ENV%")
+            value = SecretsManagerReader().read("/app/svc/%DOTTED_ENV%")
         assert value == json.dumps({"host": "db"})
         mock_client.get_secret_value.assert_called_once_with(SecretId="/app/svc/db.prod-secret")
         messages = CapturedLog(caplog).rendered()
@@ -299,7 +267,7 @@ class TestSecretsManagerResolverUnexpandedKey:
         self, my_env: None, mock_client: MagicMock, island: FakeAwsIsland
     ) -> None:
         mock_client.get_secret_value.return_value = {"SecretString": json.dumps({"host": "db-1"})}
-        value = SecretsManagerResolver().resolve(f"{self.KEY}.host")
+        value = SecretsManagerReader().read(f"{self.KEY}.host")
         assert value == "db-1"
         mock_client.get_secret_value.assert_called_once_with(SecretId=self.EXPANDED)
 
@@ -311,9 +279,9 @@ class TestSecretsManagerResolverUnexpandedKey:
             {"Error": {"Code": "AccessDeniedException", "Message": self.EXPANDED}},
         )
         mock_client.get_secret_value.side_effect = cause
-        resolver = SecretsManagerResolver()
+        reader = SecretsManagerReader()
         with pytest.raises(ConfigError) as info:
-            resolver.resolve(self.KEY)
+            reader.read(self.KEY)
         text = str(info.value)
         assert "AccessDeniedException" in text
         assert self.EXPANDED not in text
@@ -324,18 +292,18 @@ class TestSecretsManagerResolverUnexpandedKey:
         self, my_env: None, mock_client: MagicMock, island: FakeAwsIsland
     ) -> None:
         mock_client.get_secret_value.side_effect = TimeoutError("boom")
-        resolver = SecretsManagerResolver()
+        reader = SecretsManagerReader()
         with pytest.raises(ConfigError) as info:
-            resolver.resolve(self.KEY)
+            reader.read(self.KEY)
         assert "TimeoutError" in str(info.value)
 
     def test_invalid_json_error_carries_unexpanded_key_without_cause(
         self, my_env: None, mock_client: MagicMock, island: FakeAwsIsland
     ) -> None:
         mock_client.get_secret_value.return_value = {"SecretString": "not-json-at-all"}
-        resolver = SecretsManagerResolver()
+        reader = SecretsManagerReader()
         with pytest.raises(ConfigError) as info:
-            resolver.resolve(f"{self.KEY}.host")
+            reader.read(f"{self.KEY}.host")
         text = str(info.value)
         assert self.KEY in text
         assert "super-secret" not in text
@@ -346,9 +314,9 @@ class TestSecretsManagerResolverUnexpandedKey:
         self, my_env: None, mock_client: MagicMock, island: FakeAwsIsland
     ) -> None:
         mock_client.get_secret_value.return_value = {"SecretString": json.dumps({"host": "db"})}
-        resolver = SecretsManagerResolver()
+        reader = SecretsManagerReader()
         with pytest.raises(ConfigError) as info:
-            resolver.resolve(f"{self.KEY}.missing_key")
+            reader.read(f"{self.KEY}.missing_key")
         text = str(info.value)
         assert self.KEY in text
         assert "super-secret" not in text
@@ -360,34 +328,34 @@ class TestSecretsManagerResolverUnexpandedKey:
 # ---------------------------------------------------------------------------
 
 
-class TestSecretsManagerResolverErrors:
+class TestSecretsManagerReaderErrors:
     def test_raises_config_error_on_api_exception(
         self, mock_client: MagicMock, island: FakeAwsIsland
     ) -> None:
         mock_client.get_secret_value.side_effect = Exception("AccessDenied")
-        resolver = SecretsManagerResolver()
+        reader = SecretsManagerReader()
         with pytest.raises(ConfigError):
-            resolver.resolve("/missing/secret")
+            reader.read("/missing/secret")
 
     def test_raises_config_error_on_empty_key(self, island: FakeAwsIsland) -> None:
-        resolver = SecretsManagerResolver()
+        reader = SecretsManagerReader()
         with pytest.raises(ConfigError):
-            resolver.resolve("")
+            reader.read("")
         assert island.built == []
 
     def test_raises_config_error_when_boto3_not_installed(self, absent_boto3: None) -> None:
-        resolver = SecretsManagerResolver()
+        reader = SecretsManagerReader()
         with pytest.raises(ConfigError, match="boto3 is required"):
-            resolver.resolve("/some/secret")
+            reader.read("/some/secret")
 
 
-class TestSecretsManagerResolverOnMoto:
+class TestSecretsManagerReaderOnMoto:
     """The real request shape: secrets stored in moto, read through a real client."""
 
     def test_a_string_secret_is_read(self, mocked_aws: None) -> None:
         moto_client("secretsmanager").create_secret(Name="/prod/token", SecretString="mysecret")
 
-        assert SecretsManagerResolver().resolve("/prod/token") == "mysecret"
+        assert SecretsManagerReader().read("/prod/token") == "mysecret"
 
     def test_a_json_key_of_an_expanded_path_is_navigated(
         self, mocked_aws: None, monkeypatch: pytest.MonkeyPatch
@@ -397,21 +365,21 @@ class TestSecretsManagerResolverOnMoto:
             Name="/app/prod/db", SecretString=json.dumps({"host": "prod-db"})
         )
 
-        assert SecretsManagerResolver().resolve("/app/%ENV%/db.host") == "prod-db"
+        assert SecretsManagerReader().read("/app/%ENV%/db.host") == "prod-db"
 
     def test_a_binary_secret_is_refused(self, mocked_aws: None) -> None:
         moto_client("secretsmanager").create_secret(Name="/prod/token", SecretBinary=b"bytes")
 
         with pytest.raises(ConfigError, match="binary"):
-            SecretsManagerResolver().resolve("/prod/token")
+            SecretsManagerReader().read("/prod/token")
 
     def test_the_region_of_the_resolver_selects_the_secret_store(self, mocked_aws: None) -> None:
         moto_client("secretsmanager", OTHER_REGION).create_secret(
             Name="/some/secret", SecretString="in-ireland"
         )
 
-        assert SecretsManagerResolver(OTHER_REGION).resolve("/some/secret") == "in-ireland"
+        assert SecretsManagerReader(OTHER_REGION).read("/some/secret") == "in-ireland"
 
     def test_a_missing_secret_fails_with_the_aws_error_code(self, mocked_aws: None) -> None:
         with pytest.raises(ConfigError, match="ResourceNotFoundException"):
-            SecretsManagerResolver().resolve("/missing/secret")
+            SecretsManagerReader().read("/missing/secret")

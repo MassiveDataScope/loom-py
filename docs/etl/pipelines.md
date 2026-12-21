@@ -754,10 +754,10 @@ resolver may take it. The SSM and Secrets Manager reads go through the
 secret reader, which you configure to pin a region:
 
 ```python
-from loom.connections.aws import AwsSecretReader, SsmResolver
+from loom.connections.aws import AwsSecretReader, SsmParameterReader
 
 config = ConfigContext.from_yaml(
-    "config/etl.yaml", secret_reader=AwsSecretReader(ssm=SsmResolver("eu-west-1"))
+    "config/etl.yaml", secret_reader=AwsSecretReader(ssm=SsmParameterReader("eu-west-1"))
 )
 ```
 

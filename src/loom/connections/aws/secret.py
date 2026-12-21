@@ -14,8 +14,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from loom.connections.aws.secrets import SecretsManagerResolver
-from loom.connections.aws.ssm import SsmResolver
+from loom.connections.aws.secrets import SecretsManagerReader
+from loom.connections.aws.ssm import SsmParameterReader
 from loom.core.config.secret_reads import SecretOrigin
 
 if TYPE_CHECKING:
@@ -34,7 +34,7 @@ class AwsSecretReader:
 
         ConfigContext.from_yaml(
             "config/production.yaml",
-            secret_reader=AwsSecretReader(ssm=SsmResolver("eu-west-1")),
+            secret_reader=AwsSecretReader(ssm=SsmParameterReader("eu-west-1")),
         )
 
     Args:
@@ -46,12 +46,12 @@ class AwsSecretReader:
     def __init__(
         self,
         *,
-        ssm: SsmResolver | None = None,
-        secrets_manager: SecretsManagerResolver | None = None,
+        ssm: SsmParameterReader | None = None,
+        secrets_manager: SecretsManagerReader | None = None,
     ) -> None:
-        self._readers: dict[SecretOrigin, SsmResolver | SecretsManagerResolver] = {
-            SecretOrigin.SSM: ssm or SsmResolver(),
-            SecretOrigin.SECRETS_MANAGER: secrets_manager or SecretsManagerResolver(),
+        self._readers: dict[SecretOrigin, SsmParameterReader | SecretsManagerReader] = {
+            SecretOrigin.SSM: ssm or SsmParameterReader(),
+            SecretOrigin.SECRETS_MANAGER: secrets_manager or SecretsManagerReader(),
         }
 
     def read(self, source: SecretSource, config: DictConfig) -> object:
@@ -65,7 +65,7 @@ class AwsSecretReader:
         Raises:
             ConfigError: When fetching it fails.
         """
-        return self._readers[source.origin].resolve(str(source.path), config)
+        return self._readers[source.origin].read(str(source.path), config)
 
 
 __all__ = ["AwsSecretReader"]

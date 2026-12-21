@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 from loom.connections.aws import AwsClients
-from loom.connections.aws._resolver_client import ResolverClient
+from loom.connections.aws._reader_client import ReaderClient
 from loom.core.config import ConfigContext
 from loom.core.connections import ClickHouseConnection
 from loom.core.stores.catalog import StoreKey
@@ -51,9 +51,13 @@ def pooled(monkeypatch: pytest.MonkeyPatch) -> FakeAwsIsland:
 
 
 @pytest.fixture
-def resolver_client(clients: AwsClients) -> ResolverClient:
+def reader_client(clients: AwsClients) -> ReaderClient:
     return make(
-        ResolverClient, clients=clients, service="ssm", region="eu-west-3", resolver="SsmResolver"
+        ReaderClient,
+        clients=clients,
+        service="ssm",
+        region="eu-west-3",
+        reader="SsmParameterReader",
     )
 
 

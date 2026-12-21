@@ -1,8 +1,8 @@
-"""Unit tests for shared resolver utilities (_resolver_utils).
+"""Unit tests for the shared secret reader utilities (resolution).
 
 Tests _split_resolver_key, expand_env_vars, and _navigate_json directly
 to catch edge-case regressions that are only indirectly covered by the
-SSM and Secrets Manager resolver test suites.
+SSM and Secrets Manager reader test suites.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ from loom.core.config.resolution import (
     _navigate_json,
     _split_resolver_key,
     expand_env_vars,
-    resolve_cached,
+    read_by_path,
 )
 from loom.core.connections.aws import aws_error_code
 from tests.helpers.loggers import CapturedLog
@@ -33,7 +33,7 @@ def _refused(client: object, path: str, *, label: str) -> str:
     raise ConfigError(f"{label} was refused")
 
 
-class TestResolveCached:
+class TestReadByPath:
     @pytest.mark.parametrize(
         ("fetch", "fetched"),
         [
@@ -49,9 +49,7 @@ class TestResolveCached:
         fetched: list[dict[str, str]],
     ) -> None:
         with caplog.at_level(logging.INFO), contextlib.suppress(ConfigError):
-            resolve_cached(
-                "/app/token", None, name="ssm", label="ssm", unbound={}, client=object, fetch=fetch
-            )
+            read_by_path("/app/token", name="ssm", label="ssm", client=object, fetch=fetch)
 
         assert CapturedLog(caplog).named(ConfigEvent.RESOLVER_FETCHED) == fetched
 

@@ -202,7 +202,7 @@ goal.
 - The SSM and Secrets Manager clients are configured from `aws:`. loom's entry
   points read through `loom.connections.aws.AwsSecretReader`. To set a region
   or clients of your own, pass
-  `secret_reader=AwsSecretReader(ssm=SsmResolver(region), secrets_manager=SecretsManagerResolver(region))`
+  `secret_reader=AwsSecretReader(ssm=SsmParameterReader(region), secrets_manager=SecretsManagerReader(region))`
   to `ConfigContext.from_yaml` or `LoadedConfig.from_sources`. A configuration
   loaded without a reader reveals `value` and `file` secrets and fails on
   `ssm` and `secretsmanager` ones.

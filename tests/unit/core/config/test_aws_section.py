@@ -11,7 +11,7 @@ import msgspec
 import pytest
 from typing_extensions import ReadOnly
 
-from loom.connections.aws import AwsSecretReader, SsmResolver
+from loom.connections.aws import AwsSecretReader, SsmParameterReader
 from loom.core.config import ConfigContext, ConfigError
 from loom.core.connections.aws import AwsClientConfig, AwsInheritance
 from loom.core.model.redaction import Secret, reveal_for_driver
@@ -48,12 +48,12 @@ Store = Callable[[dict[str, Any]], _Built]
 
 
 def _ssm(
-    tmp_path: Path, yaml: str, resolver: SsmResolver, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, yaml: str, ssm: SsmParameterReader, monkeypatch: pytest.MonkeyPatch
 ) -> _Built:
     island = FakeAwsIsland(setup=_answer_with_a_parameter).install(monkeypatch)
     path = tmp_path / "config.yaml"
     path.write_text(yaml + _READS_TOKEN, encoding="utf-8")
-    reader = AwsSecretReader(ssm=resolver)
+    reader = AwsSecretReader(ssm=ssm)
     ConfigContext.from_yaml(str(path), secret_reader=reader).section("app", dict)["token"].reveal()
     return _Built(island)
 
@@ -141,44 +141,43 @@ class TestDynamoDbAwsInheritance:
         assert make(ETLConfig, context=ctx).parse_sections()[0].dynamodb is None
 
 
-class TestResolversReadAws:
-    def test_the_ssm_resolver_reads_aws_as_written(
+class TestReadersReadAws:
+    def test_the_ssm_reader_reads_aws_as_written(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         yaml = "aws:\n  region: eu-west-3\n  url: http://localhost:4566\n"
 
-        clients = _ssm(tmp_path, yaml, SsmResolver(), monkeypatch)
+        clients = _ssm(tmp_path, yaml, SsmParameterReader(), monkeypatch)
 
         assert clients.calls == [("ssm", "eu-west-3")]
         assert clients.options[0]["endpoint_url"] == "http://localhost:4566"
 
-    def test_the_resolver_region_overrides_aws(
+    def test_the_reader_region_overrides_aws(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         clients = _ssm(
-            tmp_path, "aws:\n  region: eu-west-3\n", SsmResolver(OTHER_REGION), monkeypatch
+            tmp_path, "aws:\n  region: eu-west-3\n", SsmParameterReader(OTHER_REGION), monkeypatch
         )
 
         assert clients.calls == [("ssm", OTHER_REGION)]
 
-    def test_without_aws_the_resolver_lets_boto3_pick_the_region(
+    def test_without_aws_the_reader_lets_boto3_pick_the_region(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        clients = _ssm(tmp_path, "", SsmResolver(), monkeypatch)
+        clients = _ssm(tmp_path, "", SsmParameterReader(), monkeypatch)
 
         assert clients.calls == [("ssm", None)]
         assert "endpoint_url" not in clients.options[0]
 
     @pytest.mark.parametrize("key", ["region", "read_timeout"], ids=str)
-    def test_the_resolver_refuses_a_placeholder_in_aws(
+    def test_the_reader_refuses_a_placeholder_in_aws(
         self, tmp_path: Path, key: str, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         yaml = f"aws:\n  {key}: ${{oc.env:AWS_X}}\n"
-        resolver = SsmResolver()
         with pytest.raises(ConfigError, match=rf"aws\.{key} is a placeholder"):
-            _ssm(tmp_path, yaml, resolver, monkeypatch)
+            _ssm(tmp_path, yaml, SsmParameterReader(), monkeypatch)
 
-    def test_the_resolver_fetches_a_key_once_per_configuration(
+    def test_a_secret_read_twice_is_fetched_once(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         island = FakeAwsIsland(setup=_answer_with_a_parameter).install(monkeypatch)
@@ -190,6 +189,18 @@ class TestResolversReadAws:
 
         island.created[0].get_parameter.assert_called_once()
 
+    def test_a_secret_revealed_by_two_contexts_of_one_load_is_fetched_once(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        island = FakeAwsIsland(setup=_answer_with_a_parameter).install(monkeypatch)
+        path = tmp_path / "config.yaml"
+        path.write_text(_READS_K, encoding="utf-8")
+        ctx = ConfigContext.from_yaml(str(path), secret_reader=AwsSecretReader())
+        served = ctx.serving(None)
+
+        assert ctx.section("a", Secret[str]).reveal() == served.section("a", Secret[str]).reveal()
+        island.created[0].get_parameter.assert_called_once()
+
     def test_the_sns_topic_region_overrides_aws(self, island: FakeAwsIsland) -> None:
         SnsNotifier(topic_arn=_TOPIC, aws=_AWS)
         clients = _Built(island)
@@ -197,7 +208,7 @@ class TestResolversReadAws:
         assert clients.calls == [("sns", REGION)]
         assert clients.options[0]["endpoint_url"] == "http://localhost:4566"
 
-    def test_one_resolver_builds_a_client_per_configuration(
+    def test_one_reader_builds_a_client_per_configuration(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         reader = AwsSecretReader()

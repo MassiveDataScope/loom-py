@@ -1,4 +1,4 @@
-"""The AWS client a config resolver builds from the ``aws:`` section as written."""
+"""The AWS client a secret reader builds from the ``aws:`` section as written."""
 
 from __future__ import annotations
 
@@ -13,30 +13,30 @@ from loom.core.plugins.optional import MissingExtraError
 
 
 @dataclass(frozen=True, slots=True)
-class ResolverClient:
-    """The AWS client of one config resolver, built from ``aws:`` as written.
+class ReaderClient:
+    """The AWS client of one secret reader, built from ``aws:`` as written.
 
     Args:
-        clients: The AWS client source the resolver uses.
+        clients: The AWS client source the reader uses.
         service: The boto3 service name.
         region: An explicit region override, or ``None`` to use the configuration
             or boto3 defaults.
-        resolver: The resolver class name used in error messages.
+        reader: The reader class name used in error messages.
     """
 
     clients: AwsClientSource
     service: str
     region: str | None
-    resolver: str
+    reader: str
 
     def build(self, root: Any) -> Any:
-        """Build a boto3 client for the configuration being resolved.
+        """Build a boto3 client for the configuration being read.
 
         Args:
             root: The configuration root, or ``None`` outside a configuration.
 
         Returns:
-            The boto3 client supplied by the resolver's client source.
+            The boto3 client supplied by the reader's client source.
 
         Raises:
             ConfigError: If boto3 is missing or the AWS settings are invalid.
@@ -49,7 +49,7 @@ class ResolverClient:
             return self.clients.client(self.service, config)
         except MissingExtraError as exc:
             raise ConfigError(
-                f"boto3 is required for {self.resolver}. "
+                f"boto3 is required for {self.reader}. "
                 "Install it with: pip install loom-kernel[aws]"
             ) from exc
 
@@ -67,11 +67,11 @@ class ResolverClient:
         for key, value in written.items():
             if isinstance(value, str) and INTERPOLATION in value:
                 raise ConfigError(
-                    f"{ConfigSection.AWS}.{key} is a placeholder, but {self.resolver} reads "
+                    f"{ConfigSection.AWS}.{key} is a placeholder, but {self.reader} reads "
                     f"{ConfigSection.AWS} as written: write the value, or leave it out for boto3 "
                     "to read its environment (AWS_REGION, AWS_ENDPOINT_URL)"
                 )
         return written
 
 
-__all__ = ["ResolverClient"]
+__all__ = ["ReaderClient"]

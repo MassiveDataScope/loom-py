@@ -1,48 +1,52 @@
 """AWS SSM Parameter Store reader for loom configuration.
 
 Fetches the secrets that ``secrets`` declares kept as SSM parameters, for
-:class:`~loom.connections.aws.secret.SecretResolver`, at parse time.
+:class:`~loom.connections.aws.secret.AwsSecretReader`, when a secret is revealed.
 
 Example::
 
-    from loom.connections.aws import SecretResolver, SsmResolver
+    from loom.connections.aws import AwsSecretReader, SsmParameterReader
     from loom.core.config import ConfigContext
 
     config = ConfigContext.from_yaml(
-        "config/prod.yaml", resolvers=[SecretResolver(ssm=SsmResolver("eu-west-1"))]
+        "config/prod.yaml", secret_reader=AwsSecretReader(ssm=SsmParameterReader("eu-west-1"))
     )
 """
 
 from __future__ import annotations
 
 import functools
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from loom.connections.aws._resolver_client import ResolverClient
+from loom.connections.aws._reader_client import ReaderClient
 from loom.connections.aws.clients import AwsClients
 from loom.core.config.errors import ConfigError
-from loom.core.config.resolution import resolve_cached
+from loom.core.config.resolution import read_by_path
 from loom.core.connections.aws import AwsClientSource, aws_error_code
 
+if TYPE_CHECKING:
+    from omegaconf import DictConfig
 
-class SsmResolver:
+
+class SsmParameterReader:
     """Fetch SSM Parameter Store parameters for the ``secrets`` section of a configuration.
 
-    :class:`~loom.connections.aws.secret.SecretResolver` reads through it the
-    secrets kept as SSM parameters; it is registered as no resolver of its own.
+    :class:`~loom.connections.aws.secret.AwsSecretReader` reads through it the
+    secrets kept as SSM parameters; it is no configuration resolver.
 
     Fetches parameter values from AWS Systems Manager Parameter Store.
-    The boto3 client is created on first use, once per configuration.
+    Its client source keeps
+    the boto3 client per AWS setting; no value is kept here.
 
     Env-var tokens in the form ``%VAR_NAME%`` (uppercase letters, digits,
     and underscores only) are expanded from ``os.environ`` before the
     SSM request is made.
 
     Keys are trusted deployment configuration: they come from the
-    deployment's own config files, never from request input. The resolver
+    deployment's own config files, never from request input. The reader
     logs and reports the key as written (with its ``%VAR%`` tokens), never
     the expanded path. Two channels remain for a caller that lets untrusted
-    input reach a resolver key: a missing variable raises
+    input reach a reader key: a missing variable raises
     ``ConfigError("Env var 'X' not found ...")``, a deterministic existence
     oracle for any attacker-chosen variable name, and the chained cause
     (``__cause__``) of a fetch error may carry the expanded path echoed by
@@ -56,13 +60,13 @@ class SsmResolver:
             boto3's own resolution chain (env vars, instance metadata, etc.).
         with_decryption: Whether to decrypt SecureString parameters.
             Defaults to ``True``.
-        clients: The AWS clients the resolver takes its client from; it owns
+        clients: The AWS clients the reader takes its client from; it owns
             its own when none is given.
 
     Example::
 
-        resolver = SsmResolver("eu-west-1")
-        value = resolver.resolve("/myapp/%ENV%/db_password")
+        reader = SsmParameterReader("eu-west-1")
+        value = reader.read("/myapp/%ENV%/db_password")
     """
 
     def __init__(
@@ -72,21 +76,11 @@ class SsmResolver:
         with_decryption: bool = True,
         clients: AwsClientSource | None = None,
     ) -> None:
-        self._client = ResolverClient(clients or AwsClients(), "ssm", region, "SsmResolver")
+        self._client = ReaderClient(clients or AwsClients(), "ssm", region, "SsmParameterReader")
         self._with_decryption = with_decryption
-        self._unbound: dict[Any, Any] = {}
 
-    @property
-    def name(self) -> str:
-        """The name its cache and its log events are kept under.
-
-        Returns:
-            The string ``"ssm"``.
-        """
-        return "ssm"
-
-    def resolve(self, key: str, _root_: Any = None) -> object:
-        """Resolve an SSM parameter path to its stored value.
+    def read(self, key: str, config: DictConfig | None = None) -> object:
+        """Fetch an SSM parameter by its path, every call.
 
         Splits the dot-notation tail off *key* as written, expands
         ``%VAR_NAME%`` tokens in the remaining base path from the
@@ -99,12 +93,11 @@ class SsmResolver:
                 fetches ``/path/param`` and returns ``param["key"]``. Dots are read
                 from the key as written, so an expanded value containing a dot
                 is part of the path and never a navigation separator.
-            _root_: The configuration being resolved; its ``aws:`` section,
-                as written, configures the client. Client and values are
-                kept per configuration.
+            config: The configuration declaring the secret, whose ``aws:``
+                section, as written, configures the client; ``None`` outside one.
 
         Returns:
-            Resolved value. A plain string for parameters without dot-notation;
+            The value. A plain string for parameters without dot-notation;
             a structured value (string, int, dict, etc.) when dot-notation
             navigates into a JSON parameter.
 
@@ -112,13 +105,11 @@ class SsmResolver:
             ConfigError: When *key* is empty, an env-var placeholder is missing,
                 boto3 is not installed, or the SSM API call fails.
         """
-        return resolve_cached(
+        return read_by_path(
             key,
-            _root_,
-            name=self.name,
+            name="ssm",
             label="SSM",
-            unbound=self._unbound,
-            client=functools.partial(self._client.build, _root_),
+            client=functools.partial(self._client.build, config),
             fetch=self._fetch_parameter,
         )
 
