@@ -22,7 +22,6 @@ from loom.core.identity import RESERVED_ATTRIBUTE_PREFIX, Identity
 from loom.http.auth.abc import RequestCredentials
 from loom.http.auth.config import ATTRIBUTE_CLAIM_PREFIX, RESERVED_CLAIMS, JwtAuthConfig
 from loom.http.auth.errors import InvalidCredentials
-from loom.http.auth.issuer import JwtIssuer as JwtIssuer
 from loom.http.auth.keys import FixedKey, Key, load_pyjwt
 from loom.http.event import HttpEvent
 

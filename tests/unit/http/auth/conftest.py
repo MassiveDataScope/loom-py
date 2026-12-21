@@ -13,11 +13,11 @@ from fastapi.testclient import TestClient
 
 from loom.core.model.redaction import Secret
 from loom.http.auth.abc import Authenticator, RequestCredentials
-from loom.http.auth.config import JwtAuthConfig, JwtIssuerConfig, JwtPublicKey
+from loom.http.auth.config import JwtAuthConfig, JwtIssuerConfig
 from loom.http.auth.errors import AuthenticationUnavailable, InvalidCredentials
 from loom.http.auth.issuer import JwtIssuer
 from loom.http.auth.jwt import JwtAuthenticator
-from loom.http.auth.keys import JwtAlgorithm, Key
+from loom.http.auth.keys import JwtAlgorithm, JwtPublicKey, Key
 from loom.http.auth.middleware import AuthenticationMiddleware, RequestCaller
 from loom.http.fastapi.auth.wiring import ResolvedAuth
 from loom.http.fastapi.error_handlers import register_error_handlers

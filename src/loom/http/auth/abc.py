@@ -14,9 +14,8 @@ from types import MappingProxyType
 from typing import Protocol, runtime_checkable
 
 from loom.core.identity import AuthenticationMechanism, Identity
-from loom.http.auth.errors import AuthenticationUnavailable, InvalidCredentials
 
-__all__ = ["AuthenticationUnavailable", "Authenticator", "InvalidCredentials", "RequestCredentials"]
+__all__ = ["Authenticator", "RequestCredentials"]
 
 _AUTHORIZATION_HEADER = "authorization"
 _BEARER_SCHEME = "bearer"

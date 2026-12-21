@@ -23,10 +23,10 @@ from loom.core.config.errors import ConfigError
 from loom.core.log_names import LogField
 from loom.core.model.redaction import Secret
 from loom.http.auth.abc import RequestCredentials
-from loom.http.auth.config import JwtAuthConfig, JwtPublicKey
+from loom.http.auth.config import JwtAuthConfig
 from loom.http.auth.errors import InvalidCredentials
 from loom.http.auth.jwt import JwtAuthenticator
-from loom.http.auth.keys import JwtAlgorithm, JwtKeyMaterial
+from loom.http.auth.keys import JwtAlgorithm, JwtKeyMaterial, JwtPublicKey
 from loom.http.event import HttpEvent
 from loom.testing import make
 from tests.helpers.loggers import CapturedLog

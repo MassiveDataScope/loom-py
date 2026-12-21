@@ -16,13 +16,14 @@ from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.errors import CompilationError
 from loom.core.log_names import LogField
 from loom.core.model import JSON, BaseModel, ColumnField, String
+from loom.core.stores.repository import PaginationMode
 from loom.core.stores.repository.query import CursorResult, PageResult, QuerySpec
 from loom.core.use_case import Created, Query
 from loom.core.use_case.field_ref import F
 from loom.core.use_case.use_case import UseCase
 from loom.rest.compiler import RestInterfaceCompiler
 from loom.rest.event import RestEvent
-from loom.rest.model import ALL, PaginationMode, RestApiDefaults, RestInterface, RestRoute
+from loom.rest.model import ALL, RestApiDefaults, RestInterface, RestRoute
 from loom.rest.selection import InterfaceCompilationError, RouteSources
 from loom.testing import make
 from tests.helpers.compiled_routes import CompileColumns, SelectRoutes

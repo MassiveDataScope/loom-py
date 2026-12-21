@@ -16,7 +16,8 @@ from loom.core.di.container import LoomContainer
 from loom.core.di.installer import Installer
 from loom.core.identity import ANONYMOUS, Identity
 from loom.core.use_case import Agent, Mcp
-from loom.http.auth.abc import Authenticator, InvalidCredentials, RequestCredentials
+from loom.http.auth.abc import Authenticator, RequestCredentials
+from loom.http.auth.errors import InvalidCredentials
 from loom.testing import make
 from tests.integration.hexagonal.shipping import CustomerNotifier, ShipmentQueries
 

@@ -7,7 +7,8 @@ Two lines declare a complete CRUD surface — no boilerplate use cases needed.
 
 ```python
 from loom.core.model import ColumnField, TimestampedModel
-from loom.rest.model import PaginationMode, RestInterface
+from loom.core.stores.repository import PaginationMode
+from loom.rest.model import RestInterface
 
 
 class Product(TimestampedModel):
@@ -76,8 +77,9 @@ A `?profile=with_details` query parameter is accepted on `GET` and list routes.
 Use `GeneratedCrud(model).routes(include)` to inject auto-generated routes alongside explicit ones:
 
 ```python
+from loom.core.stores.repository import PaginationMode
 from loom.rest.autocrud import GeneratedCrud
-from loom.rest.model import PaginationMode, RestInterface, RestRoute
+from loom.rest.model import RestInterface, RestRoute
 
 from app.product.model import Product
 from app.product.use_cases import ListLowStockProductsUseCase, DispatchRestockEmailUseCase

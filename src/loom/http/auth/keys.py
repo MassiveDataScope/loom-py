@@ -474,3 +474,6 @@ def load_pyjwt() -> ModuleType:
     except ImportError as exc:
         raise ImportError(_PYJWT_HINT) from exc
     return jwt
+
+
+__all__ = ["SUPPORTED_ALGORITHMS", "JwtAlgorithm", "JwtPublicKey"]

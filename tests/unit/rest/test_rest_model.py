@@ -4,12 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from loom.rest.model import (
-    PaginationMode,
-    RestApiDefaults,
-    RestInterface,
-    RestRoute,
-)
+from loom.core.stores.repository import PaginationMode
+from loom.rest.model import RestApiDefaults, RestInterface, RestRoute
 from tests.unit.rest.doubles import CreateUserUseCase, ListUsersUseCase
 
 

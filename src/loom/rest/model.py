@@ -44,7 +44,6 @@ T = TypeVar("T")
 __all__ = [
     "ALL",
     "DeclaredFields",
-    "PaginationMode",
     "RestApiDefaults",
     "RestInterface",
     "RestRoute",

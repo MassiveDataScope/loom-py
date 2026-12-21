@@ -19,7 +19,6 @@ from loom.core.errors import InvalidValue
 from loom.core.model import LoomFrozenStruct
 from loom.core.model.redaction import Secret
 from loom.http.auth.keys import (
-    SUPPORTED_ALGORITHMS,
     FixedKey,
     JwtAlgorithm,
     JwtKeyMaterial,
@@ -416,10 +415,7 @@ __all__ = [
     "MAX_ISSUER_TTL_SECONDS",
     "MAX_LEEWAY_SECONDS",
     "RESERVED_CLAIMS",
-    "SUPPORTED_ALGORITHMS",
-    "JwtAlgorithm",
     "JwtAuthConfig",
     "JwtIssuerConfig",
-    "JwtPublicKey",
     "RestAuthConfig",
 ]

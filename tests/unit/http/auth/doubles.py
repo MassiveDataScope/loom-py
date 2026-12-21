@@ -17,9 +17,9 @@ from fastapi import FastAPI
 
 from loom.core.identity import Identity
 from loom.http.auth.abc import Authenticator, RequestCredentials
-from loom.http.auth.config import JwtAuthConfig, JwtIssuerConfig, JwtPublicKey
+from loom.http.auth.config import JwtAuthConfig, JwtIssuerConfig
 from loom.http.auth.jwt import JwtAuthenticator
-from loom.http.auth.keys import JwtAlgorithm
+from loom.http.auth.keys import JwtAlgorithm, JwtPublicKey
 from loom.http.auth.middleware import RequestCaller
 from loom.testing import make
 from loom.testing.jwt_auth import TEST_AUDIENCE

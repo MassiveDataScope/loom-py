@@ -401,7 +401,8 @@ from loom.core.identity import Identity
 from loom.core.model import LoomFrozenStruct
 from loom.core.model.redaction import Secret
 from loom.core.resources import Resource
-from loom.http.auth.abc import Authenticator, InvalidCredentials, RequestCredentials
+from loom.http.auth.abc import Authenticator, RequestCredentials
+from loom.http.auth.errors import InvalidCredentials
 
 
 class ApiKeySettings(LoomFrozenStruct):

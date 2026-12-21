@@ -18,7 +18,8 @@ application layer:
 
 ```python
 from loom.core.model import ColumnField, TimestampedModel
-from loom.rest.model import PaginationMode, RestInterface
+from loom.core.stores.repository import PaginationMode
+from loom.rest.model import RestInterface
 
 
 class Product(TimestampedModel):
@@ -319,8 +320,9 @@ class RestockWorkflowUseCase(UseCase[Product, RestockWorkflowResponse]):
 ## Declare REST interfaces
 
 ```python
+from loom.core.stores.repository import PaginationMode
 from loom.rest.autocrud import GeneratedCrud
-from loom.rest.model import PaginationMode, RestInterface, RestRoute
+from loom.rest.model import RestInterface, RestRoute
 
 
 class ProductRestInterface(RestInterface[Product]):
