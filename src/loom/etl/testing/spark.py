@@ -30,7 +30,7 @@ fetching them from Maven.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Generator, Mapping, Sequence
+from collections.abc import Generator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC
 from importlib import metadata
@@ -454,10 +454,36 @@ class _UtcInstants:
     """
 
     def __init__(self, spark_type: Any) -> None:
-        self._convert = self._converter(spark_type)
+        self._type_name = spark_type.typeName()
+        match self._type_name:
+            case "timestamp":
+                self._has_timestamp = True
+            case "struct":
+                self._fields = {
+                    field.name: _UtcInstants(field.dataType) for field in spark_type.fields
+                }
+                self._has_timestamp = any(reader._has_timestamp for reader in self._fields.values())
+            case "array":
+                self._item = _UtcInstants(spark_type.elementType)
+                self._has_timestamp = self._item._has_timestamp
+            case "map":
+                self._item = _UtcInstants(spark_type.valueType)
+                self._has_timestamp = self._item._has_timestamp
+            case _:
+                self._has_timestamp = False
 
     def __call__(self, value: Any) -> Any:
-        return value if self._convert is None else self._convert(value)
+        if value is None or not self._has_timestamp:
+            return value
+        match self._type_name:
+            case "timestamp":
+                return value.astimezone(UTC)
+            case "struct":
+                return {name: reader(value[name]) for name, reader in self._fields.items()}
+            case "array":
+                return [self._item(item) for item in value]
+            case "map":
+                return {key: self._item(item) for key, item in value.items()}
 
     @classmethod
     def rows_of(cls, frame: Any) -> list[dict[str, Any]]:
@@ -467,51 +493,3 @@ class _UtcInstants:
             {name: readers[name](value) for name, value in row.asDict(recursive=True).items()}
             for row in frame.collect()
         ]
-
-    @classmethod
-    def _converter(cls, spark_type: Any) -> Callable[[Any], Any] | None:
-        match spark_type.typeName():
-            case "timestamp":
-                return cls._instant
-            case "struct":
-                return cls._struct(spark_type)
-            case "array":
-                return cls._array(spark_type)
-            case "map":
-                return cls._map(spark_type)
-            case _:
-                return None
-
-    @staticmethod
-    def _instant(value: Any) -> Any:
-        return None if value is None else value.astimezone(UTC)
-
-    @classmethod
-    def _struct(cls, spark_type: Any) -> Callable[[Any], Any] | None:
-        fields = {field.name: cls._converter(field.dataType) for field in spark_type.fields}
-        if not any(fields.values()):
-            return None
-        return lambda value: (
-            None
-            if value is None
-            else {
-                name: value[name] if convert is None else convert(value[name])
-                for name, convert in fields.items()
-            }
-        )
-
-    @classmethod
-    def _array(cls, spark_type: Any) -> Callable[[Any], Any] | None:
-        element = cls._converter(spark_type.elementType)
-        if element is None:
-            return None
-        return lambda value: None if value is None else [element(item) for item in value]
-
-    @classmethod
-    def _map(cls, spark_type: Any) -> Callable[[Any], Any] | None:
-        entry = cls._converter(spark_type.valueType)
-        if entry is None:
-            return None
-        return lambda value: (
-            None if value is None else {key: entry(item) for key, item in value.items()}
-        )
