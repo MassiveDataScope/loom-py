@@ -58,7 +58,9 @@ class JwtAuthenticator:
 
         authenticator = JwtAuthenticator(
             JwtAuthConfig(
-                public_keys={"2026-08": JwtPublicKey(alg=JwtAlgorithm.EDDSA, pem=public_pem)},
+                public_keys={
+                    "2026-08": JwtPublicKey(alg=JwtAlgorithm.EDDSA, pem=Secret(public_pem))
+                },
                 roles_claim="loom_sql_roles",
             )
         )

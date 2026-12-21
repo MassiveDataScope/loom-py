@@ -108,6 +108,87 @@
   `loom deploy manifest` refuses a store `backend` given by a placeholder: write its value.
   No value may be copied from a store with `${stores.<name>...}`: use that store by its name.
 
+- **Config:** every secret lives under `secrets`, and anywhere else a value reads it only by its
+  name, `${secrets:<name>}`. Each entry of `secrets.<name>` writes the one place it is kept,
+  as it is, with no `${...}` placeholder: `ssm`, `secretsmanager`, `file` (a local file or
+  cloud object whose text is the secret, such as a PEM key), or a `value` outside a
+  deployed environment; write the whole path per environment, or `%VAR%`. A secret is named by
+  letters, digits and underscores. `loom.core.config` holds every file, as written and before
+  anything resolves, to this rule in every environment and every entry point (API, Lambda,
+  `loom serve`, Celery, ETL, Prefect, Kafka, Bytewax, Alembic): loading fails on a
+  `${ssm:...}`, a `${secretsmanager:...}`, a `${file:...}`, a `${secrets:...}` that holds no single name (loom
+  11's `${secrets:/shop/jwt}`), a resolver named by a placeholder, and an `includes` entry that
+  is not text or copies a key or calls a resolver other than `${oc.env:VAR}`. A keyed collection is read as
+  written: one given by a placeholder fails. A later file replaces the whole entry of a
+  secret it declares again. The error names the file and the key and says how to move it: declare
+  `secrets.<name>: {ssm: /path}` and read `${secrets:<name>}`. `${secrets:<name>}` must be the
+  whole value of its key: written inside a longer text it fails to load. `${secrets:<name>}`
+  resolves to a reference, `SecretRef`, never to the value: loading, reading a section, copying
+  and composing read no secret and call no AWS API; only `reveal()` reads it, once per process.
+  When the configuration serves a deployed environment, a value written straight into a
+  `Secret[...]` field, or an address written with its password into a `Dsn` field, fails to
+  decode with a `ConfigError` naming the key: declare `secrets.<name>` and read
+  `${secrets:<name>}`. An address without a password (`redis://cache`, IAM-auth Postgres) and
+  any literal outside a deployed environment still decode; a `secrets.<name>.value` loads and
+  `loom.secrets.E004` reports it. The environment is the one the entry point is given, else
+  `LOOM_ENV`, else production: `ConfigContext` holds it as `environment` (`from_yaml`,
+  `from_dict` and `for_application` take `environment=`), and `convert_config`,
+  `convert_section`, `loom.core.config.section`, `StructBinder.convert`,
+  `decode_database_config`, `convert_storage_config` and `ClickHouseConnectionRegistry.from_config`
+  take a required `environment=`, `None` for data built in code.
+  A reference reaches a `Secret[...]`, `Dsn`, `RedactedMap` or `Any`/`object` field; in any
+  other, such as `str`, reading the section raises the new `SecretFieldError` naming the key,
+  whether or not the service opens the secret. `RedactedMap.reveal()` reveals the references it
+  nests. A reference is equal and hashes by its name, a copy is itself, and pickling it raises
+  `TypeError`. `secrets` is loom's own resolver, registered by every load; a resolver of yours
+  named `secrets` is refused. The `ssm`, Secrets Manager and `file` resolvers are no longer
+  registered (`FileResolver`, `default_resolvers` and `with_default_resolvers` are removed;
+  `read_file` stays), and neither are `loom.connections.resolvers`, `built_in_resolvers`,
+  `with_built_in_resolvers`, `merge_resolvers` and the `loom.config.resolver_default_skipped`
+  event. `loom.connections.aws.AwsSecretReader` fetches the `ssm` and `secretsmanager` secrets
+  through `SsmParameterReader` and `SecretsManagerReader`, which take a region
+  (`AwsSecretReader(ssm=SsmParameterReader("eu-west-1"))`); loom's entry points pass it, and
+  `ConfigContext.from_yaml`, `ConfigContext.for_application` and `LoadedConfig.from_sources`
+  take it as `secret_reader=`. `SsmResolver` and `SecretsManagerResolver` are renamed
+  `SsmParameterReader` and `SecretsManagerReader`: they are no configuration resolvers, so
+  `resolve(key, _root_)` becomes `read(key, config)`, `name` is gone, and they keep no value;
+  the secrets of a configuration keep what they read, once per process. Stores read
+  their credentials by name too: `url: ${secrets:db_url}`.
+- **Streaming (Kafka):** `resolve_producer_topic(ref, settings)` and
+  `resolve_consumer_topics(ref, settings)` are removed from `loom.streaming.kafka`: call
+  `ProducerSettings.topic_for(ref)` and `ConsumerSettings.topics_for(ref)`.
+- **Auth:** `JwtPublicKey.pem` is a `Secret[str]`: build it with `pem=Secret(text)`. A
+  `public_keys` entry written as bare PEM text cannot read a secret; write `{alg, pem}`.
+- **Auth:** `JwtAuthConfig.secret_path` is removed: it read a key file outside `secrets`, open to
+  every service and absent from the manifest. Declare the file and read it by name:
+  `secrets.jwt: {file: /run/secrets/jwt}` and `app.rest.auth.jwt.secret: ${secrets:jwt}`. A
+  configuration that still writes `secret_path` fails to load naming the unknown field.
+- **Stores:** each key of `stores.settings.cursors.keys` is a secret read by its name
+  (`"2026-10": ${secrets:cursor_2026_10}`); the `path` and `env` key sources are removed and
+  fail to load. `stores.settings` gives no service a secret, so every service that opens a store
+  lists the cursor key secrets under `services.<service>.secrets`; the new deploy check
+  `loom.cursors.E002` names each one that does not.
+- **Serverless:** a service opens only the secrets it lists under `services.<name>.secrets` and
+  those the stores it opens read directly in `stores.<store>` (not `stores.settings`, nor a
+  value copied from another key), so a store's credentials are not declared twice. A secret the
+  service does not open is never fetched: its section still reads, and `reveal()` raises
+  `SecretNotGranted`, naming the secret, before anything is read. A
+  process that serves no service, and `app.entry: fastapi`, open every secret; an `app.entry`
+  that names no declared service opens none, and one written as a placeholder fails. The
+  service is fixed when the configuration loads: `create_app` takes it from a runtime with a
+  `service` property (`ServiceRuntime`, such as `LambdaRuntime(service=...)`), and
+  `Project.load(service=...)` directly; composing another service reads the same configuration
+  under that service's grant, with no copy. Starting a service in a deployed environment opens
+  every secret it opens, so a missing IAM permission fails the start naming the secret. IAM is
+  the boundary; the grant inside loom checks the declaration, and services composed in one
+  process share the values read. The deploy manifest lists
+  in each service where `secrets` keeps each secret it opens, `secretsmanager` under `secrets`,
+  `ssm` under `ssm_parameters` and an `s3://` `file` under the new `s3_objects`, and reads no
+  placeholder. `loom check --deploy` reports
+  `loom.secrets.E002` to `E004` and `W001`. No `config.overridable` entry may open `secrets` or
+  `services.*.secrets`. A local `value` is plain text in a local file: `raw`, `document` and a
+  dump show it to every service.
+
 - **Jobs:** a job declares the queue it is read from as `__input_queue__` and the queues it
   sends other jobs to as `__output_queues__`, a tuple. Rename `__queue__`, which now raises
   `TypeError` when the class is defined, and `jobs.<Job>.queue`, which is now

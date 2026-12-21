@@ -167,6 +167,7 @@ def _write_project(tmp_path: Path) -> str:
     secret_path = tmp_path / "hs.key"
     secret_path.write_text(_SECRET, encoding="utf-8")
     config: dict[str, Any] = {
+        "secrets": {"jwt": {"file": str(secret_path)}},
         "app": {
             "name": "agentsonly-inprocess-demo",
             "code_path": str(tmp_path),
@@ -175,7 +176,7 @@ def _write_project(tmp_path: Path) -> str:
             "rest": {
                 "auth": {
                     "jwt": {
-                        "secret_path": str(secret_path),
+                        "secret": "${secrets:jwt}",
                         "algorithms": ["HS256"],
                         "audience": _AUDIENCE,
                     }

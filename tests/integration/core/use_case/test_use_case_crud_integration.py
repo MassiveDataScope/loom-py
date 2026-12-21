@@ -283,7 +283,7 @@ class TestUseCaseCrudIntegration:
         )
 
         raw_cfg = load_config(str(config_file))
-        typed_cfg = section(raw_cfg, "app", _IntegrationAppConfig)
+        typed_cfg = section(raw_cfg, "app", _IntegrationAppConfig, environment=None)
 
         result = Kernel.create(config=typed_cfg, use_cases=[ReadTypedConfigUseCase])
         executor = UseCaseExecutor(result.compiler)

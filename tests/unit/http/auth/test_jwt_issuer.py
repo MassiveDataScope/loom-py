@@ -60,7 +60,7 @@ class TestForIssuer:
             config.roles_claim,
             config.accepted_types,
         ) == (
-            {KID: JwtPublicKey(alg=JwtAlgorithm.EDDSA, pem=ed25519.public_pem)},
+            {KID: JwtPublicKey(alg=JwtAlgorithm.EDDSA, pem=Secret(ed25519.public_pem))},
             (),
             TEST_AUDIENCE,
             TEST_ISSUER,
@@ -94,20 +94,22 @@ class TestForIssuer:
     def test_previous_key_stays_published(
         self, issuer_config: IssuerConfig, ed25519: KeyMaterial
     ) -> None:
-        previous = JwtPublicKey(alg=JwtAlgorithm.EDDSA, pem=KeyMaterial.ed25519().public_pem)
+        previous = JwtPublicKey(
+            alg=JwtAlgorithm.EDDSA, pem=Secret(KeyMaterial.ed25519().public_pem)
+        )
 
         config = JwtAuthConfig.for_issuer(
             issuer_config(ed25519.private_pem, kid="2026-09"), previous_keys={"2026-08": previous}
         )
 
         assert config.public_keys == {
-            "2026-09": JwtPublicKey(alg=JwtAlgorithm.EDDSA, pem=ed25519.public_pem),
+            "2026-09": JwtPublicKey(alg=JwtAlgorithm.EDDSA, pem=Secret(ed25519.public_pem)),
             "2026-08": previous,
         }
 
     @pytest.mark.parametrize(
         "shown",
-        [repr, lambda config: msgspec.json.encode(config).decode()],
+        [repr, lambda config: msgspec.json.encode(dump_config(config)).decode()],
         ids=["repr", "json"],
     )
     def test_private_material_is_not_retained(
@@ -123,7 +125,9 @@ class TestForIssuer:
     def test_reusing_the_issuer_kid_is_refused(
         self, issuer_config: IssuerConfig, ed25519: KeyMaterial
     ) -> None:
-        previous = {KID: JwtPublicKey(alg=JwtAlgorithm.EDDSA, pem=KeyMaterial.ed25519().public_pem)}
+        previous = {
+            KID: JwtPublicKey(alg=JwtAlgorithm.EDDSA, pem=Secret(KeyMaterial.ed25519().public_pem))
+        }
 
         with pytest.raises(ConfigError, match="reuses the issuer kid"):
             JwtAuthConfig.for_issuer(issuer_config(ed25519.private_pem), previous_keys=previous)
@@ -141,7 +145,9 @@ class TestForIssuer:
         self, issuer_config: IssuerConfig, jwt_auth: JwtTestAuth
     ) -> None:
         previous = {
-            "old": JwtPublicKey(alg=JwtAlgorithm.EDDSA, pem=KeyMaterial.ed25519().public_pem)
+            "old": JwtPublicKey(
+                alg=JwtAlgorithm.EDDSA, pem=Secret(KeyMaterial.ed25519().public_pem)
+            )
         }
 
         with pytest.raises(ConfigError, match="asymmetric issuer only"):
@@ -338,7 +344,7 @@ class TestIssuerKeepsTheKeySecret:
             "roles_claim": ROLES_CLAIM,
         }
 
-        config = convert_config(settings, JwtIssuerConfig, strict=False)
+        config = convert_config(settings, JwtIssuerConfig, strict=False, environment=None)
 
         assert config.signing_key == Secret(ed25519.private_pem)
 

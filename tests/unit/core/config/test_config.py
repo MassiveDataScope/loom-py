@@ -133,7 +133,7 @@ class TestConfigSection:
         f = tmp_path / "cfg.yaml"
         f.write_text("database:\n  url: sqlite:///test.db\n  pool_size: 10\n")
         cfg = load_config(str(f))
-        db = section(cfg, "database", DatabaseConfig)
+        db = section(cfg, "database", DatabaseConfig, environment=None)
         assert isinstance(db, DatabaseConfig)
         assert db.url == "sqlite:///test.db"
         assert db.pool_size == 10
@@ -142,14 +142,14 @@ class TestConfigSection:
         f = tmp_path / "cfg.yaml"
         f.write_text("database:\n  url: sqlite:///dev.db\n")
         cfg = load_config(str(f))
-        db = section(cfg, "database", DatabaseConfig)
+        db = section(cfg, "database", DatabaseConfig, environment=None)
         assert db.pool_size == 5  # default
 
     def test_section_nested_key(self, tmp_path: Path) -> None:
         f = tmp_path / "cfg.yaml"
         f.write_text("services:\n  cache:\n    host: redis-host\n    port: 6380\n")
         cfg = load_config(str(f))
-        cache = section(cfg, "services.cache", CacheConfig)
+        cache = section(cfg, "services.cache", CacheConfig, environment=None)
         assert cache.host == "redis-host"
         assert cache.port == 6380
 
@@ -157,7 +157,7 @@ class TestConfigSection:
         f = tmp_path / "cfg.yaml"
         f.write_text("app:\n  debug: true\n  log_level: DEBUG\n")
         cfg = load_config(str(f))
-        app = section(cfg, "app", AppSettings)
+        app = section(cfg, "app", AppSettings, environment=None)
         assert app.debug is True
         assert app.log_level == "DEBUG"
 
@@ -168,7 +168,7 @@ class TestConfigSection:
         f = tmp_path / "cfg.yaml"
         f.write_text("cache:\n  host: ${oc.env:REDIS_HOST}\n")
         cfg = load_config(str(f))
-        cache = section(cfg, "cache", CacheConfig)
+        cache = section(cfg, "cache", CacheConfig, environment=None)
         assert cache.host == "my-redis"
 
     def test_section_scalar_leaf(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -177,8 +177,8 @@ class TestConfigSection:
         f.write_text("api:\n  token: ${oc.env:API_TOKEN}\n  retries: '3'\n")
         cfg = load_config(str(f))
 
-        assert section(cfg, "api.token", str) == "tok-123"
-        assert section(cfg, "api.retries", int) == 3
+        assert section(cfg, "api.token", str, environment=None) == "tok-123"
+        assert section(cfg, "api.retries", int, environment=None) == 3
 
 
 class TestConfigSectionErrors:
@@ -187,21 +187,21 @@ class TestConfigSectionErrors:
         f.write_text("other: value\n")
         cfg = load_config(str(f))
         with pytest.raises(ConfigError, match="not found"):
-            section(cfg, "database", DatabaseConfig)
+            section(cfg, "database", DatabaseConfig, environment=None)
 
     def test_section_validation_failure_raises(self, tmp_path: Path) -> None:
         f = tmp_path / "cfg.yaml"
         f.write_text("database:\n  pool_size: not-a-number\n")  # url missing, pool_size wrong type
         cfg = load_config(str(f))
         with pytest.raises(ConfigError, match="validation"):
-            section(cfg, "database", DatabaseConfig)
+            section(cfg, "database", DatabaseConfig, environment=None)
 
     def test_section_nested_key_missing_intermediate_raises(self, tmp_path: Path) -> None:
         f = tmp_path / "cfg.yaml"
         f.write_text("services:\n  other: value\n")
         cfg = load_config(str(f))
         with pytest.raises(ConfigError, match="not found"):
-            section(cfg, "services.cache", CacheConfig)
+            section(cfg, "services.cache", CacheConfig, environment=None)
 
 
 class TestConfigIncludes:

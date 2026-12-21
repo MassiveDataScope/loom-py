@@ -5,7 +5,7 @@ from __future__ import annotations
 import warnings
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Protocol, TypeVar
+from typing import TYPE_CHECKING, Protocol, TypeVar, runtime_checkable
 
 from loom.connections.aws import AwsClients
 from loom.core.bootstrap import BootstrapError
@@ -168,4 +168,23 @@ class Runtime(Protocol[T_co]):
 
     def mount(self, application: Application) -> T_co:
         """Mount the transport on *application*."""
+        ...
+
+
+@runtime_checkable
+class ServiceRuntime(Protocol):
+    """A runtime that names the service it serves before the configuration is read.
+
+    :func:`~loom.composition.create_app` loads the configuration for that
+    service, so even the ``app`` and ``observability`` sections open only the
+    secrets it lists, and :meth:`~loom.composition.Project.compose` composes
+    the application on a configuration that opens them.
+    """
+
+    @property
+    def service(self) -> str | None:
+        """The service served, by its name under ``services``.
+
+        ``None`` for the one ``app.entry`` names.
+        """
         ...

@@ -38,7 +38,7 @@ def _large_profile() -> StorageProfile:
 
 
 def _resolve(raw: dict[str, Any]) -> StorageConfig:
-    config = convert_storage_config(normalise_storage_section(raw))
+    config = convert_storage_config(normalise_storage_section(raw), environment=None)
     config.validate()
     return config
 
@@ -233,7 +233,9 @@ class TestProfileAcrossIncludes:
         storage.write_text("includes:\n  - common.yaml\n  - sales.yaml\n", encoding="utf-8")
 
         cfg = load_config(str(storage), keyed_collections=STORAGE_KEYED_COLLECTIONS)
-        config = convert_storage_config(normalise_storage_section(_storage_section(cfg)))
+        config = convert_storage_config(
+            normalise_storage_section(_storage_section(cfg)), environment=None
+        )
         config.validate()
 
         assert config.tables[0].name == "sales.orders"
@@ -257,7 +259,7 @@ class TestProfileValidation:
         normalised = normalise_storage_section(raw)
 
         with pytest.raises(msgspec.ValidationError, match="writter"):
-            convert_storage_config(normalised)
+            convert_storage_config(normalised, environment=None)
 
     def test_profile_with_uri_is_rejected(self) -> None:
         raw = {

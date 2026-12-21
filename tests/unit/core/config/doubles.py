@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 import yaml
+from fsspec.implementations.memory import MemoryFileSystem
 
 from loom.core.model import LoomFrozenStruct
 
@@ -74,3 +75,24 @@ DEPLOYED_DOCUMENT: dict[str, Any] = {
         "sessions": {"backend": "dynamodb", "region": "eu-west-1", "table": "t", "read_timeout": 5},
     },
 }
+
+
+class RecordingFileSystem(MemoryFileSystem):
+    """An in-memory filesystem that records every file opened for reading."""
+
+    opened: ClassVar[list[str]] = []
+
+    def _open(self, path: str, mode: str = "rb", *args: Any, **kwargs: Any) -> Any:
+        if "r" in mode:
+            self.opened.append(path)
+        return super()._open(path, mode, *args, **kwargs)
+
+
+class FixedSecretReader:
+    """A secret reader that answers every fetch with *value*, as a JSON key could."""
+
+    def __init__(self, value: object) -> None:
+        self._value = value
+
+    def read(self, source: Any, config: Any) -> object:
+        return self._value

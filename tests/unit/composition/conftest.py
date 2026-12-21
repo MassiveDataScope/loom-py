@@ -11,19 +11,21 @@ from importlib.metadata import EntryPoint
 from importlib.util import find_spec
 from pathlib import Path
 from types import ModuleType
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, Protocol
 
 import pytest
 import pytest_asyncio
 import yaml
 
-from loom.composition import AppConfig, Application, Project, Recipe
+from loom.composition import AppConfig, Application, Project, Recipe, Runtime, create_app
 from loom.core.config import ConfigContext
 from loom.core.model import BaseModel, ColumnField
 from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.core.stores import StorePluginContext
 from loom.rest.model import RestInterface
 from loom.testing import LambdaTestClient, make
+from tests.helpers.aws import moto_client
+from tests.helpers.aws_island import FakeAwsIsland
 from tests.helpers.composition import (
     SQLITE_STORE,
     ProjectFactory,
@@ -62,6 +64,14 @@ else:
     clickhouse_registry = None
 
 __all__ = ["event_loops"]
+
+
+class PaymentsProject(Protocol):
+    def __call__(self, **services: list[str]) -> Project: ...
+
+
+class PaymentsApp(Protocol):
+    def __call__(self, runtime: Runtime[object]) -> object: ...
 
 
 class ConfigFile:
@@ -605,3 +615,125 @@ def project_with_authz() -> Callable[[Project, object], Project]:
         return replace(project, installed=LoadedEntryPoint.with_authz(project.installed, target))
 
     return with_authz
+
+
+@pytest.fixture
+def payments_project(catalogue_config: str, installed: InstalledEntryPoints) -> PaymentsProject:
+    """The catalogue application, whose ``payments`` key only the ``worker`` service lists."""
+    path = Path(catalogue_config)
+    document = yaml.safe_load(path.read_text(encoding="utf-8"))
+    document["secrets"] = {"payment_api_key": {"value": "local-key"}}
+    document["payments"] = {"api_key": "${secrets:payment_api_key}", "timeout_s": 5}
+    document["services"]["worker"]["secrets"] = ["payment_api_key"]
+
+    def load(**services: list[str]) -> Project:
+        for name, secrets in services.items():
+            document["services"][name]["secrets"] = secrets
+        path.write_text(yaml.safe_dump(document), encoding="utf-8")
+        return Project.load(catalogue_config, environment="test", installed=installed)
+
+    return load
+
+
+@pytest.fixture
+def project_named_by_secret(
+    catalogue_config: str, installed: InstalledEntryPoints
+) -> Callable[[], Project]:
+    """Load the catalogue application, whose ``app.name`` reads a secret ``worker`` opens."""
+    path = Path(catalogue_config)
+    document = yaml.safe_load(path.read_text(encoding="utf-8"))
+    document["secrets"] = {"payment_api_key": {"value": "local-key"}}
+    document["app"]["name"] = "${secrets:payment_api_key}"
+    document["services"]["worker"]["secrets"] = ["payment_api_key"]
+    path.write_text(yaml.safe_dump(document), encoding="utf-8")
+
+    def load() -> Project:
+        return Project.load(catalogue_config, environment="test", installed=installed)
+
+    return load
+
+
+class DeployedPayments:
+    """The catalogue application in a deployed environment, its payment key kept in moto's SSM.
+
+    Only ``worker`` lists the key; every client built is recorded on ``island``.
+    """
+
+    def __init__(self, catalogue_config: str, installed: InstalledEntryPoints) -> None:
+        self._config = catalogue_config
+        self._installed = installed
+        self.island = FakeAwsIsland(make_client=lambda service, _config: moto_client(service))
+
+    def keep_key(self) -> None:
+        """Store the payment key in SSM, where the configuration says it is kept."""
+        moto_client("ssm").put_parameter(
+            Name="/catalogue/payment-api-key", Value="ssm-key", Type="SecureString"
+        )
+
+    def load(self, environment: str = "development") -> Project:
+        """Load the application in *environment*, by default ``development``, a deployed one."""
+        path = Path(self._config)
+        document = yaml.safe_load(path.read_text(encoding="utf-8"))
+        document["secrets"] = {"payment_api_key": {"ssm": "/catalogue/payment-api-key"}}
+        document["payments"] = {"api_key": "${secrets:payment_api_key}", "timeout_s": 5}
+        document["services"]["worker"]["secrets"] = ["payment_api_key"]
+        path.write_text(yaml.safe_dump(document), encoding="utf-8")
+        return Project.load(self._config, environment=environment, installed=self._installed)
+
+
+@pytest.fixture
+def deployed_payments(
+    catalogue_config: str,
+    installed: InstalledEntryPoints,
+    mocked_aws: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> DeployedPayments:
+    del mocked_aws
+    deployed = DeployedPayments(catalogue_config, installed)
+    deployed.island.install(monkeypatch)
+    return deployed
+
+
+@pytest.fixture
+def pushgateway_project(
+    catalogue_config: str,
+    installed: InstalledEntryPoints,
+    mocked_aws: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Project:
+    """The catalogue application pushing metrics to a URL in SSM that only ``worker`` opens.
+
+    Loaded serving no service, so every secret opens and the URL is fetched.
+    """
+    del mocked_aws
+    moto_client("ssm").put_parameter(
+        Name="/catalogue/pushgateway-url", Value="http://push.example:9091", Type="SecureString"
+    )
+    FakeAwsIsland(make_client=lambda service, _config: moto_client(service)).install(monkeypatch)
+    path = Path(catalogue_config)
+    document = yaml.safe_load(path.read_text(encoding="utf-8"))
+    document["secrets"] = {"pushgateway_url": {"ssm": "/catalogue/pushgateway-url"}}
+    document["observability"] = {
+        "prometheus": {"enabled": True, "pushgateway_url": "${secrets:pushgateway_url}"}
+    }
+    document["services"]["worker"]["secrets"] = ["pushgateway_url"]
+    path.write_text(yaml.safe_dump(document), encoding="utf-8")
+    return Project.load(catalogue_config, environment="test", installed=installed)
+
+
+@pytest.fixture
+def payments_app(catalogue_config: str, installed: InstalledEntryPoints) -> PaymentsApp:
+    """``create_app`` on the catalogue application, whose ``app.name`` only ``worker`` opens."""
+    path = Path(catalogue_config)
+    document = yaml.safe_load(path.read_text(encoding="utf-8"))
+    document["secrets"] = {"payment_api_key": {"value": "local-key"}}
+    document["app"]["name"] = "${secrets:payment_api_key}"
+    document["services"]["worker"]["secrets"] = ["payment_api_key"]
+    path.write_text(yaml.safe_dump(document), encoding="utf-8")
+
+    def create(runtime: Runtime[object]) -> object:
+        return create_app(
+            catalogue_config, runtime=runtime, environment="test", installed=installed
+        )
+
+    return create

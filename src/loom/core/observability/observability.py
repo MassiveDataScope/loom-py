@@ -366,15 +366,30 @@ class Observability:
             service_name=service_name,
             service_version=service_version,
         )
-        otel_config = config.otel.config
-        otel_service = (
-            DEFAULT_SERVICE_NAME
-            if otel_config is None
-            else otel_config.resolve_service_name(service_name)
-        )
         if config.log.enabled:
-            cls._install_logging(config, identity, otel_config, otel_service, log_stream)
+            cls._install_logging(config, identity, log_stream)
         SubjectHasher(config.log.subject_key).install()
+        return cls._built(config, identity)
+
+    def serving(self, config: ObservabilityConfig) -> Self:
+        """The observers and tracer *config* builds, writing records as this runtime does.
+
+        The process keeps the logging and the subject hasher
+        :meth:`from_config` installed; only what *config* builds for this
+        runtime is built again, so nothing read under another configuration
+        stays in it.
+
+        Args:
+            config: The ``observability`` section, decoded from the
+                configuration the new runtime serves.
+        """
+        return self._built(config, self._log_identity)
+
+    @classmethod
+    def _built(cls, config: ObservabilityConfig, identity: LogIdentity) -> Self:
+        """The observers, tracer and scrape settings of *config*; the process is left as it is."""
+        otel_config = config.otel.config
+        otel_service = cls._otel_service(otel_config, identity)
         observers: list[LifecycleObserver] = []
         if config.log.enabled:
             observers.append(LogLifecycleObserver())
@@ -405,14 +420,19 @@ class Observability:
         )
 
     @staticmethod
+    def _otel_service(otel_config: OtelConfig | None, identity: LogIdentity) -> str:
+        """The OTEL ``service.name``: the OTEL configuration's, else ``app.name``."""
+        if otel_config is None:
+            return DEFAULT_SERVICE_NAME
+        return otel_config.resolve_service_name(identity.service_name)
+
+    @classmethod
     def _install_logging(
-        config: ObservabilityConfig,
-        identity: LogIdentity,
-        otel_config: OtelConfig | None,
-        otel_service: str,
-        log_stream: TextIO | None,
+        cls, config: ObservabilityConfig, identity: LogIdentity, log_stream: TextIO | None
     ) -> None:
         """Install the log handler and any OTEL handler before observers can emit."""
+        otel_config = config.otel.config
+        otel_service = cls._otel_service(otel_config, identity)
         handlers: list[logging.Handler] = []
         if config.otel.exports_logs and otel_config is not None:
             from loom.core.observability.observer.otel import OtelExport

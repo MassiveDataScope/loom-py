@@ -12,11 +12,11 @@ import re
 from collections.abc import Iterator, Mapping, Sequence
 from functools import cache
 from itertools import islice
-from typing import Any, Generic, TypeVar, get_origin
+from typing import Any, Generic, NoReturn, Protocol, TypeVar, get_origin
 
 import msgspec
 
-from loom.core.errors import InvalidType, InvalidValue
+from loom.core.errors import InvalidType, InvalidValue, SecretNotGranted
 from loom.core.model.inference import Annotation
 
 T = TypeVar("T")
@@ -109,6 +109,10 @@ class Dsn:
         _body, query, _fragment = _split_address(self._value)
         return frozenset(name for name, _mark, _item in _query_items(query))
 
+    def carries_secret(self) -> bool:
+        """Whether the address carries a password or a secret query value, which its text hides."""
+        return mask_dsn(self._value) != self._value
+
     def has_userinfo(self) -> bool:
         """Whether the authority carries a user, with or without a password."""
         body, _query, _fragment = _split_address(self._value)
@@ -133,6 +137,163 @@ class Dsn:
 
     def __hash__(self) -> int:
         return hash(self._value)
+
+
+class SecretOpener(Protocol):
+    """What opens a secret by its name: the secrets of one configuration context."""
+
+    def open(self, name: str, kind: Any = Any) -> Any:
+        """The value of secret *name*, read as *kind*.
+
+        Raises:
+            SecretNotGranted: When the context does not open *name*.
+        """
+        ...
+
+
+class SecretRef(Secret[Any]):
+    """A secret by its name under ``secrets``, its value read only by :meth:`reveal`.
+
+    ``${secrets:<name>}`` resolves to a reference with no opener. A
+    configuration context binds it to the secrets it opens when a section
+    leaves it; :meth:`reveal` then asks them for the value. Equality, hash and
+    copies go by the name and never read the value; a reference is not pickled,
+    since a secret never leaves its process.
+
+    A reference with no opener raises on :meth:`reveal` and on ``str``: a text
+    built around it fails instead of carrying the mask.
+
+    Args:
+        name: The secret, by its name under ``secrets``.
+        opener: The secrets of the context that read it, or ``None`` before any did.
+        kind: The type its value is read as: the inner type of the ``Secret``
+            field that holds it, ``str`` for a ``Dsn``, ``Any`` elsewhere.
+    """
+
+    __slots__ = ("_kind", "_opener", "name")
+
+    def __init__(self, name: str, opener: SecretOpener | None = None, kind: Any = Any) -> None:
+        self.name = name
+        self._opener = opener
+        self._kind = kind
+
+    def bound(self, opener: SecretOpener) -> SecretRef:
+        """This reference, read through *opener*."""
+        return SecretRef(self.name, opener, self._kind)
+
+    def typed(self, kind: Any) -> SecretRef:
+        """This reference, its value read as *kind*."""
+        return SecretRef(self.name, self._opener, kind)
+
+    def reveal(self) -> Any:
+        """Return the secret's value, read by the secrets the reference is bound to.
+
+        Raises:
+            SecretNotGranted: When the reference is bound to no secrets, or
+                they do not open it.
+            ConfigError: When the value is not of the type it is read as,
+                naming the secret, never the value.
+        """
+        if self._opener is None:
+            raise SecretNotGranted(self.name)
+        return self._opener.open(self.name, self._kind)
+
+    def as_dsn(self) -> DsnRef:
+        """This secret, read into a :class:`Dsn` field as text."""
+        return DsnRef(self.typed(str))
+
+    def __str__(self) -> str:
+        if self._opener is None:
+            raise SecretNotGranted(self.name)
+        return MASK
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, SecretRef) and other.name == self.name
+
+    def __hash__(self) -> int:
+        return hash((SecretRef, self.name))
+
+    def __copy__(self) -> SecretRef:
+        return self
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> SecretRef:
+        return self
+
+    def __reduce__(self) -> NoReturn:
+        raise TypeError(
+            f"secret {self.name!r} is read in the process that opens it and is not pickled: "
+            "pass the configuration and read the secret where it is used"
+        )
+
+
+class DsnRef(Dsn):
+    """An address held in a secret, read by its name; it displays as ``***``.
+
+    The address and its parts are read from :meth:`SecretRef.reveal`, each
+    time they are asked for.
+
+    Args:
+        secret: The reference to the secret holding the address.
+    """
+
+    __slots__ = ("_secret",)
+
+    def __init__(self, secret: SecretRef) -> None:
+        self._secret = secret
+
+    def reveal(self) -> str:
+        """Return the address, read from the secret.
+
+        Raises:
+            SecretNotGranted: As :meth:`SecretRef.reveal`.
+            ConfigError: When the secret is not text, as :meth:`SecretRef.reveal`.
+            InvalidValue: When the address carries an empty password.
+        """
+        return self._address().reveal()
+
+    @property
+    def scheme(self) -> str:
+        """The scheme of the address, as :meth:`Dsn.scheme` reads it."""
+        return self._address().scheme
+
+    def query_names(self) -> frozenset[str]:
+        """The query parameters of the address, as :meth:`Dsn.query_names` reads them."""
+        return self._address().query_names()
+
+    def has_userinfo(self) -> bool:
+        """Whether the address carries a user, as :meth:`Dsn.has_userinfo` reads it."""
+        return self._address().has_userinfo()
+
+    def carries_secret(self) -> bool:
+        """Whether the address carries a secret, as :meth:`Dsn.carries_secret` reads it."""
+        return self._address().carries_secret()
+
+    def _address(self) -> Dsn:
+        return Dsn(self._secret.reveal())
+
+    def __repr__(self) -> str:
+        return MASK
+
+    def __str__(self) -> str:
+        return str(self._secret)
+
+    def __format__(self, format_spec: str) -> str:
+        return MASK
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, DsnRef) and other._secret == self._secret
+
+    def __hash__(self) -> int:
+        return hash((DsnRef, self._secret))
+
+    def __copy__(self) -> DsnRef:
+        return self
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> DsnRef:
+        return self
+
+    def __reduce__(self) -> NoReturn:
+        self._secret.__reduce__()
 
 
 class RedactedMap(Mapping[str, Any]):
@@ -166,10 +327,14 @@ class RedactedMap(Mapping[str, Any]):
     def reveal(self) -> dict[str, Any]:
         """Return a copy of the mapping, secrets included.
 
-        Dicts, lists and tuples are copied. Any other object is the one that
-        was stored, so a driver keeps a ``mappingproxy`` it was given.
+        Dicts, lists and tuples are copied, and a :class:`SecretRef` at any
+        level is its value. Any other object is the one that was stored, so a
+        driver keeps a ``mappingproxy`` it was given.
+
+        Raises:
+            SecretNotGranted: As :meth:`SecretRef.reveal`.
         """
-        return _owned_mapping(self._value)
+        return {key: _revealed_copy(item) for key, item in self._value.items()}
 
     def identity(self) -> tuple[tuple[str, object], ...]:
         """Hashable identity. Its ``repr`` hides secret values."""
@@ -515,6 +680,19 @@ def _owned_copy(value: Any) -> Any:
     return value
 
 
+def _revealed_copy(value: Any) -> Any:
+    """Copy as :func:`_owned_copy` does, each :class:`SecretRef` replaced by its value."""
+    if isinstance(value, SecretRef):
+        return value.reveal()
+    if isinstance(value, dict):
+        return {key: _revealed_copy(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_revealed_copy(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_revealed_copy(item) for item in value)
+    return value
+
+
 def _reject_blank_secret_entries(value: object, prefix: str) -> None:
     if isinstance(value, Mapping):
         for key, item in value.items():
@@ -544,6 +722,8 @@ def _freeze(value: object) -> object:
         return _identity_mapping(value)
     if isinstance(value, (list, tuple)):
         return tuple(_freeze(item) for item in value)
+    if isinstance(value, SecretRef):
+        return value
     if isinstance(value, Secret):
         return Secret(_freeze(value.reveal()))
     if isinstance(value, Dsn):
@@ -556,8 +736,11 @@ def _freeze(value: object) -> object:
 __all__ = [
     "MASK",
     "Dsn",
+    "DsnRef",
     "RedactedMap",
     "Secret",
+    "SecretOpener",
+    "SecretRef",
     "ensure_redacted",
     "is_secret_name",
     "mask_dsn",

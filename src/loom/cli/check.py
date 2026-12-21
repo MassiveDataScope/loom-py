@@ -4,7 +4,7 @@ Meant for CI: it loads the configuration the application would load, runs
 every deploy check whatever the environment, prints each finding with its id
 and hint, and exits ``1`` when an error remains. loom's checks read keys as
 written and resolve no placeholder; the configuration loads with loom's
-default resolvers, so a ``${secrets:...}`` value no check reads is left alone.
+default resolvers, so a ``${secrets:<name>}`` value no check reads is left alone.
 
 The checks of a configuration path run when the configuration declares it
 (``app.rest`` also when ``app.entry`` is ``fastapi``), and the report lists

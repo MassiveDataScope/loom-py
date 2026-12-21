@@ -110,8 +110,8 @@ token are not served to another scope.
 ### Keys and rotation
 
 - `stores.settings.cursors` holds `current_key_id` and `keys`, a mapping of key
-  id to exactly one source: `path` (a file, the same contract as
-  `JwtAuthConfig.secret_path`) or `env` (an environment variable, which is
+  id to exactly one source: `path` (a file, read as a `file` entry of
+  `secrets` is) or `env` (an environment variable, which is
   how ECS and Fargate inject secrets). Key material never appears in the
   configuration struct, so a configuration dump cannot leak it, and a
   configuration error names the key id, never the key or its path.

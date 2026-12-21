@@ -75,7 +75,7 @@ resolvers among them) would otherwise load the store ports.
 | Engine | Type | Contexts |
 |---|---|---|
 | Relational | `DatabaseConfig` (`loom.core.stores.database`) | `database` for the API, the worker, streaming, migrations and the row-level-security tooling |
-| AWS | `AwsClientConfig` | `persistence.dynamodb` (+ `table`), `storage.dynamodb`, the `secrets`/`ssm` resolvers, the SNS notifier |
+| AWS | `AwsClientConfig` | `persistence.dynamodb` (+ `table`), `storage.dynamodb`, the `secrets` resolver, the SNS notifier |
 | MongoDB | `MongoConnection` | `persistence.mongo` (+ repository keys), `storage.mongo`, `mongo.source(s)` (+ change-stream keys) |
 | ClickHouse | `ClickHouseConnection` | `sql.connections.<name>` (+ roles and limits), `storage.clickhouse`, `database.<name>` of a streaming sink |
 

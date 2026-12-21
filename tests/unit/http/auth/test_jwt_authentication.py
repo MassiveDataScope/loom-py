@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
-from pathlib import Path
 from typing import Any
 
 import httpx
@@ -15,14 +14,14 @@ import pytest
 from loom.core.config import ConfigContext
 from loom.core.config.convert import dump_config
 from loom.core.config.errors import ConfigError
+from loom.core.model.redaction import Secret
 from loom.http.auth.config import JwtAuthConfig, RestAuthConfig
 from loom.http.auth.jwt import JwtAuthenticator
 from loom.http.auth.keys import JwtAlgorithm, Key
-from loom.testing import make
 from loom.testing.jwt_auth import TEST_AUDIENCE, JwtTestAuth
 from tests.helpers.extras import without_extra
 from tests.unit.http.auth.doubles import Bearer, JwtGet
-from tests.unit.http.doubles import ROLES_CLAIM, HmacConfig, SecretFile, SignToken
+from tests.unit.http.doubles import ROLES_CLAIM, HmacConfig, SignToken
 
 _EMAIL = "ada@example.com"
 
@@ -30,16 +29,12 @@ _REFUSAL_MESSAGE = "Authentication required: missing or invalid credentials."
 
 
 class TestJwtConfigValidation:
-    def test_config_parses_from_the_app_rest_auth_jwt_section(
-        self, secret_file: SecretFile
-    ) -> None:
+    def test_config_parses_from_the_app_rest_auth_jwt_section(self, jwt_auth: JwtTestAuth) -> None:
         """The YAML section binds with the documented defaults (leeway 0)."""
         ctx = ConfigContext.from_dict(
             {
                 "app": {
-                    "rest": {
-                        "auth": {"jwt": {"secret_path": secret_file(), "algorithms": ["HS256"]}}
-                    }
+                    "rest": {"auth": {"jwt": {"secret": jwt_auth.secret, "algorithms": ["HS256"]}}}
                 }
             }
         )
@@ -73,7 +68,7 @@ class TestJwtConfigValidation:
                     "public_keys": {"k1": "-----BEGIN PUBLIC KEY-----"},
                     "algorithms": (JwtAlgorithm.HS256,),
                 },
-                "exactly one of 'secret', 'secret_path' or 'public_keys'",
+                "exactly one of 'secret' or 'public_keys'",
             ),
             (
                 {"algorithms": (JwtAlgorithm.HS256, "none")},
@@ -82,23 +77,23 @@ class TestJwtConfigValidation:
             ({"algorithms": ()}, "exactly one algorithm"),
             (
                 {"algorithms": (JwtAlgorithm.RS256,)},
-                "'RS256' needs 'public_keys', not 'secret_path'",
+                "'RS256' needs 'public_keys', not 'secret'",
             ),
         ],
         ids=["two-key-sources", "none-among-others", "empty-allowlist", "rs-with-a-secret"],
     )
-    def test_an_incoherent_secret_path_config_is_refused(
-        self, settings: dict[str, Any], match: str, secret_file: SecretFile
+    def test_an_incoherent_secret_config_is_refused(
+        self, settings: dict[str, Any], match: str, jwt_auth: JwtTestAuth
     ) -> None:
         with pytest.raises(ConfigError, match=match):
-            JwtAuthConfig(secret_path=secret_file(), **settings)
+            JwtAuthConfig(secret=Secret(jwt_auth.secret), **settings)
 
     @pytest.mark.parametrize(
         ("settings", "match"),
         [
             (
                 {"algorithms": (JwtAlgorithm.HS256,)},
-                "exactly one of 'secret', 'secret_path' or 'public_keys'",
+                "exactly one of 'secret' or 'public_keys'",
             ),
             (
                 {
@@ -205,21 +200,6 @@ class TestJwtRequestAuthentication:
 
 
 class TestJwtConfigHidesTheSecret:
-    @pytest.mark.parametrize(
-        "shown",
-        [
-            repr,
-            lambda config: msgspec.json.encode(config).decode(),
-            lambda config: str(msgspec.to_builtins(config)),
-        ],
-        ids=["repr", "json", "builtins"],
-    )
-    def test_the_secret_path_form_never_holds_the_secret(
-        self, shown: Callable[[JwtAuthConfig], str], hmac_config: HmacConfig, jwt_auth: JwtTestAuth
-    ) -> None:
-        """The released ``secret_path`` form keeps the value out of the struct entirely."""
-        assert jwt_auth.secret not in shown(hmac_config())
-
     def test_the_loaded_key_holds_the_secret(
         self, loaded_hmac_key: Key, jwt_auth: JwtTestAuth
     ) -> None:
@@ -253,19 +233,6 @@ class TestJwtConfigHidesTheSecret:
     def test_a_secret_given_as_plain_text_is_refused(self, jwt_auth: JwtTestAuth) -> None:
         with pytest.raises(TypeError, match="secret must be Secret"):
             JwtAuthConfig(secret=jwt_auth.secret, algorithms=(JwtAlgorithm.HS256,))  # type: ignore[arg-type]
-
-    def test_an_unreadable_secret_path_chains_no_os_error(self, tmp_path: Path) -> None:
-        """``from None`` matters: an ``OSError`` in a chained traceback would print the path."""
-        config = make(
-            JwtAuthConfig,
-            secret_path=str(tmp_path / "absent.key"),
-            algorithms=(JwtAlgorithm.HS256,),
-        )
-
-        with pytest.raises(ConfigError, match="FileNotFoundError") as caught:
-            config.keyring()
-
-        assert caught.value.__cause__ is None
 
 
 class TestMissingPyjwtExtra:

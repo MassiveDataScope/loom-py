@@ -90,7 +90,7 @@ class SettleInvoice(Job[None]):
 """
 
 _SENTINEL = "resolved-secret-value"
-_JOB_SECRETS = {"secrets": ["/shop/jwt"], "ssm_parameters": []}
+_JOB_SECRETS: dict[str, list[str]] = {"secrets": [], "ssm_parameters": [], "s3_objects": []}
 
 _SENDING_JOBS_SOURCE = """\
 from loom.core.job.job import Job
@@ -137,7 +137,9 @@ _RECEIPTS_QUEUE = SetKey(
 )
 
 
-_JWT_SECRET = "app.rest.auth.jwt.secret_path"
+_JWT_SECRET = "app.rest.auth.jwt.secret"
+_STORE_URL = "stores.default.url"
+_PUBLIC_OPENS_THE_STORE = SetKey("services.public.stores", ["default"])
 _APP_AUTH = "app.rest.auth"
 _TRIGGER_AUTH = "services.admin.trigger.auth"
 _WRITTEN_AUTH_CASES = pytest.mark.parametrize(
@@ -167,7 +169,7 @@ class TestDeployManifest:
         app_auth = {
             "jwt": {
                 "algorithms": ["HS256"],
-                "secret_path": "***",
+                "secret": "***",
                 "audience": "shop-api",
                 "issuer": "shop-idp",
             }
@@ -175,9 +177,9 @@ class TestDeployManifest:
         admin_auth = {
             "jwt": {
                 "algorithms": ["HS256"],
-                "audience": "${ssm:/shop/admin-audience}",
+                "audience": "shop-admin",
                 "issuer": "shop-idp",
-                "secret_path": "***",
+                "secret": "***",
             }
         }
         return {
@@ -207,6 +209,7 @@ class TestDeployManifest:
                     },
                     "secrets": ["/shop/admin-key", "/shop/jwt"],
                     "ssm_parameters": ["/shop/admin-audience"],
+                    "s3_objects": [],
                 },
                 "alerts": {
                     "source": "sns",
@@ -264,8 +267,9 @@ class TestDeployManifest:
                     },
                     "secrets": ["/shop/jwt"],
                     "ssm_parameters": [],
+                    "s3_objects": [],
                 },
-                # The worker lists app.rest.auth's secret: it resolves the whole app section.
+                # The worker reads the app section, app.rest.auth's secret left closed.
                 "worker": {
                     "source": "jobs",
                     "via": None,
@@ -281,8 +285,7 @@ class TestDeployManifest:
                         "report_batch_item_failures": True,
                         "dead_letter_required": True,
                     },
-                    "secrets": ["/shop/jwt"],
-                    "ssm_parameters": [],
+                    **_JOB_SECRETS,
                 },
             },
         }
@@ -346,7 +349,7 @@ class TestDeployManifest:
         manifest = DeployManifest.from_project(LoomProject.as_written(str(path)))
 
         assert manifest.services["admin"].event["auth"] == {}
-        assert manifest.services["public"].event["auth"]["jwt"]["secret_path"] == "***"
+        assert manifest.services["public"].event["auth"]["jwt"]["secret"] == "***"
 
     def test_manifest_keeps_absent_auth_null(self, project: Project) -> None:
         path = project(SetKey(_APP_AUTH, _DELETE))
@@ -435,6 +438,105 @@ class TestDeployManifest:
         services = json.loads(result.stdout)["services"]
         assert {service["runtime"]["handler"] for service in services.values()} == {"entry.app"}
 
+    def test_a_service_lists_the_secrets_it_declares_by_where_each_is_kept(
+        self, project: Project
+    ) -> None:
+        path = project(SetKey("services.worker.secrets", ["admin_audience", "jwt"]))
+
+        result = self._manifest(path, *_WORKER_ONLY)
+
+        assert result.exit_code == 0, result.stderr
+        worker = json.loads(result.stdout)["services"]["worker"]
+        assert (worker["secrets"], worker["ssm_parameters"]) == (
+            ["/shop/jwt"],
+            ["/shop/admin-audience"],
+        )
+
+    def test_a_secret_kept_as_a_value_gives_no_service_access_to_anything(
+        self, project: Project
+    ) -> None:
+        path = project(
+            SetKey("secrets.jwt", {"value": "local-jwt"}),
+            SetKey("checks.silenced", ["loom.cursors.E001", "loom.secrets.E004"]),
+        )
+
+        result = self._manifest(path, "--service", "public")
+
+        assert result.exit_code == 0, result.stderr
+        assert json.loads(result.stdout)["services"]["public"]["secrets"] == []
+
+    def test_a_file_secret_in_s3_gives_its_services_read_access_to_the_object(
+        self, project: Project
+    ) -> None:
+        path = project(
+            SetKey("secrets.jwt", {"file": "s3://shop-keys/%LOOM_ENV%/jwt.pem"}),
+            SetKey("services.worker.secrets", ["jwt"]),
+        )
+
+        result = self._manifest(path, *_WORKER_ONLY)
+
+        assert result.exit_code == 0, result.stderr
+        worker = json.loads(result.stdout)["services"]["worker"]
+        assert (worker["secrets"], worker["s3_objects"]) == (
+            [],
+            ["s3://shop-keys/%LOOM_ENV%/jwt.pem"],
+        )
+
+    def test_a_local_file_secret_gives_no_service_access_to_anything(
+        self, project: Project
+    ) -> None:
+        path = project(
+            SetKey("secrets.jwt", {"file": "/run/secrets/jwt.pem"}),
+            SetKey("services.worker.secrets", ["jwt"]),
+        )
+
+        result = self._manifest(path, *_WORKER_ONLY)
+
+        assert result.exit_code == 0, result.stderr
+        worker = json.loads(result.stdout)["services"]["worker"]
+        assert (worker["secrets"], worker["s3_objects"]) == ([], [])
+
+    @pytest.mark.parametrize(
+        "key", ["shop.webhook", "stores.settings.cursors.key", "stores.default.url"]
+    )
+    def test_a_value_fetching_by_path_refuses_the_manifest(
+        self, project: Project, key: str
+    ) -> None:
+        path = project(SetKey(key, "${ssm:/shop/webhook}"))
+
+        result = self._manifest(path)
+
+        assert (result.exit_code, result.stdout) == (1, "")
+        assert f"{key} reads ${{ssm:...}}, which fetches by a path" in result.stderr
+
+    def test_a_store_opens_the_secret_it_reads_for_the_services_that_open_it(
+        self, project: Project
+    ) -> None:
+        result = self._manifest(project(_PUBLIC_OPENS_THE_STORE))
+
+        assert result.exit_code == 0, result.stderr
+        services = json.loads(result.stdout)["services"]
+        assert {name: service["ssm_parameters"] for name, service in services.items()} == {
+            "public": ["/shop/db-url"],
+            "admin": ["/shop/admin-audience"],
+            "worker": [],
+            "invoices_in": [],
+            "alerts": [],
+        }
+
+    def test_a_service_listing_a_secret_secrets_does_not_declare_refuses_the_manifest(
+        self, project: Project
+    ) -> None:
+        path = project(
+            SetKey("services.worker.secrets", ["mail_token"]),
+            SetKey("checks.silenced", ["loom.cursors.E001", "loom.secrets.E003"]),
+        )
+
+        result = self._manifest(path, *_WORKER_ONLY)
+
+        assert (result.exit_code, result.stdout) == (1, "")
+        assert "secrets declares no secret 'mail_token'" in result.stderr
+
     def test_a_service_lists_its_stores_sorted_and_its_exposure(self, project: Project) -> None:
         path = project(
             SetKey("services.public.stores", ["reports", "default"]),
@@ -450,6 +552,7 @@ class TestDeployManifest:
             **expected,
             "stores": ["default", "reports"],
             "ssm_parameters": ["/shop/db-url"],
+            "s3_objects": [],
             "event": {**expected["event"], "exposure": "internet"},
         }
 
@@ -609,7 +712,7 @@ class TestDeployManifest:
             ),
             (SetKey(_HANDLER, "entry"), (), "must be 'module.attribute'"),
             (
-                SetKey("sqs.queues.jobs.url", "${ssm:/shop/url}"),
+                SetKey("sqs.queues.jobs.url", "${oc.env:JOBS_QUEUE_URL}"),
                 (),
                 "sqs.queues.jobs.url must be written",
             ),
@@ -650,17 +753,25 @@ class TestDeployManifest:
                 "services.función must be named by a Python identifier",
             ),
             (
-                SetKey(_JWT_SECRET, "${secrets:${oc.env:JWT}}"),
+                SetKey(_STORE_URL, "${secrets:${oc.env:DB}}"),
                 (),
-                f"{_JWT_SECRET} nests a placeholder",
+                f"{_STORE_URL} reads ${{secrets:...}}, which fetches by a path",
             ),
             (
-                SetKey(_JWT_SECRET, "${ secrets : /shop/${oc.env:JWT} }"),
+                SetKey(_STORE_URL, "${ secrets : /shop/${oc.env:DB} }"),
                 (),
-                f"{_JWT_SECRET} nests a placeholder",
+                f"{_STORE_URL} reads ${{secrets:...}}, which fetches by a path",
             ),
-            (SetKey(_JWT_SECRET, "${secrets:/shop/*}"), (), "'/shop/*' holds a wildcard"),
-            (SetKey(_JWT_SECRET, "${ssm:/shop/key?}"), (), "'/shop/key?' holds a wildcard"),
+            (
+                SetKey("secrets.jwt", {"secretsmanager": "/shop/*"}),
+                (),
+                "'/shop/*' holds a wildcard",
+            ),
+            (
+                SetKey("secrets.admin_audience", {"ssm": "/shop/key?"}),
+                (),
+                "'/shop/key?' holds a wildcard",
+            ),
             (
                 SetKey("app.rest.disable_routes", [{"method": "GET", "path": "/nowhere"}]),
                 (),
@@ -668,7 +779,7 @@ class TestDeployManifest:
             ),
             (_unchanged, ("--service", "billing"), "declares no service 'billing'"),
             (
-                SetKey("stores.raw", {"backend": "s3", "bucket": "${ssm:/shop/bucket}"}),
+                SetKey("stores.raw", {"backend": "s3", "bucket": "${oc.env:SHOP_BUCKET}"}),
                 (),
                 "stores.raw.bucket must be written",
             ),
@@ -811,25 +922,30 @@ class TestDeployManifest:
         assert "'MissingJob', which is no discovered Job" in result.stderr
 
     @pytest.mark.parametrize(
-        ("written", "named"),
-        [
-            ("${ secrets : /shop/spaced }", "/shop/spaced"),
-            ("${secrets: '/shop/quoted' }", "/shop/quoted"),
-            ('${ secrets:"/shop/json.key"}', "/shop/json"),
-        ],
-        ids=["spaces", "single-quotes", "double-quotes-json-tail"],
+        "written",
+        ["${ secrets : db_url }", "${secrets: 'db_url' }", '${ secrets:"db_url"}'],
+        ids=["spaces", "single-quotes", "double-quotes"],
     )
-    def test_a_placeholder_written_with_spaces_or_quotes_is_named(
-        self, project: Project, written: str, named: str
+    def test_a_store_reading_a_secret_with_spaces_or_quotes_opens_it(
+        self, project: Project, written: str
     ) -> None:
-        result = self._manifest(project(SetKey(_JWT_SECRET, written)), "--service", "public")
+        path = project(
+            _PUBLIC_OPENS_THE_STORE,
+            SetKey(_STORE_URL, written),
+            SetKey("secrets.db_url", {"secretsmanager": "/shop/json.key"}),
+        )
+
+        result = self._manifest(path, "--service", "public")
 
         assert result.exit_code == 0, result.stderr
-        assert json.loads(result.stdout)["services"]["public"]["secrets"] == [named]
+        assert json.loads(result.stdout)["services"]["public"]["secrets"] == [
+            "/shop/json",
+            "/shop/jwt",
+        ]
 
     def test_no_variable_is_read(self, project: Project, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("LEAK", _SENTINEL)
-        leaking = SetKey(_JWT_SECRET, "${secrets:/shop/${oc.env:LEAK}}")
+        leaking = SetKey(_STORE_URL, "${secrets:/shop/${oc.env:LEAK}}")
 
         result = self._manifest(project(leaking))
 
@@ -946,12 +1062,12 @@ class TestDeployVerify:
         assert result.stdout.splitlines() == []
         assert "observability.otel.export_logs requires" in result.stderr
 
-    def test_an_unresolvable_placeholder_is_named_by_its_key(self, project: Project) -> None:
+    def test_a_secret_that_cannot_be_read_is_named_at_start_up(self, project: Project) -> None:
         result = self._verify(project())
 
         assert result.exit_code == 1
         assert result.stdout.splitlines() == []
-        assert _JWT_SECRET in result.stderr
+        assert "secret 'admin_audience' could not be read from ssm" in result.stderr
 
     @pytest.mark.parametrize(
         ("edit", "options", "refusal", "failing", "composed"),
@@ -993,7 +1109,9 @@ class TestDeployVerify:
         composed: tuple[str, ...],
     ) -> None:
         (tmp_path / "src" / package / "catalog.py").write_text(_CATALOG_SOURCE, encoding="utf-8")
-        catalog = SetKey("services.catalog", _trigger("http", interfaces=["ItemInterface"]))
+        catalog = SetKey(
+            "services.catalog", _trigger("http", ["jwt"], interfaces=["ItemInterface"])
+        )
         config = project(edit, catalog)
 
         result = self._verify(config, *options)

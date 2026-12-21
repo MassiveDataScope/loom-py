@@ -83,13 +83,34 @@ def store_context(store: Mapping[str, object] | None = None, **sections: object)
     )
 
 
+@dataclass(frozen=True, slots=True)
+class SignedCursors:
+    """Cursors signed with a key kept in a file under ``secrets``, as a deployment keeps it.
+
+    Args:
+        key_file: The file holding the base64 signing key.
+    """
+
+    key_file: Path
+
+    @property
+    def settings(self) -> dict[str, Any]:
+        """The ``stores.settings`` section, reading the key by its name."""
+        keys = {"k1": "${secrets:cursor_k1}"}
+        return {"cursors": {"signing": "signed", "current_key_id": "k1", "keys": keys}}
+
+    @property
+    def secrets(self) -> dict[str, Any]:
+        """The ``secrets`` entry declaring where the key is kept."""
+        return {"cursor_k1": {"file": str(self.key_file)}}
+
+
 @pytest.fixture
-def signed_cursors(tmp_path: Path) -> dict[str, Any]:
-    """Provide a ``stores.settings`` section with a signing key on disk."""
-    key = tmp_path / "cursor.key"
-    key.write_text(base64.b64encode(secrets.token_bytes(32)).decode(), encoding="utf-8")
-    keys = {"k1": {"path": str(key)}}
-    return {"cursors": {"signing": "signed", "current_key_id": "k1", "keys": keys}}
+def signed_cursors(tmp_path_factory: pytest.TempPathFactory) -> SignedCursors:
+    """Cursors signed with a fresh key kept in a file."""
+    key_file = tmp_path_factory.mktemp("cursor-key") / "k1"
+    key_file.write_text(base64.b64encode(secrets.token_bytes(32)).decode(), encoding="utf-8")
+    return SignedCursors(key_file)
 
 
 _MODULE_PREFIX = "loom_config_fixture_app"

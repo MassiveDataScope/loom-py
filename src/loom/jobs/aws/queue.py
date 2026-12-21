@@ -121,9 +121,14 @@ class QueueConfig(QueueAttributes, frozen=True, kw_only=True, forbid_unknown_fie
         """
         written = ctx.raw("sqs.queues", {})
         cls.check_written_shape(written, "sqs.queues")
-        queues = convert_section(written, "sqs.queues", dict[str, QueueConfig])
+        queues = convert_section(
+            written, "sqs.queues", dict[str, QueueConfig], environment=ctx.environment
+        )
         defaults = convert_section(
-            ctx.raw("sqs.queue_defaults", {}), "sqs.queue_defaults", QueueAttributes
+            ctx.raw("sqs.queue_defaults", {}),
+            "sqs.queue_defaults",
+            QueueAttributes,
+            environment=ctx.environment,
         )
         return cls.completed(queues, defaults)
 

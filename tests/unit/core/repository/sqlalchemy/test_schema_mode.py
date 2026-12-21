@@ -67,7 +67,9 @@ class TestSchemaMode:
         return scoped_tables(metadata)
 
     def test_schema_config_defaults_and_is_frozen(self) -> None:
-        config = convert_config({"url": "sqlite+aiosqlite://"}, DatabaseConfig, strict=True)
+        config = convert_config(
+            {"url": "sqlite+aiosqlite://"}, DatabaseConfig, strict=True, environment=None
+        )
 
         assert config.schema.mode == "create_all"
         assert config.schema.allow_unprotected_dialect is False
@@ -80,13 +82,18 @@ class TestSchemaMode:
             "schema": {"mode": "external", "allow_unprotected_dialect": True},
         }
 
-        config = convert_config(raw, DatabaseConfig, strict=True)
+        config = convert_config(raw, DatabaseConfig, strict=True, environment=None)
 
         assert config.schema == SchemaConfig(mode="external", allow_unprotected_dialect=True)
 
     def test_an_unknown_mode_is_rejected(self) -> None:
         with pytest.raises(msgspec.ValidationError):
-            convert_config({"url": "x", "schema": {"mode": "drop"}}, DatabaseConfig, strict=True)
+            convert_config(
+                {"url": "x", "schema": {"mode": "drop"}},
+                DatabaseConfig,
+                strict=True,
+                environment=None,
+            )
 
     def test_has_session_settings_is_false_without_a_provider_and_true_with_one(self) -> None:
         url = "postgresql+asyncpg://u:p@localhost/db"
@@ -207,7 +214,9 @@ class TestSchemaMode:
     async def test_kernel_create_keeps_the_elevation_sink_a_module_registered(
         self, session_manager_at: SessionManagerAt
     ) -> None:
-        config = convert_config({"url": "sqlite+aiosqlite://"}, DatabaseConfig, strict=True)
+        config = convert_config(
+            {"url": "sqlite+aiosqlite://"}, DatabaseConfig, strict=True, environment=None
+        )
         manager = session_manager_at()
         sink = sink_for(manager, "editor")
 

@@ -7,7 +7,7 @@ import os
 import subprocess
 import sys
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
@@ -30,7 +30,7 @@ _SAFE_APP: dict[str, Any] = {
         "openapi_url": None,
         "auth": {
             "jwt": {
-                "secret_path": "${secrets:/demo/jwt}",
+                "secret": "${oc.env:DEMO_JWT_SECRET}",
                 "audience": "demo-api",
                 "issuer": "demo-idp",
             }
@@ -186,8 +186,8 @@ Edit = Callable[[dict[str, Any]], dict[str, Any]]
 def _config(package: str) -> dict[str, Any]:
     admin_auth = {
         "jwt": {
-            "secret_path": "${secrets:/shop/admin-key}",
-            "audience": "${ssm:/shop/admin-audience}",
+            "secret": "${secrets:admin_key}",
+            "audience": "shop-admin",
             "issuer": "shop-idp",
             "algorithms": ["HS256"],
         }
@@ -202,7 +202,7 @@ def _config(package: str) -> dict[str, Any]:
                 "openapi_url": None,
                 "auth": {
                     "jwt": {
-                        "secret_path": "${secrets:/shop/jwt.path}",
+                        "secret": "${secrets:jwt}",
                         "audience": "shop-api",
                         "issuer": "shop-idp",
                         "algorithms": ["HS256"],
@@ -225,16 +225,27 @@ def _config(package: str) -> dict[str, Any]:
             },
         },
         "stores": {
-            "default": {"backend": "sqlalchemy", "url": "${ ssm : '/shop/db-url' }"},
+            "default": {"backend": "sqlalchemy", "url": "${ secrets : 'db_url' }"},
             "reports": {"backend": "none"},
             "settings": {"cursors": {"signing": "unsigned"}},
+        },
+        "secrets": {
+            "jwt": {"secretsmanager": "/shop/jwt.path"},
+            "admin_key": {"secretsmanager": "/shop/admin-key"},
+            "admin_audience": {"ssm": "/shop/admin-audience"},
+            "db_url": {"ssm": "/shop/db-url"},
         },
         "sqs": {"queues": {"jobs": {"url": _QUEUE_URL}, "alerts": {"url": _ALERTS_URL}}},
         "checks": {"silenced": ["loom.cursors.E001"]},
         "services": {
             "defaults": {"lambda": {"handler": "entry.handler"}},
-            "public": _trigger("http", interfaces=["OrdersInterface", "health"]),
-            "admin": _trigger("http", interfaces=["AdminInterface"], auth=admin_auth),
+            "public": _trigger("http", ["jwt"], interfaces=["OrdersInterface", "health"]),
+            "admin": _trigger(
+                "http",
+                ["jwt", "admin_key", "admin_audience"],
+                interfaces=["AdminInterface"],
+                auth=admin_auth,
+            ),
             "worker": _trigger("jobs", queue={"name": "jobs", "batch_size": 5}),
             "invoices_in": _trigger(
                 "eventbridge",
@@ -247,10 +258,10 @@ def _config(package: str) -> dict[str, Any]:
     }
 
 
-def _trigger(source: str, **declared: Any) -> dict[str, Any]:
+def _trigger(source: str, secrets: Sequence[str] = (), **declared: Any) -> dict[str, Any]:
     if source in {"eventbridge", "s3", "sns", "schedule"}:
         declared = {"identity": {"subject": "svc:test"}, **declared}
-    return lambda_service({"source": source, **declared})
+    return lambda_service({"source": source, **declared}, secrets=secrets)
 
 
 _DELETE = object()
@@ -277,6 +288,18 @@ class SetKey:
 
 def _unchanged(config: dict[str, Any]) -> dict[str, Any]:
     return config
+
+
+@dataclass(frozen=True, slots=True)
+class Edits:
+    """The *edits*, applied in order as one edit."""
+
+    edits: tuple[Edit, ...]
+
+    def __call__(self, config: dict[str, Any]) -> dict[str, Any]:
+        for edit in self.edits:
+            config = edit(config)
+        return config
 
 
 @dataclass(frozen=True, slots=True)
@@ -351,7 +374,6 @@ def literal_auth_config(project: Project, auth_section: str, auth_canary: str) -
     return project(
         SetKey("checks", _DELETE),
         SetKey("stores.settings.cursors", _DELETE),
-        SetKey(f"{auth_section}.jwt.secret_path", _DELETE),
         SetKey(f"{auth_section}.jwt.secret", auth_canary),
     )
 

@@ -28,7 +28,6 @@ from typing import TYPE_CHECKING, Any, Final, Generic, TypeVar, cast
 
 from loom.core.config import ConfigContext, ConfigError, ConfigSection
 from loom.core.config._interpolations import referenced_keys
-from loom.core.config.keys import INTERPOLATION
 from loom.core.config.loader import config_strings, convert_section
 from loom.core.connections import ConnectionSettings
 from loom.core.errors import InvalidType, InvalidValue, StoreNotOpened
@@ -323,7 +322,9 @@ class StoreSpec:
         """
         if isinstance(target, type) and issubclass(target, ConnectionSettings):
             target.reject_retired(self._resolved, self.path)
-        return convert_section(self._resolved, self.path, target)
+        return convert_section(
+            self._resolved, self.path, target, environment=self.config.environment
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -400,15 +401,11 @@ class StoreCatalog:
         A copy would read the secrets of a store that a service leaves closed.
 
         Raises:
-            ConfigError: Naming the value and the key it copies, or when a
-                placeholder names the section, which could be a store.
+            ConfigError: Naming the value and the key it copies, or as
+                :func:`referenced_keys` when a placeholder names the section.
         """
         for at, text in config_strings(ctx.document()):
             for copied in referenced_keys(text, at):
-                if any(INTERPOLATION in section for section in copied[:1]):
-                    raise ConfigError(
-                        f"{'.'.join(at)} names the section it copies with a placeholder: write it"
-                    )
                 if copied[:1] != (ConfigSection.STORES,) or copied[1:2] == (SETTINGS_KEY,):
                     continue
                 if copied[:2] != at[:2]:
@@ -423,6 +420,19 @@ class StoreCatalog:
             self,
             specs={key: replace(spec, opened=key in stores) for key, spec in self.specs.items()},
         )
+
+    def opens(self, key: StoreKey) -> bool:
+        """Whether the entry point opens store *key*.
+
+        A store the catalog does not declare is the implicit default store,
+        which every entry point opens.
+        """
+        spec = self.specs.get(key)
+        return spec is None or spec.opened
+
+    def opens_a_store(self) -> bool:
+        """Whether the entry point opens any store: the default one or a declared one."""
+        return any(map(self.opens, (DEFAULT_STORE, *self.specs)))
 
     def resolve_plugin(self, key: StoreKey, *, default: str) -> StorePlugin:
         """Build the plugin serving store *key*: the one it declares, else *default*.

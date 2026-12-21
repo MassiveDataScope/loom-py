@@ -10,8 +10,6 @@ from loom.streaming.kafka import (
     KafkaSecuritySettings,
     KafkaSettings,
     ProducerSettings,
-    resolve_consumer_topics,
-    resolve_producer_topic,
 )
 
 pytestmark = pytest.mark.kafka
@@ -249,13 +247,10 @@ class TestTopicResolution:
             delivery="at_most_once",
         )
 
-        assert resolve_producer_topic(LogicalRef("logical-output"), producer) == "physical.out"
-        assert resolve_consumer_topics(LogicalRef("logical-input"), consumer) == ("physical.in",)
+        assert producer.topic_for(LogicalRef("logical-output")) == "physical.out"
+        assert consumer.topics_for(LogicalRef("logical-input")) == ("physical.in",)
         assert (
-            resolve_producer_topic(
-                LogicalRef("logical-output"),
-                ProducerSettings(brokers=("k1:9092",)),
-            )
+            ProducerSettings(brokers=("k1:9092",)).topic_for(LogicalRef("logical-output"))
             == "logical-output"
         )
 

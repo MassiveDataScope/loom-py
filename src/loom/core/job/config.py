@@ -130,7 +130,7 @@ class JobShutdown(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fi
         written = ctx.raw(key)
         if written is None or any(INTERPOLATION in text for _, text in config_strings(written)):
             return
-        convert_section(written, key, cls)
+        convert_section(written, key, cls, environment=ctx.environment)
 
     @property
     def is_waiting(self) -> bool:

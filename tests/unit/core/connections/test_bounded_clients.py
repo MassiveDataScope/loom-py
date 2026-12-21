@@ -59,11 +59,11 @@ class TestClientsFailWithinDeclaredBounds:
         silent_endpoint: str,  # noqa: F811
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        from loom.connections.aws.ssm import SsmResolver
+        from loom.connections.aws.ssm import SsmParameterReader
 
-        # The resolvers take no section; the endpoint comes from boto3's own variable.
+        # The readers take no section here; the endpoint comes from boto3's own variable.
         monkeypatch.setenv("AWS_ENDPOINT_URL", silent_endpoint)
         defaults = AwsClientConfig()
         bound = (defaults.connect_timeout + defaults.read_timeout) * defaults.max_attempts + 1
 
-        assert _elapsed(lambda: SsmResolver(OTHER_REGION).resolve("/x")) < bound
+        assert _elapsed(lambda: SsmParameterReader(OTHER_REGION).read("/x")) < bound

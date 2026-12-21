@@ -32,6 +32,7 @@ services:
     runtime: {kind: lambda}
     trigger: {source: http, interfaces: [OrdersInterface], exposure: internet}
     stores: [default]
+    secrets: [jwt]
   worker:
     runtime: {kind: lambda, timeout_s: 120}
     trigger: {source: jobs, queue: {name: jobs, batch_size: 5}}
@@ -48,7 +49,14 @@ services:
     trigger: {source: sns, queue: {name: alerts}, job: ImportInvoice, identity: {subject: svc:alerts}}
     stores: [default]
 stores:
-  default: {backend: sqlalchemy, url: "${ssm:/shop/db-url}"}
+  default: {backend: sqlalchemy, url: "${secrets:db_url}"}
+secrets:
+  db_url: {ssm: /shop/db-url}
+  jwt: {secretsmanager: /shop/jwt}
+app:
+  rest:
+    auth:
+      jwt: {secret: "${secrets:jwt}"}
 sqs:
   queue_defaults:
     message_retention_s: 345600
@@ -63,7 +71,7 @@ sqs:
 ```
 
 - `services.<name>` is one service: its `runtime` and its `trigger`, both
-  required, and its `stores`. `defaults` and `fastapi`, the `app.entry` that
+  required, its `stores` and its `secrets`. `defaults` and `fastapi`, the `app.entry` that
   serves the application with FastAPI, are reserved names, never a service.
 - `services.<name>.runtime.kind` is what the service runs on. `lambda`, an AWS
   Lambda function, is the only kind. A deployment tool reads the other keys of
@@ -80,6 +88,13 @@ sqs:
   others are never resolved, and a use case or job that uses one fails with
   `StoreNotOpened`. An undeclared key,
   a repeated one and `settings` are refused.
+- `services.<name>.secrets` lists, by their keys of `secrets`, the secrets the
+  service opens besides those the stores it opens read, and the deployment
+  gives it read access to all of them; none when omitted. Another secret is
+  never fetched: reading it into a `Secret` or `Dsn` field leaves it closed, and
+  revealing it fails with `SecretNotGranted` (see
+  [Secrets by service](../rest/secrets.md)). Starting a service that lists an
+  undeclared secret fails.
 - `services.<name>.runtime` may declare, beside its `kind`, what the
   deployment gives the Lambda function: `memory_mb` (128 to 10240), `timeout_s` (1
   to 1800), `architecture` (`arm64` or `x86_64`), `ephemeral_storage_mb` (512
@@ -179,8 +194,9 @@ be delivered again while it still runs.
       "stores": ["default"],
       "jobs": ["ImportInvoice"],
       "output_queues": [],
-      "secrets": ["/shop/jwt"],
-      "ssm_parameters": ["/shop/db-url"]
+      "secrets": [],
+      "ssm_parameters": ["/shop/db-url"],
+      "s3_objects": []
     },
     "invoices_in": {
       "runtime": {
@@ -202,8 +218,9 @@ be delivered again while it still runs.
       "stores": ["default"],
       "jobs": ["ImportInvoice"],
       "output_queues": [],
-      "secrets": ["/shop/jwt"],
-      "ssm_parameters": ["/shop/db-url"]
+      "secrets": [],
+      "ssm_parameters": ["/shop/db-url"],
+      "s3_objects": []
     },
     "public_api": {
       "runtime": {
@@ -223,13 +240,14 @@ be delivered again while it still runs.
           {"method": "POST", "path": "/orders/", "public": false},
           {"method": "GET", "path": "/orders/{order_id}", "public": true}
         ],
-        "auth": {"jwt": {"secret_path": "***"}}
+        "auth": {"jwt": {"secret": "***"}}
       },
       "stores": ["default"],
       "jobs": [],
       "output_queues": [],
       "secrets": ["/shop/jwt"],
-      "ssm_parameters": ["/shop/db-url"]
+      "ssm_parameters": ["/shop/db-url"],
+      "s3_objects": []
     },
     "worker": {
       "runtime": {
@@ -254,8 +272,9 @@ be delivered again while it still runs.
       "stores": ["default"],
       "jobs": ["ChargeOrder"],
       "output_queues": ["alerts"],
-      "secrets": ["/shop/jwt"],
-      "ssm_parameters": ["/shop/db-url"]
+      "secrets": [],
+      "ssm_parameters": ["/shop/db-url"],
+      "s3_objects": []
     }
   }
 }
@@ -273,31 +292,30 @@ be delivered again while it still runs.
 | `source`, `via` | The trigger's `source`, and `sqs` for an event trigger with a `queue:` block, else `null`. |
 | `event.exposure` (http) | The trigger's `exposure`: `private` or `internet`. A statement of intent for the deployment, not a check loom makes. |
 | `event.routes` (http) | Each route of the service's interfaces, prefix included, as startup composes them: Python interfaces from `app.packages`, YAML ones from `app.rest.interfaces`, `app.rest.disable_routes` applied. `public` is whether the route is declared `public`, served without credentials; an authorizer in front of the service can skip it. A `disable_routes` entry that matches no route is refused, as at startup. Each service's routes are listed without checking the store's repository capabilities; composing the service checks them. |
-| `event.auth` (http) | The trigger's `auth`, or else `app.rest.auth`. Only non-null values under secret-named keys such as `secret` and `secret_path` are masked as `***`. All other entries are published as written. An explicit `{}` stays empty. |
+| `event.auth` (http) | The trigger's `auth`, or else `app.rest.auth`. Only non-null values under secret-named keys such as `secret` are masked as `***`. All other entries are published as written. An explicit `{}` stays empty. |
 | `event` (jobs, queued) | `queue` (the block's `name`) and the event source mapping settings of the trigger's `queue:` block. `report_batch_item_failures` is always `true`: the mapping must enable `ReportBatchItemFailures`. `dead_letter_required` is `true` for a `dead_letter` queue and `false` for a `discard` queue. `app.packages` must list the package that holds the job. An event trigger adds its `job` and `identity`; an sns one `raw_message_delivery: false`, which its subscription must keep. |
 | `event` (direct) | The `job`, the system `identity` it runs as (required) and `on_failure`: the asynchronous invocation's `maximum_retry_attempts` and `maximum_event_age_s`, defaults applied. Its presence means the deployment must configure an on-failure destination, where a failed event goes. |
 | `stores` | The service's `stores`, sorted: the only ones it opens. loom does not compare it with the `__store__` of the models the service uses: a store left out fails the use case or job that uses it, not the manifest, and one listed need not be used. |
 | `jobs` | The jobs the service runs: for a `jobs` service, every discovered job whose input queue is the one it consumes; for an event trigger, its `job`; none for an HTTP service. A job moved to another queue only at dispatch, with `queue=`, is not listed under the service that reads that queue, nor are its output queues. The manifest does not see the entry point either: a service whose code passes `LambdaRuntime(jobs=[...])` may run fewer jobs than listed, so its grants may be wider than it needs. `loom check --deploy` warns of a discovered job that no service runs. |
 | `output_queues` | The `__output_queues__` of those `jobs`, joined. Each must be a key of `sqs.queues`. The service's own queue is left out unless a job names it: consuming it already needs permission to send to it. An HTTP service lists none, because a use case has nowhere to declare them: grant what its use cases send to by hand. loom does not compare the declaration with what the code sends. |
-| `secrets`, `ssm_parameters` | The secret and parameter names the service resolves: those of every `${secrets:...}` and `${ssm:...}` placeholder of the configuration, except the other services' sections and the stores the service does not open. A dotted JSON tail is dropped, so `/shop/jwt.path` lists the secret `/shop/jwt`. `%VAR%` tokens stay as written. A service running jobs lists those of `app.rest.auth` too: it resolves the whole `app` section. |
+| `secrets`, `ssm_parameters`, `s3_objects` | The Secrets Manager secrets, SSM parameters and S3 objects (`s3://bucket/key`, from a `file` secret) the service reads: where `secrets` keeps each secret it opens, those of its `secrets` and the `${secrets:<name>}` of the stores it opens. A secret kept as a `value`, or as a `file` outside S3, has nothing to grant. A dotted JSON tail is dropped, so `/shop/jwt.path` lists the secret `/shop/jwt`. `%VAR%` tokens stay as written. |
 
 The deployment sets `LOOM_ENV` to `environment` and `LOOM__APP__ENTRY` to
 the service's key.
 
-The manifest reads the configuration as written and calls no resolver.
-A literal `secret_path` path or URI is masked in `event.auth`. The reference
-lists carry only names from `${secrets:...}` and `${ssm:...}` placeholders.
+The manifest reads the configuration as written and calls no resolver; a
+`secrets` entry holds no placeholder, so where it is kept is listed as written.
+The reference lists carry only names from `secrets` entries.
 
 Null auth means absent. A null trigger override inherits `app.rest.auth`,
 and the manifest emits `null` if both are absent. A non-null scalar auth
-section is refused. Null secret entries stay null. Remove a blank `secret`
-written beside `secret_path`. A blank secret entry in any `trigger.auth`
+section is refused. Null secret entries stay null. A blank secret entry in any `trigger.auth`
 stops every service of the deployment at start-up.
 
-Surrounding spaces and one pair of quotes are dropped from a key, as the
-resolver receives it. A placeholder nested inside a `secrets` or `ssm` key
-cannot be named, so the command refuses it, and so it refuses a name holding
-a `*` or `?` wildcard.
+A secret read by anything but its name, such as loom 11's `${ssm:...}`, fails
+the load of its file before the manifest is built (see
+[Secrets by service](../rest/secrets.md)). The command refuses a secret kept in
+a name holding a `*` or `?` wildcard.
 The keys and lists come out sorted, so the same configuration always produces
 the same bytes and CI can diff the output.
 
@@ -365,12 +383,13 @@ the code is published.
 ## Limits
 
 - `queues` lists what the configuration declares, not what each service uses.
-- Only `secrets` and `ssm` placeholders are listed. The references of a
-  custom resolver that the application passes to `create_app` in code are
-  not; add them to the role in the deployment.
+- Only `secrets` entries are listed. The references of a custom resolver that
+  the application passes to `create_app` in code are not; add them to the role
+  in the deployment.
 - A secret or key that code reads, such as a `JwtIssuerConfig` built in code, does not
-  appear in the configuration, so the manifest cannot list it. Bind the key with a
-  `${secrets:...}` placeholder to have it listed, or add it to the role in the
-  deployment.
-- A `${file:...}` placeholder is not listed: reading an `s3://` object needs
-  `s3:GetObject` on it, added to the role in the deployment.
+  appear in the configuration, so the manifest cannot list it. Declare the key under
+  `secrets` and list it in the service to have it listed, or add it to the role in
+  the deployment.
+- A `file` secret in a local path or in a cloud other than AWS gives the
+  service nothing to grant: the deployment mounts the file or grants the other
+  cloud's access itself.

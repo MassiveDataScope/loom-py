@@ -25,10 +25,7 @@ from loom.streaming import (
 )
 from loom.streaming.compiler import CompilationError, StreamingErrorCode, compile_flow
 from loom.streaming.nodes._table import ClickHouseSinkConfig
-from loom.streaming.nodes._table.config import (
-    resolve_clickhouse_table_config,
-    resolve_sqlalchemy_table_config,
-)
+from loom.streaming.nodes._table.config import TableSinkConfigs
 from tests.helpers.persistence import catalog_of, record_catalogs
 from tests.helpers.store_plugins import NO_PLUGIN
 
@@ -50,9 +47,9 @@ class TestStoreSinkCompilation:
     def test_a_clickhouse_sink_takes_its_connection_from_the_store_it_names(self) -> None:
         ctx = _context({"events": _CLICKHOUSE_STORE}, {"store": "events", "insert_timeout": 3})
 
-        sink = resolve_clickhouse_table_config(
-            _node(TableEngine.CLICKHOUSE), ctx, catalog_of(ctx)
-        ).sink
+        sink = (
+            TableSinkConfigs(ctx, catalog_of(ctx)).clickhouse_of(_node(TableEngine.CLICKHOUSE)).sink
+        )
 
         assert isinstance(sink, ClickHouseSinkConfig)
         assert str(sink.connection.url) == "clickhouse://ch:8123/analytics"
@@ -64,7 +61,7 @@ class TestStoreSinkCompilation:
         node = _node(TableEngine.CLICKHOUSE)
         catalog = catalog_of(ctx)
         with pytest.raises(ConfigError, match=r"stores\.warehouse\.backend is 'sqlalchemy'"):
-            resolve_clickhouse_table_config(node, ctx, catalog)
+            TableSinkConfigs(ctx, catalog).clickhouse_of(node)
 
     def test_a_sqlalchemy_sink_refuses_a_clickhouse_store(self) -> None:
         ctx = _context({"events": _CLICKHOUSE_STORE}, {"store": "events"})
@@ -72,7 +69,7 @@ class TestStoreSinkCompilation:
         node = _node(TableEngine.SQLALCHEMY)
         catalog = catalog_of(ctx)
         with pytest.raises(ConfigError, match=r"stores\.events\.backend is 'clickhouse'"):
-            resolve_sqlalchemy_table_config(node, ctx, catalog)
+            TableSinkConfigs(ctx, catalog).sqlalchemy_of(node)
 
     def test_a_clickhouse_sink_names_the_renamed_database_key(self) -> None:
         ctx = _context({"events": _CLICKHOUSE_STORE}, {"database": "events"})
@@ -80,7 +77,7 @@ class TestStoreSinkCompilation:
         node = _node(TableEngine.CLICKHOUSE)
         catalog = catalog_of(ctx)
         with pytest.raises(ConfigError, match="'database' was renamed to 'store'"):
-            resolve_clickhouse_table_config(node, ctx, catalog)
+            TableSinkConfigs(ctx, catalog).clickhouse_of(node)
 
     def test_a_flow_compiles_with_the_store_plugins_it_is_given(
         self, streaming_kafka_config_dict: dict[str, object]

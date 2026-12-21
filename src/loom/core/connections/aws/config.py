@@ -151,7 +151,9 @@ class AwsClientConfig(ConnectionSettings, frozen=True, kw_only=True, forbid_unkn
         """
         from loom.core.config.loader import convert_section
 
-        return convert_section(cls.inherit(ctx, own or {}, path) | over, path, cls)
+        return convert_section(
+            cls.inherit(ctx, own or {}, path) | over, path, cls, environment=ctx.environment
+        )
 
     def client_key(self) -> tuple[Hashable, ...]:
         """Return the settings that change the client built from these, as a hashable key."""

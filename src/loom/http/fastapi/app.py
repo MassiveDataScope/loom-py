@@ -58,8 +58,8 @@ def create_app(
     an error stops startup, a warning is logged, and ``checks.silenced``
     lists the ids accepted on purpose.
 
-    ``${secrets:...}`` and ``${ssm:...}`` placeholders resolve through loom's
-    built-in AWS resolvers unless *resolvers* supplies one with the same name.
+    ``${secrets:<name>}`` placeholders resolve through loom's built-in
+    ``secrets`` resolver unless *resolvers* supplies one with the same name.
 
     ``TraceIdMiddleware`` is mounted automatically. Structured logging and
     OTEL come from the top-level ``observability:`` section. Prometheus
@@ -99,9 +99,8 @@ def create_app(
             avoid ``ValueError: Duplicated timeseries`` when multiple apps with
             ``observability.prometheus.enabled: true`` are created in the same
             process.
-        resolvers: Resolvers for ``${name:key}`` placeholders, registered
-            before the built-in ``secrets`` and ``ssm`` defaults.  A resolver
-            named like a default replaces it.
+        resolvers: Resolvers for ``${name:key}`` placeholders; the name
+            ``secrets`` is loom's own and refused.
         installed: The entry points plugins resolve from; read from the
             environment when omitted. Add entries with
             ``InstalledEntryPoints.read().with_entries(...)``. An

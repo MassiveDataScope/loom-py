@@ -1,4 +1,4 @@
-"""Unit tests for SsmResolver.
+"""Unit tests for SsmParameterReader.
 
 The AWS island serves a mock client; a few tests read moto's SSM instead.
 The library is assumed to be installed in dev — no library-presence tests.
@@ -11,9 +11,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from loom.connections.aws.ssm import SsmResolver
+from loom.connections.aws.ssm import SsmParameterReader
 from loom.core.config.errors import ConfigError
-from loom.core.config.resolver import ConfigResolver
 from tests.helpers.aws import OTHER_REGION, moto_client
 from tests.helpers.aws_island import FakeAwsIsland
 from tests.helpers.loggers import CapturedLog
@@ -32,17 +31,9 @@ def island(mock_client: MagicMock, monkeypatch: pytest.MonkeyPatch) -> FakeAwsIs
     return FakeAwsIsland(client=mock_client).install(monkeypatch)
 
 
-class TestSsmResolverIdentity:
-    def test_name_returns_ssm(self) -> None:
-        assert SsmResolver().name == "ssm"
-
-    def test_implements_config_resolver_protocol(self) -> None:
-        assert isinstance(SsmResolver(), ConfigResolver)
-
-
-class TestSsmResolverResolve:
+class TestSsmParameterReaderRead:
     def test_returns_parameter_value(self, mock_client: MagicMock, island: FakeAwsIsland) -> None:
-        result = SsmResolver().resolve("/prod/token")
+        result = SsmParameterReader().read("/prod/token")
         assert result == "secret123"
 
     @pytest.mark.parametrize(
@@ -55,20 +46,20 @@ class TestSsmResolverResolve:
     def test_passes_the_key_unchanged(
         self, key: str, mock_client: MagicMock, island: FakeAwsIsland
     ) -> None:
-        SsmResolver().resolve(key)
+        SsmParameterReader().read(key)
         mock_client.get_parameter.assert_called_once_with(Name=key, WithDecryption=True)
 
     def test_with_decryption_false(self, mock_client: MagicMock, island: FakeAwsIsland) -> None:
-        SsmResolver(with_decryption=False).resolve("/prod/token")
+        SsmParameterReader(with_decryption=False).read("/prod/token")
         mock_client.get_parameter.assert_called_once_with(Name="/prod/token", WithDecryption=False)
 
 
-class TestSsmResolverEnvVarExpansion:
+class TestSsmParameterReaderEnvVarExpansion:
     def test_expands_single_env_var(
         self, mock_client: MagicMock, monkeypatch: pytest.MonkeyPatch, island: FakeAwsIsland
     ) -> None:
         monkeypatch.setenv("ENVIRONMENT", "prod")
-        SsmResolver().resolve("/myapp/%ENVIRONMENT%/token")
+        SsmParameterReader().read("/myapp/%ENVIRONMENT%/token")
         mock_client.get_parameter.assert_called_once_with(
             Name="/myapp/prod/token", WithDecryption=True
         )
@@ -78,7 +69,7 @@ class TestSsmResolverEnvVarExpansion:
     ) -> None:
         monkeypatch.setenv("REGION", OTHER_REGION)
         monkeypatch.setenv("ENV", "prod")
-        SsmResolver().resolve("/%REGION%/%ENV%/key")
+        SsmParameterReader().read("/%REGION%/%ENV%/key")
         mock_client.get_parameter.assert_called_once_with(
             Name=f"/{OTHER_REGION}/prod/key", WithDecryption=True
         )
@@ -87,67 +78,52 @@ class TestSsmResolverEnvVarExpansion:
         self, monkeypatch: pytest.MonkeyPatch, island: FakeAwsIsland
     ) -> None:
         monkeypatch.delenv("MISSING_VAR", raising=False)
-        resolver = SsmResolver()
+        reader = SsmParameterReader()
         with pytest.raises(ConfigError):
-            resolver.resolve("/path/%MISSING_VAR%/token")
-
-    def test_percent_syntax_parses_from_omegaconf_yaml(
-        self, mock_client: MagicMock, monkeypatch: pytest.MonkeyPatch, island: FakeAwsIsland
-    ) -> None:
-        """Regression: {VAR} syntax broke OmegaConf ANTLR grammar; %VAR% must not."""
-        from omegaconf import OmegaConf
-
-        monkeypatch.setenv("ENV", "prod")
-        resolver = SsmResolver()
-        OmegaConf.register_new_resolver("ssm", resolver.resolve, replace=True)
-        cfg = OmegaConf.create({"token": "${ssm:/app/%ENV%/token}"})
-        _ = cfg.token
-        mock_client.get_parameter.assert_called_once_with(
-            Name="/app/prod/token", WithDecryption=True
-        )
+            reader.read("/path/%MISSING_VAR%/token")
 
 
-class TestSsmResolverClientLifecycle:
-    def test_client_created_once_across_multiple_resolves(
+class TestSsmParameterReaderClientLifecycle:
+    def test_client_created_once_across_multiple_reads(
         self, mock_client: MagicMock, island: FakeAwsIsland
     ) -> None:
-        resolver = SsmResolver()
-        resolver.resolve("/key/one")
-        resolver.resolve("/key/two")
+        reader = SsmParameterReader()
+        reader.read("/key/one")
+        reader.read("/key/two")
         assert len(island.built) == 1
 
-    def test_the_resolver_region_is_the_region_of_its_client(
+    def test_the_reader_region_is_the_region_of_its_client(
         self, mock_client: MagicMock, island: FakeAwsIsland
     ) -> None:
-        SsmResolver(OTHER_REGION).resolve("/some/key")
+        SsmParameterReader(OTHER_REGION).read("/some/key")
         assert island.regions_built == [("ssm", OTHER_REGION)]
 
     def test_region_none_by_default(self, mock_client: MagicMock, island: FakeAwsIsland) -> None:
-        SsmResolver().resolve("/some/key")
+        SsmParameterReader().read("/some/key")
         assert island.regions_built == [("ssm", None)]
 
 
-class TestSsmResolverErrors:
+class TestSsmParameterReaderErrors:
     def test_raises_config_error_on_ssm_exception(
         self, mock_client: MagicMock, island: FakeAwsIsland
     ) -> None:
         mock_client.get_parameter.side_effect = Exception("ParameterNotFound")
-        resolver = SsmResolver()
+        reader = SsmParameterReader()
         with pytest.raises(ConfigError):
-            resolver.resolve("/missing/param")
+            reader.read("/missing/param")
 
 
-class TestSsmResolverDotNotation:
+class TestSsmParameterReaderDotNotation:
     def test_plain_path_returns_string(self, mock_client: MagicMock, island: FakeAwsIsland) -> None:
         mock_client.get_parameter.return_value = {"Parameter": {"Value": "secret123"}}
-        result = SsmResolver().resolve("/prod/token")
+        result = SsmParameterReader().read("/prod/token")
         assert result == "secret123"
 
     def test_single_key_navigation(self, mock_client: MagicMock, island: FakeAwsIsland) -> None:
         mock_client.get_parameter.return_value = {
             "Parameter": {"Value": '{"host": "mydb.internal", "port": 5432}'}
         }
-        result = SsmResolver().resolve("/prod/db_config.host")
+        result = SsmParameterReader().read("/prod/db_config.host")
         assert result == "mydb.internal"
         mock_client.get_parameter.assert_called_once_with(
             Name="/prod/db_config", WithDecryption=True
@@ -157,7 +133,7 @@ class TestSsmResolverDotNotation:
         mock_client.get_parameter.return_value = {
             "Parameter": {"Value": '{"connection": {"host": "db.internal"}}'}
         }
-        result = SsmResolver().resolve("/prod/db.connection.host")
+        result = SsmParameterReader().read("/prod/db.connection.host")
         assert result == "db.internal"
 
     @pytest.mark.parametrize(
@@ -175,29 +151,29 @@ class TestSsmResolverDotNotation:
         self, value: str, key: str, mock_client: MagicMock, island: FakeAwsIsland
     ) -> None:
         mock_client.get_parameter.return_value = {"Parameter": {"Value": value}}
-        resolver = SsmResolver()
+        reader = SsmParameterReader()
         with pytest.raises(ConfigError):
-            resolver.resolve(key)
+            reader.read(key)
 
     def test_env_var_expansion_then_dot_navigation(
         self, mock_client: MagicMock, monkeypatch: pytest.MonkeyPatch, island: FakeAwsIsland
     ) -> None:
         monkeypatch.setenv("ENV", "prod")
         mock_client.get_parameter.return_value = {"Parameter": {"Value": '{"host": "prod-db"}'}}
-        result = SsmResolver().resolve("/myapp/%ENV%/db_config.host")
+        result = SsmParameterReader().read("/myapp/%ENV%/db_config.host")
         assert result == "prod-db"
         mock_client.get_parameter.assert_called_once_with(
             Name="/myapp/prod/db_config", WithDecryption=True
         )
 
 
-class TestSsmResolverLogging:
+class TestSsmParameterReaderLogging:
     def test_info_log_emitted_with_ssm_path(
         self, mock_client: MagicMock, caplog: pytest.LogCaptureFixture, island: FakeAwsIsland
     ) -> None:
         mock_client.get_parameter.return_value = {"Parameter": {"Value": '{"host": "db.internal"}'}}
         with caplog.at_level(logging.INFO, logger="loom.connections.aws.ssm"):
-            SsmResolver().resolve("/prod/db_config.host")
+            SsmParameterReader().read("/prod/db_config.host")
         messages = CapturedLog(caplog).rendered()
         assert any("/prod/db_config" in msg for msg in messages), (
             f"Expected a log record containing '/prod/db_config', got: {messages}"
@@ -217,7 +193,7 @@ class TestSsmResolverLogging:
         monkeypatch.setenv("STAGE", "prod")
         mock_client.get_parameter.return_value = {"Parameter": {"Value": "some-value"}}
         with caplog.at_level(logging.INFO, logger="loom.connections.aws.ssm"):
-            SsmResolver().resolve("/app/%STAGE%/db")
+            SsmParameterReader().read("/app/%STAGE%/db")
         messages = CapturedLog(caplog).rendered()
         assert any("/app/%STAGE%/db" in msg for msg in messages), (
             f"Expected a log record containing '/app/%STAGE%/db', got: {messages}"
@@ -227,7 +203,7 @@ class TestSsmResolverLogging:
         )
 
 
-class TestSsmResolverUnexpandedKey:
+class TestSsmParameterReaderUnexpandedKey:
     """AC7: logs and ConfigError text carry the key as written, never the env value."""
 
     KEY = "/app/%MY_ENV%/db"
@@ -241,7 +217,7 @@ class TestSsmResolverUnexpandedKey:
         island: FakeAwsIsland,
     ) -> None:
         with caplog.at_level(logging.INFO, logger="loom.connections.aws.ssm"):
-            SsmResolver().resolve(self.KEY)
+            SsmParameterReader().read(self.KEY)
         messages = CapturedLog(caplog).rendered()
         assert all("super-secret" not in msg for msg in messages), messages
         assert any(self.KEY in msg for msg in messages), messages
@@ -252,9 +228,9 @@ class TestSsmResolverUnexpandedKey:
     ) -> None:
         cause = Exception(f"ParameterNotFound: {self.EXPANDED}")
         mock_client.get_parameter.side_effect = cause
-        resolver = SsmResolver()
+        reader = SsmParameterReader()
         with pytest.raises(ConfigError) as info:
-            resolver.resolve(self.KEY)
+            reader.read(self.KEY)
         text = str(info.value)
         assert self.KEY in text
         assert "super-secret" not in text
@@ -271,7 +247,7 @@ class TestSsmResolverUnexpandedKey:
         monkeypatch.setenv("DOTTED_ENV", "db.prod-secret")
         mock_client.get_parameter.return_value = {"Parameter": {"Value": '{"host": "db"}'}}
         with caplog.at_level(logging.INFO, logger="loom.connections.aws.ssm"):
-            value = SsmResolver().resolve("/app/svc/%DOTTED_ENV%")
+            value = SsmParameterReader().read("/app/svc/%DOTTED_ENV%")
         assert value == '{"host": "db"}'
         mock_client.get_parameter.assert_called_once_with(
             Name="/app/svc/db.prod-secret", WithDecryption=True
@@ -283,7 +259,7 @@ class TestSsmResolverUnexpandedKey:
         self, my_env: None, mock_client: MagicMock, island: FakeAwsIsland
     ) -> None:
         mock_client.get_parameter.return_value = {"Parameter": {"Value": '{"host": "db-1"}'}}
-        value = SsmResolver().resolve(f"{self.KEY}.host")
+        value = SsmParameterReader().read(f"{self.KEY}.host")
         assert value == "db-1"
         mock_client.get_parameter.assert_called_once_with(Name=self.EXPANDED, WithDecryption=True)
 
@@ -295,9 +271,9 @@ class TestSsmResolverUnexpandedKey:
             {"Error": {"Code": "AccessDeniedException", "Message": self.EXPANDED}},
         )
         mock_client.get_parameter.side_effect = cause
-        resolver = SsmResolver()
+        reader = SsmParameterReader()
         with pytest.raises(ConfigError) as info:
-            resolver.resolve(self.KEY)
+            reader.read(self.KEY)
         text = str(info.value)
         assert "AccessDeniedException" in text
         assert self.EXPANDED not in text
@@ -308,18 +284,18 @@ class TestSsmResolverUnexpandedKey:
         self, my_env: None, mock_client: MagicMock, island: FakeAwsIsland
     ) -> None:
         mock_client.get_parameter.side_effect = TimeoutError("boom")
-        resolver = SsmResolver()
+        reader = SsmParameterReader()
         with pytest.raises(ConfigError) as info:
-            resolver.resolve(self.KEY)
+            reader.read(self.KEY)
         assert "TimeoutError" in str(info.value)
 
     def test_invalid_json_error_carries_unexpanded_key_without_cause(
         self, my_env: None, mock_client: MagicMock, island: FakeAwsIsland
     ) -> None:
         mock_client.get_parameter.return_value = {"Parameter": {"Value": "not-json-at-all"}}
-        resolver = SsmResolver()
+        reader = SsmParameterReader()
         with pytest.raises(ConfigError) as info:
-            resolver.resolve(f"{self.KEY}.host")
+            reader.read(f"{self.KEY}.host")
         text = str(info.value)
         assert self.KEY in text
         assert "super-secret" not in text
@@ -330,24 +306,24 @@ class TestSsmResolverUnexpandedKey:
         self, my_env: None, mock_client: MagicMock, island: FakeAwsIsland
     ) -> None:
         mock_client.get_parameter.return_value = {"Parameter": {"Value": '{"host": "db"}'}}
-        resolver = SsmResolver()
+        reader = SsmParameterReader()
         with pytest.raises(ConfigError) as info:
-            resolver.resolve(f"{self.KEY}.missing_key")
+            reader.read(f"{self.KEY}.missing_key")
         text = str(info.value)
         assert self.KEY in text
         assert "super-secret" not in text
         assert info.value.__cause__ is None
 
 
-class TestSsmResolverOnMoto:
+class TestSsmParameterReaderOnMoto:
     """The real request shape: parameters stored in moto's SSM, read through a real client."""
 
     def test_a_secure_string_is_decrypted_unless_asked_not_to(self, mocked_aws: None) -> None:
         moto_client("ssm").put_parameter(Name="/prod/token", Value="secret123", Type="SecureString")
 
-        assert SsmResolver().resolve("/prod/token") == "secret123"
+        assert SsmParameterReader().read("/prod/token") == "secret123"
         assert (
-            SsmResolver(with_decryption=False).resolve("/prod/token")
+            SsmParameterReader(with_decryption=False).read("/prod/token")
             == "kms:alias/aws/ssm:secret123"
         )
 
@@ -359,15 +335,15 @@ class TestSsmResolverOnMoto:
             Name="/myapp/prod/db", Value='{"host": "prod-db"}', Type="String"
         )
 
-        assert SsmResolver().resolve("/myapp/%ENV%/db.host") == "prod-db"
+        assert SsmParameterReader().read("/myapp/%ENV%/db.host") == "prod-db"
 
     def test_the_region_of_the_resolver_selects_the_parameter_store(self, mocked_aws: None) -> None:
         moto_client("ssm", OTHER_REGION).put_parameter(
             Name="/some/key", Value="in-ireland", Type="String"
         )
 
-        assert SsmResolver(OTHER_REGION).resolve("/some/key") == "in-ireland"
+        assert SsmParameterReader(OTHER_REGION).read("/some/key") == "in-ireland"
 
     def test_a_missing_parameter_fails_with_the_aws_error_code(self, mocked_aws: None) -> None:
         with pytest.raises(ConfigError, match="ParameterNotFound"):
-            SsmResolver().resolve("/missing/param")
+            SsmParameterReader().read("/missing/param")

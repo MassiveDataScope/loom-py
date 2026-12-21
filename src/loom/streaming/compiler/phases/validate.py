@@ -40,11 +40,7 @@ from loom.streaming.nodes._shape import CollectBatch, Drain, ForEach, StreamShap
 from loom.streaming.nodes._sink import IntoSink
 from loom.streaming.nodes._step import BatchExpandStep, BatchStep, ExpandStep, RecordStep, Step
 from loom.streaming.nodes._table import IntoTable, TableEngine
-from loom.streaming.nodes._table.config import (
-    resolve_clickhouse_table_config,
-    resolve_delta_table_config,
-    resolve_sqlalchemy_table_config,
-)
+from loom.streaming.nodes._table.config import TableSinkConfigs
 from loom.streaming.nodes._with import ResourceScope, With, WithAsync
 
 
@@ -302,18 +298,13 @@ def _validate_storage_sink_node(
     """Validate backend-specific config for one storage sink."""
     if not isinstance(node, IntoTable):
         return []
+    sinks = TableSinkConfigs(ctx, catalog)
     if node.engine is TableEngine.SQLALCHEMY:
-        return _validate_storage_sink_resolution(
-            node, lambda: resolve_sqlalchemy_table_config(node, ctx, catalog)
-        )
+        return _validate_storage_sink_resolution(node, lambda: sinks.sqlalchemy_of(node))
     if node.engine is TableEngine.DELTA:
-        return _validate_storage_sink_resolution(
-            node, lambda: resolve_delta_table_config(node, ctx)
-        )
+        return _validate_storage_sink_resolution(node, lambda: sinks.delta_of(node))
     if node.engine is TableEngine.CLICKHOUSE:
-        return _validate_storage_sink_resolution(
-            node, lambda: resolve_clickhouse_table_config(node, ctx, catalog)
-        )
+        return _validate_storage_sink_resolution(node, lambda: sinks.clickhouse_of(node))
     return []
 
 

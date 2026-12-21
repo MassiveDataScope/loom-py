@@ -1090,18 +1090,24 @@ ETL and an application.
 ## Pluggable config resolvers
 
 `${prefix:key}` placeholders in YAML are filled in at parse time by *resolvers*.
-loom ships two, backed by AWS: `secrets` (Secrets Manager) and `ssm` (SSM
-Parameter Store). `ETLRunner.from_yaml` registers both by default, so a project
-booted through the factory reads a secret with no code beyond the factory call:
+loom ships `secrets`, which reads a secret declared under `secrets` from
+Secrets Manager or SSM Parameter Store (see
+[Secrets by service](../rest/secrets.md)). `ETLRunner.from_yaml` registers it by
+default, so a project booted through the factory reads a secret with no code
+beyond the factory call:
 
 In `config/etl.yaml`:
 
 ```yaml
+secrets:
+  lakehouse_token: {secretsmanager: /prod/lakehouse/token}
+  lakehouse_workspace: {ssm: /prod/lakehouse/workspace}
+
 storage:
   catalogs:
     main:
-      token: ${secrets:/prod/lakehouse/token}
-      workspace: ${ssm:/prod/lakehouse/workspace}
+      token: ${secrets:lakehouse_token}
+      workspace: ${secrets:lakehouse_workspace}
 ```
 
 ```python
@@ -1112,8 +1118,8 @@ runner = ETLRunner.from_yaml("config/etl.yaml")
 
 The built-in resolvers use boto3's default region and credential chain (the
 environment, an instance or task role, `~/.aws/config`). Nothing talks to AWS
-until a placeholder actually resolves: a YAML without `${secrets:...}` or
-`${ssm:...}` never creates a client and boots without boto3 installed. When a
+until a placeholder actually resolves: a YAML without `${secrets:<name>}`
+never creates a client and boots without boto3 installed. When a
 placeholder does resolve and boto3 is missing, the error names the extra to
 install, `loom-kernel[aws]`.
 
@@ -1154,35 +1160,28 @@ storage:
       token: ${vault:kv/prod/lakehouse/token}
 ```
 
-Precedence is by name:
+A secret read by a resolver of your own is not closed by service: every
+service that reads the key reads the secret, and the deploy manifest does not
+list it (see [Secrets by service](../rest/secrets.md)).
 
-- A resolver you pass with the same name as a built-in (`secrets`, `ssm`) is
-  the one used. Pin a region that way instead of relying on the default chain:
-
-  ```python
-  from loom.connections.aws.ssm import SsmResolver
-
-  runner = ETLRunner.from_yaml("config/etl.yaml", resolvers=[SsmResolver(region="eu-west-1")])
-  ```
-
-- A built-in default never replaces a resolver already registered in the
-  process, whether by an earlier factory call or by `ConfigContext.from_yaml`. Calling the
-  factory repeatedly in one process is safe.
-- Resolvers passed explicitly, to a factory or to `ConfigContext.from_yaml`, replace an
-  earlier registration of the same name.
-
-`ConfigContext.from_yaml` itself registers no defaults. When you load YAML by hand, pass
-the resolvers you need; `built_in_resolvers()` returns loom's built-ins (`secrets`, `ssm`
-and `file`):
+Resolvers passed to a factory or to `ConfigContext.from_yaml` replace an
+earlier registration of the same name. `secrets` is loom's own: every load
+registers it, and a resolver of yours named `secrets` is refused. A secret
+kept in SSM or Secrets Manager is fetched, when it is revealed, by the secret
+reader loom's entry points pass, `loom.connections.aws.AwsSecretReader`. When
+you load YAML by hand, pass one to reveal such secrets, pinning a region if
+you need to:
 
 ```python
-from loom.connections.resolvers import built_in_resolvers
+from loom.connections.aws import AwsSecretReader, SsmParameterReader
 from loom.core.config import ConfigContext
 
-config = ConfigContext.from_yaml("config/etl.yaml", resolvers=built_in_resolvers())
+config = ConfigContext.from_yaml(
+    "config/etl.yaml", secret_reader=AwsSecretReader(ssm=SsmParameterReader(region="eu-west-1"))
+)
 ```
 
-The same `resolvers=` parameter, with the same defaults and precedence, is on
+The same `resolvers=` parameter is on
 the REST and Celery `create_app` and on `StreamingRunner.from_yaml`.
 
 ---

@@ -1,4 +1,4 @@
-"""Shared utilities for config resolvers: key splitting, ``%VAR%`` expansion, caching."""
+"""Shared utilities for secret readers: key splitting, ``%VAR%`` expansion, fetching by path."""
 
 from __future__ import annotations
 
@@ -6,51 +6,46 @@ import json
 import logging
 import os
 import re
-from collections.abc import Callable, Hashable
+from collections.abc import Callable
 from typing import Any
 
 from loom.core.config.errors import ConfigError
 from loom.core.config.event import ConfigEvent, ConfigKey
 
-_CLIENT = ("client",)
 
-
-def resolve_cached(
+def read_by_path(
     key: str,
-    root: Any,
     *,
     name: str,
     label: str,
-    unbound: dict[Hashable, Any],
     client: Callable[[], Any],
     fetch: Callable[..., str],
 ) -> object:
-    """Resolve *key* with ``fetch(client, path, label=key)``, cached in the root (or *unbound*)."""
-    cache: dict[Hashable, Any] = unbound
-    if root is not None:
-        from omegaconf import OmegaConf
+    """Fetch *key* with ``fetch(client(), path, label=key)``, its JSON tail navigated.
 
-        cache = OmegaConf.get_cache(root)[name]
-    if key in cache:
-        return cache[key]
+    The path is *key* without its dotted JSON tail, ``%VAR%`` expanded; the
+    client is built only once the path is known. Nothing is kept: the
+    caller keeps what it reads.
+
+    Raises:
+        ConfigError: When *key* is empty, a variable is missing, the fetch
+            fails, or the JSON tail cannot be navigated.
+    """
     if not key:
         raise ConfigError(f"{label} key must not be empty")
     base, json_keys = _split_resolver_key(key)
-    path = _expand_env_vars(base)
-    if _CLIENT not in cache:
-        cache[_CLIENT] = client()
-    raw = fetch(cache[_CLIENT], path, label=key)
+    path = expand_env_vars(base)
+    raw = fetch(client(), path, label=key)
     logging.getLogger(f"loom.core.config.{name}").info(
         ConfigEvent.RESOLVER_FETCHED, extra={ConfigKey.RESOLVER: name, ConfigKey.KEY: key}
     )
-    cache[key] = _navigate_json(raw, json_keys, key) if json_keys else raw
-    return cache[key]
+    return _navigate_json(raw, json_keys, key) if json_keys else raw
 
 
 _ENV_VAR_PATTERN = re.compile(r"%([A-Z][A-Z0-9_]*)%")
 
 
-def _expand_env_vars(key: str) -> str:
+def expand_env_vars(key: str) -> str:
     """Expand ``%VAR_NAME%`` placeholders in *key* using environment variables.
 
     Only uppercase identifiers matching ``[A-Z][A-Z0-9_]*`` are expanded.
@@ -152,4 +147,4 @@ def _navigate_json(raw: str, keys: list[str], path: str) -> object:
     return current
 
 
-__all__ = ["_expand_env_vars", "_navigate_json", "_split_resolver_key", "resolve_cached"]
+__all__ = ["_navigate_json", "_split_resolver_key", "expand_env_vars", "read_by_path"]

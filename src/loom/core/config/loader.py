@@ -27,7 +27,12 @@ Custom resolvers
 Pass :class:`~loom.core.config.resolver.ConfigResolver` implementations to
 resolve ``${prefix:key}`` placeholders at parse time::
 
-    config = ConfigContext.from_yaml("s3://bucket/prod.yaml", resolvers=[SsmResolver("eu-west-1")])
+    config = ConfigContext.from_yaml("s3://bucket/prod.yaml", resolvers=[RegionResolver()])
+
+A secret is not read with a resolver of its own: it is declared under
+``secrets`` and read by its name, ``${secrets:<name>}`` (see
+:mod:`loom.core.config.secret_reads`). Every file is held to that as written,
+before its ``includes`` resolve.
 
 YAML ``includes`` directive
 ---------------------------
@@ -78,7 +83,7 @@ reported across them::
 from __future__ import annotations
 
 import inspect
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, NamedTuple, TypeVar, cast
 
 import msgspec
@@ -92,14 +97,17 @@ from loom.core.config._includes import (
     read_text,
     resolve_include,
 )
+from loom.core.config._interpolations import config_strings as config_strings
 from loom.core.config.convert import convert_config
-from loom.core.config.errors import ConfigError
-from loom.core.config.keys import INTERPOLATION
+from loom.core.config.errors import ConfigError, SecretFieldError
+from loom.core.config.keys import INTERPOLATION, ConfigSection
+from loom.core.config.secret_reads import INCLUDES_KEY, SECRET_NAMES, SecretReads
 
 if TYPE_CHECKING:
     from omegaconf import DictConfig
 
     from loom.core.config.resolver import ConfigResolver
+    from loom.core.environment import Environment
 
 T = TypeVar("T")
 
@@ -179,7 +187,16 @@ class _LoadState:
         return self.cache[key]
 
     def _read_document(self, uri: str, label: str) -> tuple[list[tuple[str, str]], Any]:
-        """Read the include entries and the file's own mapping with safe diagnostics."""
+        """Read the include entries and the file's own mapping with safe diagnostics.
+
+        The file is held to :meth:`SecretReads.require_by_name` as written,
+        before any entry of its ``includes`` resolves.
+
+        Raises:
+            ConfigError: Naming the file, when it does not parse, its
+                ``includes`` is no list, or it reads a secret other than by
+                its name.
+        """
         omega_conf = self.omega_conf
         cfg = (
             self._parse_cloud_file(uri, label)
@@ -187,9 +204,10 @@ class _LoadState:
             else self._parse_local_file(uri, label)
         )
         try:
+            SecretReads(omega_conf.to_container(cfg, resolve=False)).require_by_name()
             return (
-                self._read_include_entries(omega_conf.select(cfg, "includes", default=None)),
-                omega_conf.masked_copy(cfg, [k for k in cfg if k != "includes"]),
+                self._read_include_entries(omega_conf.select(cfg, INCLUDES_KEY, default=None)),
+                omega_conf.masked_copy(cfg, [k for k in cfg if k != INCLUDES_KEY]),
             )
         except ConfigError as exc:
             failure = str(exc)
@@ -278,13 +296,24 @@ class _LoadState:
     def _merge_layers(self, layers: Sequence[_Layer]) -> Any:
         """Merge the configs of ``layers`` left-to-right.
 
+        An entry of ``secrets`` is replaced whole by a later layer that
+        declares the same secret, never merged key by key: a ``value`` in
+        ``local.yaml`` replaces the ``ssm`` of ``base.yaml``.
+
         Args:
             layers: Loaded layers in precedence order, later overriding earlier.
 
         Returns:
             The merged :class:`omegaconf.DictConfig`.
         """
-        return self.omega_conf.merge(*(layer.cfg for layer in layers))
+        merged = self.omega_conf.create()
+        for layer in layers:
+            replaced = self._written_mapping(layer.label, layer.cfg, ConfigSection.SECRETS)
+            kept = self._written_mapping(layer.label, merged, ConfigSection.SECRETS)
+            for name in replaced.keys() & kept.keys():
+                del merged[ConfigSection.SECRETS][name]
+            merged = self.omega_conf.merge(merged, layer.cfg)
+        return merged
 
     def _own_provenance(self, label: str, cfg: Any) -> Provenance:
         """Record ``label`` as the declaring file of every keyed entry ``cfg`` holds.
@@ -299,7 +328,7 @@ class _LoadState:
         provenance: Provenance = {}
         for path in self.keyed_collections:
             node = self._select_keyed(label, cfg, path)
-            if self.omega_conf.is_dict(node):
+            if isinstance(node, dict):
                 provenance[path] = dict.fromkeys((str(k) for k in node), label)
         return provenance
 
@@ -336,9 +365,9 @@ class _LoadState:
         mapping_file: str | None = None
         for layer in layers:
             node = self._select_keyed(layer.label, layer.cfg, path)
-            if list_file is None and self.omega_conf.is_list(node):
+            if list_file is None and isinstance(node, list):
                 list_file = layer.label
-            if mapping_file is None and self.omega_conf.is_dict(node):
+            if mapping_file is None and isinstance(node, dict):
                 mapping_file = layer.label
         if list_file is None or mapping_file is None:
             return
@@ -348,26 +377,55 @@ class _LoadState:
         )
 
     def _select_keyed(self, label: str, cfg: Any, path: str) -> Any:
-        """Select the node at keyed ``path`` in ``cfg``, or ``None`` when absent.
-
-        Args:
-            label: Label of the file ``cfg`` was loaded from.
-            cfg: Config to inspect.
-            path: Dotted path of the keyed collection.
-
-        Returns:
-            The selected node, or ``None`` when the path is absent.
+        """Select the node at keyed ``path`` in ``cfg`` as written, or ``None`` when absent.
 
         Raises:
-            ConfigError: When the path cannot be selected, e.g. its parent is not
-                a container or the node is an unresolvable interpolation.
+            ConfigError: As :meth:`_written_node`, naming the keyed collection.
         """
-        from omegaconf.errors import OmegaConfBaseException
-
         try:
-            return self.omega_conf.select(cfg, path, default=None)
-        except OmegaConfBaseException as exc:
-            raise ConfigError(f"Cannot read keyed collection {path!r} in {label!r}: {exc}") from exc
+            return self._written_node(cfg, path)
+        except ConfigError as exc:
+            raise ConfigError(
+                f"Cannot read keyed collection {path!r} in {label!r}: {exc}"
+            ) from None
+
+    def _written_mapping(self, label: str, cfg: Any, path: str) -> dict[str, Any]:
+        """The mapping at ``path`` in ``cfg`` as written; empty when there is none.
+
+        Raises:
+            ConfigError: As :meth:`_written_node`, naming the file.
+        """
+        try:
+            node = self._written_node(cfg, path)
+        except ConfigError as exc:
+            raise ConfigError(f"Cannot read {path!r} in {label!r}: {exc}") from None
+        return node if isinstance(node, dict) else {}
+
+    def _written_node(self, cfg: Any, path: str) -> Any:
+        """The node at dotted ``path`` in ``cfg`` as plain data, nothing resolved.
+
+        Files load before any service's secrets open, so no value of theirs
+        may resolve while they merge.
+
+        Returns:
+            The node, or ``None`` when the path is absent.
+
+        Raises:
+            ConfigError: When a parent is no mapping, or the node or a parent
+                is a placeholder, which no reading as written can follow.
+        """
+        node: Any = self.omega_conf.to_container(cfg, resolve=False)
+        walked: list[str] = []
+        for part in path.split("."):
+            if node is None:
+                return None
+            if not isinstance(node, dict):
+                raise ConfigError(f"{'.'.join(walked) or 'the file'} is no mapping")
+            node = node.get(part)
+            walked.append(part)
+            if isinstance(node, str) and INTERPOLATION in node:
+                raise ConfigError(f"{'.'.join(walked)} is a placeholder: write it as it is")
+        return node
 
     @staticmethod
     def _check_duplicates(path: str, layers: Sequence[_Layer]) -> dict[str, str]:
@@ -408,10 +466,16 @@ class _LoadState:
                 implementations.
         """
         for resolver in resolvers:
+            if resolver.name == SECRET_NAMES.name:
+                raise ConfigError(
+                    f"a resolver may not be named {SECRET_NAMES.name!r}: ${{secrets:<name>}} "
+                    f"reads a secret declared under {SECRET_NAMES.name}, by its name"
+                )
             has_root = "_root_" in inspect.signature(resolver.resolve).parameters
             self.omega_conf.register_new_resolver(
                 resolver.name, resolver.resolve, replace=True, use_cache=not has_root
             )
+        SECRET_NAMES.register()
 
     @staticmethod
     def require_omegaconf() -> Any:
@@ -458,7 +522,7 @@ class _LoadState:
 
         Returns:
             ``(literal, resolved)`` per entry, in declaration order.  The literal
-            keeps interpolations such as ``${secrets:/x}`` unexpanded so error
+            keeps interpolations such as ``${oc.env:X}`` unexpanded so error
             messages can name the entry without echoing resolved values.
         """
         if raw_includes is None:
@@ -539,7 +603,8 @@ def load_config(
         ConfigError: If no files are provided, a file is not found, parsing
             fails, an include matches no file, a circular include is detected,
             a keyed collection holds a duplicate key or mixes list and mapping
-            forms, omegaconf is not installed, or a cloud URI fetch fails.
+            forms, a file reads a secret other than by its name, omegaconf is
+            not installed, or a cloud URI fetch fails.
 
     Example — single local file with inline includes::
 
@@ -556,7 +621,7 @@ def load_config(
 
     Example — with custom resolver::
 
-        config = ConfigContext.from_yaml("config/prod.yaml", resolvers=[SsmResolver("eu-west-1")])
+        config = ConfigContext.from_yaml("config/prod.yaml", resolvers=[RegionResolver()])
 
     Example — keyed collections::
 
@@ -567,7 +632,9 @@ def load_config(
     return _LoadState.load(config_files, resolvers, keyed_collections)
 
 
-def section(cfg: DictConfig, key: str, target_type: type[T]) -> T:
+def section(
+    cfg: DictConfig, key: str, target_type: type[T], *, environment: Environment | None
+) -> T:
     """Extract and validate a config section as a typed object.
 
     Navigates ``cfg`` by ``key`` (dot-notation supported, e.g.
@@ -583,6 +650,8 @@ def section(cfg: DictConfig, key: str, target_type: type[T]) -> T:
         key: Dot-separated path to the desired section or scalar leaf (e.g.
             ``"database"`` or ``"services.cache"``).
         target_type: Type to convert the section into.
+        environment: The environment the configuration serves (see
+            :func:`~loom.core.config.convert.convert_config`).
 
     Returns:
         Validated instance of ``target_type``.
@@ -600,6 +669,18 @@ def section(cfg: DictConfig, key: str, target_type: type[T]) -> T:
         config = ConfigContext.from_yaml("config.yaml")
         db = config.section("database", DatabaseConfig)
     """
+    return convert_section(resolved_node(cfg, key), key, target_type, environment=environment)
+
+
+def resolved_node(cfg: DictConfig, key: str) -> Any:
+    """The value at the dotted *key* of *cfg*, its interpolations resolved, as builtins.
+
+    A ``${secrets:<name>}`` resolves to an unbound
+    :class:`~loom.core.model.redaction.SecretRef`.
+
+    Raises:
+        ConfigError: If the key is absent or the section cannot be resolved.
+    """
     omega_conf = _LoadState.require_omegaconf()
 
     node: Any = cfg
@@ -612,41 +693,34 @@ def section(cfg: DictConfig, key: str, target_type: type[T]) -> T:
             ) from exc
 
     if not omega_conf.is_config(node):
-        return convert_section(node, key, target_type)
+        return node
     try:
-        data = omega_conf.to_container(node, resolve=True)
+        return omega_conf.to_container(node, resolve=True)
     except Exception as exc:
         raise ConfigError(
             f"Failed to resolve config section {key!r} "
             f"(check ${{oc.env:VAR}} interpolations): {exc}"
         ) from exc
 
-    return convert_section(data, key, target_type)
 
-
-def convert_section(data: Any, key: str, target_type: type[T]) -> T:
+def convert_section(
+    data: Any, key: str, target_type: type[T], *, environment: Environment | None
+) -> T:
     """Convert resolved section data, read from *key*, to ``target_type`` leniently.
+
+    *environment* is the one the configuration serves, as its owner resolved
+    it (see :func:`~loom.core.config.convert.convert_config`).
 
     Raises:
         ConfigError: When ``msgspec`` validation fails.
+        SecretFieldError: When a secret reaches a field that would hold it as
+            plain text, naming its key.
     """
     try:
-        return convert_config(data, target_type, strict=False)
+        return convert_config(data, target_type, strict=False, environment=environment)
+    except SecretFieldError as exc:
+        raise exc.under(key) from None
     except msgspec.ValidationError as exc:
         raise ConfigError(
             f"Config section {key!r} failed validation as {target_type.__name__!r}: {exc}"
         ) from exc
-
-
-def config_strings(
-    node: object, path: tuple[str, ...] = ()
-) -> Iterator[tuple[tuple[str, ...], str]]:
-    """Every string of a configuration *node* as written, with its path of keys and indexes."""
-    if isinstance(node, str):
-        yield path, node
-    elif isinstance(node, dict):
-        for key, value in node.items():
-            yield from config_strings(value, (*path, str(key)))
-    elif isinstance(node, list):
-        for index, value in enumerate(node):
-            yield from config_strings(value, (*path, str(index)))

@@ -675,8 +675,9 @@ class CheckRun:
 
 
 import loom.core.config.checks as _config_checks  # noqa: E402
+import loom.core.config.secret_checks as _secret_checks  # noqa: E402
 
-_ = _config_checks
+_ = (_config_checks, _secret_checks)
 
 
 __all__ = [

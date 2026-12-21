@@ -84,6 +84,15 @@ class TestReferencedKeys:
     ) -> None:
         assert list(referenced_keys(text, ("stores", "reports", "url"))) == expected
 
+    @pytest.mark.parametrize("text", ["${oc.select:${target}}", "${${section}.url}"])
+    def test_a_section_named_by_a_placeholder_is_refused(self, text: str) -> None:
+        with pytest.raises(ConfigError, match="names the section it copies with a placeholder"):
+            list(referenced_keys(text, ("copy",)))
+
+    def test_a_resolver_named_by_a_placeholder_is_refused(self) -> None:
+        with pytest.raises(ConfigError, match="copy names its resolver with a placeholder"):
+            list(referenced_keys("${${which}:secrets.private.value}", ("copy",)))
+
 
 _names = st.text(alphabet="abcdefghijklmnopqrstuvwxyz", min_size=1, max_size=12).map(
     "key_{}".format

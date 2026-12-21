@@ -2,20 +2,18 @@
 
 from __future__ import annotations
 
-from typing import Any
-
 import pytest
 
-from tests.helpers.composition import ProjectFactory
-from tests.unit.http.doubles import JwtSection
+from tests.helpers.composition import ProjectFactory, SignedCursors
+from tests.unit.http.doubles import DeclaredJwt
 from tests.unit.http.fastapi.auth.doubles import UnresolvedClaimsProject
 
 
 @pytest.fixture
 def unresolved_claims_project(
-    signed_cursors: dict[str, Any],
+    signed_cursors: SignedCursors,
     monkeypatch: pytest.MonkeyPatch,
-    jwt_section: JwtSection,
+    declared_jwt: DeclaredJwt,
     fixture_project: ProjectFactory,
 ) -> UnresolvedClaimsProject:
     """Projects whose JWT claims resolve to nothing, composed under ``LOOM_ENV=local``."""
@@ -23,4 +21,4 @@ def unresolved_claims_project(
     monkeypatch.delenv("NOPE_AUD", raising=False)
     monkeypatch.delenv("NOPE_ISS", raising=False)
 
-    return UnresolvedClaimsProject(jwt_section, fixture_project, signed_cursors)
+    return UnresolvedClaimsProject(declared_jwt, fixture_project, signed_cursors)

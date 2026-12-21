@@ -28,7 +28,11 @@ from tests.helpers.lambda_services import lambda_service
 from tests.helpers.package_writer import PackageWriter
 from tests.unit.rest import served_apis
 
-_JWT = {"secret_path": "${secrets:/acme/jwt}", "audience": "acme-api", "issuer": "acme-idp"}
+_JWT = {
+    "secret": "${oc.env:ACME_JWT_NOBODY_SETS}",
+    "audience": "acme-api",
+    "issuer": "acme-idp",
+}
 _DOCUMENT = {
     "app": {"name": "acme", "entry": "fastapi", "rest": {"auth": {"jwt": _JWT}}},
     "stores": {"main": {"backend": "sqlalchemy", "schema": {"audit": {"enabled": False}}}},

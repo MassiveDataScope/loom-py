@@ -14,7 +14,7 @@ import logging
 import re
 from collections.abc import Mapping
 from types import TracebackType
-from typing import Any, Self
+from typing import TYPE_CHECKING, Any, Self
 
 import msgspec
 
@@ -23,6 +23,9 @@ from loom.core.config.convert import convert_config
 from loom.core.config.errors import ConfigError
 from loom.core.errors import InvalidUse
 from loom.core.log_names import LogEvent
+
+if TYPE_CHECKING:
+    from loom.core.environment import Environment
 from loom.core.stores.event import StoresKey
 from loom.core.stores.sql.abc import UnknownConnectionError
 from loom.core.stores.sql.config import SqlConfig, SqlConnectionConfig
@@ -86,12 +89,14 @@ class ClickHouseConnectionRegistry:
         self._probed = False
 
     @classmethod
-    def from_config(cls, raw: Mapping[str, Any]) -> Self:
+    def from_config(cls, raw: Mapping[str, Any], *, environment: Environment | None) -> Self:
         """Build a registry from the raw ``sql:`` section mapping.
 
         Args:
             raw: Mapping shaped like the ``sql:`` config section
                 (``{"connections": {...}}``).
+            environment: The environment the configuration serves (see
+                :func:`~loom.core.config.convert.convert_config`).
 
         Returns:
             A registry over the validated configuration.
@@ -102,7 +107,7 @@ class ClickHouseConnectionRegistry:
         """
         SqlConfig.reject_retired(raw)
         try:
-            config = convert_config(raw, SqlConfig, strict=False)
+            config = convert_config(raw, SqlConfig, strict=False, environment=environment)
         except msgspec.ValidationError as exc:
             raise ConfigError(f"Invalid 'sql' config section: {exc}") from exc
         return cls(config=config)

@@ -34,14 +34,18 @@ model whose `__store__` points at it fails at startup). An `s3` store,
 `{backend: s3, bucket: <name>}`, is connection-only too: it names a bucket a
 service uses, and the application reads and writes it with its own S3 client.
 A service of `services` opens only the stores it lists; using another raises
-`StoreNotOpened`. A repository the application binds itself is its own: it is
-kept even when the store of its model is not opened.
+`StoreNotOpened`. A store reads its credentials by name, as any value does:
+`url: ${secrets:db_url}`, with `db_url` declared under `secrets`. Opening the
+store opens the secrets its section reads, so a service does not list them
+again (see [Secrets by service](secrets.md)). A repository the application
+binds itself is its own: it is kept even when the store of its model is not
+opened.
 
 No value is copied from a store: `${stores.default.url}` in another store or
 section fails at startup and in `loom check`. Two names for one database are
 one store, so use that store by its name. The rule reads the configuration as
-written: it does not see a copy made by a resolver of your own, or by one whose
-name is itself a placeholder.
+written, so a placeholder that names the section copied from, or the resolver
+called, is refused too. It does not see a copy made by a resolver of your own.
 
 Without a
 `stores.default` section the API fails at startup, as it did without `database`, and the Celery worker runs
@@ -56,7 +60,7 @@ store cannot take that name. It has two keys, each global:
 stores:
   settings:
     rollback_timeout: 5
-    cursors: {current_key_id: "2026-10", keys: {"2026-10": {env: CURSOR_KEY_2026_10}}}
+    cursors: {current_key_id: "2026-10", keys: {"2026-10": "${secrets:cursor_2026_10}"}}
   default:
     backend: sqlalchemy
     url: ${oc.env:DATABASE_URL}
@@ -444,19 +448,26 @@ file of the environment that needs it:
 In `production.yaml`:
 
 ```yaml
+secrets:
+  cursor_2026_10: {ssm: /shop/production/cursor-2026-10}
+  cursor_2026_07: {ssm: /shop/production/cursor-2026-07}
 stores:
   settings:
     cursors:
       current_key_id: "2026-10"
       keys:
-        "2026-10": {env: CURSOR_KEY_2026_10}
-        "2026-07": {env: CURSOR_KEY_2026_07}
+        "2026-10": ${secrets:cursor_2026_10}
+        "2026-07": ${secrets:cursor_2026_07}
+services:
+  api:
+    stores: [default]
+    secrets: [cursor_2026_10, cursor_2026_07]
 ```
 
 | Key | Meaning |
 |---|---|
 | `current_key_id` | Signs new tokens. |
-| `keys` | Every key that still verifies. |
+| `keys` | Every key that still verifies, each a secret read by its name. |
 
 In `local.yaml`:
 
@@ -505,9 +516,11 @@ when the section is absent (see
 [Environments](../getting-started/environments.md#deploy-checks)).
 `stores.settings.cursors` cannot be set from a `LOOM__*` variable in those
 environments: it is not on the override allowlist, and no `config.overridable`
-entry may open a key under it. A key's `env` source names
-the variable holding the key, which must not start with `LOOM_`; on ECS it is
-a `secrets` entry of the task definition.
+entry may open a key under it. Each key is a secret declared under `secrets:`
+and read by its name (see [Secrets](secrets.md)). `stores.settings` gives no
+service a secret, so every service that opens a store lists the key secrets
+under `services.<service>.secrets`; the deploy check `loom.cursors.E002` names
+each service that opens a store without them.
 
 Decoding is strict in every mode: a token that is not
 unpadded base64url, a payload that is not the token record, a datetime key
@@ -701,16 +714,16 @@ that many calls proceed in parallel in one process; the trace id and other
 context variables stay visible inside the threads.
 
 The section, `backend` aside, is `AwsClientConfig` plus `table`: the same keys and defaults
-apply wherever loom calls AWS (the ETL's `storage.dynamodb`, the `secrets`
-and `ssm` resolvers, the SNS notifier), and `profile` and `url` (an
+apply wherever loom calls AWS (the ETL's `storage.dynamodb`, the SSM and
+Secrets Manager reads of `secrets`, the SNS notifier), and `profile` and `url` (an
 endpoint override; absent, the AWS regional endpoint) are accepted too. Credentials never come from configuration; boto3's default
 chain applies. See ADR 0006 (`docs/architecture/adr/0006-hexagonal-layers.md`).
 
 ### Shared `aws:` section
 
 A top-level `aws:` section holds the client defaults every AWS product of loom
-inherits: a `dynamodb` store, the ETL's `storage.dynamodb`, the `secrets` and
-`ssm` resolvers, the SNS notifier and the `sqs` job transport. A product's own keys override it key by
+inherits: a `dynamodb` store, the ETL's `storage.dynamodb`, the SSM and
+Secrets Manager reads of `secrets`, the SNS notifier and the `sqs` job transport. A product's own keys override it key by
 key.
 
 ```yaml
@@ -726,9 +739,9 @@ stores:
 ```
 
 - `aws:` takes the keys of `AwsClientConfig`; a credential key is refused.
-- The resolvers read `aws:` as written, since they resolve the placeholders, so
-  they refuse a `${...}` in it; boto3 reads `AWS_REGION` and
-  `AWS_ENDPOINT_URL` itself. A resolver built with a region keeps it.
+- The `secrets` resolver reads `aws:` as written, since it resolves the
+  placeholders, so it refuses a `${...}` in it; boto3 reads `AWS_REGION` and
+  `AWS_ENDPOINT_URL` itself. A reader built with a region keeps it.
 - `aws:` alone enables no `storage.dynamodb` source.
 - A `ConfiguredInstaller`'s settings inherit it too: a field typed `AwsClientConfig`
   (or a subclass), at any depth, takes the keys it does not set from `aws:`,
@@ -737,7 +750,7 @@ stores:
 - The SNS notifier reads `aws:` from the flow's YAML; the topic's region wins.
 
 loom's own integration tests run these products (the `sqs` job transport and the
-Lambda SQS runtime, the `secrets` and `ssm` resolvers, a `dynamodb` store, the
+Lambda SQS runtime, the `secrets` resolver, a `dynamodb` store, the
 SNS notifier) against LocalStack, configured only through `aws:`. Without
 `LOOM_AWS_IT_URL` they skip:
 
@@ -1051,7 +1064,7 @@ class Measurement(BaseModel):
   accepted. The ETL ClickHouse sources, targets and client steps accept
   `connection=ClickHouseConnection(...)`; `url=` stays as a shortcut.
 - `database.schema` refuses an unknown key.
-- The `secrets`/`ssm` resolvers and the SNS notifier build their boto3
+- The SSM and Secrets Manager readers and the SNS notifier build their boto3
   client with the same bounds (2 s connect, 5 s read, three attempts).
 - A `sql.connections.<name>.url` whose query sets an option the SQL service
   decides (`autogenerate_session_id`, `session_id`, `query_retries`, `role`,

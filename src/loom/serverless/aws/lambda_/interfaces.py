@@ -54,7 +54,7 @@ class HttpService:
         written = ctx.raw(section)
         if written is None:
             return None
-        return convert_section(written, section, RedactedMap)
+        return convert_section(written, section, RedactedMap, environment=ctx.environment)
 
     @classmethod
     def from_config(

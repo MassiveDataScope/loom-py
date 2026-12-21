@@ -5,16 +5,17 @@ import secrets
 from pathlib import Path
 from typing import Literal
 
-import msgspec
 import pytest
+import yaml
 
+from loom.connections.aws import AwsSecretReader
 from loom.core.config import ConfigContext, ConfigError
-from loom.core.errors import UnsupportedQuery
+from loom.core.errors import SecretNotGranted, UnsupportedQuery
+from loom.core.model.redaction import Secret, SecretRef
 from loom.core.stores.repository import (
     Cursor,
     CursorCodec,
     CursorConfig,
-    CursorKeySource,
     PaginationMode,
     QuerySpec,
 )
@@ -22,7 +23,6 @@ from loom.testing import make
 
 _QUERY = make(QuerySpec, pagination=PaginationMode.CURSOR)
 _POSITION = Cursor(backend="sqlalchemy", keys=(), tie_breaker=1)
-_ENV = "CURSOR_KEY_TEST"
 
 
 def _key_text(size: int = 32) -> str:
@@ -43,11 +43,8 @@ def _round_trip(issuer: CursorCodec, verifier: CursorCodec) -> Cursor:
     )
 
 
-def _from_env(monkeypatch: pytest.MonkeyPatch, secret: str) -> CursorCodec:
-    monkeypatch.setenv(_ENV, secret)
-    return CursorCodec.from_config(
-        CursorConfig(current_key_id="k1", keys={"k1": CursorKeySource(env=_ENV)})
-    )
+def _signed(secret: str) -> CursorCodec:
+    return CursorCodec.from_config(CursorConfig(current_key_id="k1", keys={"k1": Secret(secret)}))
 
 
 class TestDefaultMode:
@@ -55,10 +52,8 @@ class TestDefaultMode:
         with pytest.raises(ConfigError, match=r"stores\.settings\.cursors\.signing: ephemeral"):
             CursorCodec.from_config(CursorConfig())
 
-    def test_the_default_signs_and_refuses_an_unsigned_token(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        codec = _from_env(monkeypatch, _key_text())
+    def test_the_default_signs_and_refuses_an_unsigned_token(self) -> None:
+        codec = _signed(_key_text())
         unsigned = CursorCodec(signing="unsigned")
 
         with pytest.raises(UnsupportedQuery):
@@ -94,52 +89,19 @@ class TestSection:
             CursorCodec.from_context(ctx)
 
 
-class TestKeySources:
-    def test_a_key_from_the_environment_signs(self, monkeypatch: pytest.MonkeyPatch) -> None:
+class TestKeySecrets:
+    def test_a_key_read_from_its_secret_signs(self) -> None:
         secret = _key_text()
-        issuer = _from_env(monkeypatch, secret)
 
-        assert _round_trip(issuer, _from_env(monkeypatch, secret)) == _POSITION
+        assert _round_trip(_signed(secret), _signed(f"{secret}\n")) == _POSITION
 
-    def test_a_key_from_a_file_signs_like_the_same_key_from_the_environment(
-        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-    ) -> None:
-        secret = _key_text()
-        key_file = tmp_path / "cursor.key"
-        key_file.write_text(f"{secret}\n", encoding="utf-8")
-        from_file = CursorCodec.from_config(
-            CursorConfig(current_key_id="k1", keys={"k1": CursorKeySource(path=str(key_file))})
-        )
-
-        assert _round_trip(from_file, _from_env(monkeypatch, secret)) == _POSITION
-
-    def test_a_short_key_fails_without_echoing_it(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_a_short_key_fails_without_echoing_it(self) -> None:
         secret = _key_text(31)
 
         with pytest.raises(ConfigError, match="32 bytes") as excinfo:
-            _from_env(monkeypatch, secret)
+            _signed(secret)
 
         assert secret not in str(excinfo.value)
-
-    def test_an_unset_variable_fails(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.delenv(_ENV, raising=False)
-        config = CursorConfig(current_key_id="k1", keys={"k1": CursorKeySource(env=_ENV)})
-
-        with pytest.raises(ConfigError, match=_ENV):
-            CursorCodec.from_config(config)
-
-    def test_a_loom_variable_cannot_hold_a_key(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setenv("LOOM_CURSOR_KEY", _key_text())
-        config = CursorConfig(
-            current_key_id="k1", keys={"k1": CursorKeySource(env="LOOM_CURSOR_KEY")}
-        )
-
-        with pytest.raises(ConfigError, match="loom variable"):
-            CursorCodec.from_config(config)
-
-    def test_an_empty_variable_fails(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        with pytest.raises(ConfigError, match="32 bytes"):
-            _from_env(monkeypatch, "  ")
 
     @pytest.mark.parametrize(
         "secret",
@@ -150,43 +112,50 @@ class TestKeySources:
         ],
         ids=["text", "urlsafe-alphabet", "unpadded"],
     )
-    def test_a_key_that_is_not_standard_base64_fails_without_echoing_it(
-        self, monkeypatch: pytest.MonkeyPatch, secret: str
-    ) -> None:
+    def test_a_key_that_is_not_standard_base64_fails_without_echoing_it(self, secret: str) -> None:
         with pytest.raises(ConfigError, match="base64") as excinfo:
-            _from_env(monkeypatch, secret)
+            _signed(secret)
 
         assert secret not in str(excinfo.value)
 
-    def test_an_unreadable_file_fails_without_its_path(self, tmp_path: Path) -> None:
-        missing = tmp_path / "absent.key"
-        config = CursorConfig(current_key_id="k1", keys={"k1": CursorKeySource(path=str(missing))})
+    def test_a_key_the_service_does_not_open_names_the_key_and_its_secret(self) -> None:
+        config = CursorConfig(current_key_id="k1", keys={"k1": SecretRef("cursor_k1")})
 
-        with pytest.raises(ConfigError, match="k1") as excinfo:
+        expected = r"stores\.settings\.cursors\.keys\.k1 holds secret 'cursor_k1'"
+        with pytest.raises(SecretNotGranted, match=expected):
             CursorCodec.from_config(config)
 
-        assert str(missing) not in str(excinfo.value)
-        assert excinfo.value.__cause__ is None
+    def test_a_key_is_read_by_its_name_from_the_configuration(self, tmp_path: Path) -> None:
+        secret = _key_text()
+        written = tmp_path / "app.yaml"
+        written.write_text(
+            yaml.safe_dump(
+                {
+                    "secrets": {"cursor_k1": {"value": secret}},
+                    "stores": {
+                        "settings": {
+                            "cursors": {
+                                "current_key_id": "k1",
+                                "keys": {"k1": "${secrets:cursor_k1}"},
+                            }
+                        }
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        ctx = ConfigContext.from_yaml(str(written), secret_reader=AwsSecretReader())
 
-    @pytest.mark.parametrize(
-        "source", [{}, {"path": "/run/secrets/cursor", "env": _ENV}], ids=["none", "both"]
-    )
-    def test_a_key_needs_exactly_one_source(self, source: dict[str, str]) -> None:
-        with pytest.raises(msgspec.ValidationError, match="exactly one"):
-            msgspec.convert(source, CursorKeySource)
+        assert _round_trip(CursorCodec.from_context(ctx), _signed(secret)) == _POSITION
 
-    def test_the_current_key_must_be_configured(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setenv(_ENV, _key_text())
-        config = CursorConfig(current_key_id="k2", keys={"k1": CursorKeySource(env=_ENV)})
+    def test_the_current_key_must_be_configured(self) -> None:
+        config = CursorConfig(current_key_id="k2", keys={"k1": Secret(_key_text())})
 
         with pytest.raises(ConfigError, match="current_key_id"):
             CursorCodec.from_config(config)
 
-    def test_a_key_id_outside_the_token_alphabet_is_refused(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setenv(_ENV, _key_text())
-        config = CursorConfig(current_key_id="k 1", keys={"k 1": CursorKeySource(env=_ENV)})
+    def test_a_key_id_outside_the_token_alphabet_is_refused(self) -> None:
+        config = CursorConfig(current_key_id="k 1", keys={"k 1": Secret(_key_text())})
 
         with pytest.raises(ConfigError, match="key id"):
             CursorCodec.from_config(config)
@@ -208,11 +177,8 @@ class TestOptOuts:
         assert _round_trip(codec, codec) == _POSITION
         assert any(record.levelname == "WARNING" for record in caplog.records)
 
-    def test_an_opt_out_does_not_read_the_configured_keys(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.delenv(_ENV, raising=False)
-        config = CursorConfig(signing="ephemeral", keys={"k1": CursorKeySource(env=_ENV)})
+    def test_an_opt_out_does_not_read_the_configured_keys(self) -> None:
+        config = CursorConfig(signing="ephemeral", keys={"k1": SecretRef("cursor_k1")})
 
         codec = CursorCodec.from_config(config)
 

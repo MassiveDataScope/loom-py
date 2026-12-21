@@ -16,7 +16,6 @@ from loom.core.config.binder import StructBinder
 from loom.core.config.configurable import ConfigBinding, Configurable
 from loom.core.config.context import ConfigContext
 from loom.core.config.errors import ConfigError
-from loom.core.config.file import FileResolver
 from loom.core.config.keys import ConfigSection
 from loom.core.config.loader import section
 from loom.core.config.observability import OtelConfig
@@ -29,7 +28,6 @@ __all__ = [
     "ConfigSection",
     "ConfigResolver",
     "Configurable",
-    "FileResolver",
     "OtelConfig",
     "StructBinder",
     "section",

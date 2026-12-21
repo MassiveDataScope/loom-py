@@ -297,7 +297,7 @@ respondio:
   page_size: 200
 ```
 
-`api_token: ${oc.env:RESPONDIO_API_TOKEN}` is injected by the task definition. The alternative is `api_token: ${secrets:/prod/respondio/token}` (AWS Secrets Manager).
+`api_token: ${oc.env:RESPONDIO_API_TOKEN}` is injected by the task definition. The alternative is `api_token: ${secrets:respondio_token}`, with `respondio_token: {secretsmanager: /prod/respondio/token}` declared under `secrets` (see [Secrets by service](../rest/secrets.md)).
 
 - **When it resolves.** `ETLRunner.run` compiles the pipeline and checks every
   `FromConfig` key before any step runs: a missing key, an interpolation that
@@ -305,7 +305,7 @@ respondio:
   with `ETLCompilationError` (`UNRESOLVED_CONFIG_VALUE`). Each step then
   resolves its values again when it executes, never at import.
   `${oc.env:...}` is read on every resolution; a resolver's result
-  (`${secrets:...}`, `${ssm:...}`) is cached by the config for the lifetime of
+  (`${secrets:<name>}`) is cached by the config for the lifetime of
   the runner, so a rotated secret takes effect with the next runner.
 - **What is checked without a config.** `ETLCompiler()` alone checks the shape:
   every `FromConfig` attribute needs a keyword-only parameter of the same name
@@ -732,36 +732,46 @@ performs **no duplicate check**. See the ETL guide for the mapping form of
 
 ## Pluggable config resolvers
 
-Extend the YAML loader with custom `${prefix:key}` placeholders to fetch secrets
-from external stores (AWS SSM, Azure Key Vault, …) at parse time:
+Extend the YAML loader with custom `${prefix:key}` placeholders that read
+values from other sources at parse time:
 
 ```python
 from loom.core.config import ConfigContext
 
 
-class SsmResolver:
-    name = "ssm"
-
-    def __init__(self, region: str) -> None:
-        self._region = region
+class RegionResolver:
+    name = "region"
 
     def resolve(self, key: str) -> str:
-        import boto3
-
-        client = boto3.client("ssm", region_name=self._region)
-        return client.get_parameter(Name=key, WithDecryption=True)["Parameter"]["Value"]
+        return regions.lookup(key)
 
 
-config = ConfigContext.from_yaml("config/etl.yaml", resolvers=[SsmResolver("eu-west-1")])
+config = ConfigContext.from_yaml("config/etl.yaml", resolvers=[RegionResolver()])
 ```
 
-In YAML, reference secrets via `${ssm:/path/to/secret}`:
+A secret is not read by a resolver: `secrets` is loom's own name and no
+resolver may take it. The SSM and Secrets Manager reads go through the
+secret reader, which you configure to pin a region:
+
+```python
+from loom.connections.aws import AwsSecretReader, SsmParameterReader
+
+config = ConfigContext.from_yaml(
+    "config/etl.yaml", secret_reader=AwsSecretReader(ssm=SsmParameterReader("eu-west-1"))
+)
+```
+
+In YAML, declare each secret under `secrets` and read it by its name (see
+[Secrets by service](../rest/secrets.md)):
 
 ```yaml
+secrets:
+  databricks_token: {ssm: /prod/databricks/token}
+
 storage:
   catalogs:
     main:
-      token: ${ssm:/prod/databricks/token}
+      token: ${secrets:databricks_token}
 ```
 
 Resolvers run at job startup — secret rotation takes effect on the next run

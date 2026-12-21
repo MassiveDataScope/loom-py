@@ -64,7 +64,7 @@ ai:
   mcp_servers:
     runbooks:
       url: https://runbooks.internal.example.com/mcp
-      headers_ref: ${secrets:/loom/runbooks/api-key}
+      headers_ref: ${secrets:runbooks_api_key}
       timeout_ms: 20000
 ```
 
@@ -162,7 +162,7 @@ ai:
       command: uvx
       args: [mcp-server-runbooks]
       env:
-        RUNBOOKS_TOKEN: ${secrets:/loom/runbooks/token}
+        RUNBOOKS_TOKEN: ${secrets:runbooks_token}
 ```
 
 Know what you are choosing. The server runs **inside this container, as this
@@ -365,7 +365,7 @@ server needs no credential, a fixed key, or a token exchange.
 
 ### A fixed key: `headers_ref`
 
-`${secrets:...}` is an OmegaConf resolver, so the value that reaches loom is
+`${secrets:<name>}` is an OmegaConf resolver, so the value that reaches loom is
 already the resolved payload. That payload is **one `Name=value` header pair**:
 
 ```yaml
@@ -373,7 +373,7 @@ ai:
   mcp_servers:
     knowledge:
       url: https://kb.internal.example.com/mcp
-      headers_ref: ${secrets:/loom/kb/api-key}
+      headers_ref: ${secrets:kb_api_key}
 ```
 
 `headers_ref` stores e.g. `X-API-Key=abc123`.
@@ -394,7 +394,7 @@ ai:
       url: https://catalog.internal.example.com/mcp
       auth:
         kind: bearer
-        token_ref: ${secrets:/loom/catalog/token}
+        token_ref: ${secrets:catalog_token}
     directory:
       url: https://directory.internal.example.com/mcp
       auth:
@@ -404,7 +404,7 @@ ai:
       auth:
         kind: agent-session
         session_url: https://orders.internal.example.com/auth/agent/session
-        bootstrap_ref: ${secrets:/agents/prod/agent-sales}
+        bootstrap_ref: ${secrets:agent_sales}
 ```
 
 | Key | Meaning |

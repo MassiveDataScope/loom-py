@@ -20,6 +20,10 @@ _PLACEHOLDER_DETAIL = "a value holds a malformed ${...} placeholder"
 
 
 _NOT_A_LIST = "includes must be a list of paths"
+_NOT_A_PATH = (
+    "includes.0 is an include entry that copies a key or calls a resolver, but includes load "
+    "before any service's secrets open: write the file's path, with ${oc.env:VAR} at most"
+)
 
 
 class TestConfigParseFailure:
@@ -115,9 +119,7 @@ class TestConfigParseFailure:
     @pytest.mark.parametrize(
         ("config_document", "detail"),
         [
-            pytest.param(
-                b"includes: ['${nokey.PROBECANARY}']\n", "InterpolationKeyError", id="key"
-            ),
+            pytest.param(b"includes: ['${nokey.PROBECANARY}']\n", _NOT_A_PATH, id="key"),
             pytest.param(b"- PROBECANARY\n", "ConfigTypeError", id="root-list"),
             pytest.param(b"includes: PROBECANARY\n", "ValueError", id="include-scalar"),
             pytest.param(b"includes: {PROBECANARY: 1}\n", _NOT_A_LIST, id="include-mapping"),

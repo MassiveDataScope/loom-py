@@ -117,12 +117,12 @@ class TestConfigContextCustomBinder:
 class TestConfigContextRaw:
     def test_a_value_is_read_as_written_without_resolving_it(self) -> None:
         ctx = ConfigContext.from_dict(
-            {"rest": {"docs_url": None, "secret": "${secrets:/api/key}", "auth": {"jwt": {}}}}
+            {"rest": {"docs_url": None, "secret": "${secrets:api_key}", "auth": {"jwt": {}}}}
         )
 
         assert ctx.raw("rest") == {
             "docs_url": None,
-            "secret": "${secrets:/api/key}",
+            "secret": "${secrets:api_key}",
             "auth": {"jwt": {}},
         }
 

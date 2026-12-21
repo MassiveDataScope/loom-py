@@ -37,7 +37,6 @@ from tests.unit.serverless.aws.lambda_.http.doubles import (
     NamedProject,
     OpenNamedProject,
     Serve,
-    ServiceSecrets,
 )
 
 _UNSERVED_WARNING = "No service serves"
@@ -321,18 +320,17 @@ class TestNamedServices:
         with pytest.raises(ConfigError, match="runtime= or app.entry"):
             serve(path)
 
-    @pytest.mark.parametrize(
-        ("entry", "read"),
-        [("public_api", []), ("admin_api", ["admin_api"])],
-        ids=["another-service", "admin_api-read1"],
-    )
-    def test_a_service_resolves_only_its_own_secrets(
-        self, project: OpenNamedProject, serve: Serve, entry: str, read: list[str]
+    def test_a_service_never_reads_the_secret_of_another_service(
+        self, project: OpenNamedProject, serve: Serve
     ) -> None:
-        secrets = ServiceSecrets()
-        named = project(entry, PUBLIC_AND_ADMIN).auth_through_secret("admin_api")
-        secrets.path = str(named.path.parent / "jwt.key")
+        named = project("public_api", PUBLIC_AND_ADMIN)
+        named.auth_through_secret("admin_api", str(named.path.parent / "absent.key"))
 
-        serve(named.save(), resolvers=[secrets])
+        assert serve(named.save()) is not None
 
-        assert secrets.read == read
+    def test_a_service_reads_its_own_secret(self, project: OpenNamedProject, serve: Serve) -> None:
+        named = project("admin_api", PUBLIC_AND_ADMIN)
+        named.auth_through_secret("admin_api", str(named.path.parent / "absent.key"))
+
+        with pytest.raises(ConfigError, match="Could not read secret 'admin_api_jwt'"):
+            serve(named.save())

@@ -43,6 +43,7 @@ class TestDatabaseConfig:
                 "schema": {"mode": "external"},
             },
             path="database",
+            environment=None,
         )
 
         assert config == DatabaseConfig(
@@ -92,24 +93,29 @@ class TestDatabaseConfig:
         assert DatabaseConfig(url=Dsn(url)).backend_name == backend
 
     def test_an_absent_pool_declares_nothing(self) -> None:
-        config = decode_database_config({"url": _URL}, path="database")
+        config = decode_database_config({"url": _URL}, path="database", environment=None)
 
         assert config.pool == make(PoolConfig)
         assert config.connect_args == {}
 
     def test_an_unknown_pool_key_is_refused_naming_it(self) -> None:
         with pytest.raises(ConfigError, match="sise"):
-            decode_database_config({"url": _URL, "pool": {"sise": 2}}, path="database")
+            decode_database_config(
+                {"url": _URL, "pool": {"sise": 2}}, path="database", environment=None
+            )
 
     def test_a_key_outside_the_contract_is_refused_naming_it(self) -> None:
         config = decode_database_config(
             {"url": _URL, "schema": {"mode": "external", "database_users": {}}},
             path="stores.default",
+            environment=None,
         )
 
         assert config.schema.mode == "external"
         with pytest.raises(ConfigError, match="orders"):
-            decode_database_config({"url": _URL, "orders": {}}, path="stores.default")
+            decode_database_config(
+                {"url": _URL, "orders": {}}, path="stores.default", environment=None
+            )
 
     @pytest.mark.parametrize(
         ("pool", "named"),
@@ -124,11 +130,11 @@ class TestDatabaseConfig:
         self, pool: dict[str, int], named: str
     ) -> None:
         with pytest.raises(ConfigError, match=named):
-            decode_database_config({"url": _URL, "pool": pool}, path="database")
+            decode_database_config({"url": _URL, "pool": pool}, path="database", environment=None)
 
     def test_an_empty_url_is_refused(self) -> None:
         with pytest.raises(ConfigError, match=r"'database'.*url must not be empty"):
-            decode_database_config({"url": "  "}, path="database")
+            decode_database_config({"url": "  "}, path="database", environment=None)
 
     @pytest.mark.parametrize(
         ("retired", "replacement"),
@@ -142,11 +148,13 @@ class TestDatabaseConfig:
     )
     def test_a_retired_flat_key_names_its_replacement(self, retired: str, replacement: str) -> None:
         with pytest.raises(ConfigError, match=replacement.replace(".", r"\.")):
-            decode_database_config({"url": _URL, retired: 1}, path="database")
+            decode_database_config({"url": _URL, retired: 1}, path="database", environment=None)
 
     def test_the_replacement_is_named_under_the_section_it_was_read_from(self) -> None:
         with pytest.raises(ConfigError, match=r"database\.orders\.pool\.size"):
-            decode_database_config({"url": _URL, "pool_size": 3}, path="database.orders")
+            decode_database_config(
+                {"url": _URL, "pool_size": 3}, path="database.orders", environment=None
+            )
 
     def test_declared_pool_keys_win_one_by_one_over_the_profile(self) -> None:
         resolved = make(PoolConfig, size=1).resolve(SERVER_PROFILE)
@@ -212,7 +220,7 @@ class TestIsolationLevel:
     )
     def test_an_ansi_level_decodes_to_its_member(self, written: str, level: IsolationLevel) -> None:
         config = decode_database_config(
-            {"url": _URL, "isolation_level": written}, path="stores.default"
+            {"url": _URL, "isolation_level": written}, path="stores.default", environment=None
         )
 
         assert config.isolation_level is level
@@ -229,7 +237,9 @@ class TestIsolationLevel:
     )
     def test_a_level_loom_does_not_accept_is_refused_when_decoded(self, written: str) -> None:
         with pytest.raises(ConfigError, match="isolation_level"):
-            decode_database_config({"url": _URL, "isolation_level": written}, path="stores.default")
+            decode_database_config(
+                {"url": _URL, "isolation_level": written}, path="stores.default", environment=None
+            )
 
     @pytest.mark.parametrize(
         "written",

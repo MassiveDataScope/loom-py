@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import logging
-import tempfile
 import time
 from collections.abc import Iterator, Mapping
-from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
@@ -17,6 +15,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from starlette.requests import Request
 
+from loom.core.model.redaction import Secret
 from loom.core.tracing import active_trace_id, get_trace_id
 from loom.http.asgi import BodySizeLimitMiddleware, TraceIdMiddleware
 from loom.http.auth.abc import Authenticator
@@ -32,10 +31,10 @@ from tests.helpers.loggers import CapturedLog
 from tests.unit.http.doubles import (
     AsgiClient,
     CorsClient,
+    DeclaredJwt,
     EchoApp,
     HmacConfig,
     JwtSection,
-    SecretFile,
     SignToken,
     StreamedRequest,
 )
@@ -77,21 +76,18 @@ def jwt_auth() -> JwtTestAuth:
 
 
 @pytest.fixture
-def secret_file(tmp_path: Path, jwt_auth: JwtTestAuth) -> SecretFile:
-    def write(content: str | bytes = jwt_auth.secret) -> str:
-        handle, path = tempfile.mkstemp(dir=tmp_path, suffix=".key")
-        with open(handle, "wb") as file:
-            file.write(content.encode() if isinstance(content, str) else content)
-        return path
-
-    return write
+def declared_jwt(jwt_auth: JwtTestAuth, tmp_path_factory: pytest.TempPathFactory) -> DeclaredJwt:
+    """The ``jwt_auth`` secret kept in a file and read by name, as a deployment keeps it."""
+    secret_file = tmp_path_factory.mktemp("jwt-secret") / "jwt_auth"
+    secret_file.write_text(jwt_auth.secret, encoding="utf-8")
+    return DeclaredJwt(secret_file)
 
 
 @pytest.fixture
-def jwt_section(secret_file: SecretFile) -> JwtSection:
+def jwt_section(jwt_auth: JwtTestAuth) -> JwtSection:
     def section(**overrides: Any) -> dict[str, Any]:
         return {
-            "secret_path": secret_file(),
+            "secret": jwt_auth.secret,
             "algorithms": ["HS256"],
             "audience": TEST_AUDIENCE,
             **overrides,
@@ -101,9 +97,9 @@ def jwt_section(secret_file: SecretFile) -> JwtSection:
 
 
 @pytest.fixture
-def hmac_config(secret_file: SecretFile, jwt_auth: JwtTestAuth) -> HmacConfig:
-    def config(secret: str | bytes = jwt_auth.secret, /, **overrides: Any) -> JwtAuthConfig:
-        settings: dict[str, Any] = {"secret_path": secret_file(secret), "algorithms": ("HS256",)}
+def hmac_config(jwt_auth: JwtTestAuth) -> HmacConfig:
+    def config(secret: str = jwt_auth.secret, /, **overrides: Any) -> JwtAuthConfig:
+        settings: dict[str, Any] = {"secret": Secret(secret), "algorithms": ("HS256",)}
         return make(JwtAuthConfig, **{**settings, **overrides})
 
     return config

@@ -261,7 +261,7 @@ class TestConvertStorageConfig:
                 {"name": "sys.customers", "ref": "main.crm.customers"},
             ],
         }
-        config = convert_storage_config(raw)
+        config = convert_storage_config(raw, environment=None)
         assert isinstance(config, StorageConfig)
         assert config.engine == StorageEngine.POLARS.value
         assert config.temp.root == "s3://my-temps"
@@ -271,11 +271,11 @@ class TestConvertStorageConfig:
 
     def test_convert_invalid_engine_raises(self) -> None:
         with pytest.raises(msgspec.ValidationError):
-            convert_storage_config({"engine": "unknown"})
+            convert_storage_config({"engine": "unknown"}, environment=None)
 
     def test_convert_invalid_field_type_raises(self) -> None:
         with pytest.raises(msgspec.ValidationError):
-            convert_storage_config({"temp": {"storage_options": ["bad"]}})
+            convert_storage_config({"temp": {"storage_options": ["bad"]}}, environment=None)
 
 
 class TestToFileLocator:
@@ -432,6 +432,6 @@ class TestAuditConfig:
                 "custom": [{"name": "env", "value": "prod"}],
             }
         }
-        config = convert_storage_config(raw)
+        config = convert_storage_config(raw, environment=None)
         assert config.audit.enabled is True
         assert config.audit.custom[0].name == "env"

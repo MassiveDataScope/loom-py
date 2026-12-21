@@ -11,12 +11,18 @@ from loom.core.config.binder import StructBinder
 from loom.core.config.configurable import ConfigBinding
 from loom.core.config.errors import ConfigError
 from loom.core.config.keys import ConfigSection
-from loom.core.config.loader import load_config
-from loom.core.config.loader import section as _section
+from loom.core.config.loader import convert_section, load_config, resolved_node
 from loom.core.config.retired import (
     retired_database_keys,
     retired_lambda_section,
     retired_persistence_keys,
+)
+from loom.core.config.secret_reads import SECRET_NAMES
+from loom.core.config.secrets import (
+    GrantedSecrets,
+    SecretCatalog,
+    SecretReader,
+    ServiceSecrets,
 )
 from loom.core.errors import InvalidType
 from loom.core.model.types import PositiveSeconds
@@ -44,10 +50,28 @@ class ConfigContext:
     - :meth:`from_dict` — build from a plain Python mapping (tests, code-defined config).
     - Direct ``ConfigContext(DictConfig)`` — when a DictConfig is already available.
 
+    ``${secrets:<name>}`` resolves to a reference, never to the value: reading,
+    copying or composing the configuration reads no secret. A section leaves
+    the context with each reference bound to the context's secrets
+    (:class:`~loom.core.config.secrets.GrantedSecrets`), whose grant is the
+    service given to :meth:`for_application`, else the one ``app.entry``
+    names as written, else every secret. Only revealing a reference reads the
+    value, once the grant admits it. :meth:`serving` gives the same
+    configuration under another service's grant.
+
     Args:
         config: Resolved OmegaConf DictConfig.
         binder: Optional :class:`StructBinder`. Defaults to a non-strict binder.
             Pass ``StructBinder(strict=True)`` to disallow implicit coercion.
+        secrets: The secrets the context opens; those ``app.entry`` names,
+            with no reader for ``ssm`` and ``secretsmanager``, when omitted.
+        environment: The environment the configuration serves; resolved like
+            :meth:`~loom.core.environment.Environment.resolve` when omitted. A
+            deployed one refuses a secret written into a ``Secret`` field, or
+            an address written with its password, when a section decodes.
+
+    Attributes:
+        environment: The environment the configuration serves.
 
     Example::
 
@@ -57,11 +81,23 @@ class ConfigContext:
         dep   = ctx.resolve(MyDep.from_config("services.dep", label="prod"))
     """
 
-    __slots__ = ("_binder", "_config")
+    __slots__ = ("_binder", "_config", "_secrets", "environment")
 
-    def __init__(self, config: DictConfig, *, binder: StructBinder | None = None) -> None:
+    def __init__(
+        self,
+        config: DictConfig,
+        *,
+        binder: StructBinder | None = None,
+        secrets: GrantedSecrets | None = None,
+        environment: Environment | str | None = None,
+    ) -> None:
+        from loom.core.environment import Environment
+
+        SECRET_NAMES.register()
         self._config = config
         self._binder = binder or StructBinder()
+        self._secrets = secrets or GrantedSecrets.for_service(config, None)
+        self.environment = Environment.resolve(environment)
 
     @classmethod
     def from_yaml(
@@ -70,6 +106,8 @@ class ConfigContext:
         resolvers: Sequence[ConfigResolver] = (),
         keyed_collections: Sequence[str] = (),
         binder: StructBinder | None = None,
+        secret_reader: SecretReader | None = None,
+        environment: Environment | str | None = None,
     ) -> ConfigContext:
         """Build a :class:`ConfigContext` from one or more YAML files.
 
@@ -84,6 +122,11 @@ class ConfigContext:
             keyed_collections: Dotted paths of the collections merged by key within an
                 ``includes`` composition.
             binder: Optional :class:`StructBinder` override.
+            secret_reader: Fetches the secrets kept in ``ssm`` and
+                ``secretsmanager`` when they are revealed, such as
+                :class:`~loom.connections.aws.AwsSecretReader`.
+            environment: The environment the configuration serves; resolved
+                like :meth:`~loom.core.environment.Environment.resolve` when ``None``.
 
         Returns:
             A ready-to-use :class:`ConfigContext`.
@@ -92,9 +135,12 @@ class ConfigContext:
             ConfigError: If any file cannot be read or parsed, or a keyed
                 collection holds a duplicate key or mixes list and mapping forms.
         """
+        config = load_config(*paths, resolvers=resolvers, keyed_collections=keyed_collections)
         return cls(
-            load_config(*paths, resolvers=resolvers, keyed_collections=keyed_collections),
+            config,
             binder=binder,
+            secrets=GrantedSecrets.for_service(config, None, reader=secret_reader),
+            environment=environment,
         )
 
     @classmethod
@@ -104,6 +150,8 @@ class ConfigContext:
         resolvers: Sequence[ConfigResolver] = (),
         keyed_collections: Sequence[str] = (),
         environment: Environment | str | None = None,
+        service: str | None = None,
+        secret_reader: SecretReader | None = None,
     ) -> ConfigContext:
         """Load an application's configuration files, then apply the ``LOOM__*`` variables.
 
@@ -111,9 +159,15 @@ class ConfigContext:
             *paths: Files merged left to right, as :meth:`from_yaml` merges them.
             resolvers: Resolvers for ``${name:key}`` placeholders.
             keyed_collections: Dotted paths of the collections merged by key.
-            environment: Environment deciding which keys an override may set,
+            environment: Environment the configuration serves, deciding which
+                keys an override may set and whether a written secret decodes;
                 resolved like :meth:`~loom.core.environment.Environment.resolve`
                 when ``None``.
+            service: The service the process serves, by its name under
+                ``services``, whose secrets alone open; the one ``app.entry``
+                names when ``None``.
+            secret_reader: Fetches the secrets kept in ``ssm`` and
+                ``secretsmanager`` when they are revealed.
 
         Raises:
             ConfigError: When a file cannot be loaded, an override is refused
@@ -122,9 +176,16 @@ class ConfigContext:
                 ``persistence``, ``lambda``), naming its replacement.
         """
         from loom.core.config.overrides import ApplicationOverrides
+        from loom.core.environment import Environment
 
-        config = load_config(*paths, resolvers=resolvers, keyed_collections=keyed_collections)
-        context = cls(ApplicationOverrides.from_process(environment).apply(config))
+        resolved = Environment.resolve(environment)
+        loaded = load_config(*paths, resolvers=resolvers, keyed_collections=keyed_collections)
+        config = ApplicationOverrides.from_process(resolved).apply(loaded)
+        context = cls(
+            config,
+            secrets=GrantedSecrets.for_service(config, service, reader=secret_reader),
+            environment=resolved,
+        )
         context.reject_retired_sections()
         return context
 
@@ -134,6 +195,7 @@ class ConfigContext:
         raw: Mapping[str, Any],
         *,
         binder: StructBinder | None = None,
+        environment: Environment | str | None = None,
     ) -> ConfigContext:
         """Build a :class:`ConfigContext` from a plain Python mapping.
 
@@ -143,6 +205,8 @@ class ConfigContext:
         Args:
             raw: Plain Python mapping of config keys to values.
             binder: Optional :class:`StructBinder` override.
+            environment: The environment the configuration serves; resolved
+                like :meth:`~loom.core.environment.Environment.resolve` when ``None``.
 
         Returns:
             A ready-to-use :class:`ConfigContext`.
@@ -155,7 +219,7 @@ class ConfigContext:
         cfg = OmegaConf.create(dict(raw))
         if not isinstance(cfg, DictConfig):
             raise InvalidType(f"Config must be a mapping, got {type(cfg).__name__}")
-        return cls(cfg, binder=binder)
+        return cls(cfg, binder=binder, environment=environment)
 
     def has(self, key: str | ConfigSection) -> bool:
         """Return ``True`` if the dot-separated *key* exists in the config.
@@ -217,6 +281,52 @@ class ConfigContext:
         if problems:
             raise ConfigError("; ".join(problems))
 
+    @property
+    def secrets(self) -> SecretCatalog:
+        """The secrets ``secrets`` declares, read once as written.
+
+        Raises:
+            ConfigError: When ``secrets`` is invalid
+                (see :meth:`~loom.core.config.secrets.SecretCatalog.from_document`).
+        """
+        return self._secrets.catalog
+
+    def serving(self, service: str | None) -> ConfigContext:
+        """This configuration as *service* opens its secrets.
+
+        Itself when it already opens those; otherwise a context over the same
+        configuration whose secrets open under *service*'s grant. This
+        context's grant is kept.
+
+        Args:
+            service: The service, by its name under ``services``; the one
+                ``app.entry`` names when ``None``.
+
+        Raises:
+            ConfigError: When ``secrets`` is invalid or does not declare a
+                secret *service* lists.
+        """
+        grant = ServiceSecrets(self.document()).serving(service)
+        self.secrets.require_declared(grant)
+        if grant == self._secrets.grant:
+            return self
+        return ConfigContext(
+            self._config,
+            binder=self._binder,
+            secrets=self._secrets.serving(grant),
+            environment=self.environment,
+        )
+
+    def open_granted_secrets(self) -> None:
+        """Open now every secret the service names, so a missing permission fails at start-up.
+
+        A context that opens every secret, serving no service, opens none here.
+
+        Raises:
+            ConfigError: When a secret cannot be read, naming it.
+        """
+        self._secrets.open_granted()
+
     def section_optional(self, key: str | ConfigSection, target: type[T]) -> T | None:
         """Extract *key* as *target* when present, otherwise return ``None``.
 
@@ -231,7 +341,7 @@ class ConfigContext:
 
         if OmegaConf.select(self._config, _key_str(key), default=None) is None:
             return None
-        return _section(self._config, _key_str(key), target)
+        return self.section(key, target)
 
     def section_or_default(
         self,
@@ -286,8 +396,11 @@ class ConfigContext:
 
         Raises:
             ConfigError: If the key is absent or the section fails validation.
+            SecretFieldError: When a secret reaches a field that would hold
+                it as plain text, naming its key.
         """
-        return _section(self._config, _key_str(key), target)
+        path = _key_str(key)
+        return convert_section(self._bound(path), path, target, environment=self.environment)
 
     def convert(
         self,
@@ -312,8 +425,8 @@ class ConfigContext:
         Raises:
             ConfigError: If a required field is missing or type conversion fails.
         """
-        raw: dict[str, object] = _section(self._config, _key_str(path), dict) if path else {}
-        return self._binder.convert(target, {**raw, **overrides})
+        raw: dict[str, object] = self.section(path, dict) if path else {}
+        return self._binder.convert(target, {**raw, **overrides}, environment=self.environment)
 
     def resolve(self, binding: ConfigBinding) -> object:
         """Materialize a :class:`~loom.core.config.ConfigBinding` into a live object.
@@ -334,6 +447,10 @@ class ConfigContext:
             ConfigError: If resolution or type conversion fails.
         """
         return self.convert(binding.target, path=binding.config_path, **binding.overrides)
+
+    def _bound(self, key: str) -> Any:
+        """The resolved value at *key*, each secret reference bound to this context's secrets."""
+        return self._secrets.bound(resolved_node(self._config, key))
 
 
 def _key_str(key: str | ConfigSection) -> str:

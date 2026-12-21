@@ -67,7 +67,9 @@ class TestProjectAsWritten:
     def test_loads_without_resolving_a_placeholder(
         self, write_config: WriteConfig, tmp_path: Path
     ) -> None:
-        config = write_config({"app": {"name": "${secrets:/acme/name}"}})
+        config = write_config(
+            {"secrets": {"name": {"ssm": "/acme/name"}}, "app": {"name": "${secrets:name}"}}
+        )
 
         project = Project.as_written(config, environment="test")
         project.check(excluded=("app.rest",))

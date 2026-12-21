@@ -347,30 +347,43 @@ class TestLocatorEnvironmentOverlay:
         _write(
             tmp_path,
             "staging.yaml",
-            {"stores": {"default": {"backend": "sqlalchemy", "url": STAGE_URL}}},
+            {
+                "secrets": {"stage_url": {"value": STAGE_URL}},
+                "stores": {"default": {"backend": "sqlalchemy", "url": "${secrets:stage_url}"}},
+            },
         )
         monkeypatch.setenv("LOOM_ENV", "staging")
         monkeypatch.setenv("LOOM_CONFIG_DIR", str(tmp_path))
 
         application = StoreSchema.from_config()
 
-        assert application.database.url == STAGE_URL
+        assert application.database.url.reveal() == STAGE_URL
 
 
 @pytest.mark.usefixtures("clear_builtin_resolvers")
 class TestConfigFiles:
     @pytest.mark.parametrize(
-        "written", [STAGE_URL, "${{file:{secret}}}"], ids=["url", "file-resolver"]
+        ("written", "secrets"),
+        [(STAGE_URL, {}), ("${secrets:stage_url}", {"stage_url": {"file": "{secret}"}})],
+        ids=["url", "file-secret"],
     )
-    def test_the_last_file_wins(self, tmp_path: Path, written: str) -> None:
+    def test_the_last_file_wins(
+        self, tmp_path: Path, written: str, secrets: dict[str, dict[str, str]]
+    ) -> None:
         secret = tmp_path / "url"
         secret.write_text(STAGE_URL)
         base = _write(tmp_path, "base.yaml", _config(PLAIN_MODULE, mode="create_all"))
-        overlay = {"stores": {"default": {"url": written.format(secret=secret)}}}
+        overlay = {
+            "secrets": {
+                name: {"file": entry["file"].format(secret=secret)}
+                for name, entry in secrets.items()
+            },
+            "stores": {"default": {"url": written}},
+        }
 
         application = StoreSchema.from_config(base, _write(tmp_path, "deploy.yaml", overlay))
 
-        assert application.database.url == STAGE_URL
+        assert application.database.url.reveal() == STAGE_URL
 
 
 class TestAddCodePath:
