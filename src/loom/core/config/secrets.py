@@ -159,19 +159,6 @@ class SecretGrant:
         """Whether the process opens secret *name*."""
         return self.names is None or name in self.names
 
-    @classmethod
-    def serving(cls, document: Mapping[str, Any], service: str | None) -> SecretGrant:
-        """The secrets *service* opens in *document*, as written.
-
-        With *service*, as :meth:`ServiceSecrets.grant`; without, as
-        :meth:`ServiceSecrets.entry_grant`.
-
-        Raises:
-            ConfigError: When ``app.entry`` is a placeholder.
-        """
-        services = ServiceSecrets(document)
-        return services.entry_grant() if service is None else services.grant(service)
-
 
 @dataclass(frozen=True)
 class ServiceSecrets:
@@ -220,6 +207,16 @@ class ServiceSecrets:
         """The secrets *service* opens: those it lists and those its stores read."""
         return SecretGrant(frozenset(self.listed(service)) | self.stored(service))
 
+    def serving(self, service: str | None) -> SecretGrant:
+        """The secrets a process serving *service* opens.
+
+        With *service*, as :meth:`grant`; without, as :meth:`entry_grant`.
+
+        Raises:
+            ConfigError: When ``app.entry`` is a placeholder.
+        """
+        return self.entry_grant() if service is None else self.grant(service)
+
     def entry_grant(self) -> SecretGrant:
         """The secrets of the service ``app.entry`` names, as a deployment sets it.
 
@@ -233,13 +230,15 @@ class ServiceSecrets:
         """
         app = self.document.get(ConfigSection.APP)
         entry = app.get("entry") if isinstance(app, Mapping) else None
-        if not isinstance(entry, str) or not self.declared or entry == FASTAPI_ENTRY:
+        if not isinstance(entry, str):
             return SecretGrant()
         if INTERPOLATION in entry:
             raise ConfigError(
                 f"app.entry is {entry!r}: write the service it names, or set it with "
                 "LOOM__APP__ENTRY"
             )
+        if not self.declared or entry == FASTAPI_ENTRY:
+            return SecretGrant()
         return self.grant(entry)
 
 
@@ -288,12 +287,12 @@ class SecretScope:
 
     @classmethod
     def serving(cls, root: DictConfig, service: str | None) -> SecretScope:
-        """Open the secrets of *root* under the grant of *service*, as :meth:`SecretGrant.serving`.
+        """Open the secrets of *root* under the grant of *service* (:meth:`ServiceSecrets.serving`).
 
         Raises:
             ConfigError: When the secrets of *root* already open under a grant.
         """
-        return cls.fix(root, SecretGrant.serving(cls._written(root), service))
+        return cls.fix(root, ServiceSecrets(cls._written(root)).serving(service))
 
     @classmethod
     def of(cls, root: DictConfig) -> SecretScope:

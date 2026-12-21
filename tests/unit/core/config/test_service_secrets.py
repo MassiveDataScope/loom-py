@@ -193,6 +193,14 @@ class TestWhoOpensASecret:
         with pytest.raises(ConfigError, match="app.entry is '\\$\\{selected\\}'"):
             shop_config(app=app, selected="orders")
 
+    def test_an_app_entry_written_as_a_placeholder_is_refused_without_services(
+        self, shop_config: ShopConfig
+    ) -> None:
+        app = {"name": "shop", "entry": "${selected}"}
+
+        with pytest.raises(ConfigError, match="app.entry is '\\$\\{selected\\}'"):
+            shop_config(app=app, selected="orders", services={})
+
     def test_reading_a_secret_secrets_does_not_declare_is_refused(
         self, shop_config: ShopConfig
     ) -> None:

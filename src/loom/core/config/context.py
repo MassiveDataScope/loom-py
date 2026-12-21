@@ -18,7 +18,7 @@ from loom.core.config.retired import (
     retired_lambda_section,
     retired_persistence_keys,
 )
-from loom.core.config.secrets import SecretCatalog, SecretGrant, SecretScope
+from loom.core.config.secrets import SecretCatalog, SecretScope, ServiceSecrets
 from loom.core.errors import InvalidType
 from loom.core.model.types import PositiveSeconds
 
@@ -260,7 +260,7 @@ class ConfigContext:
         from omegaconf import OmegaConf
 
         written = self.document()
-        grant = SecretGrant.serving(written, service)
+        grant = ServiceSecrets(written).serving(service)
         self.secrets.require_declared(grant)
         if grant == self._secrets.grant:
             return self

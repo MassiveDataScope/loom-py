@@ -20,7 +20,7 @@ from loom.core.config.convert import dump_config
 from loom.core.config.keys import INTERPOLATION
 from loom.core.config.resolver import fetched_name
 from loom.core.config.secret_reads import SecretOrigin
-from loom.core.config.secrets import SecretGrant
+from loom.core.config.secrets import ServiceSecrets
 from loom.core.model import LoomFrozenStruct
 from loom.core.stores.catalog import (
     BACKEND_KEY,
@@ -334,7 +334,7 @@ class _ManifestBuilder:
             SecretOrigin.SECRETS_MANAGER: set(),
             SecretOrigin.SSM: set(),
         }
-        for secret in sorted(SecretGrant.serving(self._document, name).names or ()):
+        for secret in sorted(ServiceSecrets(self._document).serving(name).names or ()):
             source = self._project.secrets.source(secret)
             if source.path is None:
                 continue
