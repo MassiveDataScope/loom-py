@@ -135,6 +135,7 @@ class TestBatchSize:
         [
             pytest.param(0, id="batch_size_zero_raises"),
             pytest.param(50001, id="batch_size_too_high_raises"),
+            pytest.param(2.5, id="batch_size_not_integer_raises"),
         ],
     )
     def test_batch_size_out_of_range_raises(self, batch_size: int) -> None:
@@ -164,9 +165,10 @@ class TestRepr:
 
 
 class TestMongoSourceSpecValidation:
-    def test_batch_size_out_of_range_raises(self) -> None:
-        with pytest.raises(ValueError, match="batch_size"):
-            make(MongoSourceSpec, alias="orders", collection="orders", batch_size=0)
+    @pytest.mark.parametrize("batch_size", [0, 2.5], ids=["zero", "not_integer"])
+    def test_batch_size_out_of_range_raises(self, batch_size: float) -> None:
+        with pytest.raises(InvalidValue, match="batch_size"):
+            make(MongoSourceSpec, alias="orders", collection="orders", batch_size=batch_size)
 
     @pytest.mark.parametrize("limit", [0, -1], ids=["zero", "negative"])
     def test_limit_below_one_raises(self, limit: int) -> None:
