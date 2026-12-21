@@ -109,6 +109,10 @@ class Dsn:
         _body, query, _fragment = _split_address(self._value)
         return frozenset(name for name, _mark, _item in _query_items(query))
 
+    def carries_secret(self) -> bool:
+        """Whether the address carries a password or a secret query value, which its text hides."""
+        return mask_dsn(self._value) != self._value
+
     def has_userinfo(self) -> bool:
         """Whether the authority carries a user, with or without a password."""
         body, _query, _fragment = _split_address(self._value)

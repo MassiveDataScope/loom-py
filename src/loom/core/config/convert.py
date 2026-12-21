@@ -32,7 +32,11 @@ class _Decoder:
     """Build a ``Secret``, ``Dsn``, ``RedactedMap`` or ``EntryPointGroup`` while decoding config.
 
     A :class:`~loom.core.model.redaction.SecretRef` stays a reference in a
-    ``Secret``, ``Dsn`` or ``object`` field; any other type refuses it.
+    ``Secret``, ``Dsn`` or ``object`` field; any other type refuses it. In a
+    deployed environment (``LOOM_ENV``, else production) a secret is read only
+    by its name: a value written into a ``Secret`` field, or an address
+    written with its password into a ``Dsn`` field, is refused. A ``Secret``
+    or ``Dsn`` already built passes as it is.
     """
 
     __slots__ = ("_strict",)
@@ -74,8 +78,11 @@ class _Decoder:
         """
         args = get_args(typ)
         inner = args[0] if args else str
+        if isinstance(value, Secret):
+            return value
         if isinstance(value, str) and not value.strip():
             raise InvalidValue("must not be empty")
+        self._refuse_written_secret()
         try:
             converted = msgspec.convert(value, type=inner, strict=self._strict, dec_hook=self)
         except msgspec.ValidationError as exc:
@@ -98,7 +105,26 @@ class _Decoder:
             expected = "object"
         if not isinstance(value, accepted):
             raise InvalidType(f"Expected `{expected}`, got `{type(value).__name__}`")
-        return target(value)
+        built = target(value)
+        if isinstance(built, Dsn) and built.carries_secret():
+            self._refuse_written_secret()
+        return built
+
+    @staticmethod
+    def _refuse_written_secret() -> None:
+        """Refuse a secret written in the configuration of a deployed environment.
+
+        Raises:
+            InvalidValue: In a deployed environment, naming where to declare
+                the secret instead; the value is never named.
+        """
+        from loom.core.environment import Environment
+
+        if Environment.resolve().is_deployed:
+            raise InvalidValue(
+                "a secret written in the configuration is refused in a deployed environment: "
+                "declare secrets.<name> and read ${secrets:<name>}"
+            )
 
 
 def convert_config(data: object, target: type[T], *, strict: bool) -> T:

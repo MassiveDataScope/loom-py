@@ -347,7 +347,10 @@ class TestLocatorEnvironmentOverlay:
         _write(
             tmp_path,
             "staging.yaml",
-            {"stores": {"default": {"backend": "sqlalchemy", "url": STAGE_URL}}},
+            {
+                "secrets": {"stage_url": {"value": STAGE_URL}},
+                "stores": {"default": {"backend": "sqlalchemy", "url": "${secrets:stage_url}"}},
+            },
         )
         monkeypatch.setenv("LOOM_ENV", "staging")
         monkeypatch.setenv("LOOM_CONFIG_DIR", str(tmp_path))

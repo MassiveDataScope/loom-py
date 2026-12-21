@@ -273,6 +273,58 @@ class TestRevealedType:
         assert config.section("db", PortConfig).port.reveal() == 5432
 
 
+class TestLiteralSecret:
+    _LITERAL = {"payments": {"api_key": "live-inline-key", "url": "https://pay.example"}}
+    _LITERAL_ADDRESS = {"store": {"backend": "sqlalchemy", "url": "postgresql://app:pw@db/shop"}}
+    _OPEN_ADDRESS = {"store": {"backend": "sqlalchemy", "url": "redis://cache:6379/0"}}
+
+    @pytest.mark.usefixtures("deployed_environment")
+    def test_a_secret_written_in_a_deployed_configuration_is_refused(
+        self, yaml_tree: YamlTree
+    ) -> None:
+        config = ConfigContext.from_yaml(yaml_tree.document(self._LITERAL))
+
+        with pytest.raises(ConfigError, match=r"declare secrets\.<name>") as refused:
+            config.section("payments", AddressedPayments)
+        assert "api_key" in str(refused.value)
+        assert "live-inline-key" not in str(refused.value)
+
+    @pytest.mark.usefixtures("local_environment")
+    def test_a_secret_written_outside_a_deployed_environment_is_read(
+        self, yaml_tree: YamlTree
+    ) -> None:
+        config = ConfigContext.from_yaml(yaml_tree.document(self._LITERAL))
+
+        assert config.section("payments", AddressedPayments).api_key.reveal() == "live-inline-key"
+
+    @pytest.mark.usefixtures("deployed_environment")
+    def test_an_address_written_with_its_password_in_a_deployed_configuration_is_refused(
+        self, yaml_tree: YamlTree
+    ) -> None:
+        config = ConfigContext.from_yaml(yaml_tree.document(self._LITERAL_ADDRESS))
+
+        with pytest.raises(ConfigError, match=r"declare secrets\.<name>") as refused:
+            config.section("store", StoreAddress)
+        assert "pw@" not in str(refused.value)
+
+    @pytest.mark.usefixtures("deployed_environment")
+    def test_an_address_without_a_password_in_a_deployed_configuration_is_read(
+        self, yaml_tree: YamlTree
+    ) -> None:
+        config = ConfigContext.from_yaml(yaml_tree.document(self._OPEN_ADDRESS))
+
+        assert config.section("store", StoreAddress).url.reveal() == "redis://cache:6379/0"
+
+    @pytest.mark.usefixtures("deployed_environment")
+    def test_a_secret_declared_as_a_value_still_loads_for_its_deploy_check(
+        self, yaml_tree: YamlTree
+    ) -> None:
+        document = {"secrets": {"api_key": {"value": "x"}}, "token": "${secrets:api_key}"}
+        config = ConfigContext.from_yaml(yaml_tree.document(document))
+
+        assert config.section("token", Secret[str]).reveal() == "x"
+
+
 class TestWhoOpensASecret:
     def test_without_a_service_every_secret_opens(self, shop_config: ShopConfig) -> None:
         config = shop_config()

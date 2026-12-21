@@ -14,6 +14,7 @@ from loom.connections.aws import AwsSecretReader
 from loom.core.config import ConfigContext
 from loom.core.config.secrets import SecretCatalog
 from loom.core.environment import Environment
+from loom.core.environment_variables import ENVIRONMENT_VARIABLE
 from loom.core.stores.profile import SERVER_PROFILE
 from loom.stores.dynamodb.plugin import DynamoDBStorePlugin
 from tests.helpers.aws import moto_client
@@ -260,3 +261,15 @@ def recording_files() -> Iterator[RecordingFileSystem]:
     RecordingFileSystem.opened.clear()
     yield RecordingFileSystem(skip_instance_cache=True)
     fsspec.register_implementation("memory", MemoryFileSystem, clobber=True)
+
+
+@pytest.fixture(params=[Environment.PRODUCTION, Environment.DEVELOPMENT], ids=str)
+def deployed_environment(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run the test in a deployed environment, as ``LOOM_ENV`` selects it."""
+    monkeypatch.setenv(ENVIRONMENT_VARIABLE, request.param.value)
+
+
+@pytest.fixture(params=[Environment.LOCAL, Environment.TEST], ids=str)
+def local_environment(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run the test outside a deployed environment, as ``LOOM_ENV`` selects it."""
+    monkeypatch.setenv(ENVIRONMENT_VARIABLE, request.param.value)

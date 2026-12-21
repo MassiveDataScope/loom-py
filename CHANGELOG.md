@@ -121,6 +121,12 @@
   whole value of its key: written inside a longer text it fails to load. `${secrets:<name>}`
   resolves to a reference, `SecretRef`, never to the value: loading, reading a section, copying
   and composing read no secret and call no AWS API; only `reveal()` reads it, once per process.
+  In a deployed environment (`LOOM_ENV`, else production) a value written straight into a
+  `Secret[...]` field, or an address written with its password into a `Dsn` field, fails to
+  decode with a `ConfigError` naming the key: declare `secrets.<name>` and read
+  `${secrets:<name>}`. An address without a password (`redis://cache`, IAM-auth Postgres) and
+  any literal outside a deployed environment still decode; a `secrets.<name>.value` loads and
+  `loom.secrets.E004` reports it.
   A reference reaches a `Secret[...]`, `Dsn`, `RedactedMap` or `Any`/`object` field; in any
   other, such as `str`, reading the section raises the new `SecretFieldError` naming the key,
   whether or not the service opens the secret. `RedactedMap.reveal()` reveals the references it

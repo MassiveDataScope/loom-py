@@ -195,6 +195,13 @@ goal.
   closed to a service that does not open it: `raw`, `document` and a dump of
   the configuration show it. Only a local command or a test reads one, since
   `loom.secrets.E004` refuses a `value` in every deployed environment.
+- In a deployed environment (`LOOM_ENV`, else production) a secret is read only
+  by its name. A value written straight into a `Secret[...]` field, such as
+  `api_key: live-inline-key`, or an address written with its password into a
+  `Dsn` field, fails to decode with a `ConfigError` naming the key: declare
+  `secrets.<name>` and read `${secrets:<name>}`. An address with no password,
+  such as `redis://cache:6379/0` or an IAM-auth Postgres URL, still decodes, and
+  so does any literal in `local` and `test`.
 - `create_app` learns a service pinned in code from the runtime: a
   `LambdaRuntime(service=...)`, or any runtime with a `service` property (see
   `loom.composition.ServiceRuntime`). `Project.load(service=...)` takes it
