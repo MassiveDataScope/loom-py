@@ -35,7 +35,7 @@ from loom.stores.sqlalchemy.session_settings import SessionSettings, install_ses
 from loom.stores.sqlalchemy.transactional import transactional
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWorkFactory
 from loom.streaming.nodes._table import IntoTable
-from loom.streaming.nodes._table.config import resolve_sqlalchemy_table_config
+from loom.streaming.nodes._table.config import TableSinkConfigs
 from loom.testing import make
 from tests.helpers.composition import (
     SQLITE_STORE,
@@ -640,7 +640,7 @@ def streaming_manager() -> PoolManagerAt:
             }
         )
         node = IntoTable(payload=_PoolRow, table="orders", name="orders_sink")
-        resolved = resolve_sqlalchemy_table_config(node, ctx, catalog_of(ctx))
+        resolved = TableSinkConfigs(ctx, catalog_of(ctx)).sqlalchemy_of(node)
         return SessionManager.build(resolved.database, STREAMING_PROFILE, database=DEFAULT_STORE)
 
     return build

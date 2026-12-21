@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Mapping
-from dataclasses import replace
+from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Any, Protocol
 
 import httpx
@@ -18,6 +19,7 @@ from loom.core.tracing import get_trace_id
 from loom.http.auth.abc import Authenticator
 from loom.http.auth.config import JwtAuthConfig
 from loom.http.fastapi.runtime import FastAPIRuntime
+from loom.testing.jwt_auth import TEST_AUDIENCE
 
 ROLES_CLAIM = "loom_sql_roles"
 """The claim the HTTP tests' tokens carry the caller's roles in."""
@@ -50,6 +52,31 @@ class JwtSection(Protocol):
     """An ``app.rest.auth.jwt`` section verifying the ``jwt_auth`` secret, with *overrides*."""
 
     def __call__(self, **overrides: Any) -> dict[str, Any]: ...
+
+
+@dataclass(frozen=True, slots=True)
+class DeclaredJwt:
+    """An ``app.rest.auth.jwt`` section reading the ``jwt_auth`` secret by name from a file.
+
+    Args:
+        secret_file: The file holding the secret the HTTP tests sign with.
+    """
+
+    secret_file: Path
+
+    def section(self, **overrides: Any) -> dict[str, Any]:
+        """The section, with *overrides*."""
+        return {
+            "secret": "${secrets:jwt_auth}",
+            "algorithms": ["HS256"],
+            "audience": TEST_AUDIENCE,
+            **overrides,
+        }
+
+    @property
+    def secrets(self) -> dict[str, Any]:
+        """The ``secrets`` entry declaring where the secret is kept."""
+        return {"jwt_auth": {"file": str(self.secret_file)}}
 
 
 class SignToken(Protocol):

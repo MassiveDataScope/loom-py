@@ -37,7 +37,6 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, date, datetime, time
 from decimal import Decimal
 from enum import Enum
-from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Final, Literal, get_args, get_origin
 from uuid import UUID
 
@@ -46,8 +45,9 @@ import msgspec
 from loom.core.checks import ChecksConfig
 from loom.core.config.errors import ConfigError
 from loom.core.config.keys import ConfigSection
-from loom.core.environment import Environment, process_variables
-from loom.core.errors import InvalidType, InvalidValue, UnsupportedQuery
+from loom.core.environment import Environment
+from loom.core.errors import InvalidType, InvalidValue, SecretNotGranted, UnsupportedQuery
+from loom.core.model.redaction import Secret
 from loom.core.model.struct import LoomFrozenStruct
 from loom.core.stores.event import StoresEvent, StoresKey
 from loom.core.stores.repository.query import FilterSpec, QuerySpec
@@ -105,61 +105,6 @@ class Cursor(LoomFrozenStruct, frozen=True):
     tie_breaker: object
 
 
-class CursorKeySource(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fields=True):
-    """Where one cursor signing key is read from; exactly one source is set.
-
-    The key itself never appears in configuration, so a dump of the config
-    cannot leak it. The source holds the key in standard base64 (surrounding
-    whitespace ignored), and the decoded bytes must be at least
-    :data:`MIN_KEY_BYTES` long: ``openssl rand -base64 32`` makes one.
-
-    Args:
-        path: File holding the key (a mounted secret).
-        env: Environment variable holding the key (how ECS/Fargate inject secrets).
-
-    Raises:
-        InvalidValue: When neither or both sources are set.
-    """
-
-    path: str | None = None
-    env: str | None = None
-
-    def __post_init__(self) -> None:
-        if (self.path is None) == (self.env is None):
-            raise InvalidValue("a cursor key needs exactly one source: 'path' or 'env'")
-
-    def read(self, key_id: str) -> bytes:
-        """Read standard base64 from the configured file or environment variable.
-
-        Surrounding whitespace is ignored. Error messages name the key id
-        without revealing its material or the path of its file.
-
-        Args:
-            key_id: The configured label of this signing key.
-
-        Returns:
-            Decoded key bytes. The codec validates the length when it installs them.
-
-        Raises:
-            ConfigError: The source is missing, unreadable, or fails base64 validation.
-        """
-        if self.env is not None:
-            text = process_variables.configured_variable(self.env)
-            if text is None:
-                raise ConfigError(
-                    f"cursor key {key_id!r}: environment variable {self.env} is not set"
-                )
-        else:
-            try:
-                text = Path(str(self.path)).read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError):
-                raise ConfigError(f"cursor key {key_id!r}: its file could not be read") from None
-        try:
-            return base64.b64decode(text.strip(), validate=True)
-        except ValueError:
-            raise ConfigError(f"cursor key {key_id!r} is not standard base64") from None
-
-
 class CursorConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fields=True):
     """The ``stores.settings.cursors`` section.
 
@@ -169,23 +114,31 @@ class CursorConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_f
             signs nothing. Both opt-outs are set explicitly per environment
             file (``local.yaml``, ``test.yaml``) and warn at startup.
         current_key_id: Key that signs new cursors; it must be in ``keys``.
-        keys: Every key that verifies cursors, by key id. Older ids stay
-            here during a rotation so cursors they signed keep verifying.
+        keys: Every key that verifies cursors, by key id, each a secret read
+            by its name and holding standard base64 (surrounding whitespace
+            ignored) of at least :data:`MIN_KEY_BYTES` bytes:
+            ``openssl rand -base64 32`` makes one. Older ids stay here during
+            a rotation so cursors they signed keep verifying. ``stores.settings``
+            gives no service a secret, so every service that opens a store
+            lists the secrets of these keys under ``services.<service>.secrets``.
 
     Example YAML::
 
+        secrets:
+          cursor_2026_10: {ssm: /shop/production/cursor-2026-10}
+          cursor_2026_07: {file: /run/secrets/cursor-2026-07}
         stores:
           settings:
             cursors:
               current_key_id: "2026-10"
               keys:
-                "2026-10": {env: CURSOR_KEY_2026_10}
-                "2026-07": {path: /run/secrets/cursor-2026-07}
+                "2026-10": ${secrets:cursor_2026_10}
+                "2026-07": ${secrets:cursor_2026_07}
     """
 
     signing: _Signing = "signed"
     current_key_id: str | None = None
-    keys: dict[str, CursorKeySource] = {}
+    keys: dict[str, Secret[str]] = {}
 
 
 class _DateTimeKey(msgspec.Struct, tag="datetime", forbid_unknown_fields=True):
@@ -342,13 +295,27 @@ class CursorCodec:
             The codec for the resolved signing mode.
 
         Raises:
-            ConfigError: When a key cannot be read, is empty or too short, or
+            ConfigError: When a key is not standard base64, is too short, or
                 the keyring is invalid; messages never carry key material.
+            SecretNotGranted: When the service does not open the secret of a
+                key, naming the key and the secret.
         """
         if config.signing != _SIGNED:
             return cls(signing=config.signing)
-        keys = {key_id: spec.read(key_id) for key_id, spec in config.keys.items()}
+        keys = {key_id: cls._decoded(key_id, key) for key_id, key in config.keys.items()}
         return cls(signing=_SIGNED, keys=keys, current_key_id=config.current_key_id)
+
+    @staticmethod
+    def _decoded(key_id: str, key: Secret[str]) -> bytes:
+        """The bytes of cursor key *key_id*, from its standard base64 text."""
+        try:
+            text = key.reveal()
+        except SecretNotGranted as exc:
+            raise exc.under(f"{CURSORS_SECTION}.keys.{key_id}") from None
+        try:
+            return base64.b64decode(text.strip(), validate=True)
+        except ValueError:
+            raise ConfigError(f"cursor key {key_id!r} is not standard base64") from None
 
     def encode(self, cursor: Cursor, *, model: type | str, query: QuerySpec, scope: str) -> str:
         """Issue the token for ``cursor``, bound to ``model``, ``query`` and ``scope``.
@@ -725,7 +692,6 @@ __all__ = [
     "Cursor",
     "CursorCodec",
     "CursorConfig",
-    "CursorKeySource",
     "cursor_carries",
     "require_cursor_sort",
 ]

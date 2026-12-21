@@ -406,7 +406,7 @@ def probe_function(
             for target, name, value in probe.patches():
                 monkeypatch.setattr(target, name, value)
             monkeypatch.setenv(probe.CURSOR_KEY_VARIABLE, _CURSOR_KEY)
-            monkeypatch.setenv("A3_JWT_SECRET", _PROBE_SECRET)
+            monkeypatch.setenv(probe.JWT_SECRET_VARIABLE, _PROBE_SECRET)
             config = probe.project(tmp_path, server.url)
             handler = create_app(
                 str(config),
@@ -475,8 +475,8 @@ def test_the_deployed_handler_starts_in_production_from_its_documented_environme
     monkeypatch.setattr(probe, "install", install)
     with serving("modern") as server:
         monkeypatch.setenv("A3_MCP_URL", server.url)
-        monkeypatch.setenv("A3_JWT_SECRET", _PROBE_SECRET)
-        monkeypatch.setenv("A3_CURSOR_KEY", _CURSOR_KEY)
+        monkeypatch.setenv(probe.JWT_SECRET_VARIABLE, _PROBE_SECRET)
+        monkeypatch.setenv(probe.CURSOR_KEY_VARIABLE, _CURSOR_KEY)
         monkeypatch.setenv("A3_DIRECTORY", str(tmp_path / "a3"))
 
         handler = probe.lambda_handler

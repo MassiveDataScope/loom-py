@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from loom.core.config import ConfigError
 from loom.streaming.kafka import KafkaSettings, load_kafka_settings
 
 pytestmark = pytest.mark.kafka
@@ -84,20 +85,32 @@ streaming:
         assert settings.producer is not None
         assert settings.producer.brokers == ("kafka:9092",)
 
-    def test_a_file_placeholder_resolves_through_the_built_in_resolvers(
-        self, tmp_path: Path
-    ) -> None:
-        broker_file = tmp_path / "broker.txt"
-        broker_file.write_text("kafka:9092", encoding="utf-8")
+    def test_a_file_secret_in_the_extra_options_reaches_the_driver(self, tmp_path: Path) -> None:
+        password_file = tmp_path / "password.txt"
+        password_file.write_text("kafka-password", encoding="utf-8")
         path = tmp_path / "loom.yaml"
         path.write_text(
-            f'kafka:\n  producer:\n    brokers: ["${{file:{broker_file}}}"]\n', encoding="utf-8"
+            f"secrets:\n  sasl: {{file: {password_file}}}\n"
+            "kafka:\n  producer:\n    brokers: [kafka:9092]\n"
+            '    extra:\n      sasl.password: "${secrets:sasl}"\n',
+            encoding="utf-8",
         )
 
         settings = load_kafka_settings(str(path))
 
         assert settings.producer is not None
-        assert settings.producer.brokers == ("kafka:9092",)
+        assert settings.producer.extra.reveal() == {"sasl.password": "kafka-password"}
+
+    def test_a_secret_read_into_the_brokers_is_refused(self, tmp_path: Path) -> None:
+        path = tmp_path / "loom.yaml"
+        path.write_text(
+            "secrets:\n  broker: {value: kafka:9092}\n"
+            'kafka:\n  producer:\n    brokers: ["${secrets:broker}"]\n',
+            encoding="utf-8",
+        )
+
+        with pytest.raises(ConfigError, match=r"kafka\.producer\.brokers\.0 reads secret 'broker'"):
+            load_kafka_settings(str(path))
 
     def test_load_kafka_settings_supports_named_overrides(self, tmp_path: Path) -> None:
         path = tmp_path / "loom.yaml"

@@ -62,7 +62,7 @@ class TestCacheConfigWiring:
             "aiocache_config": {"sessions": dict(MEMORY_BACKEND)},
         }
 
-        config = convert_config(parsed, CacheConfig, strict=False)
+        config = convert_config(parsed, CacheConfig, strict=False, environment=None)
 
         assert config.aiocache_config == {"sessions": dict(MEMORY_BACKEND)}
 

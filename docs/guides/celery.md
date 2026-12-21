@@ -474,17 +474,21 @@ the same jobs and use cases.
 
 ### Secrets in YAML (`resolvers=`)
 
-`create_app` and `bootstrap_worker` register loom's built-in AWS resolvers,
-`secrets` (Secrets Manager) and `ssm` (SSM Parameter Store), by default. A
-worker booted through the factory reads a secret with no code beyond the
-factory call:
+`create_app` and `bootstrap_worker` register loom's built-in `secrets`
+resolver by default, which reads a secret declared under `secrets` from
+Secrets Manager or SSM Parameter Store. A worker booted through the factory
+reads a secret with no code beyond the factory call:
 
 In `config/worker.yaml`:
 
 ```yaml
+secrets:
+  broker_url: {secretsmanager: /prod/worker/broker-url}
+  result_backend: {ssm: /prod/worker/result-backend}
+
 celery:
-  broker_url: ${secrets:/prod/worker/broker-url}
-  result_backend: ${ssm:/prod/worker/result-backend}
+  broker_url: ${secrets:broker_url}
+  result_backend: ${secrets:result_backend}
 ```
 
 ```python
@@ -496,7 +500,7 @@ celery_app = create_app("config/worker.yaml")
 
 The built-in resolvers use boto3's default region and credential chain, and
 create their client only when a placeholder resolves: a YAML with no
-`${secrets:...}` or `${ssm:...}` never touches AWS and boots without boto3.
+`${secrets:<name>}` never touches AWS and boots without boto3.
 When a placeholder does resolve and boto3 is missing, the error names the extra
 to install, `loom-kernel[aws]`.
 

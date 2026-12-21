@@ -17,7 +17,7 @@ class FromConfig:
 
     The key is a dot-separated path into the runner's config (the YAML given
     to :meth:`~loom.etl.runner.ETLRunner.from_yaml`), so ``${oc.env:...}``
-    interpolations and resolvers such as ``${secrets:...}`` apply.  The value
+    interpolations and resolvers such as ``${secrets:<name>}`` apply.  The value
     is resolved when the step runs, never at import or declaration:
     ``${oc.env:...}`` is read on every resolution, while a resolver's result
     is cached by the config for the lifetime of the runner.  Loom stores the

@@ -406,20 +406,6 @@ class MiddlewareConfig:
         return str(path)
 
 
-class ServiceSecrets:
-    """Serves ``${secret:<service>}`` as the contract key's path, recording each lookup."""
-
-    name = "secret"
-
-    def __init__(self) -> None:
-        self.read: list[str] = []
-        self.path = ""
-
-    def resolve(self, key: str) -> object:
-        self.read.append(key)
-        return self.path
-
-
 class HttpTriggerOptions(TypedDict, total=False):
     auth: Mapping[str, object]
 
@@ -433,8 +419,9 @@ class NamedProject:
 
     @staticmethod
     def http(*interfaces: str, **options: Unpack[HttpTriggerOptions]) -> dict[str, object]:
-        """Build a service declaration with an HTTP trigger."""
-        return lambda_service({"source": "http", "interfaces": list(interfaces), **options})
+        """Build a service declaration with an HTTP trigger, opening the application's JWT key."""
+        service = lambda_service({"source": "http", "interfaces": list(interfaces), **options})
+        return {**service, "secrets": ["jwt"]}
 
     def save(self, *, packages: tuple[str, ...] = ()) -> str:
         config = {
@@ -492,10 +479,12 @@ class NamedProject:
             "    routes = (RestRoute(use_case=OtherPing, method='GET', path='/'),)\n",
         )
 
-    def auth_through_secret(self, service: str) -> Self:
-        jwt_auth = dict(
-            self.config["app"]["rest"]["auth"]["jwt"], secret_path=f"${{secret:{service}}}"
-        )
+    def auth_through_secret(self, service: str, key_file: str) -> Self:
+        """Give *service* a JWT key of its own, ``<service>_jwt``, kept in *key_file*."""
+        name = f"{service}_jwt"
+        self.config.setdefault("secrets", {})[name] = {"file": key_file}
+        self.config["services"][service]["secrets"].append(name)
+        jwt_auth = dict(self.config["app"]["rest"]["auth"]["jwt"], secret=f"${{secrets:{name}}}")
         self.config["services"][service]["trigger"]["auth"] = {"jwt": jwt_auth}
         return self
 

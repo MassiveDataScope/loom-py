@@ -29,6 +29,7 @@ class TestConvertConfig:
             },
             _Settings,
             strict=False,
+            environment=None,
         )
 
         assert settings.password is not None
@@ -38,12 +39,14 @@ class TestConvertConfig:
         assert "s3cr3t" not in repr(settings)
 
     def test_an_unset_member_does_not_hide_the_union_member_that_is_blanked(self) -> None:
-        mirrors = convert_config({"urls": [""]}, _Mirrors, strict=True)
+        mirrors = convert_config({"urls": [""]}, _Mirrors, strict=True, environment=None)
 
         assert mirrors.urls == [None]
 
     def test_an_absent_password_stays_absent(self) -> None:
-        settings = convert_config({"url": "postgresql://db/app"}, _Settings, strict=True)
+        settings = convert_config(
+            {"url": "postgresql://db/app"}, _Settings, strict=True, environment=None
+        )
 
         assert settings.password is None
         assert "***" not in repr(settings.password)
@@ -54,6 +57,7 @@ class TestConvertConfig:
                 {"url": "postgresql://db/app", "password": 1},
                 _Settings,
                 strict=False,
+                environment=None,
             )
 
         assert "1" not in str(caught.value).split("$.password", 1)[-1] or "got `int`" in str(
@@ -79,4 +83,9 @@ class TestConvertConfig:
 
     def test_strict_does_not_coerce_an_int_into_a_secret_string(self) -> None:
         with pytest.raises(msgspec.ValidationError, match="str"):
-            convert_config({"url": "postgresql://db/app", "password": 1}, _Settings, strict=True)
+            convert_config(
+                {"url": "postgresql://db/app", "password": 1},
+                _Settings,
+                strict=True,
+                environment=None,
+            )

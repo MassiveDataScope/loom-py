@@ -7,7 +7,7 @@ from typing import Literal, TypeAlias
 
 import msgspec
 
-from loom.connections.resolvers import with_built_in_resolvers
+from loom.connections.aws import AwsSecretReader
 from loom.core.config import ConfigResolver
 from loom.core.config.application import LoadedConfig
 from loom.core.errors import InvalidValue
@@ -86,9 +86,13 @@ class ProducerSettings(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unkno
         managed = {
             "bootstrap.servers": _broker_list(self.brokers),
             **_without_none({"client.id": self.client_id}),
-            **_security_config(self.security),
+            **(self.security.to_confluent_config() if self.security else {}),
         }
         return _merge_extra_config(managed, reveal_for_driver(self.extra))
+
+    def topic_for(self, ref: str | LogicalRef) -> str:
+        """The physical topic of logical output *ref*: ``topic`` when set, else *ref* itself."""
+        return self.topic or LogicalRef.of(ref).ref
 
 
 class ConsumerSettings(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fields=True):
@@ -159,9 +163,13 @@ class ConsumerSettings(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unkno
             "group.id": self.group_id,
             "auto.offset.reset": self.auto_offset_reset,
             "enable.auto.commit": self.delivery == "at_most_once",
-            **_security_config(self.security),
+            **(self.security.to_confluent_config() if self.security else {}),
         }
         return _merge_extra_config(managed, reveal_for_driver(self.extra))
+
+    def topics_for(self, ref: str | LogicalRef) -> tuple[str, ...]:
+        """The physical topics of logical input *ref*: ``topics`` when set, else *ref* itself."""
+        return self.topics or (LogicalRef.of(ref).ref,)
 
 
 class KafkaSettings(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fields=True):
@@ -235,43 +243,6 @@ class KafkaSettings(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_
         return f"consumers.{logical}" if logical in self.consumers else "consumer"
 
 
-def resolve_producer_topic(ref: str | LogicalRef, settings: ProducerSettings) -> str:
-    """Resolve physical producer topic from settings or logical fallback.
-
-    Args:
-        ref: Logical output reference used as fallback only when the config
-            does not define ``topic``.
-        settings: Resolved producer settings.
-
-    Returns:
-        Physical topic name.
-    """
-
-    logical_ref = ref.ref if isinstance(ref, LogicalRef) else ref
-    return settings.topic or logical_ref
-
-
-def resolve_consumer_topics(
-    ref: str | LogicalRef,
-    settings: ConsumerSettings,
-) -> tuple[str, ...]:
-    """Resolve physical consumer topics from settings or logical fallback.
-
-    Args:
-        ref: Logical input reference used as fallback only when the config does
-            not define ``topics``.
-        settings: Resolved consumer settings.
-
-    Returns:
-        Physical topic names.
-    """
-
-    if settings.topics:
-        return settings.topics
-    logical_ref = ref.ref if isinstance(ref, LogicalRef) else ref
-    return (logical_ref,)
-
-
 def load_kafka_settings(
     *config_files: str,
     section_name: str = "kafka",
@@ -299,7 +270,9 @@ def load_kafka_settings(
             is missing, or the section fails validation.
     """
 
-    loaded = LoadedConfig.from_sources(*config_files, resolvers=with_built_in_resolvers(resolvers))
+    loaded = LoadedConfig.from_sources(
+        *config_files, resolvers=resolvers, secret_reader=AwsSecretReader()
+    )
     return loaded.config.section(section_name, KafkaSettings)
 
 
@@ -327,13 +300,6 @@ def _merge_extra_config(
 def _broker_list(brokers: tuple[str, ...]) -> str:
     """Return Confluent bootstrap server string."""
     return ",".join(brokers)
-
-
-def _security_config(security: KafkaSecuritySettings | None) -> dict[str, KafkaConfigValue]:
-    """Return security config when configured."""
-    if security is None:
-        return {}
-    return security.to_confluent_config()
 
 
 def _without_none(

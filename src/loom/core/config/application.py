@@ -19,6 +19,7 @@ from loom.core.config.entry_points import EntryPointGroup
 from loom.core.config.errors import ConfigError
 from loom.core.config.keys import ConfigSection
 from loom.core.config.resolver import ConfigResolver
+from loom.core.config.secrets import SecretReader
 from loom.core.environment import Environment, process_variables
 from loom.core.locator import DEFAULT_CODE_PATH
 
@@ -104,6 +105,8 @@ class LoadedConfig:
         environment: Environment | str | None = None,
         resolvers: Sequence[ConfigResolver] = (),
         keyed_collections: Sequence[str] = (),
+        service: str | None = None,
+        secret_reader: SecretReader | None = None,
     ) -> LoadedConfig:
         """Load *sources* merged left to right, a later one winning, overrides applied last.
 
@@ -116,8 +119,14 @@ class LoadedConfig:
             environment: Environment picking the overlays, resolved like
                 :meth:`~loom.core.environment.Environment.resolve` when ``None``.
             resolvers: Resolvers for ``${name:key}`` placeholders, registered as
-                given; loom's entry points pass the built-in ones.
+                given.
             keyed_collections: Dotted paths of the collections merged by key.
+            service: The service the process serves, whose secrets alone open;
+                the one ``app.entry`` names when ``None`` (see
+                :meth:`~loom.core.config.ConfigContext.for_application`).
+            secret_reader: Fetches the secrets kept in ``ssm`` and
+                ``secretsmanager`` when they are revealed; loom's entry points
+                pass :class:`~loom.connections.aws.AwsSecretReader`.
 
         Raises:
             ConfigError: When a source is missing, a directory has no
@@ -135,6 +144,8 @@ class LoadedConfig:
                 resolvers=resolvers,
                 keyed_collections=keyed_collections,
                 environment=resolved,
+                service=service,
+                secret_reader=secret_reader,
             ),
             environment=resolved,
             config_root=Path(files[0]).resolve().parent,

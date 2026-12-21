@@ -63,7 +63,7 @@ and requires identical replies. Some features have no Lambda equivalent:
 | MCP servers over `transport: stdio` | Refused at startup |
 | CORS (`app.rest.cors`) | Applied by the application, as on FastAPI. Do not configure it in API Gateway as well |
 
-Placeholders such as `${secrets:...}` and `${ssm:...}` resolve once, during
+Placeholders such as `${secrets:<name>}` resolve once, during
 Init, and the values stay in the container's memory.
 
 Several services can share one configuration, each with its own `trigger`:

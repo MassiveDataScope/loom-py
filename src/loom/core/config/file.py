@@ -1,12 +1,16 @@
-"""File resolver: ``${file:<path or URI>}`` becomes the text of that file.
+"""The reader of a file that holds secret material, such as a key.
 
 It reads what :meth:`~loom.core.config.ConfigContext.from_yaml` reads, a local path or a
-cloud object (``s3://``, ``gs://``, ``abfss://``, ...), with the same reader.
-Typed as a :class:`~loom.core.model.redaction.Secret`, the value stays out of
-reprs, logs and dumps, so a key file needs no path field of its own::
+cloud object (``s3://``, ``gs://``, ``abfss://``, ...), with the same reader. A
+secret kept in a file is declared under ``secrets`` and read by its name; typed
+as a :class:`~loom.core.model.redaction.Secret`, it stays out of reprs, logs and
+dumps::
+
+    secrets:
+      jwt_signing_key: {file: /run/secrets/jwt-signing.pem}
 
     jwt_issuer:
-      signing_key: ${file:/run/secrets/jwt-signing.pem}
+      signing_key: ${secrets:jwt_signing_key}
       algorithm: EdDSA
 """
 
@@ -21,8 +25,7 @@ _CLOUD_HINT = " (a cloud URI needs: pip install 'loom-kernel[config]')"
 def read_file(location: str, *, setting: str) -> str:
     """The text at *location*, a local path or cloud URI, as stored.
 
-    The one reader behind ``${file:...}`` and any setting that names a file,
-    such as the JWT verifier's ``secret_path``.
+    The one reader behind a ``file`` entry of ``secrets``.
 
     Args:
         location: Local path or cloud URI.
@@ -40,38 +43,3 @@ def read_file(location: str, *, setting: str) -> str:
         failure = type(exc).__name__
         hint = _CLOUD_HINT if isinstance(exc, ImportError) else ""
     raise ConfigError(f"Could not read {setting}: {failure}{hint}")
-
-
-class FileResolver:
-    """Resolve ``${file:...}`` placeholders to the UTF-8 text of the file.
-
-    The text is returned as stored, trailing line break included: a key is
-    used byte for byte. The key is trusted deployment configuration, never
-    request input.
-    """
-
-    @property
-    def name(self) -> str:
-        """OmegaConf resolver prefix.
-
-        Returns:
-            ``"file"``.
-        """
-        return "file"
-
-    def resolve(self, key: str) -> str:
-        """Read the file at *key*.
-
-        Args:
-            key: Local path or cloud URI, as written after ``file:``.
-
-        Returns:
-            The file's text.
-
-        Raises:
-            ConfigError: When the key is blank or the file cannot be read, as
-                :func:`read_file` reports it.
-        """
-        if not key.strip():
-            raise ConfigError("file resolver key must not be empty")
-        return read_file(key, setting="a ${file:...} value")

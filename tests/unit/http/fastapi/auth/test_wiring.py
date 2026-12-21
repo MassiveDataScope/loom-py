@@ -16,7 +16,7 @@ from loom.http.fastapi.auth.wiring import ResolvedAuth
 from loom.testing import make
 from tests.helpers.authenticators import HeaderAuthenticator, RefusingAuthenticator
 from tests.helpers.composition import NO_DOCS, ProjectFactory
-from tests.unit.http.doubles import HmacConfig, JwtSection
+from tests.unit.http.doubles import DeclaredJwt, HmacConfig, JwtSection
 from tests.unit.http.fastapi.auth.doubles import UnresolvedClaimsProject
 
 
@@ -49,14 +49,15 @@ class TestDeployedClaims:
     def test_deployed_startup_reports_planning_and_deploy_errors_in_order(
         self,
         fixture_project: ProjectFactory,
-        jwt_section: JwtSection,
+        declared_jwt: DeclaredJwt,
         checks: dict[str, object],
         sections: dict[str, object],
         message: str,
     ) -> None:
-        jwt = jwt_section(audience="orders-api", issuer="orders-idp")
+        jwt = declared_jwt.section(audience="orders-api", issuer="orders-idp")
         path = fixture_project(
-            rest={**NO_DOCS, "auth": {"jwt": jwt}}, sections={**sections, "checks": checks}
+            rest={**NO_DOCS, "auth": {"jwt": jwt}},
+            sections={**sections, "checks": checks, "secrets": declared_jwt.secrets},
         )
 
         with pytest.raises(ConfigError, match=re.escape(message)):

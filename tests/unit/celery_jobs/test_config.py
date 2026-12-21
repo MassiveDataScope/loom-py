@@ -40,7 +40,7 @@ class TestCeleryConfig:
             "worker_concurrency": 8,
             "runtime": {"backend": "trio", "use_uvloop": True, "shutdown_timeout_ms": 1234},
         }
-        cfg = convert_config(raw, CeleryConfig, strict=False)
+        cfg = convert_config(raw, CeleryConfig, strict=False, environment=None)
         assert cfg.worker_concurrency == 8
         assert cfg.queues == []
         assert cfg.runtime.backend == "trio"
@@ -49,7 +49,7 @@ class TestCeleryConfig:
 
     def test_missing_required_field_raises(self) -> None:
         with pytest.raises(msgspec.ValidationError):
-            convert_config({"broker_url": "r://b"}, CeleryConfig, strict=False)
+            convert_config({"broker_url": "r://b"}, CeleryConfig, strict=False, environment=None)
 
     def test_queues_list_default_not_shared(self) -> None:
         cfg1 = CeleryConfig(broker_url=Dsn("r://b"), result_backend=Dsn("r://r"))

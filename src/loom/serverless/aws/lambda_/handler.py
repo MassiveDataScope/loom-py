@@ -121,11 +121,16 @@ class LambdaRuntime:
         self._bind: _Bind | None = None
         self._handler: LambdaHandler | None = None
 
+    @property
+    def service(self) -> str | None:
+        """The service pinned in code; ``None`` for the one ``app.entry`` names."""
+        return self._service
+
     def recipe(self, project: Project) -> Recipe:
         """Compose what the service's trigger serves, with the Lambda pool profile.
 
-        Only the ``stores`` the service declares are opened; without a declared
-        service, every store.
+        Only the ``stores`` and ``secrets`` the service declares are opened;
+        without a declared service, every one.
 
         Raises:
             LambdaUnservedConfigError: When the configuration or the manifest

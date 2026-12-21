@@ -77,7 +77,7 @@ def jwt_test_auth(**overrides: Any) -> JwtTestAuth:
     Returns:
         The config and the secret that signs its tokens.
     """
-    owned = {"secret", "secret_path", "public_keys", "algorithms"} & overrides.keys()
+    owned = {"secret", "public_keys", "algorithms"} & overrides.keys()
     if owned:
         raise InvalidValue(f"jwt_test_auth writes its own {sorted(owned)}; do not override them")
     secret = secrets.token_hex(32)

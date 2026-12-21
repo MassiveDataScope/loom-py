@@ -132,10 +132,8 @@ class TestValuesCopiedFromAStore:
 
     @pytest.mark.parametrize("url", ["${oc.select:${selector}}", "${${section}.audit.url}"])
     def test_a_copied_section_named_by_a_placeholder_is_refused(self, url: str) -> None:
-        config = self._config(url, selector="stores.audit.url", section="stores")
-
         with pytest.raises(ConfigError, match=r"stores\.reports\.url names the section"):
-            catalog_of(config, FAKE)
+            catalog_of(self._config(url, selector="stores.audit.url", section="stores"), FAKE)
 
     def test_a_copied_backend_is_refused_before_it_is_read(self) -> None:
         stores = {

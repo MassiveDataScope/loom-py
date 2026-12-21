@@ -118,17 +118,21 @@ events, so a crash before the flush consumes them again.
 
 `StreamingRunner.from_yaml(flow, path)` loads the config and builds the runner;
 `run(config_path=...)` does the same load on an existing runner. Both register
-loom's built-in AWS resolvers, `secrets` (Secrets Manager) and `ssm` (SSM
-Parameter Store), by default, so a flow booted through the factory reads a
-secret with no code beyond the factory call:
+loom's built-in `secrets` resolver by default, which reads a secret declared
+under `secrets` from Secrets Manager or SSM Parameter Store, so a flow booted
+through the factory reads a secret with no code beyond the factory call:
 
 In `config/streaming.yaml`:
 
 ```yaml
+secrets:
+  kafka_broker: {ssm: /prod/incidents/kafka-broker}
+  kafka_password: {secretsmanager: /prod/incidents/kafka-password}
+
 kafka:
   consumer:
     brokers:
-      - ${ssm:/prod/incidents/kafka-broker}
+      - ${secrets:kafka_broker}
     group_id: incidents-service
     topics: ["incidents.in"]
     delivery: at_most_once
@@ -136,7 +140,7 @@ kafka:
       protocol: SASL_SSL
       sasl_mechanism: SCRAM-SHA-512
       sasl_username: incidents
-      sasl_password: "${secrets:/prod/incidents/kafka-password}"
+      sasl_password: "${secrets:kafka_password}"
 ```
 
 ```python
@@ -148,7 +152,7 @@ runner.run()
 
 The built-in resolvers use boto3's default region and credential chain, and
 create their client only when a placeholder resolves: a YAML with no
-`${secrets:...}` or `${ssm:...}` never touches AWS and boots without boto3.
+`${secrets:<name>}` never touches AWS and boots without boto3.
 When a placeholder does resolve and boto3 is missing, the error names the extra
 to install, `loom-kernel[aws]`.
 

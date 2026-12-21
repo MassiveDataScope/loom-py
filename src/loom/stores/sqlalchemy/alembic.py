@@ -26,7 +26,7 @@ from alembic.util.exc import CommandError
 from sqlalchemy import MetaData
 from sqlalchemy.exc import DBAPIError
 
-from loom.connections.resolvers import with_built_in_resolvers
+from loom.connections.aws import AwsSecretReader
 from loom.core.config import ConfigError, ConfigSection
 from loom.core.config.application import AppConfig, LoadedConfig
 from loom.core.discovery.scanner import PackageScanner
@@ -128,7 +128,7 @@ class StoreSchema:
             ConfigError: When a path is missing, a required key is absent or a
                 value has the wrong shape; the message names the key.
         """
-        loaded = LoadedConfig.from_sources(*paths, resolvers=with_built_in_resolvers())
+        loaded = LoadedConfig.from_sources(*paths, secret_reader=AwsSecretReader())
         app = AppConfig.from_config(loaded.config)
         add_code_path(app.code_path, loaded.config_root)
         if installed is None:

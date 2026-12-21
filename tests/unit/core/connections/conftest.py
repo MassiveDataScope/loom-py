@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 from loom.connections.aws import AwsClients
-from loom.connections.aws._resolver_client import ResolverClient
+from loom.connections.aws._reader_client import ReaderClient
 from loom.core.config import ConfigContext
 from loom.core.connections import ClickHouseConnection
 from loom.core.stores.catalog import StoreKey
@@ -51,23 +51,29 @@ def pooled(monkeypatch: pytest.MonkeyPatch) -> FakeAwsIsland:
 
 
 @pytest.fixture
-def resolver_client(clients: AwsClients) -> ResolverClient:
+def reader_client(clients: AwsClients) -> ReaderClient:
     return make(
-        ResolverClient, clients=clients, service="ssm", region="eu-west-3", resolver="SsmResolver"
+        ReaderClient,
+        clients=clients,
+        service="ssm",
+        region="eu-west-3",
+        reader="SsmParameterReader",
     )
 
 
 @pytest.fixture
 def storage() -> StorageAt:
-    return lambda sections: convert_storage_config(normalise_storage_section(sections))
+    return lambda sections: convert_storage_config(
+        normalise_storage_section(sections), environment=None
+    )
 
 
 @pytest.fixture
 def sink_connection() -> SinkConnectionAt:
     def resolve(store: dict[str, Any]) -> ClickHouseConnection:
-        from loom.streaming.nodes._table.config import _clickhouse_connection
+        from loom.streaming.nodes._table.config import ClickHouseSinkStore
 
         ctx = ConfigContext.from_dict({"stores": {"warehouse": {"backend": "clickhouse", **store}}})
-        return _clickhouse_connection(catalog_of(ctx).specs[StoreKey("warehouse")])
+        return ClickHouseSinkStore(catalog_of(ctx).specs[StoreKey("warehouse")]).connection()
 
     return resolve

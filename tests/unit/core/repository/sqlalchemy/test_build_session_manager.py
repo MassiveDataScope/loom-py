@@ -87,7 +87,9 @@ class TestBuildSessionManager:
     def test_hide_parameters_reaches_the_engine(
         self, section: dict[str, bool], hidden: bool
     ) -> None:
-        config = decode_database_config({"url": _POSTGRES, **section}, path="stores.db")
+        config = decode_database_config(
+            {"url": _POSTGRES, **section}, path="stores.db", environment=None
+        )
 
         manager = SessionManager.build(config, SERVER_PROFILE, database=DEFAULT_STORE)
 

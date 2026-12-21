@@ -173,6 +173,9 @@ stores:
 In `config/production.yaml`:
 
 ```yaml
+secrets:
+  jwt: {file: /run/secrets/jwt}
+  cursor_2026_10: {file: /run/secrets/cursor-2026-10}
 app:
   rest:
     docs_url: null
@@ -180,7 +183,7 @@ app:
     openapi_url: null
     auth:
       jwt:
-        secret_path: /run/secrets/jwt
+        secret: ${secrets:jwt}
         algorithms: [HS256]
         audience: my-store
         issuer: https://idp.example.com
@@ -189,7 +192,7 @@ stores:
     cursors:
       current_key_id: "2026-10"
       keys:
-        "2026-10": {path: /run/secrets/cursor-2026-10}
+        "2026-10": ${secrets:cursor_2026_10}
 ```
 
 ```bash
@@ -365,10 +368,6 @@ injects them as variables, and the YAML references them with
         {
           "name": "PAYMENTS_API_KEY",
           "valueFrom": "arn:aws:ssm:eu-west-1:123456789012:parameter/store/payments-api-key"
-        },
-        {
-          "name": "CURSOR_KEY_2026_10",
-          "valueFrom": "arn:aws:secretsmanager:eu-west-1:123456789012:secret:store/cursor-2026-10"
         }
       ]
     }
@@ -379,12 +378,14 @@ injects them as variables, and the YAML references them with
 In `config/base.yaml`:
 
 ```yaml
+secrets:
+  cursor_2026_10: {secretsmanager: store/cursor-2026-10}
 stores:
   settings:
     cursors:
       current_key_id: "2026-10"
       keys:
-        "2026-10": {env: CURSOR_KEY_2026_10}
+        "2026-10": ${secrets:cursor_2026_10}
   default:
     backend: sqlalchemy
     url: ${oc.env:DATABASE_URL}
@@ -394,12 +395,18 @@ payments:
 
 The variable is named, never interpolated.
 
-On other platforms, the `${secrets:...}` and `${ssm:...}` resolvers read
-Secrets Manager and SSM at load time, and `${file:...}` reads a mounted file
-or a cloud object (`s3://`, `gs://`, `abfss://`), the same paths `ConfigContext.from_yaml`
-reads. A field typed `Secret` keeps the value out of reprs, logs and dumps.
-These three are loom's built-in resolvers; a new source is one more
-`ConfigResolver` passed to `create_app` or `ConfigContext.from_yaml`.
+On other platforms, declare each secret once under `secrets`, with the SSM
+parameter or Secrets Manager secret that keeps it, and read it everywhere
+else, stores included, by its name, `${secrets:<name>}`: each service opens
+only the secrets it lists and those its stores read (see
+[Secrets by service](../rest/secrets.md)). Every environment loads a file that
+reads a secret any other way, such as loom 11's `${ssm:/path}`, as an error
+that says how to declare it. A secret kept in a mounted file or a cloud object
+(`s3://`, `gs://`, `abfss://`, the same paths `ConfigContext.from_yaml` reads) is
+declared as `secrets.<name>: {file: <path>}`. A field typed `Secret` keeps the
+value out of reprs, logs and dumps. `secrets` is loom's built-in resolver; a new
+source of values is one more `ConfigResolver` passed to `create_app` or
+`ConfigContext.from_yaml`.
 
 loom has no check for secrets written into the configuration. Scan the
 repository with [gitleaks](https://github.com/gitleaks/gitleaks), in
@@ -460,6 +467,7 @@ check fails startup, a `W` check logs a warning.
 | `loom.logger.E002` | `observability.log.level` or `named_levels` values are not a log level (`DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`, in capitals); one finding names every one. |
 | `loom.discovery.W001` | A required group of `app.entry_points` has no installed entry point: it adds nothing to the scan. A typo in the name shows here; declare a legitimately empty group as `{group: <name>, optional: true}` to leave it out of the check. |
 | `loom.cursors.E001` | `stores.settings.cursors` is configured and pagination cursors are not signed with a configured key (without that section no cursor is issued and nothing is checked): `stores.settings.cursors.signing` is set to anything but the literal `signed`, or `current_key_id` names no entry of `keys`. |
+| `loom.cursors.E002` | Cursors are signed and a service that opens a store does not list, under `services.<service>.secrets`, the secret of every key of `stores.settings.cursors.keys`. `stores.settings` gives no service a secret. |
 
 Processes that serve no HTTP (the worker and the runners) skip the
 `loom.rest` checks. A runner built from a whole configuration (a file, a
@@ -562,7 +570,7 @@ The command cannot tell which process a configuration is for, so pass
 `--skip app.rest` (repeatable, a configuration path) for a worker, ETL or
 streaming configuration, as those processes leave the REST checks out at startup.
 The configuration loads with loom's default resolvers, and the checks read
-keys as written, so a `${secrets:...}` value no check reads needs no access. `app.code_path` (`src`
+keys as written, so a `${secrets:<name>}` value no check reads needs no access. `app.code_path` (`src`
 by default, relative to the first file) joins the import path as `create_app`
 adds it, so `checks.modules` import here as well. The checks read
 configuration keys only, so no secret needs to be reachable. A check

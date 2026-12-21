@@ -157,11 +157,11 @@ def is_strategy_registered(kind: str) -> bool:
 
 
 def headers_from_ref(component: str, headers_ref: Secret[str] | str | None) -> dict[str, str]:
-    """Read the header a resolved ``headers_ref`` carries.
+    """Read the header a ``headers_ref`` carries, revealing it.
 
-    The deployment's secret resolver has already run — ``${secrets:/path}`` is
-    an OmegaConf resolver, so the value reaching loom is the payload, not the
-    path.  That payload must be **one ``Name=value`` header pair**, and the
+    ``${secrets:<name>}`` reaches loom as a reference to the secret; it is
+    revealed here, under the service's grant, so the payload is read only at
+    start-up.  That payload must be **one ``Name=value`` header pair**, and the
     shape is checked here, at start-up, rather than while the artifact compiles:
     configuration accepts any reference-shaped string, so a malformed payload is
     a start-up failure by name, not a compile-time one.  Several headers, a value
@@ -170,7 +170,8 @@ def headers_from_ref(component: str, headers_ref: Secret[str] | str | None) -> d
 
     Args:
         component: Configuration path the failure is attributed to.
-        headers_ref: Resolved payload, or ``None`` when the server declares none.
+        headers_ref: The payload, or a secret holding it; ``None`` when the server
+            declares none.
 
     Returns:
         The headers to send, empty when ``headers_ref`` is ``None``.

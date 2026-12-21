@@ -16,8 +16,8 @@ import pytest
 from hypothesis import settings
 from omegaconf import OmegaConf
 
-from loom.connections.resolvers import built_in_resolvers
 from loom.core.config.errors import ConfigError
+from loom.core.config.secret_reads import SECRET_NAMES
 from loom.core.engine.plan import ExecutionPlan
 from loom.core.environment import Environment
 from loom.core.environment_variables import ENVIRONMENT_VARIABLE, LAMBDA_FUNCTION_VARIABLE
@@ -69,7 +69,7 @@ settings.load_profile(os.environ.get("HYPOTHESIS_PROFILE", "default"))
 _GOLDEN_DIR = Path(__file__).parent / "golden"
 _PLANS_DIR = _GOLDEN_DIR / "plans"
 _OUTPUTS_DIR = _GOLDEN_DIR / "outputs"
-_BUILTIN_RESOLVER_NAMES = tuple(resolver.name for resolver in built_in_resolvers())
+_BUILTIN_RESOLVER_NAMES = (SECRET_NAMES.name,)
 
 
 @pytest.fixture

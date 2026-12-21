@@ -8,8 +8,6 @@ from loom.streaming.kafka._config import (
     KafkaSettings,
     ProducerSettings,
     load_kafka_settings,
-    resolve_consumer_topics,
-    resolve_producer_topic,
 )
 from loom.streaming.kafka._errors import (
     KafkaClientError,
@@ -83,8 +81,6 @@ __all__ = [
     "PartitionKeyResolver",
     "PreserveKey",
     "ProducerSettings",
-    "resolve_consumer_topics",
-    "resolve_producer_topic",
     "SchemaRef",
     "build_message",
     "envelope_to_message",

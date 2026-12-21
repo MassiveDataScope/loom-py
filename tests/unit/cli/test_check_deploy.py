@@ -339,8 +339,12 @@ class TestCheckDeploy:
         tmp_path: Path,
         write_config: WriteConfig,
     ) -> None:
-        log_settings = {"format": "xml", "level": "${secrets:/logging/level}"}
-        document = {"app": _SAFE_APP, "observability": {"log": log_settings}}
+        log_settings = {"format": "xml", "level": "${secrets:log_level}"}
+        document = {
+            "app": _SAFE_APP,
+            "secrets": {"log_level": {"ssm": "/logging/level"}},
+            "observability": {"log": log_settings},
+        }
         config = write_config(tmp_path / "app.yaml", document)
 
         result = runner.invoke(app, ["check", "--deploy", str(config)])

@@ -85,7 +85,9 @@ class TestDynamoDBClientConfig:
     )
     def test_an_invalid_key_is_refused_naming_it(self, section: dict[str, Any], named: str) -> None:
         with pytest.raises(msgspec.ValidationError, match=named):
-            convert_config({**_REQUIRED, **section}, DynamoDBRepositoryConfig, strict=True)
+            convert_config(
+                {**_REQUIRED, **section}, DynamoDBRepositoryConfig, strict=True, environment=None
+            )
 
     def test_a_missing_section_still_names_the_section(self) -> None:
         ctx = ConfigContext.from_dict({"stores": {"default": {"backend": "dynamodb"}}})
@@ -108,6 +110,7 @@ class TestDynamoDBClientConfig:
             },
             DynamoDBRepositoryConfig,
             strict=True,
+            environment=None,
         )
         repository: DynamoDBRepository[Any, Any] = DynamoDBRepository(
             AwsClients().client("dynamodb", cfg), "products", Product

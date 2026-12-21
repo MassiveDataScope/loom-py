@@ -108,7 +108,8 @@ def _connection_config(url: str, allowed_roles: list[str]) -> dict[str, Any]:
 def _registry(url: str, *, allowed_roles: list[str] | None = None) -> ClickHouseConnectionRegistry:
     """Build the registry (async CM, spec §3) from the raw ``sql:`` section mapping."""
     return ClickHouseConnectionRegistry.from_config(
-        {"connections": {CONNECTION: _connection_config(url, allowed_roles or [ROLE_A])}}
+        {"connections": {CONNECTION: _connection_config(url, allowed_roles or [ROLE_A])}},
+        environment=None,
     )
 
 

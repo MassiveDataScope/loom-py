@@ -322,7 +322,7 @@ class TestServiceDeclarations:
         "trigger",
         [
             {"job": "${oc.env:JOB}"},
-            {"job": "J", "identity": {"subject": "${ssm:/subject}"}},
+            {"job": "J", "identity": {"subject": "${secrets:subject}"}},
             {"job": "J", "identity": {"subject": "s", "roles": ["${oc.env:ROLE}"]}},
             {"job": "J", "identity": {"subject": "s", "attributes": {"tenant": "${oc.env:T}"}}},
         ],

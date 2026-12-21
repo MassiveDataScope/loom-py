@@ -9,7 +9,6 @@ class ConfigEvent(LogEvent):
     """What loading and resolving configuration logs."""
 
     KEYS_OVERRIDDEN = "loom.config.keys_overridden"
-    RESOLVER_DEFAULT_SKIPPED = "loom.config.resolver_default_skipped"
     RESOLVER_FETCHED = "loom.config.resolver_fetched"
 
 

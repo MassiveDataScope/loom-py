@@ -528,28 +528,33 @@ of every interface router and outside the OpenAPI schema:
 
 ### Secrets in YAML (`resolvers=`)
 
-`create_app` registers loom's built-in AWS resolvers, `secrets` (Secrets
-Manager) and `ssm` (SSM Parameter Store), by default. An app booted through the
-factory reads a secret with no code beyond the factory call:
+`create_app` registers loom's built-in `secrets` resolver by default, which
+reads a secret declared under `secrets` from Secrets Manager or SSM Parameter
+Store. An app booted through the factory reads a secret with no code beyond the
+factory call:
 
 In `config/base.yaml`:
 
 ```yaml
+secrets:
+  database_url: {secretsmanager: /prod/store/database-url}
+  analytics_url: {ssm: /prod/store/analytics-url}
+
 stores:
   default:
     backend: sqlalchemy
-    url: ${secrets:/prod/store/database-url}
+    url: ${secrets:database_url}
 
 sql:
   connections:
     analytics:
       backend: clickhouse
-      url: ${ssm:/prod/store/analytics-url}
+      url: ${secrets:analytics_url}
 ```
 
 The built-in resolvers use boto3's default region and credential chain, and
 create their client only when a placeholder resolves: a YAML with no
-`${secrets:...}` or `${ssm:...}` never touches AWS and boots without boto3.
+`${secrets:<name>}` never touches AWS and boots without boto3.
 When a placeholder does resolve and boto3 is missing, the error names the extra
 to install, `loom-kernel[aws]`.
 

@@ -31,6 +31,8 @@ invokes it under its `trigger`, then set `app.entry` to the service to serve:
 app:
   name: catalog
   entry: public_api
+secrets:
+  admin_jwt: {file: /secrets/admin.key}
 services:
   defaults:
     lambda: {memory_mb: 512, timeout_s: 30}
@@ -43,12 +45,13 @@ services:
     stores: [default]
   admin_api:
     runtime: {kind: lambda}
+    secrets: [admin_jwt]
     trigger:
       source: http
       interfaces: [AdminInterface]
       auth:
         jwt:
-          secret_path: /secrets/admin.key
+          secret: ${secrets:admin_jwt}
           algorithms: [HS256]
           audience: admin
           issuer: https://idp.example.com
@@ -511,7 +514,7 @@ installer, and `loom check --deploy` raises the same error, so CI catches it
 before a deploy. `loom check` reads the section as written and resolves no
 placeholder, so it runs without the application's secrets: a section with no
 placeholder is decoded in full, with the start-up error; one holding
-`${secrets:...}` or `${ssm:...}` values is checked for its shape only (it
+`${secrets:<name>}` values is checked for its shape only (it
 exists, no key the settings forbid, no required field missing) and its values
 are judged at start-up, once resolved. To build an installer differently, override `from_config`.
 `Recipe.overrides` is for test doubles only; production dependencies belong in

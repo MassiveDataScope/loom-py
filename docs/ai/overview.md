@@ -83,7 +83,7 @@ ai:
   mcp_servers:
     runbooks:
       url: https://runbooks.internal.example.com/mcp
-      headers_ref: ${secrets:/loom/runbooks/api-key}
+      headers_ref: ${secrets:runbooks_api_key}
       timeout_ms: 20000
 
   endpoints:

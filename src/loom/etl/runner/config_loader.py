@@ -9,7 +9,7 @@ from typing import Any, Self
 
 import msgspec
 
-from loom.connections.resolvers import with_built_in_resolvers
+from loom.connections.aws import AwsSecretReader
 from loom.core.config import (
     ConfigContext,
     ConfigError,
@@ -67,7 +67,8 @@ class ETLConfig:
         loaded = LoadedConfig.from_sources(
             path,
             environment=environment,
-            resolvers=with_built_in_resolvers(resolvers),
+            resolvers=resolvers,
+            secret_reader=AwsSecretReader(),
             keyed_collections=STORAGE_KEYED_COLLECTIONS,
         )
         return cls(loaded.config)
@@ -93,7 +94,7 @@ class ETLConfig:
         dynamodb = raw.get("dynamodb")
         if isinstance(dynamodb, Mapping):
             raw["dynamodb"] = AwsClientConfig.inherit(self.context, dynamodb, "storage.dynamodb")
-        return _convert_storage(normalise_storage_section(raw))
+        return _convert_storage(normalise_storage_section(raw), self.context.environment)
 
     def parse_observability(self) -> ETLObservabilityConfig:
         """Resolve observability, using defaults for an absent section.
@@ -125,11 +126,12 @@ def config_dir(path: str) -> Path:
     return resolved if resolved.is_dir() else resolved.parent
 
 
-def _convert_storage(raw: dict[str, Any]) -> StorageConfig:
+def _convert_storage(raw: dict[str, Any], environment: Environment) -> StorageConfig:
     """Convert the normalised ``storage:`` section leniently.
 
     Args:
         raw: Normalised ``storage:`` section.
+        environment: The environment the configuration serves.
 
     Returns:
         The bound :class:`StorageConfig`.
@@ -138,7 +140,7 @@ def _convert_storage(raw: dict[str, Any]) -> StorageConfig:
         loom.core.config.ConfigError: When the section fails validation.
     """
     try:
-        return convert_config(raw, StorageConfig, strict=False)
+        return convert_config(raw, StorageConfig, strict=False, environment=environment)
     except msgspec.ValidationError as exc:
         raise ConfigError(
             f"Config section {ConfigSection.STORAGE.value!r} failed validation as "

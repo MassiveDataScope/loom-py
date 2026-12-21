@@ -25,7 +25,7 @@ class _Section(msgspec.Struct, kw_only=True):
 
 
 def _decode(data: dict[str, Any], kind: type[Any]) -> Any:
-    return convert_config(data, kind, strict=True)
+    return convert_config(data, kind, strict=True, environment=None)
 
 
 class TestConnectionTypeInheritance:

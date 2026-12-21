@@ -29,11 +29,15 @@ class RetryPolicy(StrictStruct, frozen=True):
     def from_mapping(cls, section: Any) -> Self:
         """Decode a ``retry`` block; ``None`` yields the defaults.
 
+        The block holds counts only, no secret, so no environment applies.
+
         Raises:
             ConfigError: When the block holds another key or a value out of range.
         """
         try:
-            return convert_config({} if section is None else section, cls, strict=False)
+            return convert_config(
+                {} if section is None else section, cls, strict=False, environment=None
+            )
         except msgspec.ValidationError as exc:
             keys = " and ".join(cls.__struct_fields__)
             raise ConfigError(f"retry: {exc}; its keys are {keys}") from exc

@@ -89,6 +89,8 @@ _PROTECTED: Final = (
     ("sqs", "queues"),
     (ConfigSection.SERVICES, "*", "trigger"),
     (ConfigSection.SERVICES, "*", "stores"),
+    (ConfigSection.SERVICES, "*", "secrets"),
+    (ConfigSection.SECRETS,),
     (ConfigSection.SERVICES, "defaults", "lambda", "handler"),
     ("app", "packages"),
     ("app", "entry_points"),
@@ -100,7 +102,8 @@ _PROTECTED: Final = (
 the environment any other way. ``stores.settings.cursors`` decides whether, and with
 which key, cursor tokens are signed, ``aws`` and ``sqs.queues`` where AWS calls
 and jobs go, a service's ``trigger`` what invokes it, which job runs and as
-whom, its ``stores`` what it is given access to, ``services.defaults.lambda.handler``
+whom, its ``stores`` and ``secrets`` what it is given access to, ``secrets`` where
+each secret is kept, ``services.defaults.lambda.handler``
 the code every service runs and ``app.packages``, ``app.entry_points`` and
 ``app.agents`` the code it loads: no per-deploy variable may change them."""
 

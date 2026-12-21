@@ -1,7 +1,8 @@
 """Configuration for the native stateless JWT authentication middleware.
 
-Where a key comes from is the configurator's business: a placeholder such as
-``${file:...}``, ``${secrets:...}`` or ``${ssm:...}`` resolves it, and a secret
+Where a key comes from is the configurator's business: ``${secrets:<name>}``
+reads one declared under ``secrets`` (an SSM parameter, a Secrets Manager
+secret or a ``file``), and a secret
 lands in a :class:`~loom.core.model.redaction.Secret` that no repr, log or dump
 shows. These settings only judge the key they are given: its algorithm, its
 family and its strength.
@@ -14,7 +15,6 @@ from dataclasses import dataclass
 from typing import Any, ClassVar, Final
 
 from loom.core.config.errors import ConfigError
-from loom.core.config.file import read_file
 from loom.core.errors import InvalidValue
 from loom.core.model import LoomFrozenStruct
 from loom.core.model.redaction import Secret
@@ -75,23 +75,6 @@ class _SharedSecret:
 
 
 @dataclass(frozen=True, slots=True)
-class _SecretFile:
-    """The released form: a symmetric key read from *path* when the verifier is built."""
-
-    path: str
-
-    def check(self, algorithms: tuple[str, ...]) -> None:
-        JwtAlgorithm.for_shared_secret(algorithms, case="'secret_path'")
-
-    def load(self, algorithms: tuple[str, ...]) -> Keyring:
-        self.check(algorithms)
-        material = read_file(self.path, setting="JWT auth 'secret_path'")
-        if not material.strip():
-            raise ConfigError("JWT auth 'secret_path' is blank.")
-        return _SharedSecret(Secret(material)).load(algorithms)
-
-
-@dataclass(frozen=True, slots=True)
 class _PublicKeys:
     """Public keys by ``kid``: each one with its own algorithm, or all with ``algorithms``.
 
@@ -138,7 +121,9 @@ class _PublicKeys:
         """The checked key of entry *key_id*: its own algorithm, or those of *algorithms*."""
         entry = self.keys[key_id]
         text, accepted = (
-            (entry.pem, (entry.alg,)) if isinstance(entry, JwtPublicKey) else (entry, algorithms)
+            (entry.pem.reveal(), (entry.alg,))
+            if isinstance(entry, JwtPublicKey)
+            else (entry, algorithms)
         )
         return JwtKeyMaterial.from_public_keys_entry(key_id, text).verifying_key(accepted)
 
@@ -148,23 +133,19 @@ class JwtAuthConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_
 
     Binds from the ``app.rest.auth.jwt`` config section.  Validation runs on
     construction (fail-fast): exactly one key source, each algorithm fit for
-    its key. The one exception is a ``secret_path`` file, read and checked
-    when the verifier is built, as the released form always did.
+    its key.
 
     Attributes:
         secret: The shared secret for symmetric algorithms (HS*), resolved by
-            a placeholder such as ``${file:...}`` or ``${secrets:...}``. A
+            a placeholder such as ``${secrets:<name>}``. A
             :class:`~loom.core.model.redaction.Secret`, so no repr, log or dump
             shows it. Takes exactly one algorithm in ``algorithms``.
-        secret_path: Local path or cloud URI of the shared secret, read as
-            ``${file:...}`` reads it when the verifier is built: the released
-            form of ``secret``.
         public_keys: Public keys for asymmetric algorithms (RS*/PS*/ES*/EdDSA),
             keyed by the ``kid`` that selects them. Each entry is a
             :class:`JwtPublicKey` naming its own algorithm, or, in the released
             form, PEM or OpenSSH text that takes those of ``algorithms``
             fitting its key type.
-        algorithms: Accepted algorithms for ``secret``, ``secret_path`` and PEM
+        algorithms: Accepted algorithms for ``secret`` and PEM
             text entries. Refused with :class:`JwtPublicKey` entries, which name
             their own.  The ``none`` algorithm is always forbidden.
         audience: Expected ``aud`` claim.  Validated when set; a deployed API
@@ -193,14 +174,13 @@ class JwtAuthConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_
             auth:
               jwt:
                 public_keys:
-                  "2026-08": {alg: EdDSA, pem: "${ssm:/myapp/jwt/2026-08}"}
+                  "2026-08": {alg: EdDSA, pem: "${secrets:jwt_2026_08}"}
                 audience: my-api
                 issuer: my-gateway
                 roles_claim: loom_sql_roles
     """
 
     secret: Secret[str] | None = None
-    secret_path: str | None = None
     public_keys: dict[str, str | JwtPublicKey] = {}
     algorithms: tuple[JwtAlgorithm, ...] = ()
     audience: str | None = None
@@ -212,7 +192,6 @@ class JwtAuthConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_
     def __repr__(self) -> str:
         return (
             f"JwtAuthConfig(secret={self.secret!r},"
-            f" secret_path={self.secret_path!r},"
             f" public_keys={sorted(self.public_keys)!r},"
             f" algorithms={self.algorithms!r},"
             f" audience={self.audience!r},"
@@ -264,12 +243,10 @@ class JwtAuthConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_
         )
 
     @property
-    def _key_source(self) -> _SharedSecret | _SecretFile | _PublicKeys:
+    def _key_source(self) -> _SharedSecret | _PublicKeys:
         """The configured key, as the object that knows how to check and load it."""
         if self.secret is not None:
             return _SharedSecret(self.secret)
-        if self.secret_path is not None:
-            return _SecretFile(self.secret_path)
         return _PublicKeys(self.public_keys)
 
     def __post_init__(self) -> None:
@@ -284,11 +261,8 @@ class JwtAuthConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_
 
     def _validate_keys(self) -> None:
         """One key source and supported algorithms, each fit for that key."""
-        given = (self.secret is not None, self.secret_path is not None, bool(self.public_keys))
-        if sum(given) != 1:
-            raise ConfigError(
-                "JWT auth requires exactly one of 'secret', 'secret_path' or 'public_keys'."
-            )
+        if (self.secret is not None) == bool(self.public_keys):
+            raise ConfigError("JWT auth requires exactly one of 'secret' or 'public_keys'.")
         for algorithm in self.algorithms:
             JwtAlgorithm.from_setting(algorithm, setting="JWT auth 'algorithms' entry")
         self._key_source.check(self.algorithms)
@@ -299,8 +273,8 @@ class JwtAuthConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_
         A rotated secret therefore takes a restart, as any resolved value does.
 
         Raises:
-            ConfigError: When the ``secret_path`` file cannot be read or holds a
-                key shorter than its algorithm's hash.
+            ConfigError: When a key cannot be parsed or is shorter than its
+                algorithm's hash.
         """
         return self._key_source.load(self.algorithms)
 
@@ -319,7 +293,7 @@ class JwtIssuerConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknow
             that no repr, log or dump shows: a PEM private key for RS*, PS*,
             ES* and EdDSA, a secret of at least the hash size for HS*. Bound
             from configuration, a placeholder resolves it, for example
-            ``${file:/run/secrets/jwt.pem}`` or ``${secrets:/myapp/jwt}``.
+            ``${secrets:jwt}`` with ``secrets.jwt: {file: /run/secrets/jwt.pem}``.
             A shared secret means every service that verifies can also mint.
         algorithm: The single algorithm tokens are signed with. Issuing chooses
             one; only verification negotiates an allowlist.
@@ -391,7 +365,12 @@ class JwtIssuerConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknow
                 "the derived key cannot be overridden."
             )
         derived_pem = JwtKeyMaterial.from_signing_key(self.signing_key).derived_public_key()
-        return {"public_keys": {self.kid: JwtPublicKey(alg=algorithm, pem=derived_pem), **previous}}
+        return {
+            "public_keys": {
+                self.kid: JwtPublicKey(alg=algorithm, pem=Secret(derived_pem)),
+                **previous,
+            }
+        }
 
     def _require_usable_roles_claim(self) -> None:
         if not self.roles_claim or not self.roles_claim.strip():

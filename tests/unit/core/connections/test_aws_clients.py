@@ -10,7 +10,7 @@ import pytest
 from omegaconf import OmegaConf
 
 from loom.connections.aws import AwsClients
-from loom.connections.aws._resolver_client import ResolverClient
+from loom.connections.aws._reader_client import ReaderClient
 from loom.connections.aws.loader import aws_island
 from loom.core.connections.aws import AwsClientConfig, AwsPool
 from loom.core.model.redaction import Dsn
@@ -159,10 +159,10 @@ class TestRealIslandPath:
         assert client.meta.endpoint_url == "http://localhost:4566"
 
 
-class TestResolverClient:
+class TestReaderClient:
     @pytest.mark.usefixtures("island")
-    def test_a_list_root_is_rejected(self, resolver_client: ResolverClient) -> None:
+    def test_a_list_root_is_rejected(self, reader_client: ReaderClient) -> None:
         root = OmegaConf.create([])
 
         with pytest.raises(ValueError, match="masked_copy is only supported for DictConfig"):
-            resolver_client.build(root)
+            reader_client.build(root)

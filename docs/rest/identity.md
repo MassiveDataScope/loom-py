@@ -225,7 +225,7 @@ app:
     auth:
       jwt:
         public_keys:
-          "2026-08": {alg: EdDSA, pem: "${ssm:/myapp/jwt/2026-08}"}
+          "2026-08": {alg: EdDSA, pem: "${secrets:jwt_2026_08}"}
         audience: loom-api
         issuer: https://idp.example.com
         roles_claim: loom_roles
@@ -275,19 +275,24 @@ matching config and a token minter.
 
 ### Where a key comes from
 
-The configurator resolves the key; these settings only judge it. Any placeholder works:
-`${file:...}` reads a local file or a cloud object (`s3://`, `gs://`, `abfss://`, the
-same paths `ConfigContext.from_yaml` reads), and `${secrets:...}` or `${ssm:...}` read AWS. A secret
+The configurator resolves the key; these settings only judge it. `${secrets:<name>}`
+reads a secret declared under `secrets` (see [Secrets by service](secrets.md)): an SSM
+parameter, a Secrets Manager secret, or a `file`, a local file or a cloud object
+(`s3://`, `gs://`, `abfss://`, the same paths `ConfigContext.from_yaml` reads). A secret
 lands in a `Secret`, which no repr, log or dump shows. The raw configuration tree still
 holds the resolved text before it is typed, so never dump it whole (for example with
 `OmegaConf.to_yaml(cfg, resolve=True)`): dump typed sections with `dump_config`.
 
 ```yaml
+secrets:
+  jwt_secret: {file: /run/secrets/jwt}
+  jwt_ec_2026: {file: "s3://keys/jwt/ec-2026.pem"}
+
 app:
   rest:
     auth:
       jwt:
-        secret: ${file:/run/secrets/jwt}          # HS*: one algorithm
+        secret: ${secrets:jwt_secret}             # HS*: one algorithm
         algorithms: [HS256]
 ```
 
@@ -314,13 +319,13 @@ fallback, so leave the fallback out of secret placeholders.
 ```yaml
       jwt:
         public_keys:                               # RS*, PS*, ES*, EdDSA
-          rsa-2025: {alg: RS256, pem: "${ssm:/myapp/jwt/rsa-2025}"}
-          ec-2026:  {alg: ES256, pem: "${file:s3://keys/jwt/ec-2026.pem}"}
+          rsa-2025: {alg: RS256, pem: "${secrets:jwt_rsa_2025}"}
+          ec-2026:  {alg: ES256, pem: "${secrets:jwt_ec_2026}"}
 ```
 
 Each `{alg, pem}` entry verifies only its own algorithm, so `algorithms` is not written
-and a rotation can change the key type under a new `kid`. The released forms still
-load: `secret_path` (a local path or, as `${file:...}` reads, a cloud URI), and `public_keys` entries as PEM text with a shared `algorithms`
+and a rotation can change the key type under a new `kid`. The released form still
+loads: `public_keys` entries as PEM text with a shared `algorithms`
 list, where each key keeps only the algorithms of its own type (an RSA key never takes
 `EdDSA`). One configuration uses one form or the other, never both. Keys are
 read once at startup, so rotating one takes a restart.
@@ -366,7 +371,7 @@ issuer = JwtIssuerConfig(
     typ="at+jwt",
 )
 auth = JwtAuthConfig.for_issuer(
-    issuer, previous_keys={"2026-08": JwtPublicKey(alg=JwtAlgorithm.EDDSA, pem=previous_public_pem)}
+    issuer, previous_keys={"2026-08": JwtPublicKey(alg=JwtAlgorithm.EDDSA, pem=Secret(previous_public_pem))}
 )
 ```
 
@@ -457,7 +462,7 @@ configuration. Add `shop.auth` alongside the packages that declare the routes.
 ```yaml
 acme:
   api_key:
-    api_key: "${secrets:/shop/api-key}"
+    api_key: "${secrets:shop_api_key}"
     verification_url: "https://keys.example.com/verify"
 app:
   packages: [shop.orders, shop.auth]

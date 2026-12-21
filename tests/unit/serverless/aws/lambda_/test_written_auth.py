@@ -51,7 +51,7 @@ class TestWrittenServiceAuth:
         self, written_lambda_auth: ConfigContext, auth_canary: str
     ) -> None:
         services = written_lambda_auth.raw("services")
-        services["admin"]["trigger"]["auth"] = {"jwt": {"secret": "", "secret_path": auth_canary}}
+        services["admin"]["trigger"]["auth"] = {"jwt": {"secret": "", "issuer": auth_canary}}
 
         with pytest.raises(
             ConfigError, match=r"a secret entry must not be empty.*trigger\.auth"

@@ -126,7 +126,8 @@ def _runner(tmp_path: Path, models_built: list[Model], *, failing: bool = False)
         engine_plugin=lambda: PydanticAIEnginePlugin(model_resolver=build_model),
     )
     storage = convert_storage_config(
-        normalise_storage_section({"defaults": {"table_path": {"uri": str(tmp_path / "lake")}}})
+        normalise_storage_section({"defaults": {"table_path": {"uri": str(tmp_path / "lake")}}}),
+        environment=None,
     )
     return ETLRunner.from_config(storage, agents=agents)
 

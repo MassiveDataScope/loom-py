@@ -15,6 +15,7 @@ from urllib.parse import urlparse
 from loom.core.config import ConfigError
 
 if TYPE_CHECKING:
+    from loom.core.environment import Environment
     from loom.etl.lineage._records import WriteContext
     from loom.etl.storage._catalogs import Catalogs
     from loom.etl.storage._file_locator import MappingFileLocator
@@ -499,9 +500,17 @@ class StorageConfig(LoomFrozenStruct, frozen=True, forbid_unknown_fields=True):
         return MappingFileLocator(mapping)
 
 
-def convert_storage_config(raw: dict[str, Any]) -> StorageConfig:
-    """Convert a resolved plain dict into :class:`StorageConfig`."""
-    return convert_config(raw, StorageConfig, strict=True)
+def convert_storage_config(
+    raw: dict[str, Any], *, environment: Environment | None
+) -> StorageConfig:
+    """Convert a resolved plain dict into :class:`StorageConfig`.
+
+    Args:
+        raw: The ``storage:`` section, resolved.
+        environment: The environment the configuration serves (see
+            :func:`~loom.core.config.convert.convert_config`).
+    """
+    return convert_config(raw, StorageConfig, strict=True, environment=environment)
 
 
 def normalise_storage_section(raw: Mapping[str, Any]) -> dict[str, Any]:

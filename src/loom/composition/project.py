@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import functools
 import logging
 from collections.abc import Callable, Collection, Mapping, Sequence
@@ -12,13 +13,15 @@ from typing import TYPE_CHECKING, Final, TextIO, TypeVar
 from loom.composition.application import Application
 from loom.composition.event import CompositionEvent, CompositionKey
 from loom.composition.phases import Composition, PhaseClock
-from loom.connections.resolvers import with_built_in_resolvers
+from loom.composition.recipe import ServiceRuntime
+from loom.connections.aws import AwsSecretReader
 from loom.core.authz.policy import AUTHZ_ENTRY_POINT_GROUP, AuthzPolicy
 from loom.core.checks import CheckRun, CheckScope, DeployReport
 from loom.core.config import ConfigContext, ConfigError, ConfigResolver, ConfigSection
 from loom.core.config.application import AppConfig, LoadedConfig
 from loom.core.config.keys import FASTAPI_ENTRY, INTERPOLATION
 from loom.core.config.loader import convert_section
+from loom.core.config.secrets import SecretCatalog
 from loom.core.discovery.scanner import PackageScanner
 from loom.core.engine.declared_observers import check_written_execution_observers
 from loom.core.environment import Environment, select_config_sources
@@ -152,6 +155,7 @@ class Project:
         resolvers: Sequence[ConfigResolver] = (),
         caller: str = "Project.load",
         installed: InstalledEntryPoints | None = None,
+        service: str | None = None,
     ) -> Project:
         """Load the configuration, environment and code an application composes from.
 
@@ -170,6 +174,9 @@ class Project:
                 omitted. Add entries with ``InstalledEntryPoints.read().with_entries(...)``.
                 An ``InstalledEntryPoints(...)`` built by hand is the whole set: loom's own
                 store plugins and check sets are entry points too and are not added.
+            service: The service the process serves, by its name under
+                ``services``: only its secrets open, from the first section
+                read on. The one ``app.entry`` names when omitted.
 
         Returns:
             The loaded project.
@@ -180,7 +187,9 @@ class Project:
         loaded = LoadedConfig.from_sources(
             *select_config_sources(config_paths, config_dir, caller=caller),
             environment=environment,
-            resolvers=with_built_in_resolvers(resolvers),
+            resolvers=resolvers,
+            secret_reader=AwsSecretReader(),
+            service=service,
         )
         declaration = _Declaration.decode(loaded, code_path=code_path)
         if installed is None:
@@ -241,13 +250,13 @@ class Project:
         Raises:
             ConfigError: When the configuration does not load, breaks an ``app``
                 rule, ``app.code_path`` is not a literal path, a declared store's
-                backend is unknown or not installed, or the ``app`` section does
-                not convert.
+                backend is unknown or not installed, ``secrets`` is invalid, or
+                the ``app`` section does not convert.
         """
         loaded = LoadedConfig.from_sources(
             *select_config_sources(config_paths, config_dir, caller="loom check"),
             environment=environment,
-            resolvers=with_built_in_resolvers(),
+            secret_reader=AwsSecretReader(),
         )
         ctx = loaded.config
         AppConfig.reject_misdeclared(ctx)
@@ -261,12 +270,18 @@ class Project:
         if installed is None:
             installed = InstalledEntryPoints.read()
         StoreCatalog.from_config(ctx, installed=installed).require_installed()
+        SecretCatalog.from_document(ctx.document())
         return cls(
             config=ctx,
             environment=loaded.environment,
             code_path=code_path,
             config_root=loaded.config_root,
-            app=convert_section(ctx.raw(ConfigSection.APP), ConfigSection.APP, AppConfig),
+            app=convert_section(
+                ctx.raw(ConfigSection.APP),
+                ConfigSection.APP,
+                AppConfig,
+                environment=ctx.environment,
+            ),
             observability=Observability.noop(),
             observability_config=ObservabilityConfig(),
             installed=installed,
@@ -379,6 +394,15 @@ class Project:
         """
         return StoreCatalog.from_config(self.config, installed=self.installed)
 
+    @functools.cached_property
+    def secrets(self) -> SecretCatalog:
+        """The secrets ``secrets`` declares, read once as written.
+
+        Raises:
+            ConfigError: When ``secrets`` is invalid.
+        """
+        return self.config.secrets
+
     def compose(
         self,
         runtime: Runtime[object],
@@ -386,7 +410,13 @@ class Project:
         """Compose the application *runtime* asks for, without mounting a transport.
 
         Opens nothing: building a backend creates its engine or client, not a
-        connection. :meth:`Application.check` and :meth:`Application.running`
+        connection. The application of a
+        :class:`~loom.composition.ServiceRuntime` opens the secrets of the
+        service it serves: on this project's configuration when it opens those
+        already, else on a copy of the project whose configuration is fixed on
+        them, so this project's grant never changes. Another runtime composes
+        on this project's configuration.
+        :meth:`Application.check` and :meth:`Application.running`
         are what reach the outside. Logs one ``loom.composition.application_composed`` info
         event with the milliseconds of each phase.
 
@@ -398,6 +428,8 @@ class Project:
 
         Raises:
             ConfigError: When a package in ``app.packages`` cannot be scanned,
+                ``secrets`` is invalid or does not declare a secret the
+                runtime's service lists,
                 a model belongs to a store the catalog does not serve, or the
                 store section is invalid, or a job transport cannot be built, or two
                 resources share a ``kind:name`` or a readiness key.
@@ -410,12 +442,13 @@ class Project:
             ReservedBindingError: When an installer binds a framework-owned key.
         """
         clock = PhaseClock()
-        clock.lap("scan", self.discovered)
-        recipe = runtime.recipe(self)
+        served = self._serving(runtime.service) if isinstance(runtime, ServiceRuntime) else self
+        clock.lap("scan", served.discovered)
+        recipe = runtime.recipe(served)
         if not recipe.lenient:
-            self.check_run.enforce(recipe.check_scope)
+            served.check_run.enforce(recipe.check_scope)
         clock.lap("plan", recipe)
-        application = Composition(project=self, recipe=recipe, clock=clock).application()
+        application = Composition(project=served, recipe=recipe, clock=clock).application()
         _log.info(
             CompositionEvent.APPLICATION_COMPOSED,
             extra={
@@ -425,6 +458,37 @@ class Project:
             },
         )
         return application
+
+    def _serving(self, service: str | None) -> Project:
+        """This project with the configuration *service* opens its secrets in; one scan for both.
+
+        ``app`` and ``observability`` decode again from the served
+        configuration, and the observers and tracer are built again from it
+        (:meth:`Observability.serving`), so no value read under another grant
+        stays behind. In a deployed environment every secret the service
+        names opens now, so a missing permission fails at start-up.
+
+        Raises:
+            ConfigError: As :meth:`ConfigContext.serving`, when either
+                section is invalid, or when a secret of the service cannot be read.
+            SecretFieldError: When either section reads a secret into a field
+                that would hold it as plain text.
+        """
+        config = self.config.serving(service)
+        if self.environment.is_deployed:
+            config.open_granted_secrets()
+        if config is self.config:
+            return self
+        observability_config = ObservabilityConfig.from_context(config)
+        served = dataclasses.replace(
+            self,
+            config=config,
+            app=AppConfig.from_config(config),
+            observability=self.observability.serving(observability_config),
+            observability_config=observability_config,
+        )
+        vars(served)["discovered"] = self.discovered
+        return served
 
     def entry_runtime(self) -> Runtime[object]:
         """Build the runtime named by the application entry."""

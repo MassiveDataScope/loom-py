@@ -343,7 +343,7 @@ class TestInstallerSectionWithPlaceholders:
         self, project_config: Callable[[str, str], str]
     ) -> None:
         config = project_config(
-            _CONFIGURED, "acme:\n  stores:\n    bucket: ${secrets:/acme/bucket}\n"
+            _CONFIGURED, "acme:\n  stores:\n    bucket: ${oc.env:ACME_BUCKET_NOBODY_SETS}\n"
         )
 
         report = Project.as_written(config, environment="test").check(excluded=("app.rest",))
@@ -373,7 +373,8 @@ class TestJobShutdownCheck:
         self, project_config: Callable[[str, str], str]
     ) -> None:
         config = project_config(
-            _PLAIN, "jobs:\n  shutdown:\n    mode: wait\n    timeout_s: ${secrets:/jobs/timeout}\n"
+            _PLAIN,
+            "jobs:\n  shutdown:\n    mode: wait\n    timeout_s: ${oc.env:JOBS_TIMEOUT}\n",
         )
 
         report = Project.as_written(config, environment="test").check(excluded=("app.rest",))

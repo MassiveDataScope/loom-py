@@ -1,8 +1,8 @@
-"""Unit tests for shared resolver utilities (_resolver_utils).
+"""Unit tests for the shared secret reader utilities (resolution).
 
-Tests _split_resolver_key, _expand_env_vars, and _navigate_json directly
+Tests _split_resolver_key, expand_env_vars, and _navigate_json directly
 to catch edge-case regressions that are only indirectly covered by the
-SSM and Secrets Manager resolver test suites.
+SSM and Secrets Manager reader test suites.
 """
 
 from __future__ import annotations
@@ -16,10 +16,10 @@ import pytest
 from loom.core.config.errors import ConfigError
 from loom.core.config.event import ConfigEvent, ConfigKey
 from loom.core.config.resolution import (
-    _expand_env_vars,
     _navigate_json,
     _split_resolver_key,
-    resolve_cached,
+    expand_env_vars,
+    read_by_path,
 )
 from loom.core.connections.aws import aws_error_code
 from tests.helpers.loggers import CapturedLog
@@ -33,7 +33,7 @@ def _refused(client: object, path: str, *, label: str) -> str:
     raise ConfigError(f"{label} was refused")
 
 
-class TestResolveCached:
+class TestReadByPath:
     @pytest.mark.parametrize(
         ("fetch", "fetched"),
         [
@@ -49,9 +49,7 @@ class TestResolveCached:
         fetched: list[dict[str, str]],
     ) -> None:
         with caplog.at_level(logging.INFO), contextlib.suppress(ConfigError):
-            resolve_cached(
-                "/app/token", None, name="ssm", label="ssm", unbound={}, client=object, fetch=fetch
-            )
+            read_by_path("/app/token", name="ssm", label="ssm", client=object, fetch=fetch)
 
         assert CapturedLog(caplog).named(ConfigEvent.RESOLVER_FETCHED) == fetched
 
@@ -82,24 +80,24 @@ class TestSplitResolverKey:
 
 class TestExpandEnvVars:
     def test_no_placeholders_returns_unchanged(self) -> None:
-        assert _expand_env_vars("/prod/token") == "/prod/token"
+        assert expand_env_vars("/prod/token") == "/prod/token"
 
     def test_single_placeholder_expanded(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("ENV", "staging")
-        assert _expand_env_vars("/app/%ENV%/token") == "/app/staging/token"
+        assert expand_env_vars("/app/%ENV%/token") == "/app/staging/token"
 
     def test_multiple_placeholders_expanded(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("REGION", "eu-west-1")
         monkeypatch.setenv("ENV", "prod")
-        assert _expand_env_vars("/%REGION%/%ENV%/key") == "/eu-west-1/prod/key"
+        assert expand_env_vars("/%REGION%/%ENV%/key") == "/eu-west-1/prod/key"
 
     def test_missing_env_var_raises_config_error(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv("MISSING", raising=False)
         with pytest.raises(ConfigError, match="MISSING"):
-            _expand_env_vars("/path/%MISSING%/token")
+            expand_env_vars("/path/%MISSING%/token")
 
     def test_lowercase_not_expanded(self) -> None:
-        assert _expand_env_vars("/path/%env%/token") == "/path/%env%/token"
+        assert expand_env_vars("/path/%env%/token") == "/path/%env%/token"
 
 
 class TestNavigateJson:

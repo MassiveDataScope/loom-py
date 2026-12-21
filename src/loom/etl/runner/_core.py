@@ -293,9 +293,8 @@ class ETLRunner:
         leave it.
 
         Args:
-            resolvers: Resolvers for ``${name:key}`` placeholders, registered
-                before the built-in ``secrets`` and ``ssm`` defaults.  A
-                resolver named like a default replaces it.
+            resolvers: Resolvers for ``${name:key}`` placeholders; the name
+                ``secrets`` is loom's own and refused.
             extra_observers: Optional additional :class:`LifecycleObserver`
                 instances forwarded to :meth:`from_config`.
             environment: Environment of the run; overrides ``LOOM_ENV``. Picks
@@ -397,9 +396,12 @@ class ETLRunner:
             msgspec.ValidationError: When the storage shape is invalid,
                 including a profile with an unknown field.
         """
-        storage_config = convert_storage_config(normalise_storage_section(storage))
+        resolved = Environment.resolve(environment)
+        storage_config = convert_storage_config(
+            normalise_storage_section(storage), environment=resolved
+        )
         obs_config = (
-            convert_config(observability, ETLObservabilityConfig, strict=True)
+            convert_config(observability, ETLObservabilityConfig, strict=True, environment=resolved)
             if observability is not None
             else ETLObservabilityConfig()
         )
@@ -409,7 +411,7 @@ class ETLRunner:
             spark=spark,
             dispatcher=dispatcher,
             cleaner=cleaner,
-            environment=environment,
+            environment=resolved,
             installed=installed,
         )
 

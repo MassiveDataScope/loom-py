@@ -2,15 +2,16 @@
 
 This module is the one place loom touches the generated ANTLR parser behind
 OmegaConf (``omegaconf.grammar``; written against omegaconf 2.3). It reads a
-string the way the loader would, without resolving anything, so the deploy
-manifest can name the secrets and parameters a configuration fetches.
-``tests/unit/core/config/test_referenced.py`` pins every grammar path the
-manifest relies on; an omegaconf upgrade that moves the parser fails there.
+string the way the loader would, without resolving anything, so a
+configuration file can be checked before any of its values resolves.
+``tests/unit/core/config/test_referenced.py`` pins every grammar path loom
+relies on; an omegaconf upgrade that moves the parser fails there.
 """
 
 from __future__ import annotations
 
 from collections.abc import Collection, Iterator
+from dataclasses import dataclass
 from typing import Any, Final
 
 from loom.core.config.errors import ConfigError
@@ -20,12 +21,52 @@ _KEY_RESOLVERS: Final = frozenset({"oc.select", "oc.deprecated", "oc.dict.values
 """OmegaConf's own resolvers that return the value of the key they are given."""
 
 
-def referenced(text: str, names: Collection[str]) -> dict[str, list[str]]:
-    """The first argument of every ``${name:...}`` of *text* whose *name* is one of *names*.
+@dataclass(frozen=True, slots=True)
+class ResolverCall:
+    """One ``${name:arguments}`` of a configuration string, as written.
+
+    Args:
+        name: The resolver's name, a placeholder in it kept as written.
+        arguments: Each argument as the resolver would receive it; one that
+            nests a placeholder is kept as written.
+        nests: Whether an argument nests a placeholder, whose value no
+            reading as written can know.
+    """
+
+    name: str
+    arguments: tuple[str, ...]
+    nests: bool
+
+
+def resolver_calls(text: str) -> Iterator[ResolverCall]:
+    """Every resolver call of *text*, a call nested in another included, outer first.
 
     OmegaConf's own grammar reads *text*, so the surrounding literal text, an
     escaped ``\\${``, quotes and argument separators mean what they mean to
     the loader; nothing is resolved.
+    """
+    if INTERPOLATION not in text:
+        return
+    from omegaconf.grammar.gen.OmegaConfGrammarParser import OmegaConfGrammarParser as Grammar
+    from omegaconf.grammar_parser import parse
+
+    for node in _parse_nodes(parse(text, parser_rule="configValue")):
+        if not isinstance(node, Grammar.InterpolationResolverContext):
+            continue
+        call: Any = node
+        sequence = call.sequence()
+        elements = () if sequence is None else tuple(sequence.element())
+        yield ResolverCall(
+            name=call.resolverName().getText(),
+            arguments=tuple(_key_argument(element) for element in elements),
+            nests=any(isinstance(n, Grammar.InterpolationContext) for n in _parse_nodes(sequence)),
+        )
+
+
+def referenced(text: str, names: Collection[str]) -> dict[str, list[str]]:
+    """The first argument of every ``${name:...}`` of *text* whose *name* is one of *names*.
+
+    Read as :func:`resolver_calls` reads *text*.
 
     Returns:
         The arguments by resolver name, as the resolver would receive them,
@@ -35,27 +76,13 @@ def referenced(text: str, names: Collection[str]) -> dict[str, list[str]]:
         ConfigError: When a selected resolver's arguments nest another
             interpolation, whose value the caller cannot know as written.
     """
-    if INTERPOLATION not in text:
-        return {}
-    from omegaconf.grammar.gen.OmegaConfGrammarParser import OmegaConfGrammarParser as Grammar
-    from omegaconf.grammar_parser import parse
-    from omegaconf.grammar_visitor import GrammarVisitor
-
-    literal = GrammarVisitor(lambda _key, _memo: None, lambda **_kwargs: None, None)
     found: dict[str, list[str]] = {}
-    for node in _parse_nodes(parse(text, parser_rule="configValue")):
-        if not isinstance(node, Grammar.InterpolationResolverContext):
+    for call in resolver_calls(text):
+        if call.name not in names:
             continue
-        call: Any = node
-        name = call.resolverName().getText()
-        if name not in names:
-            continue
-        sequence = call.sequence()
-        if any(isinstance(n, Grammar.InterpolationContext) for n in _parse_nodes(sequence)):
-            raise ConfigError(f"nests a placeholder in a {name} key")
-        arguments = [] if sequence is None else sequence.element()
-        first = str(literal.visitElement(arguments[0])) if arguments else ""
-        found.setdefault(name, []).append(first)
+        if call.nests:
+            raise ConfigError(f"nests a placeholder in a {call.name} key")
+        found.setdefault(call.name, []).append(call.arguments[0] if call.arguments else "")
     return found
 
 
@@ -64,12 +91,15 @@ def referenced_keys(text: str, at: tuple[str, ...]) -> Iterator[tuple[str, ...]]
 
     ``${a.b}``, the relative ``${.b}`` and the resolvers that take a key, as
     ``${oc.select:a.b}``, are read. Nothing is resolved, so the part of a key
-    that a nested placeholder names stays as written, and a resolver whose own
-    name is a placeholder is not read.
+    that a nested placeholder names stays as written.
 
     Args:
         text: The string as written.
         at: The path of *text*, which a relative key starts from.
+
+    Raises:
+        ConfigError: When a placeholder names the section a key copies from,
+            or the resolver of a call, which no reading as written can know.
     """
     if INTERPOLATION not in text:
         return
@@ -83,14 +113,22 @@ def referenced_keys(text: str, at: tuple[str, ...]) -> Iterator[tuple[str, ...]]
             key = written.getText().removeprefix(INTERPOLATION).removesuffix("}").strip()
         elif isinstance(node, Grammar.InterpolationResolverContext):
             call: Any = node
-            if call.resolverName().getText() not in _KEY_RESOLVERS or call.sequence() is None:
+            name = call.resolverName().getText()
+            if INTERPOLATION in name:
+                raise ConfigError(f"{'.'.join(at)} names its resolver with a placeholder: write it")
+            if name not in _KEY_RESOLVERS or call.sequence() is None:
                 continue
             key = _key_argument(call.sequence().element()[0])
         else:
             continue
         parts = split_key(key)
         dots = next((index for index, part in enumerate(parts) if part), len(parts))
-        yield (*at[:-dots], *parts[dots:]) if dots else tuple(parts)
+        path = (*at[:-dots], *parts[dots:]) if dots else tuple(parts)
+        if path and INTERPOLATION in path[0]:
+            raise ConfigError(
+                f"{'.'.join(at)} names the section it copies with a placeholder: write it"
+            )
+        yield path
 
 
 def _key_argument(element: Any) -> str:
@@ -113,4 +151,18 @@ def _parse_nodes(tree: Any) -> Iterator[Any]:
         yield from _parse_nodes(tree.getChild(index))
 
 
-__all__ = ["referenced", "referenced_keys"]
+def config_strings(
+    node: object, path: tuple[str, ...] = ()
+) -> Iterator[tuple[tuple[str, ...], str]]:
+    """Every string of a configuration *node* as written, with its path of keys and indexes."""
+    if isinstance(node, str):
+        yield path, node
+    elif isinstance(node, dict):
+        for key, value in node.items():
+            yield from config_strings(value, (*path, str(key)))
+    elif isinstance(node, list):
+        for index, value in enumerate(node):
+            yield from config_strings(value, (*path, str(index)))
+
+
+__all__ = ["ResolverCall", "config_strings", "referenced", "referenced_keys", "resolver_calls"]

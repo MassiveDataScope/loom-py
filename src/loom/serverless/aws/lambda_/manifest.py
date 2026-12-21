@@ -1,14 +1,15 @@
 """The deploy manifest: what each service needs deployed.
 
 ``loom deploy manifest`` prints it for a deployment tool. It resolves no
-secret, parameter or variable: a ``${secrets:...}`` or ``${ssm:...}``
-placeholder appears by the name of the secret or parameter.
+secret, parameter or variable: each secret a service opens, those it lists
+and those the stores it opens read, appears by the name of the SSM parameter
+or Secrets Manager secret that ``secrets`` writes it is kept in.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator, Mapping
+from collections.abc import Mapping
 from typing import Any, Final, Literal
 
 import msgspec
@@ -17,8 +18,9 @@ from loom.composition.project import Project
 from loom.core.config import ConfigContext, ConfigError, ConfigSection
 from loom.core.config.convert import dump_config
 from loom.core.config.keys import INTERPOLATION
-from loom.core.config.loader import config_strings
-from loom.core.config.resolver import fetched_name, referenced
+from loom.core.config.resolver import fetched_name
+from loom.core.config.secret_reads import SecretOrigin
+from loom.core.config.secrets import SecretSource, ServiceSecrets
 from loom.core.model import LoomFrozenStruct
 from loom.core.stores.catalog import (
     BACKEND_KEY,
@@ -47,9 +49,9 @@ from loom.serverless.aws.lambda_.services import (
 from loom.serverless.aws.lambda_.trigger_jobs import ServiceJobs
 
 _HANDLER: Final = re.compile(r"[A-Za-z_][\w.]*\.\w+", re.ASCII)
-_RESOLVERS: Final = ("secrets", "ssm")
 _CONFIG_REFERENCE: Final = re.compile(r"\$\{\s*([A-Za-z_][\w-]*(?:\.[\w-]+)*)\s*\}", re.ASCII)
 _MAPPING_KEYS: Final = ("batch_size", "batching_window_s", "max_concurrency")
+_S3_SCHEME: Final = "s3://"
 
 
 class RuntimeManifest(LoomFrozenStruct, frozen=True, kw_only=True):
@@ -76,6 +78,7 @@ class ServiceManifest(LoomFrozenStruct, frozen=True, kw_only=True):
     output_queues: tuple[str, ...]
     secrets: tuple[str, ...]
     ssm_parameters: tuple[str, ...]
+    s3_objects: tuple[str, ...]
 
 
 class StoreManifest(LoomFrozenStruct, frozen=True, kw_only=True):
@@ -169,7 +172,8 @@ class DeployManifest(LoomFrozenStruct, frozen=True, kw_only=True):
                 named, a section the services read is misdeclared, an event
                 trigger names a job startup would refuse, a job's input queue is
                 a placeholder or an output queue is undeclared, the backend,
-                table or bucket of a store cannot be named, a REST
+                table or bucket of a store cannot be named, a service opens a
+                secret that is undeclared or kept in a wildcard name, a REST
                 declaration is invalid (reported against ``app.rest``), or an HTTP route
                 selection is invalid (reported against its service).
         """
@@ -237,7 +241,7 @@ class _ManifestBuilder:
         else:
             event = self._queue_event(trigger)
         jobs = self._jobs.by_service[name]
-        secrets, parameters = self._references(name, service)
+        references = self._references(name)
         return ServiceManifest(
             runtime=RuntimeManifest(
                 kind=service.runtime.kind,
@@ -250,8 +254,9 @@ class _ManifestBuilder:
             stores=tuple(sorted(service.stores)),
             jobs=jobs.names,
             output_queues=jobs.output_queues,
-            secrets=secrets,
-            ssm_parameters=parameters,
+            secrets=references[SecretOrigin.SECRETS_MANAGER],
+            ssm_parameters=references[SecretOrigin.SSM],
+            s3_objects=references[SecretOrigin.FILE],
         )
 
     def _queue_event(self, trigger: JobsTrigger | EventTrigger) -> dict[str, Any]:
@@ -317,40 +322,41 @@ class _ManifestBuilder:
             "auth": dump_config(served.written_auth(self._project.config)),
         }
 
-    def _references(self, name: str, service: Service) -> tuple[tuple[str, ...], tuple[str, ...]]:
-        """The secret and parameter names service *name* resolves.
+    def _references(self, name: str) -> dict[SecretOrigin, tuple[str, ...]]:
+        """The Secrets Manager secrets, SSM parameters and S3 objects service *name* opens.
 
-        The other services' are left out, and those of the stores it does not open.
+        Those are where ``secrets`` keeps the secrets it opens (see
+        :class:`~loom.core.config.secrets.ServiceSecrets`), by origin. A
+        ``file`` gives access only as an ``s3://`` object; a local file, a
+        file in another cloud and a ``value`` have no AWS name to give access to.
 
         Raises:
-            ConfigError: When a placeholder nests another, or names a wildcard.
+            ConfigError: When the service opens a secret that ``secrets`` does
+                not declare, or one kept in a name that holds a wildcard.
         """
-        found: dict[str, set[str]] = {resolver: set() for resolver in _RESOLVERS}
-        for path, text in self._service_strings(name, service):
-            try:
-                references = referenced(text, _RESOLVERS)
-            except ConfigError as exc:
-                raise ConfigError(f"{'.'.join(path)} {exc}") from exc
-            for resolver, keys in references.items():
-                found[resolver].update(fetched_name(key) for key in keys)
-        for reference in sorted(found["secrets"] | found["ssm"]):
+        found: dict[SecretOrigin, set[str]] = {
+            SecretOrigin.SECRETS_MANAGER: set(),
+            SecretOrigin.SSM: set(),
+            SecretOrigin.FILE: set(),
+        }
+        for secret in sorted(ServiceSecrets(self._document).serving(name).names or ()):
+            source = self._project.secrets.source(secret)
+            reference = self._aws_name(source)
+            if reference is None:
+                continue
             if "*" in reference or "?" in reference:
                 raise ConfigError(
-                    f"the secret or parameter {reference!r} holds a wildcard, '*' or '?'"
+                    f"the secret, parameter or object {reference!r} holds a wildcard, '*' or '?'"
                 )
-        return tuple(sorted(found["secrets"])), tuple(sorted(found["ssm"]))
+            found[source.origin].add(reference)
+        return {origin: tuple(sorted(names)) for origin, names in found.items()}
 
-    def _service_strings(
-        self, name: str, service: Service
-    ) -> Iterator[tuple[tuple[str, ...], str]]:
-        """Yield the project strings the service *name* reads, each with its path."""
-        unopened = self._project.catalog.specs.keys() - set(service.stores)
-        for path, text in config_strings(self._document):
-            if path[:1] == (ConfigSection.SERVICES,) and path[1:2] != (name,):
-                continue
-            if path[:1] == (ConfigSection.STORES,) and path[1] in unopened:
-                continue
-            yield path, text
+    @staticmethod
+    def _aws_name(source: SecretSource) -> str | None:
+        """The AWS name a deployment grants for *source*; ``None`` when it has none."""
+        if source.file is not None:
+            return source.file if source.file.startswith(_S3_SCHEME) else None
+        return None if source.path is None else fetched_name(source.path)
 
 
 def _literal(key: str, value: str) -> str:
