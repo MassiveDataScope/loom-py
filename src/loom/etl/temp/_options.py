@@ -7,8 +7,6 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, NamedTuple, Self
 
-import fsspec.core
-
 from loom.etl.event import ETLEvent, ETLKey
 
 _log = logging.getLogger(__name__)
@@ -141,5 +139,7 @@ class TempOptions(NamedTuple):
         It keeps no listings: another process writes and deletes the same folders,
         and a listing kept from before hides a part or leaves one undeleted.
         """
+        import fsspec.core  # noqa: PLC0415
+
         fs, path = fsspec.core.url_to_fs(uri, use_listings_cache=False, **self.fsspec)
         return fs, path

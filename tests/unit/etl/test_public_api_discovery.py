@@ -11,7 +11,7 @@ import pytest
 _WITHOUT_ENGINES = """
 import sys
 
-for name in ("polars", "pyspark", "deltalake", "pyarrow"):
+for name in ("polars", "pyspark", "deltalake", "pyarrow", "fsspec"):
     sys.modules[name] = None
 
 import loom.etl
