@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import pytest
 
+from loom.composition.project import Project
 from loom.core.config import ConfigError
+from loom.core.config.application import AppConfig
 from loom.core.errors import SecretNotGranted
 from loom.core.model import LoomFrozenStruct
 from loom.core.model.redaction import Secret
@@ -84,3 +88,23 @@ class TestPinnedService:
     ) -> None:
         with pytest.raises(SecretNotGranted, match=r"app\.name holds secret 'payment_api_key'"):
             payments_app(LambdaRuntime(service="notify"))
+
+
+class TestServedProject:
+    def test_composing_a_service_rereads_the_app_section_under_its_grant(
+        self, project_named_by_secret: Callable[[], Project]
+    ) -> None:
+        project = project_named_by_secret()
+        assert project.app.name == "local-key"
+
+        with pytest.raises(SecretNotGranted, match=r"app\.name holds secret 'payment_api_key'"):
+            project.compose(LambdaRuntime(service="notify"))
+
+    def test_composing_a_service_opening_the_secret_reads_the_app_section(
+        self, project_named_by_secret: Callable[[], Project]
+    ) -> None:
+        project = project_named_by_secret()
+
+        application = project.compose(LambdaRuntime(service="worker"))
+
+        assert AppConfig.from_config(application.config).name == "local-key"

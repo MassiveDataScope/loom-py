@@ -456,13 +456,24 @@ class Project:
     def _serving(self, service: str | None) -> Project:
         """This project with the configuration *service* opens its secrets in; one scan for both.
 
+        ``app`` and ``observability`` decode again from the served
+        configuration, so no value read under another grant stays behind.
+
         Raises:
-            ConfigError: As :meth:`ConfigContext.serving`.
+            ConfigError: As :meth:`ConfigContext.serving`, or when either
+                section is invalid.
+            SecretNotGranted: When either section reads, into a field that is
+                no ``Secret``, a secret *service* does not open.
         """
         config = self.config.serving(service)
         if config is self.config:
             return self
-        served = dataclasses.replace(self, config=config)
+        served = dataclasses.replace(
+            self,
+            config=config,
+            app=AppConfig.from_config(config),
+            observability_config=ObservabilityConfig.from_context(config),
+        )
         vars(served)["discovered"] = self.discovered
         return served
 

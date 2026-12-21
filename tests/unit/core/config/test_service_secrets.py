@@ -264,6 +264,17 @@ class TestFixedGrant:
 
         assert served.section("payments", PaymentsConfig).timeout_s == 5
 
+    def test_serving_another_service_after_a_cached_aws_read_keeps_its_secret_closed(
+        self, shop_config: ShopConfig
+    ) -> None:
+        config = shop_config(app=_SERVING_STOREFRONT)
+        config.section("payments", PaymentsConfig)
+
+        payments = config.serving("orders").section("payments", PaymentsConfig)
+
+        with pytest.raises(SecretNotGranted):
+            payments.api_key.reveal()
+
     def test_serving_a_service_listing_an_undeclared_secret_is_refused(
         self, shop_config: ShopConfig
     ) -> None:

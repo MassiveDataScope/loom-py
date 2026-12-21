@@ -634,6 +634,24 @@ def payments_project(catalogue_config: str, installed: InstalledEntryPoints) -> 
 
 
 @pytest.fixture
+def project_named_by_secret(
+    catalogue_config: str, installed: InstalledEntryPoints
+) -> Callable[[], Project]:
+    """Load the catalogue application, whose ``app.name`` only ``worker`` opens, serving none."""
+    path = Path(catalogue_config)
+    document = yaml.safe_load(path.read_text(encoding="utf-8"))
+    document["secrets"] = {"payment_api_key": {"value": "local-key"}}
+    document["app"]["name"] = "${secrets:payment_api_key}"
+    document["services"]["worker"]["secrets"] = ["payment_api_key"]
+    path.write_text(yaml.safe_dump(document), encoding="utf-8")
+
+    def load() -> Project:
+        return Project.load(catalogue_config, environment="test", installed=installed)
+
+    return load
+
+
+@pytest.fixture
 def payments_app(catalogue_config: str, installed: InstalledEntryPoints) -> PaymentsApp:
     """``create_app`` on the catalogue application, whose ``app.name`` only ``worker`` opens."""
     path = Path(catalogue_config)
