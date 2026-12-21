@@ -257,7 +257,7 @@ class TestKeyMaterialStaysOut:
 
     def test_a_public_key_object_never_holds_private_material(self) -> None:
         with pytest.raises(ConfigError, match="A JWT public key holds a private key"):
-            JwtPublicKey(alg=JwtAlgorithm.EDDSA, pem=_CURRENT.private_pem)
+            JwtPublicKey(alg=JwtAlgorithm.EDDSA, pem=Secret(_CURRENT.private_pem))
 
     async def test_an_unverifiable_token_logs_its_error_type_only(
         self, jwt_log: CapturedLog, sign: SignToken, verifier: Verifier, bearer: Bearer
@@ -300,9 +300,9 @@ class TestRsaKeySize:
         ("public_keys", "algorithms"),
         [
             ({"k1": _WEAK_RSA.public_pem}, (JwtAlgorithm.RS256,)),
-            ({"k1": JwtPublicKey(alg=JwtAlgorithm.RS256, pem=_WEAK_RSA.public_pem)}, ()),
+            ({"k1": JwtPublicKey(alg=JwtAlgorithm.RS256, pem=Secret(_WEAK_RSA.public_pem))}, ()),
             ({"k1": _WEAK_RSA.openssh()}, (JwtAlgorithm.RS256,)),
-            ({"k1": JwtPublicKey(alg=JwtAlgorithm.RS256, pem=_WEAK_RSA.openssh())}, ()),
+            ({"k1": JwtPublicKey(alg=JwtAlgorithm.RS256, pem=Secret(_WEAK_RSA.openssh()))}, ()),
         ],
         ids=["pem", "typed-pem", "openssh", "typed-openssh"],
     )
@@ -327,7 +327,7 @@ class TestPublicKeyFit:
         ("public_keys", "algorithms", "match"),
         [
             (
-                {"k1": JwtPublicKey(alg=JwtAlgorithm.RS256, pem=_CURRENT.public_pem)},
+                {"k1": JwtPublicKey(alg=JwtAlgorithm.RS256, pem=Secret(_CURRENT.public_pem))},
                 (),
                 r"is a OKP key; none of \['RS256'\]",
             ),
@@ -337,7 +337,7 @@ class TestPublicKeyFit:
                 r"is a OKP key; none of \['RS256'\]",
             ),
             (
-                {"k1": JwtPublicKey(alg=JwtAlgorithm.ES256, pem=_P384.public_pem)},
+                {"k1": JwtPublicKey(alg=JwtAlgorithm.ES256, pem=Secret(_P384.public_pem))},
                 (),
                 r"is a P-384 key; none of \['ES256'\]",
             ),
@@ -355,7 +355,7 @@ class TestPublicKeyFit:
 
     def test_a_curve_verifies_its_own_algorithm(self) -> None:
         config = JwtAuthConfig(
-            public_keys={"k1": JwtPublicKey(alg=JwtAlgorithm.ES384, pem=_P384.public_pem)}
+            public_keys={"k1": JwtPublicKey(alg=JwtAlgorithm.ES384, pem=Secret(_P384.public_pem))}
         )
 
         assert getattr(config.keyring().pick("k1"), "algorithms", None) == ("ES384",)
@@ -387,7 +387,7 @@ class TestPublicKeyFit:
 
     def test_a_malformed_pem_is_refused_without_keeping_the_parser_error(self) -> None:
         broken = "-----BEGIN PUBLIC KEY-----\nnot base64\n-----END PUBLIC KEY-----"
-        entry = JwtPublicKey(alg=JwtAlgorithm.EDDSA, pem=broken)
+        entry = JwtPublicKey(alg=JwtAlgorithm.EDDSA, pem=Secret(broken))
 
         with pytest.raises(ConfigError, match="is not a PEM or OpenSSH public key") as refused:
             JwtAuthConfig(public_keys={"k1": entry})
@@ -397,7 +397,7 @@ class TestPublicKeyFit:
 
 class TestPublicKeyForms:
     def test_the_two_forms_never_mix(self) -> None:
-        typed = JwtPublicKey(alg=JwtAlgorithm.EDDSA, pem=_CURRENT.public_pem)
+        typed = JwtPublicKey(alg=JwtAlgorithm.EDDSA, pem=Secret(_CURRENT.public_pem))
 
         with pytest.raises(ConfigError, match="not both"):
             JwtAuthConfig(
@@ -405,7 +405,7 @@ class TestPublicKeyForms:
             )
 
     def test_algorithms_beside_typed_keys_is_refused(self) -> None:
-        typed = JwtPublicKey(alg=JwtAlgorithm.EDDSA, pem=_CURRENT.public_pem)
+        typed = JwtPublicKey(alg=JwtAlgorithm.EDDSA, pem=Secret(_CURRENT.public_pem))
 
         with pytest.raises(ConfigError, match="remove it"):
             JwtAuthConfig(public_keys={"a": typed}, algorithms=(JwtAlgorithm.EDDSA,))
@@ -427,7 +427,7 @@ class TestPublicKeyForms:
 
     def test_a_public_key_never_takes_a_symmetric_algorithm(self) -> None:
         with pytest.raises(ConfigError, match="needs a 'secret'"):
-            JwtPublicKey(alg=JwtAlgorithm.HS256, pem=_CURRENT.public_pem)
+            JwtPublicKey(alg=JwtAlgorithm.HS256, pem=Secret(_CURRENT.public_pem))
 
     def test_the_typed_form_decodes_from_yaml_values(self) -> None:
         settings = {"public_keys": {"a": {"alg": "EdDSA", "pem": _CURRENT.public_pem}}}
@@ -435,7 +435,7 @@ class TestPublicKeyForms:
         config = convert_config(settings, JwtAuthConfig, strict=True)
 
         assert config.public_keys == {
-            "a": JwtPublicKey(alg=JwtAlgorithm.EDDSA, pem=_CURRENT.public_pem)
+            "a": JwtPublicKey(alg=JwtAlgorithm.EDDSA, pem=Secret(_CURRENT.public_pem))
         }
 
     def test_a_fido_sk_key_is_refused(self) -> None:
@@ -500,8 +500,8 @@ class TestJwtAuthenticatorKeySelection:
         """Each key names its algorithm, so RSA and EdDSA keys overlap under two kids."""
         authenticator = verifier(
             {
-                "rsa": JwtPublicKey(alg=JwtAlgorithm.RS256, pem=_RSA.public_pem),
-                "ed": JwtPublicKey(alg=JwtAlgorithm.EDDSA, pem=_CURRENT.public_pem),
+                "rsa": JwtPublicKey(alg=JwtAlgorithm.RS256, pem=Secret(_RSA.public_pem)),
+                "ed": JwtPublicKey(alg=JwtAlgorithm.EDDSA, pem=Secret(_CURRENT.public_pem)),
             },
             (),
         )
@@ -515,7 +515,7 @@ class TestJwtAuthenticatorKeySelection:
     ) -> None:
         """RFC 8725 section 3.1: a PS256 token is refused by a key published for RS256."""
         authenticator = verifier(
-            {"rsa": JwtPublicKey(alg=JwtAlgorithm.RS256, pem=_RSA.public_pem)}, ()
+            {"rsa": JwtPublicKey(alg=JwtAlgorithm.RS256, pem=Secret(_RSA.public_pem))}, ()
         )
 
         token = sign(_RSA.private_key, "PS256", headers={"kid": "rsa"})
@@ -550,7 +550,7 @@ class TestJwtAuthenticatorKeySelection:
         self, kid: object, sign: SignToken, verifier: Verifier, bearer: Bearer
     ) -> None:
         authenticator = verifier(
-            {"1": JwtPublicKey(alg=JwtAlgorithm.EDDSA, pem=_CURRENT.public_pem)}, ()
+            {"1": JwtPublicKey(alg=JwtAlgorithm.EDDSA, pem=Secret(_CURRENT.public_pem))}, ()
         )
         _, payload, signature = sign(_CURRENT.private_key, "EdDSA").split(".")
         header = json.dumps({"alg": "EdDSA", "typ": "JWT", "kid": kid}).encode()

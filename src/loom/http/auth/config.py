@@ -121,7 +121,9 @@ class _PublicKeys:
         """The checked key of entry *key_id*: its own algorithm, or those of *algorithms*."""
         entry = self.keys[key_id]
         text, accepted = (
-            (entry.pem, (entry.alg,)) if isinstance(entry, JwtPublicKey) else (entry, algorithms)
+            (entry.pem.reveal(), (entry.alg,))
+            if isinstance(entry, JwtPublicKey)
+            else (entry, algorithms)
         )
         return JwtKeyMaterial.from_public_keys_entry(key_id, text).verifying_key(accepted)
 
@@ -363,7 +365,12 @@ class JwtIssuerConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknow
                 "the derived key cannot be overridden."
             )
         derived_pem = JwtKeyMaterial.from_signing_key(self.signing_key).derived_public_key()
-        return {"public_keys": {self.kid: JwtPublicKey(alg=algorithm, pem=derived_pem), **previous}}
+        return {
+            "public_keys": {
+                self.kid: JwtPublicKey(alg=algorithm, pem=Secret(derived_pem)),
+                **previous,
+            }
+        }
 
     def _require_usable_roles_claim(self) -> None:
         if not self.roles_claim or not self.roles_claim.strip():

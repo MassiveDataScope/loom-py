@@ -166,17 +166,17 @@ class JwtPublicKey(LoomFrozenStruct, frozen=True, forbid_unknown_fields=True):
 
     Attributes:
         alg: The asymmetric algorithm this key verifies.
-        pem: The PEM public key, written inline or resolved by a placeholder
-            such as ``${secrets:<name>}``.
+        pem: The PEM public key, written inline or read by its name under
+            ``secrets`` with ``${secrets:<name>}``.
     """
 
     alg: JwtAlgorithm
-    pem: str
+    pem: Secret[str]
 
     def __post_init__(self) -> None:
         algorithm = JwtAlgorithm.from_setting(self.alg, setting="JWT public key 'alg'")
         algorithm.require_family(symmetric=False, case="a public key", instead="a 'secret'")
-        JwtKeyMaterial(self.pem, setting="A JWT public key").require_public_only()
+        JwtKeyMaterial(self.pem.reveal(), setting="A JWT public key").require_public_only()
 
 
 @dataclass(frozen=True, slots=True)
