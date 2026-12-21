@@ -99,6 +99,19 @@ class Dsn:
         """Return the address as written, password included."""
         return self._value
 
+    @staticmethod
+    def from_section(value: object) -> Dsn | None:
+        """The address a resolved configuration section holds, or ``None`` when it holds none.
+
+        A ``${secrets:<name>}`` reference stays a reference, read when the
+        driver reveals it. Any other value is read as text, stripped; ``None``
+        and blank text hold no address.
+        """
+        if isinstance(value, SecretRef):
+            return value.as_dsn()
+        written = "" if value is None else str(value).strip()
+        return Dsn(written) if written else None
+
     @property
     def scheme(self) -> str:
         """The text before ``://``, or the whole address when it has no scheme."""
