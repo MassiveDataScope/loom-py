@@ -112,8 +112,10 @@
   anything resolves, to this rule in every environment and every entry point (API, Lambda,
   `loom serve`, Celery, ETL, Prefect, Kafka, Bytewax, Alembic): loading fails on a
   `${ssm:...}`, a `${secretsmanager:...}`, a `${secrets:...}` that holds no single name (loom
-  11's `${secrets:/shop/jwt}`), a resolver named by a placeholder, and a `${secrets:...}` in
-  `includes`. The error names the file and the key and says how to move it: declare
+  11's `${secrets:/shop/jwt}`), a resolver named by a placeholder, and an `includes` entry that
+  copies a key or calls a resolver other than `${oc.env:VAR}`. A keyed collection is read as
+  written: one given by a placeholder fails. A later file replaces the whole entry of a
+  secret it declares again. The error names the file and the key and says how to move it: declare
   `secrets.<name>: {ssm: /path}` and read `${secrets:<name>}`. The `ssm` and Secrets Manager
   resolvers are no longer registered: `SsmResolver` and `SecretsManagerResolver` are the readers
   of `SecretResolver`, the `secrets` resolver, which takes them to set a region

@@ -9,7 +9,8 @@ from loom.core.config import ConfigContext, ConfigError
 from loom.core.config.loader import load_config
 from loom.core.config.secret_reads import SecretReads
 from tests.helpers.aws_island import FakeAwsIsland
-from tests.unit.core.config.conftest import ShopFile
+from tests.unit.core.config.conftest import SHOP_SECRETS, ShopFile
+from tests.unit.core.config.doubles import YamlTree
 
 _PLACES = pytest.mark.parametrize(
     "key", ["app.name", "includes", "stores.settings.cursors.key"], ids=str
@@ -84,7 +85,7 @@ class TestSecretInIncludesRefused:
     def test_an_include_reading_a_secret_by_its_name_is_refused(self, shop_file: ShopFile) -> None:
         path = shop_file("includes", "${secrets:payment_api_key}/shared.yaml")
 
-        expected = r"includes\.0 reads secret 'payment_api_key', but includes load before"
+        expected = r"includes\.0 is an include entry that copies a key or calls a resolver"
         with pytest.raises(ConfigError, match=expected):
             load_config(path, resolvers=with_built_in_resolvers())
 
@@ -98,6 +99,20 @@ class TestSecretInIncludesRefused:
 
         assert secret_island.built == []
 
+    def test_an_include_copying_a_key_that_reads_a_secret_calls_no_aws_resolver(
+        self, yaml_tree: YamlTree, secret_island: FakeAwsIsland
+    ) -> None:
+        document = {
+            **SHOP_SECRETS,
+            "shared_path": "${secrets:payment_api_key}",
+            "includes": ["${oc.select:shared_path}"],
+        }
+
+        with pytest.raises(ConfigError, match="copies a key or calls a resolver"):
+            load_config(yaml_tree.document(document), resolvers=with_built_in_resolvers())
+
+        assert secret_island.built == []
+
     def test_an_include_reading_a_variable_still_loads(
         self, shop_file: ShopFile, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -106,6 +121,22 @@ class TestSecretInIncludesRefused:
         loaded = load_config(shop_file("includes", "${oc.env:SHARED_FILE}"))
 
         assert "shared" in loaded
+
+
+class TestKeyedCollectionReadAsWritten:
+    def test_a_keyed_collection_written_as_a_secret_calls_no_aws_resolver(
+        self, yaml_tree: YamlTree, secret_island: FakeAwsIsland
+    ) -> None:
+        document = {**SHOP_SECRETS, "tables": "${secrets:payment_api_key}"}
+
+        with pytest.raises(ConfigError, match="tables is a placeholder"):
+            load_config(
+                yaml_tree.document(document),
+                resolvers=with_built_in_resolvers(),
+                keyed_collections=("tables",),
+            )
+
+        assert secret_island.built == []
 
 
 class TestNameOrPath:

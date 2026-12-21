@@ -14,7 +14,12 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Final
 
-from loom.core.config._interpolations import ResolverCall, config_strings, resolver_calls
+from loom.core.config._interpolations import (
+    ResolverCall,
+    config_strings,
+    referenced_keys,
+    resolver_calls,
+)
 from loom.core.config.errors import ConfigError
 from loom.core.config.keys import INTERPOLATION, ConfigSection
 
@@ -26,6 +31,9 @@ SECRET_NAME: Final = re.compile(r"[A-Za-z_]\w*", re.ASCII)
 
 INCLUDES_KEY: Final = "includes"
 """The key of a file that lists the files it includes, read before any grant exists."""
+
+_ENV_RESOLVER: Final = "oc.env"
+"""The one resolver an include entry may call: it reads a variable, never a secret."""
 
 
 class SecretOrigin(StrEnum):
@@ -58,18 +66,21 @@ class SecretReads:
     written: object
 
     def require_by_name(self) -> None:
-        """Fail unless every secret is read by its name, and none by an ``includes`` entry.
+        """Fail unless every secret is read by its name and every include entry is a path.
 
         Raises:
             ConfigError: Naming the key of a value that fetches by a path
                 (``${ssm:...}``, ``${secretsmanager:...}``, ``${secrets:/path}``)
                 and how to declare it instead, of one that names its resolver
-                with a placeholder, or of an ``includes`` entry that reads a
-                secret.
+                with a placeholder, or of an ``includes`` entry that is no path
+                (see :meth:`_require_path`).
         """
         for at, text in config_strings(self.written):
+            key = ".".join(at)
             for call in resolver_calls(text):
-                self._require_by_name(".".join(at), call, at[:1] == (INCLUDES_KEY,))
+                self._require_by_name(key, call)
+            if at[:1] == (INCLUDES_KEY,):
+                self._require_path(key, text, at)
 
     def names(self) -> Iterator[tuple[tuple[str, ...], str]]:
         """Each secret read by its name, with the key that reads it, in order of appearance."""
@@ -79,25 +90,34 @@ class SecretReads:
                     yield at, call.arguments[0]
 
     @classmethod
-    def _require_by_name(cls, key: str, call: ResolverCall, included: bool) -> None:
+    def _require_by_name(cls, key: str, call: ResolverCall) -> None:
         if INTERPOLATION in call.name:
             raise ConfigError(
                 f"{key} names its resolver with a placeholder, which no reading as written "
                 "can know: write the resolver"
             )
-        if cls._reads_a_name(call):
-            if included:
-                raise ConfigError(
-                    f"{key} reads secret {call.arguments[0]!r}, but {INCLUDES_KEY} load before "
-                    "any service's secrets open: write the file's path"
-                )
-            return
-        fetched = _FETCHED_BY.get(call.name)
+        fetched = None if cls._reads_a_name(call) else _FETCHED_BY.get(call.name)
         if fetched is not None:
             raise ConfigError(
                 f"{key} reads ${{{call.name}:...}}, which fetches by a path and would reach "
                 f"every service: declare {ConfigSection.SECRETS}.<name>: {{{fetched}: <path>}} "
                 f"and read ${{{SECRETS_RESOLVER}:<name>}}"
+            )
+
+    @staticmethod
+    def _require_path(key: str, text: str, at: tuple[str, ...]) -> None:
+        """Fail unless the include entry *text* is a path, with ``${oc.env:VAR}`` at most.
+
+        An include resolves while the files load, before any service's secrets
+        open, so it may copy no key and call no other resolver: either could
+        reach a secret.
+        """
+        calls = {call.name for call in resolver_calls(text)}
+        if calls - {_ENV_RESOLVER} or next(referenced_keys(text, at), None) is not None:
+            raise ConfigError(
+                f"{key} is an include entry that copies a key or calls a resolver, but "
+                f"{INCLUDES_KEY} load before any service's secrets open: write the file's path, "
+                f"with ${{{_ENV_RESOLVER}:VAR}} at most"
             )
 
     @staticmethod

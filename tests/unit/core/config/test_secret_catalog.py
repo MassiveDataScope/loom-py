@@ -6,9 +6,10 @@ from typing import Any
 
 import pytest
 
-from loom.core.config import ConfigError
+from loom.core.config import ConfigContext, ConfigError
 from loom.core.config.secrets import SecretGrant, SecretOrigin, SecretSource, ServiceSecrets
 from tests.unit.core.config.conftest import CatalogOf
+from tests.unit.core.config.doubles import YamlTree
 
 _PAYMENT_KEY = {"payment_api_key": {"ssm": "/shop/storefront/payment-api-key"}}
 _STORED_SHOP: dict[str, Any] = {
@@ -82,6 +83,16 @@ class TestSecretEntries:
         source = SecretSource.from_written("key", {"value": "local-secret"})
 
         assert "local-secret" not in f"{source!r} {source!s}"
+
+
+class TestLayeredSecret:
+    def test_a_later_file_replaces_the_whole_entry_of_a_secret(self, yaml_tree: YamlTree) -> None:
+        base = yaml_tree.document({"secrets": {"key": {"secretsmanager": "shop/key"}}})
+        local = yaml_tree.document({"secrets": {"key": {"value": "local-key"}}}, "local.yaml")
+
+        catalog = ConfigContext.from_yaml(base, local).secrets
+
+        assert catalog.origins == {"key": SecretOrigin.VALUE}
 
 
 class TestGrant:

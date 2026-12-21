@@ -88,7 +88,12 @@ value:
   `${secrets:<name>}`;
 - names its resolver with a placeholder, `${${which}:...}`, which no reading
   as written can know;
-- reads a secret in `includes`, which load before any service's secrets open.
+- is an `includes` entry that copies a key or calls a resolver other than
+  `${oc.env:VAR}`: includes load before any service's secrets open, so an
+  entry is a path, with variables at most.
+
+A later file replaces the whole entry of a secret it declares again: a
+`value` in `local.yaml` replaces the `ssm` of `base.yaml`, never joins it.
 
 A name is letters, digits and underscores, not starting with a digit; anything
 else in `${secrets:...}`, a slash, a dot, a hyphen, a nested placeholder or a

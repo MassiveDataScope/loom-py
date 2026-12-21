@@ -123,14 +123,13 @@ class TestKeyedPathsThatCannotBeSelected:
     @pytest.mark.parametrize(
         ("document", "detail"),
         [
-            ("things:\n  - 1\n", "Index 'items' (str) is not an int"),
+            ("things:\n  - 1\n", "things is no mapping"),
             (
                 "things:\n  items: ${oc.env:LOOM_TEST_KEYED_MISSING}\n",
-                "KeyError raised while resolving interpolation: "
-                "\"Environment variable 'LOOM_TEST_KEYED_MISSING' not found\"",
+                "things.items is a placeholder: write it as it is",
             ),
         ],
-        ids=("list-parent", "missing-env"),
+        ids=("list-parent", "placeholder"),
     )
     def test_invalid_keyed_path_names_the_file_and_cause(
         self, yaml_tree: YamlTree, monkeypatch: pytest.MonkeyPatch, document: str, detail: str
@@ -143,8 +142,7 @@ class TestKeyedPathsThatCannotBeSelected:
             load_config(root, keyed_collections=KEYED)
 
         assert str(error.value) == (
-            f"Cannot read keyed collection 'things.items' in {root!r}: {detail}\n"
-            "    full_key: things.items\n    object_type=dict"
+            f"Cannot read keyed collection 'things.items' in {root!r}: {detail}"
         )
 
 

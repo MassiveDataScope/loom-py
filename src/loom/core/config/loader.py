@@ -100,7 +100,7 @@ from loom.core.config._includes import (
 from loom.core.config._interpolations import config_strings as config_strings
 from loom.core.config.convert import convert_config
 from loom.core.config.errors import ConfigError
-from loom.core.config.keys import INTERPOLATION
+from loom.core.config.keys import INTERPOLATION, ConfigSection
 from loom.core.config.secret_reads import INCLUDES_KEY, SecretReads
 from loom.core.errors import SecretNotGranted
 
@@ -296,13 +296,24 @@ class _LoadState:
     def _merge_layers(self, layers: Sequence[_Layer]) -> Any:
         """Merge the configs of ``layers`` left-to-right.
 
+        An entry of ``secrets`` is replaced whole by a later layer that
+        declares the same secret, never merged key by key: a ``value`` in
+        ``local.yaml`` replaces the ``ssm`` of ``base.yaml``.
+
         Args:
             layers: Loaded layers in precedence order, later overriding earlier.
 
         Returns:
             The merged :class:`omegaconf.DictConfig`.
         """
-        return self.omega_conf.merge(*(layer.cfg for layer in layers))
+        merged = self.omega_conf.create()
+        for layer in layers:
+            replaced = self._written_mapping(layer.label, layer.cfg, ConfigSection.SECRETS)
+            kept = self._written_mapping(layer.label, merged, ConfigSection.SECRETS)
+            for name in replaced.keys() & kept.keys():
+                del merged[ConfigSection.SECRETS][name]
+            merged = self.omega_conf.merge(merged, layer.cfg)
+        return merged
 
     def _own_provenance(self, label: str, cfg: Any) -> Provenance:
         """Record ``label`` as the declaring file of every keyed entry ``cfg`` holds.
@@ -317,7 +328,7 @@ class _LoadState:
         provenance: Provenance = {}
         for path in self.keyed_collections:
             node = self._select_keyed(label, cfg, path)
-            if self.omega_conf.is_dict(node):
+            if isinstance(node, dict):
                 provenance[path] = dict.fromkeys((str(k) for k in node), label)
         return provenance
 
@@ -354,9 +365,9 @@ class _LoadState:
         mapping_file: str | None = None
         for layer in layers:
             node = self._select_keyed(layer.label, layer.cfg, path)
-            if list_file is None and self.omega_conf.is_list(node):
+            if list_file is None and isinstance(node, list):
                 list_file = layer.label
-            if mapping_file is None and self.omega_conf.is_dict(node):
+            if mapping_file is None and isinstance(node, dict):
                 mapping_file = layer.label
         if list_file is None or mapping_file is None:
             return
@@ -366,26 +377,55 @@ class _LoadState:
         )
 
     def _select_keyed(self, label: str, cfg: Any, path: str) -> Any:
-        """Select the node at keyed ``path`` in ``cfg``, or ``None`` when absent.
-
-        Args:
-            label: Label of the file ``cfg`` was loaded from.
-            cfg: Config to inspect.
-            path: Dotted path of the keyed collection.
-
-        Returns:
-            The selected node, or ``None`` when the path is absent.
+        """Select the node at keyed ``path`` in ``cfg`` as written, or ``None`` when absent.
 
         Raises:
-            ConfigError: When the path cannot be selected, e.g. its parent is not
-                a container or the node is an unresolvable interpolation.
+            ConfigError: As :meth:`_written_node`, naming the keyed collection.
         """
-        from omegaconf.errors import OmegaConfBaseException
-
         try:
-            return self.omega_conf.select(cfg, path, default=None)
-        except OmegaConfBaseException as exc:
-            raise ConfigError(f"Cannot read keyed collection {path!r} in {label!r}: {exc}") from exc
+            return self._written_node(cfg, path)
+        except ConfigError as exc:
+            raise ConfigError(
+                f"Cannot read keyed collection {path!r} in {label!r}: {exc}"
+            ) from None
+
+    def _written_mapping(self, label: str, cfg: Any, path: str) -> dict[str, Any]:
+        """The mapping at ``path`` in ``cfg`` as written; empty when there is none.
+
+        Raises:
+            ConfigError: As :meth:`_written_node`, naming the file.
+        """
+        try:
+            node = self._written_node(cfg, path)
+        except ConfigError as exc:
+            raise ConfigError(f"Cannot read {path!r} in {label!r}: {exc}") from None
+        return node if isinstance(node, dict) else {}
+
+    def _written_node(self, cfg: Any, path: str) -> Any:
+        """The node at dotted ``path`` in ``cfg`` as plain data, nothing resolved.
+
+        Files load before any service's secrets open, so no value of theirs
+        may resolve while they merge.
+
+        Returns:
+            The node, or ``None`` when the path is absent.
+
+        Raises:
+            ConfigError: When a parent is no mapping, or the node or a parent
+                is a placeholder, which no reading as written can follow.
+        """
+        node: Any = self.omega_conf.to_container(cfg, resolve=False)
+        walked: list[str] = []
+        for part in path.split("."):
+            if node is None:
+                return None
+            if not isinstance(node, dict):
+                raise ConfigError(f"{'.'.join(walked) or 'the file'} is no mapping")
+            node = node.get(part)
+            walked.append(part)
+            if isinstance(node, str) and INTERPOLATION in node:
+                raise ConfigError(f"{'.'.join(walked)} is a placeholder: write it as it is")
+        return node
 
     @staticmethod
     def _check_duplicates(path: str, layers: Sequence[_Layer]) -> dict[str, str]:

@@ -259,3 +259,9 @@ def shop_file(yaml_tree: YamlTree, secret_island: FakeAwsIsland) -> ShopFile:
         return yaml_tree.document(document)
 
     return write
+
+
+@pytest.fixture
+def include_dir(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Point ``${oc.env:LOOM_TEST_INCLUDE_DIR}`` at the directory ``SENTINEL``."""
+    monkeypatch.setenv("LOOM_TEST_INCLUDE_DIR", "SENTINEL")
