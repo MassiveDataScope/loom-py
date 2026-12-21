@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import pkgutil
 import tomllib
 from collections.abc import Callable
 from importlib.util import find_spec
@@ -337,3 +338,35 @@ class TestTestingHelpersDeclareTheirPytestDependency:
         for module in ("src/loom/etl/testing/spark.py", "src/loom/etl/testing/__init__.py"):
             source = Path(module).read_text(encoding="utf-8")
             assert "loom-kernel[testing]" in source
+
+
+class TestEngineContractsCoverEveryEtlModule:
+    """The engine contracts name their sources, so each new module must join one list."""
+
+    @pytest.mark.parametrize(
+        ("contract", "left_out"),
+        [
+            pytest.param(
+                "Outside the engines, the runner and testing, "
+                "no ETL module imports Polars or Spark directly",
+                {"engines", "runner", "testing"},
+                id="polars-and-spark",
+            ),
+            pytest.param(
+                "Only testing imports the engines; the runner finds them by entry point",
+                {"engines", "testing"},
+                id="engines",
+            ),
+        ],
+    )
+    def test_the_sources_and_the_left_out_modules_are_every_etl_module(
+        self, contract: str, left_out: set[str]
+    ) -> None:
+        import loom.etl
+
+        pyproject = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
+        contracts = pyproject["tool"]["importlinter"]["contracts"]
+        sources = next(item for item in contracts if item["name"] == contract)["source_modules"]
+        every_module = {module.name for module in pkgutil.iter_modules(loom.etl.__path__)}
+
+        assert {name.removeprefix("loom.etl.") for name in sources} | left_out == every_module
