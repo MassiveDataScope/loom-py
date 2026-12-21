@@ -26,7 +26,7 @@ LOADER_KEY = "conversations.load"
 TRIAGE_REF = "myapp.domain.triage:TriageReport"
 CONVERSATION_FIELD = "conversation.usecase"
 
-ACCEPTED_NAMES = frozenset({"conversation_id", "subject", "loaded_by"})
+ACCEPTED_NAMES = frozenset({"conversation_id", "subject"})
 
 OUTPUTS = [TypeRefOutput(ref=TRIAGE_REF), JsonSchemaOutput(schema=ANSWER_SCHEMA)]
 OUTPUT_IDS = ["type_ref", "json_schema"]

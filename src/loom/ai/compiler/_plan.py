@@ -372,8 +372,8 @@ class CompiledUseCaseCall(LoomFrozenStruct, frozen=True, kw_only=True):
         usecase: Use-case key as written in the artifact, for messages.
         use_case: Registered use-case type, as
             :attr:`CompiledUsecaseCapability.use_cases` carries them.
-        accepted: Internal names the Input declares; the run-time filter,
-            computed once from ``msgspec.structs.fields``.
+        accepted: Input names the Input declares; the run-time filter,
+            computed once from the Input's fields.
     """
 
     step: ClassVar[str]

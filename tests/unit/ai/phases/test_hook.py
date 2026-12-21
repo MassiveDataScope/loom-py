@@ -26,9 +26,7 @@ from .conftest import ANSWER_SCHEMA
 HOOK_KEY = "incidents.record_triage"
 TRIAGE_REF = "myapp.domain.triage:TriageReport"
 
-ACCEPTED_NAMES = frozenset(
-    {"output", "interaction_id", "conversation_id", "agent", "model", "recorded_by"}
-)
+ACCEPTED_NAMES = frozenset({"output", "interaction_id", "conversation_id", "agent", "model"})
 
 
 @pytest.fixture

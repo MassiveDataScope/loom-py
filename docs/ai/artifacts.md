@@ -450,7 +450,7 @@ names above. Four coded issues:
 | Code | When |
 |---|---|
 | `ON_OUTPUT_USECASE_UNKNOWN` | The key is not registered. |
-| `ON_OUTPUT_INPUT_UNSATISFIED` | The use case cannot be fed from a run: it is not compiled, its `execute` declares primitive parameters, declares no `Input()`, or its Input requires a name the run does not offer. `internal` and `calculated` command fields and `Caller()` are never demanded. |
+| `ON_OUTPUT_INPUT_UNSATISFIED` | The use case cannot be fed from a run: it is not compiled, its `execute` declares primitive parameters, declares no `Input()`, or its Input requires a name the run does not offer. `internal` and `calculated` command fields and `Caller()` are never demanded, and `internal` and `calculated` fields are never fed. |
 | `ON_OUTPUT_USECASE_ALSO_GRANTED` | The same key also appears in a `kind: usecase` grant. A hook use case must not be callable by the model. |
 | `ON_OUTPUT_INVOKER_MISSING` | Start-up: an agent declares a hook but the container holds no `ApplicationInvoker`. The hook runs through that invoker, as the identity acting. Probed before any client opens, so a misconfigured deployment fails at start-up rather than after every run. |
 

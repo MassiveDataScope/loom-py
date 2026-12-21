@@ -537,7 +537,13 @@ Under `ai.remote_clients: optional`, a server tolerated as down never has its
 ## Compute — derive and normalise fields
 
 `Compute` derives or normalises a command field before rules run. This keeps
-normalisation logic out of both the command and the execute body:
+normalisation logic out of both the command and the execute body.
+
+A field marked `Internal` or `Computed` is not input: the payload cannot set
+it. A key that names one is treated like any unknown key, so it is ignored, or
+refused with `422 boundary_validation` when the command sets
+`forbid_unknown_fields=True`. A `Compute` step is how such a field gets its
+value:
 
 ```python
 from loom.core.use_case import Compute, F
