@@ -5,12 +5,15 @@ from __future__ import annotations
 import inspect
 import sys
 from collections.abc import Mapping
-from typing import Any, TypeVar, cast, get_type_hints
+from typing import TYPE_CHECKING, Any, TypeVar, cast, get_type_hints
 
 import msgspec
 
 from loom.core.config.convert import convert_config
 from loom.core.config.errors import ConfigError, SecretFieldError
+
+if TYPE_CHECKING:
+    from loom.core.environment import Environment
 
 T = TypeVar("T")
 
@@ -36,13 +39,16 @@ class StructBinder:
         step = binder.convert(
             ReadOrdersStep,
             {"db": {"host": "localhost", "port": 5432}, "mode": "batch"},
+            environment=Environment.resolve(),
         )
     """
 
     def __init__(self, strict: bool = False) -> None:
         self._strict = strict
 
-    def convert(self, target: type[T], raw: Mapping[str, object]) -> T:
+    def convert(
+        self, target: type[T], raw: Mapping[str, object], *, environment: Environment | None
+    ) -> T:
         """Instantiate *target* injecting and converting values from *raw*.
 
         For each annotated ``__init__`` parameter that appears in *raw*,
@@ -53,6 +59,8 @@ class StructBinder:
         Args:
             target: Class to instantiate.
             raw: Flat mapping of parameter names to raw values.
+            environment: The environment the configuration serves (see
+                :func:`~loom.core.config.convert.convert_config`).
 
         Returns:
             A fully constructed instance of *target*.
@@ -73,7 +81,7 @@ class StructBinder:
             if name not in kwargs:
                 self._check_required(target, name, param)
                 continue
-            kwargs[name] = self._convert(kwargs[name], annotation, name, target)
+            kwargs[name] = self._convert(kwargs[name], annotation, name, target, environment)
         return target(**kwargs)
 
     @staticmethod
@@ -87,9 +95,12 @@ class StructBinder:
         annotation: object,
         name: str,
         target: type,
+        environment: Environment | None,
     ) -> object:
         try:
-            return convert_config(value, cast("type[Any]", annotation), strict=self._strict)
+            return convert_config(
+                value, cast("type[Any]", annotation), strict=self._strict, environment=environment
+            )
         except SecretFieldError as exc:
             raise exc.under(name) from None
         except msgspec.ValidationError as exc:

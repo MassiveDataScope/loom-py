@@ -432,7 +432,7 @@ class TestPublicKeyForms:
     def test_the_typed_form_decodes_from_yaml_values(self) -> None:
         settings = {"public_keys": {"a": {"alg": "EdDSA", "pem": _CURRENT.public_pem}}}
 
-        config = convert_config(settings, JwtAuthConfig, strict=True)
+        config = convert_config(settings, JwtAuthConfig, strict=True, environment=None)
 
         assert config.public_keys == {
             "a": JwtPublicKey(alg=JwtAlgorithm.EDDSA, pem=Secret(_CURRENT.public_pem))

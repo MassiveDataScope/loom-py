@@ -18,7 +18,7 @@ from __future__ import annotations
 import re
 from collections.abc import Collection, Iterator, Mapping
 from enum import StrEnum
-from typing import Annotated, Any, ClassVar, Final, Literal, Self
+from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Final, Literal, Self
 
 import msgspec
 
@@ -30,6 +30,9 @@ from loom.core.model import LoomFrozenStruct
 from loom.core.model.redaction import RedactedMap
 from loom.core.store_key import SETTINGS_KEY, store_key
 from loom.jobs.aws.queue import QueueConfig
+
+if TYPE_CHECKING:
+    from loom.core.environment import Environment
 
 DEFAULTS_KEY: Final = "defaults"
 """The reserved key of ``services`` holding what every service shares."""
@@ -350,7 +353,7 @@ class ServiceDefaults(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknow
     lambda_: LambdaDefaults = msgspec.field(name="lambda", default_factory=LambdaDefaults)
 
     @classmethod
-    def from_written(cls, written: dict[str, Any]) -> ServiceDefaults:
+    def from_written(cls, written: dict[str, Any], environment: Environment) -> ServiceDefaults:
         """Decode the block as written.
 
         Raises:
@@ -365,7 +368,7 @@ class ServiceDefaults(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknow
             )
         for kind in written:
             RuntimeKind.check(kind, f"a key of {where}")
-        return convert_section(written, where, cls)
+        return convert_section(written, where, cls, environment=environment)
 
 
 class Service(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fields=True):
@@ -384,7 +387,7 @@ class Service(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fields
     secrets: tuple[str, ...] = ()
 
     @classmethod
-    def from_written(cls, name: str, written: dict[str, Any]) -> Service:
+    def from_written(cls, name: str, written: dict[str, Any], environment: Environment) -> Service:
         """Decode the service *name* as written.
 
         Raises:
@@ -403,7 +406,7 @@ class Service(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fields
         runtime = written.get("runtime")
         if isinstance(runtime, dict):
             RuntimeKind.check(runtime.get("kind"), f"{where}.runtime.kind")
-        return convert_section(written, where, cls)
+        return convert_section(written, where, cls, environment=environment)
 
     def with_defaults(self, defaults: ServiceDefaults) -> Service:
         """This service, what its runtime leaves out taken from *defaults*."""
@@ -552,9 +555,14 @@ class ServicesConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown
         raw = ctx.raw(ConfigSection.SERVICES)
         if raw is None:
             return cls()
-        blocks = convert_section(raw, ConfigSection.SERVICES.value, dict[str, dict[str, Any]])
-        defaults = ServiceDefaults.from_written(blocks.pop(DEFAULTS_KEY, {}))
-        services = {name: Service.from_written(name, block) for name, block in blocks.items()}
+        environment = ctx.environment
+        blocks = convert_section(
+            raw, ConfigSection.SERVICES.value, dict[str, dict[str, Any]], environment=environment
+        )
+        defaults = ServiceDefaults.from_written(blocks.pop(DEFAULTS_KEY, {}), environment)
+        services = {
+            name: Service.from_written(name, block, environment) for name, block in blocks.items()
+        }
         return cls(defaults=defaults, services=services)
 
     def served_trigger(

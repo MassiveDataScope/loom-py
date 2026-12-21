@@ -66,7 +66,8 @@ class SecretSource(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_f
         """*written* with its ``value`` built as a secret.
 
         A ``value`` is a secret written on purpose, so a deployed environment
-        reads it too; ``loom.secrets.E004`` reports it there.
+        reads it too; ``loom.secrets.E004`` reports it there. Built so, the
+        entry holds no secret a policy refuses: it decodes with none.
         """
         if not isinstance(written, Mapping):
             return written
@@ -92,7 +93,7 @@ class SecretSource(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_f
             )
         if written is None:
             raise ConfigError(f"{ConfigSection.SECRETS} declares no secret {name!r}")
-        source = convert_section(cls._value_as_secret(written), path, cls)
+        source = convert_section(cls._value_as_secret(written), path, cls, environment=None)
         origins = [origin for origin in SecretOrigin if getattr(source, origin) is not None]
         if len(origins) != 1:
             raise ConfigError(f"{path} must write one of {', '.join(SecretOrigin)}")

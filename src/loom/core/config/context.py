@@ -65,6 +65,13 @@ class ConfigContext:
             Pass ``StructBinder(strict=True)`` to disallow implicit coercion.
         secrets: The secrets the context opens; those ``app.entry`` names,
             with no reader for ``ssm`` and ``secretsmanager``, when omitted.
+        environment: The environment the configuration serves; resolved like
+            :meth:`~loom.core.environment.Environment.resolve` when omitted. A
+            deployed one refuses a secret written into a ``Secret`` field, or
+            an address written with its password, when a section decodes.
+
+    Attributes:
+        environment: The environment the configuration serves.
 
     Example::
 
@@ -74,7 +81,7 @@ class ConfigContext:
         dep   = ctx.resolve(MyDep.from_config("services.dep", label="prod"))
     """
 
-    __slots__ = ("_binder", "_config", "_secrets")
+    __slots__ = ("_binder", "_config", "_secrets", "environment")
 
     def __init__(
         self,
@@ -82,11 +89,15 @@ class ConfigContext:
         *,
         binder: StructBinder | None = None,
         secrets: GrantedSecrets | None = None,
+        environment: Environment | str | None = None,
     ) -> None:
+        from loom.core.environment import Environment
+
         SECRET_NAMES.register()
         self._config = config
         self._binder = binder or StructBinder()
         self._secrets = secrets or GrantedSecrets.for_service(config, None)
+        self.environment = Environment.resolve(environment)
 
     @classmethod
     def from_yaml(
@@ -96,6 +107,7 @@ class ConfigContext:
         keyed_collections: Sequence[str] = (),
         binder: StructBinder | None = None,
         secret_reader: SecretReader | None = None,
+        environment: Environment | str | None = None,
     ) -> ConfigContext:
         """Build a :class:`ConfigContext` from one or more YAML files.
 
@@ -113,6 +125,8 @@ class ConfigContext:
             secret_reader: Fetches the secrets kept in ``ssm`` and
                 ``secretsmanager`` when they are revealed, such as
                 :class:`~loom.connections.aws.AwsSecretReader`.
+            environment: The environment the configuration serves; resolved
+                like :meth:`~loom.core.environment.Environment.resolve` when ``None``.
 
         Returns:
             A ready-to-use :class:`ConfigContext`.
@@ -126,6 +140,7 @@ class ConfigContext:
             config,
             binder=binder,
             secrets=GrantedSecrets.for_service(config, None, reader=secret_reader),
+            environment=environment,
         )
 
     @classmethod
@@ -144,7 +159,8 @@ class ConfigContext:
             *paths: Files merged left to right, as :meth:`from_yaml` merges them.
             resolvers: Resolvers for ``${name:key}`` placeholders.
             keyed_collections: Dotted paths of the collections merged by key.
-            environment: Environment deciding which keys an override may set,
+            environment: Environment the configuration serves, deciding which
+                keys an override may set and whether a written secret decodes;
                 resolved like :meth:`~loom.core.environment.Environment.resolve`
                 when ``None``.
             service: The service the process serves, by its name under
@@ -160,11 +176,15 @@ class ConfigContext:
                 ``persistence``, ``lambda``), naming its replacement.
         """
         from loom.core.config.overrides import ApplicationOverrides
+        from loom.core.environment import Environment
 
+        resolved = Environment.resolve(environment)
         loaded = load_config(*paths, resolvers=resolvers, keyed_collections=keyed_collections)
-        config = ApplicationOverrides.from_process(environment).apply(loaded)
+        config = ApplicationOverrides.from_process(resolved).apply(loaded)
         context = cls(
-            config, secrets=GrantedSecrets.for_service(config, service, reader=secret_reader)
+            config,
+            secrets=GrantedSecrets.for_service(config, service, reader=secret_reader),
+            environment=resolved,
         )
         context.reject_retired_sections()
         return context
@@ -175,6 +195,7 @@ class ConfigContext:
         raw: Mapping[str, Any],
         *,
         binder: StructBinder | None = None,
+        environment: Environment | str | None = None,
     ) -> ConfigContext:
         """Build a :class:`ConfigContext` from a plain Python mapping.
 
@@ -184,6 +205,8 @@ class ConfigContext:
         Args:
             raw: Plain Python mapping of config keys to values.
             binder: Optional :class:`StructBinder` override.
+            environment: The environment the configuration serves; resolved
+                like :meth:`~loom.core.environment.Environment.resolve` when ``None``.
 
         Returns:
             A ready-to-use :class:`ConfigContext`.
@@ -196,7 +219,7 @@ class ConfigContext:
         cfg = OmegaConf.create(dict(raw))
         if not isinstance(cfg, DictConfig):
             raise InvalidType(f"Config must be a mapping, got {type(cfg).__name__}")
-        return cls(cfg, binder=binder)
+        return cls(cfg, binder=binder, environment=environment)
 
     def has(self, key: str | ConfigSection) -> bool:
         """Return ``True`` if the dot-separated *key* exists in the config.
@@ -288,7 +311,10 @@ class ConfigContext:
         if grant == self._secrets.grant:
             return self
         return ConfigContext(
-            self._config, binder=self._binder, secrets=self._secrets.serving(grant)
+            self._config,
+            binder=self._binder,
+            secrets=self._secrets.serving(grant),
+            environment=self.environment,
         )
 
     def open_granted_secrets(self) -> None:
@@ -374,7 +400,7 @@ class ConfigContext:
                 it as plain text, naming its key.
         """
         path = _key_str(key)
-        return convert_section(self._bound(path), path, target)
+        return convert_section(self._bound(path), path, target, environment=self.environment)
 
     def convert(
         self,
@@ -400,7 +426,7 @@ class ConfigContext:
             ConfigError: If a required field is missing or type conversion fails.
         """
         raw: dict[str, object] = self.section(path, dict) if path else {}
-        return self._binder.convert(target, {**raw, **overrides})
+        return self._binder.convert(target, {**raw, **overrides}, environment=self.environment)
 
     def resolve(self, binding: ConfigBinding) -> object:
         """Materialize a :class:`~loom.core.config.ConfigBinding` into a live object.

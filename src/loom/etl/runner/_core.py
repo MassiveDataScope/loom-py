@@ -397,9 +397,12 @@ class ETLRunner:
             msgspec.ValidationError: When the storage shape is invalid,
                 including a profile with an unknown field.
         """
-        storage_config = convert_storage_config(normalise_storage_section(storage))
+        resolved = Environment.resolve(environment)
+        storage_config = convert_storage_config(
+            normalise_storage_section(storage), environment=resolved
+        )
         obs_config = (
-            convert_config(observability, ETLObservabilityConfig, strict=True)
+            convert_config(observability, ETLObservabilityConfig, strict=True, environment=resolved)
             if observability is not None
             else ETLObservabilityConfig()
         )
@@ -409,7 +412,7 @@ class ETLRunner:
             spark=spark,
             dispatcher=dispatcher,
             cleaner=cleaner,
-            environment=environment,
+            environment=resolved,
             installed=installed,
         )
 

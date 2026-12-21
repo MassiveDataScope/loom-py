@@ -322,7 +322,9 @@ class StoreSpec:
         """
         if isinstance(target, type) and issubclass(target, ConnectionSettings):
             target.reject_retired(self._resolved, self.path)
-        return convert_section(self._resolved, self.path, target)
+        return convert_section(
+            self._resolved, self.path, target, environment=self.config.environment
+        )
 
 
 @dataclass(frozen=True, slots=True)

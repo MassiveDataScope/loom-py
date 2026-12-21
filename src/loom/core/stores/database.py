@@ -18,7 +18,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from enum import StrEnum
 from types import MappingProxyType
-from typing import Any, ClassVar, Final, Literal, Self, TypeVar
+from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, Self, TypeVar
 
 import msgspec
 
@@ -32,6 +32,9 @@ from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.core.schema_names import schema_identifier
 from loom.core.stores.catalog import SQLALCHEMY_BACKEND, StoreCatalog
 from loom.core.stores.profile import PoolDefaults, RuntimeProfile
+
+if TYPE_CHECKING:
+    from loom.core.environment import Environment
 
 EXTERNAL: Final = "external"
 
@@ -341,12 +344,16 @@ class DatabaseConfig(ConnectionSettings, frozen=True, kw_only=True, forbid_unkno
         return spec.decode(cls)
 
 
-def decode_database_config(data: Mapping[str, Any], *, path: str) -> DatabaseConfig:
+def decode_database_config(
+    data: Mapping[str, Any], *, path: str, environment: Environment | None
+) -> DatabaseConfig:
     """Decode a resolved relational store mapping read from *path*.
 
     Args:
         data: The section as plain data, interpolations already resolved.
         path: Dotted path the section was read from; error messages name keys under it.
+        environment: The environment the configuration serves (see
+            :func:`~loom.core.config.convert.convert_config`).
 
     Returns:
         The validated configuration.
@@ -358,7 +365,7 @@ def decode_database_config(data: Mapping[str, Any], *, path: str) -> DatabaseCon
             does not apply to the URL's driver.
     """
     DatabaseConfig.reject_retired(data, path)
-    return convert_section(dict(data), path, DatabaseConfig)
+    return convert_section(dict(data), path, DatabaseConfig, environment=environment)
 
 
 _T = TypeVar("_T")

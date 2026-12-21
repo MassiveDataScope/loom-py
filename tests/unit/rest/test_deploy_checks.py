@@ -28,7 +28,7 @@ from loom.http.fastapi.app import create_app
 from loom.rest.checks import AUDIENCE_CHECK, AUTHENTICATION_CHECK, ISSUER_CHECK, SCHEMA_CHECK
 from tests.helpers.auth_installer import CUSTOM_AUTH, AuthInstaller
 from tests.helpers.authenticators import HeaderAuthenticator
-from tests.helpers.composition import NO_DOCS, write_project
+from tests.helpers.composition import NO_DOCS, SignedCursors, write_project
 from tests.helpers.deploy_checks import DeployReportFactory, write_failing_check_module
 from tests.helpers.lambda_services import lambda_service
 from tests.helpers.loggers import CapturedLog
@@ -302,12 +302,13 @@ class TestCreateAppInADeployedEnvironment:
         assert app.title == "Loom API"
 
     def test_an_authenticator_declared_as_custom_starts_in_production(
-        self, tmp_path: Path, signed_cursors: dict[str, Any], auth_installer: AuthInstaller
+        self, tmp_path: Path, signed_cursors: SignedCursors, auth_installer: AuthInstaller
     ) -> None:
         path = write_project(
             tmp_path,
             rest=_CUSTOM_AUTH,
-            settings=signed_cursors,
+            settings=signed_cursors.settings,
+            sections={"secrets": signed_cursors.secrets},
             packages=(auth_installer.package(HeaderAuthenticator()),),
         )
 
@@ -318,14 +319,15 @@ class TestCreateAppInADeployedEnvironment:
     def test_a_warning_is_logged_and_the_app_starts(
         self,
         tmp_path: Path,
-        signed_cursors: dict[str, Any],
+        signed_cursors: SignedCursors,
         caplog: pytest.LogCaptureFixture,
         auth_installer: AuthInstaller,
     ) -> None:
         path = write_project(
             tmp_path,
             rest={"auth": CUSTOM_AUTH},
-            settings=signed_cursors,
+            settings=signed_cursors.settings,
+            sections={"secrets": signed_cursors.secrets},
             packages=(auth_installer.package(HeaderAuthenticator()),),
         )
 
@@ -335,13 +337,16 @@ class TestCreateAppInADeployedEnvironment:
         assert any(SCHEMA_CHECK in text for text in CapturedLog(caplog).rendered())
 
     def test_a_silenced_error_lets_the_app_start_and_is_logged(
-        self, tmp_path: Path, signed_cursors: dict[str, Any], caplog: pytest.LogCaptureFixture
+        self, tmp_path: Path, signed_cursors: SignedCursors, caplog: pytest.LogCaptureFixture
     ) -> None:
         config = write_project(
             tmp_path,
             rest=NO_DOCS,
-            settings=signed_cursors,
-            sections={"checks": {"silenced": [AUTHENTICATION_CHECK]}},
+            settings=signed_cursors.settings,
+            sections={
+                "checks": {"silenced": [AUTHENTICATION_CHECK]},
+                "secrets": signed_cursors.secrets,
+            },
         )
 
         with caplog.at_level(logging.WARNING, logger=_CHECKS_LOGGER):

@@ -31,6 +31,7 @@ from tests.helpers.loggers import CapturedLog
 from tests.unit.http.doubles import (
     AsgiClient,
     CorsClient,
+    DeclaredJwt,
     EchoApp,
     HmacConfig,
     JwtSection,
@@ -72,6 +73,14 @@ def asgi_client() -> AsgiClient:
 def jwt_auth() -> JwtTestAuth:
     """A fresh compliant JWT setup; its secret is the one the HTTP tests sign with."""
     return jwt_test_auth()
+
+
+@pytest.fixture
+def declared_jwt(jwt_auth: JwtTestAuth, tmp_path_factory: pytest.TempPathFactory) -> DeclaredJwt:
+    """The ``jwt_auth`` secret kept in a file and read by name, as a deployment keeps it."""
+    secret_file = tmp_path_factory.mktemp("jwt-secret") / "jwt_auth"
+    secret_file.write_text(jwt_auth.secret, encoding="utf-8")
+    return DeclaredJwt(secret_file)
 
 
 @pytest.fixture

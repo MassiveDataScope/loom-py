@@ -41,7 +41,9 @@ class TestConnectionSettingsReadTheSame:
     def test_aws_settings_read_the_same_in_the_repository_and_the_etl(
         self, storage: StorageAt
     ) -> None:
-        repository = convert_config({**_AWS, "table": "t"}, DynamoDBRepositoryConfig, strict=True)
+        repository = convert_config(
+            {**_AWS, "table": "t"}, DynamoDBRepositoryConfig, strict=True, environment=None
+        )
         etl = storage({"dynamodb": _AWS}).dynamodb
 
         assert isinstance(repository, AwsClientConfig)
@@ -53,17 +55,22 @@ class TestConnectionSettingsReadTheSame:
         self, storage: StorageAt
     ) -> None:
         repository = convert_config(
-            {**_MONGO, "transactions": True}, MongoRepositoryConfig, strict=True
+            {**_MONGO, "transactions": True}, MongoRepositoryConfig, strict=True, environment=None
         )
         etl = storage({"mongo": _MONGO}).mongo
-        cdc = convert_config({**_MONGO, "on_oplog_expired": "fail"}, MongoSourceConfig, strict=True)
+        cdc = convert_config(
+            {**_MONGO, "on_oplog_expired": "fail"}, MongoSourceConfig, strict=True, environment=None
+        )
 
         assert all(isinstance(c, MongoConnection) for c in (repository, etl, cdc))
         assert _values(repository, _MONGO) == _values(etl, _MONGO) == _values(cdc, _MONGO) == _MONGO
 
     def test_clickhouse_settings_read_the_same_in_sql_and_the_etl(self, storage: StorageAt) -> None:
         sql = convert_config(
-            {**_CLICKHOUSE, "backend": "clickhouse"}, SqlConnectionConfig, strict=True
+            {**_CLICKHOUSE, "backend": "clickhouse"},
+            SqlConnectionConfig,
+            strict=True,
+            environment=None,
         )
         etl = storage({"clickhouse": _CLICKHOUSE}).clickhouse
 
@@ -73,7 +80,10 @@ class TestConnectionSettingsReadTheSame:
 
     def test_each_context_keeps_its_own_bounds(self, storage: StorageAt) -> None:
         sql = convert_config(
-            {"url": "clickhouse://h/db", "backend": "clickhouse"}, SqlConnectionConfig, strict=True
+            {"url": "clickhouse://h/db", "backend": "clickhouse"},
+            SqlConnectionConfig,
+            strict=True,
+            environment=None,
         )
         etl = storage({"clickhouse": {"url": "clickhouse://h/db"}}).clickhouse
 
@@ -96,7 +106,7 @@ class TestUnknownConnectionKeys:
         self, kind: type[Any], data: dict[str, Any]
     ) -> None:
         with pytest.raises(msgspec.ValidationError, match="unknown field `nope`"):
-            convert_config(data, kind, strict=True)
+            convert_config(data, kind, strict=True, environment=None)
 
     @pytest.mark.parametrize("section", ["dynamodb", "mongo", "clickhouse"])
     def test_an_unknown_key_in_an_etl_engine_names_its_section(
@@ -109,7 +119,7 @@ class TestUnknownConnectionKeys:
 
     def test_the_repository_requires_its_region(self) -> None:
         with pytest.raises(msgspec.ValidationError, match="region is required"):
-            convert_config({"table": "t"}, DynamoDBRepositoryConfig, strict=True)
+            convert_config({"table": "t"}, DynamoDBRepositoryConfig, strict=True, environment=None)
 
 
 class TestRetiredConnectionSections:
@@ -224,11 +234,11 @@ class TestSqlUrlOptions:
         data = {"backend": "clickhouse", "url": f"clickhouse://h:8123/db?{query}"}
 
         with pytest.raises(msgspec.ValidationError, match="which the SQL service decides"):
-            convert_config(data, SqlConnectionConfig, strict=True)
+            convert_config(data, SqlConnectionConfig, strict=True, environment=None)
 
     def test_the_sql_url_keeps_its_other_query_options(self) -> None:
         data = {"backend": "clickhouse", "url": "clickhouse://h:8123/db?compress=lz4"}
 
-        assert str(convert_config(data, SqlConnectionConfig, strict=True).url).endswith(
-            "?compress=lz4"
-        )
+        assert str(
+            convert_config(data, SqlConnectionConfig, strict=True, environment=None).url
+        ).endswith("?compress=lz4")

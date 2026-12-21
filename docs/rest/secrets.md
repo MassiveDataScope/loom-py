@@ -195,7 +195,8 @@ goal.
   closed to a service that does not open it: `raw`, `document` and a dump of
   the configuration show it. Only a local command or a test reads one, since
   `loom.secrets.E004` refuses a `value` in every deployed environment.
-- In a deployed environment (`LOOM_ENV`, else production) a secret is read only
+- When the configuration serves a deployed environment (the one its entry
+  point is given, else `LOOM_ENV`, else production), a secret is read only
   by its name. A value written straight into a `Secret[...]` field, such as
   `api_key: live-inline-key`, or an address written with its password into a
   `Dsn` field, fails to decode with a `ConfigError` naming the key: declare

@@ -168,22 +168,32 @@ class RestRoutes:
 
     def _interface_config(self) -> dict[str, RestInterfaceConfig]:
         """Validate and decode ``app.rest.interfaces`` without resolving REST auth."""
+        environment = self._config.environment
         raw = convert_section(
-            self._config.raw(_INTERFACES_KEY, {}), _INTERFACES_KEY, _RawInterfaces
+            self._config.raw(_INTERFACES_KEY, {}),
+            _INTERFACES_KEY,
+            _RawInterfaces,
+            environment=environment,
         )
         validate_interfaces_config(raw)
-        return convert_section(raw, _INTERFACES_KEY, dict[str, RestInterfaceConfig])
+        return convert_section(
+            raw, _INTERFACES_KEY, dict[str, RestInterfaceConfig], environment=environment
+        )
 
     @functools.cached_property
     def _disabled_routes(self) -> tuple[tuple[str, str], ...]:
         """Validate and decode ``app.rest.disable_routes`` once, as ``(method, path)`` pairs."""
+        environment = self._config.environment
         raw = convert_section(
             self._config.raw(_DISABLE_ROUTES_KEY, ()),
             _DISABLE_ROUTES_KEY,
             _RawDisabledRoutes,
+            environment=environment,
         )
         validate_disable_routes_config(raw)
-        decoded = convert_section(raw, _DISABLE_ROUTES_KEY, tuple[DisableRouteConfig, ...])
+        decoded = convert_section(
+            raw, _DISABLE_ROUTES_KEY, tuple[DisableRouteConfig, ...], environment=environment
+        )
         return tuple((entry.method, entry.path) for entry in decoded)
 
     @staticmethod

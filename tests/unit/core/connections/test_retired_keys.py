@@ -97,7 +97,7 @@ class TestRetiredConnectionKeys:
         with pytest.raises(
             ConfigError, match=_names("sql.connections.a", "pool_size", "pool.size")
         ):
-            ClickHouseConnectionRegistry.from_config(raw)
+            ClickHouseConnectionRegistry.from_config(raw, environment=None)
 
     @pytest.mark.parametrize(("retired", "value", "replacement"), _CLICKHOUSE_RETIRED)
     def test_a_streaming_sink_database(self, retired: str, value: Any, replacement: str) -> None:

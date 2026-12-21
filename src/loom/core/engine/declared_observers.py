@@ -47,7 +47,10 @@ def check_written_execution_observers(ctx: ConfigContext) -> None:
     written = ctx.raw(EXECUTION_OBSERVERS_KEY)
     if written is None or any(INTERPOLATION in text for _, text in config_strings(written)):
         return
-    for ref in convert_section(written, EXECUTION_OBSERVERS_KEY, tuple[str, ...]):
+    refs = convert_section(
+        written, EXECUTION_OBSERVERS_KEY, tuple[str, ...], environment=ctx.environment
+    )
+    for ref in refs:
         resolve_execution_observer_class(ref)
 
 

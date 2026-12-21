@@ -121,12 +121,17 @@
   whole value of its key: written inside a longer text it fails to load. `${secrets:<name>}`
   resolves to a reference, `SecretRef`, never to the value: loading, reading a section, copying
   and composing read no secret and call no AWS API; only `reveal()` reads it, once per process.
-  In a deployed environment (`LOOM_ENV`, else production) a value written straight into a
+  When the configuration serves a deployed environment, a value written straight into a
   `Secret[...]` field, or an address written with its password into a `Dsn` field, fails to
   decode with a `ConfigError` naming the key: declare `secrets.<name>` and read
   `${secrets:<name>}`. An address without a password (`redis://cache`, IAM-auth Postgres) and
   any literal outside a deployed environment still decode; a `secrets.<name>.value` loads and
-  `loom.secrets.E004` reports it.
+  `loom.secrets.E004` reports it. The environment is the one the entry point is given, else
+  `LOOM_ENV`, else production: `ConfigContext` holds it as `environment` (`from_yaml`,
+  `from_dict` and `for_application` take `environment=`), and `convert_config`,
+  `convert_section`, `loom.core.config.section`, `StructBinder.convert`,
+  `decode_database_config`, `convert_storage_config` and `ClickHouseConnectionRegistry.from_config`
+  take a required `environment=`, `None` for data built in code.
   A reference reaches a `Secret[...]`, `Dsn`, `RedactedMap` or `Any`/`object` field; in any
   other, such as `str`, reading the section raises the new `SecretFieldError` naming the key,
   whether or not the service opens the secret. `RedactedMap.reveal()` reveals the references it

@@ -75,7 +75,9 @@ def resolve_sqlalchemy_table_config(
         )
         database = spec.decode(DatabaseConfig)
     elif sink.url:
-        database = decode_database_config(_inline_database(section), path=sink_key)
+        database = decode_database_config(
+            _inline_database(section), path=sink_key, environment=ctx.environment
+        )
     else:
         raise ConfigError(
             f"IntoTable '{node.name}': SQLAlchemy sink requires either a 'store' "

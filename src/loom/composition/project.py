@@ -276,7 +276,12 @@ class Project:
             environment=loaded.environment,
             code_path=code_path,
             config_root=loaded.config_root,
-            app=convert_section(ctx.raw(ConfigSection.APP), ConfigSection.APP, AppConfig),
+            app=convert_section(
+                ctx.raw(ConfigSection.APP),
+                ConfigSection.APP,
+                AppConfig,
+                environment=ctx.environment,
+            ),
             observability=Observability.noop(),
             observability_config=ObservabilityConfig(),
             installed=installed,

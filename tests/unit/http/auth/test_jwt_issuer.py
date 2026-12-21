@@ -344,7 +344,7 @@ class TestIssuerKeepsTheKeySecret:
             "roles_claim": ROLES_CLAIM,
         }
 
-        config = convert_config(settings, JwtIssuerConfig, strict=False)
+        config = convert_config(settings, JwtIssuerConfig, strict=False, environment=None)
 
         assert config.signing_key == Secret(ed25519.private_pem)
 

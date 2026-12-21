@@ -8,7 +8,7 @@ hook a dump of a secret, an address or a redacted mapping fails closed.
 from __future__ import annotations
 
 import re
-from typing import Any, Final, TypeVar, cast, get_args, get_origin
+from typing import TYPE_CHECKING, Any, Final, TypeVar, cast, get_args, get_origin
 
 import msgspec
 
@@ -25,6 +25,9 @@ from loom.core.model.redaction import (
     mask_structure,
 )
 
+if TYPE_CHECKING:
+    from loom.core.environment import Environment
+
 T = TypeVar("T")
 
 
@@ -32,17 +35,23 @@ class _Decoder:
     """Build a ``Secret``, ``Dsn``, ``RedactedMap`` or ``EntryPointGroup`` while decoding config.
 
     A :class:`~loom.core.model.redaction.SecretRef` stays a reference in a
-    ``Secret``, ``Dsn`` or ``object`` field; any other type refuses it. In a
-    deployed environment (``LOOM_ENV``, else production) a secret is read only
-    by its name: a value written into a ``Secret`` field, or an address
-    written with its password into a ``Dsn`` field, is refused. A ``Secret``
-    or ``Dsn`` already built passes as it is.
+    ``Secret``, ``Dsn`` or ``object`` field; any other type refuses it. When
+    the configuration serves a deployed environment a secret is read only by
+    its name: a value written into a ``Secret`` field, or an address written
+    with its password into a ``Dsn`` field, is refused. A ``Secret`` or ``Dsn``
+    already built passes as it is.
+
+    Args:
+        strict: Forwarded to ``msgspec``.
+        environment: The environment the configuration serves; ``None`` for
+            data no written secret can reach.
     """
 
-    __slots__ = ("_strict",)
+    __slots__ = ("_environment", "_strict")
 
-    def __init__(self, strict: bool) -> None:
+    def __init__(self, strict: bool, environment: Environment | None) -> None:
         self._strict = strict
+        self._environment = environment
 
     def __call__(self, typ: Any, value: Any) -> Any:
         origin = get_origin(typ) or typ
@@ -110,24 +119,23 @@ class _Decoder:
             self._refuse_written_secret()
         return built
 
-    @staticmethod
-    def _refuse_written_secret() -> None:
+    def _refuse_written_secret(self) -> None:
         """Refuse a secret written in the configuration of a deployed environment.
 
         Raises:
             InvalidValue: In a deployed environment, naming where to declare
                 the secret instead; the value is never named.
         """
-        from loom.core.environment import Environment
-
-        if Environment.resolve().is_deployed:
+        if self._environment is not None and self._environment.is_deployed:
             raise InvalidValue(
                 "a secret written in the configuration is refused in a deployed environment: "
                 "declare secrets.<name> and read ${secrets:<name>}"
             )
 
 
-def convert_config(data: object, target: type[T], *, strict: bool) -> T:
+def convert_config(
+    data: object, target: type[T], *, strict: bool, environment: Environment | None
+) -> T:
     """Decode *data* as *target*.
 
     ``strict`` is the caller's: the loader stays lax and the sections that
@@ -140,6 +148,10 @@ def convert_config(data: object, target: type[T], *, strict: bool) -> T:
         data: Resolved configuration, already a builtin.
         target: Struct or annotation to build.
         strict: Forwarded to ``msgspec``.
+        environment: The environment the configuration serves, as its owner
+            resolved it; a deployed one refuses a secret written into a
+            ``Secret`` field or an address written with its password. ``None``
+            for data no written secret can reach, such as values built in code.
 
     Returns:
         The decoded value.
@@ -155,7 +167,7 @@ def convert_config(data: object, target: type[T], *, strict: bool) -> T:
             _blank_optional(data, target),
             type=target,
             strict=strict,
-            dec_hook=_Decoder(strict),
+            dec_hook=_Decoder(strict, environment),
         )
     except msgspec.ValidationError as exc:
         _SecretRefs.found_in(data).refuse(exc)

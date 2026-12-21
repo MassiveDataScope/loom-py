@@ -71,7 +71,7 @@ class TestPositiveOperationalKeys:
         self, struct: Callable[[], type[Any]], required: dict[str, Any], field: str, value: int
     ) -> None:
         with pytest.raises(msgspec.ValidationError, match=field):
-            convert_config({**required, field: value}, struct(), strict=True)
+            convert_config({**required, field: value}, struct(), strict=True, environment=None)
 
     def test_a_negative_pool_overflow_is_refused_at_decode_naming_the_field(self) -> None:
         with pytest.raises(msgspec.ValidationError, match="max_overflow"):

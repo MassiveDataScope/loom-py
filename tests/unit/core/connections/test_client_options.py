@@ -173,7 +173,7 @@ class TestRelationalConnectOptions:
         section = {"url": "sqlite+aiosqlite:///:memory:", "connect_timeout": 3}
 
         with pytest.raises(ConfigError, match=r"'database\.main'.*connect_timeout applies"):
-            decode_database_config(section, path="database.main")
+            decode_database_config(section, path="database.main", environment=None)
 
 
 class TestDatabaseReprHidesSecrets:

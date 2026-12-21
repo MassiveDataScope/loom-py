@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Any, ClassVar, Generic, Self, TypeGuard, TypeVar
+from typing import TYPE_CHECKING, Any, ClassVar, Generic, Self, TypeGuard, TypeVar
 
 import msgspec
 
@@ -13,6 +13,9 @@ from loom.core.config.loader import config_strings, convert_section
 from loom.core.connections.aws import AwsInheritance
 from loom.core.di.container import LoomContainer
 from loom.core.resources import Resource
+
+if TYPE_CHECKING:
+    from loom.core.environment import Environment
 
 SettingsT = TypeVar("SettingsT")
 
@@ -143,7 +146,7 @@ class ConfiguredInstaller(Installer, Generic[SettingsT]):
             AwsInheritance.as_written(config), {} if as_written is None else as_written
         )
         if _holds_placeholder(written):
-            cls._check_written(cls.settings_type, written, cls.section)
+            cls._check_written(cls.settings_type, written, cls.section, config.environment)
         else:
             cls._decode(config)
 
@@ -155,7 +158,7 @@ class ConfiguredInstaller(Installer, Generic[SettingsT]):
             )
         except ConfigError as error:
             raise cls._error(str(error)) from error
-        return cls._convert(written)
+        return cls._convert(written, config.environment)
 
     @classmethod
     def _inheriting(cls, inheritance: AwsInheritance, written: object) -> Any:
@@ -165,27 +168,35 @@ class ConfiguredInstaller(Installer, Generic[SettingsT]):
             raise cls._error(str(error)) from error
 
     @classmethod
-    def _convert(cls, written: object) -> SettingsT:
+    def _convert(cls, written: object, environment: Environment) -> SettingsT:
         try:
-            settings: SettingsT = convert_section(written, cls.section, cls.settings_type)
+            settings: SettingsT = convert_section(
+                written, cls.section, cls.settings_type, environment=environment
+            )
         except ConfigError as error:
             raise cls._error(str(error)) from error
         return settings
 
     @classmethod
-    def _check_written(cls, target: Any, written: object, key: str) -> None:
+    def _check_written(
+        cls, target: Any, written: object, key: str, environment: Environment
+    ) -> None:
         if not _holds_placeholder(written):
             try:
-                convert_section(written, key, target)
+                convert_section(written, key, target, environment=environment)
             except ConfigError as error:
                 raise cls._error(str(error)) from error
             return
         if isinstance(written, dict) and _is_struct_type(target):
-            cls._check_written_fields(target, written, key)
+            cls._check_written_fields(target, written, key, environment)
 
     @classmethod
     def _check_written_fields(
-        cls, target: type[msgspec.Struct], written: dict[str, Any], key: str
+        cls,
+        target: type[msgspec.Struct],
+        written: dict[str, Any],
+        key: str,
+        environment: Environment,
     ) -> None:
         fields = msgspec.structs.fields(target)
         names = {field.encode_name for field in fields}
@@ -202,7 +213,10 @@ class ConfiguredInstaller(Installer, Generic[SettingsT]):
         for field in fields:
             if field.encode_name in written:
                 cls._check_written(
-                    field.type, written[field.encode_name], f"{key}.{field.encode_name}"
+                    field.type,
+                    written[field.encode_name],
+                    f"{key}.{field.encode_name}",
+                    environment,
                 )
 
     @classmethod

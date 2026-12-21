@@ -13,6 +13,7 @@ from loom.core.config import ConfigContext, ConfigError
 from loom.core.config.convert import dump_config
 from loom.core.config.errors import SecretFieldError
 from loom.core.config.event import ConfigEvent
+from loom.core.environment import Environment
 from loom.core.errors import SecretNotGranted
 from loom.core.model import LoomFrozenStruct
 from loom.core.model.redaction import Dsn, RedactedMap, Secret, SecretRef
@@ -278,51 +279,77 @@ class TestLiteralSecret:
     _LITERAL_ADDRESS = {"store": {"backend": "sqlalchemy", "url": "postgresql://app:pw@db/shop"}}
     _OPEN_ADDRESS = {"store": {"backend": "sqlalchemy", "url": "redis://cache:6379/0"}}
 
-    @pytest.mark.usefixtures("deployed_environment")
     def test_a_secret_written_in_a_deployed_configuration_is_refused(
-        self, yaml_tree: YamlTree
+        self, yaml_tree: YamlTree, deployed_environment: Environment
     ) -> None:
-        config = ConfigContext.from_yaml(yaml_tree.document(self._LITERAL))
+        config = ConfigContext.from_yaml(
+            yaml_tree.document(self._LITERAL), environment=deployed_environment
+        )
 
         with pytest.raises(ConfigError, match=r"declare secrets\.<name>") as refused:
             config.section("payments", AddressedPayments)
         assert "api_key" in str(refused.value)
         assert "live-inline-key" not in str(refused.value)
 
-    @pytest.mark.usefixtures("local_environment")
     def test_a_secret_written_outside_a_deployed_environment_is_read(
-        self, yaml_tree: YamlTree
+        self, yaml_tree: YamlTree, local_environment: Environment
     ) -> None:
-        config = ConfigContext.from_yaml(yaml_tree.document(self._LITERAL))
+        config = ConfigContext.from_yaml(
+            yaml_tree.document(self._LITERAL), environment=local_environment
+        )
 
         assert config.section("payments", AddressedPayments).api_key.reveal() == "live-inline-key"
 
-    @pytest.mark.usefixtures("deployed_environment")
     def test_an_address_written_with_its_password_in_a_deployed_configuration_is_refused(
-        self, yaml_tree: YamlTree
+        self, yaml_tree: YamlTree, deployed_environment: Environment
     ) -> None:
-        config = ConfigContext.from_yaml(yaml_tree.document(self._LITERAL_ADDRESS))
+        config = ConfigContext.from_yaml(
+            yaml_tree.document(self._LITERAL_ADDRESS), environment=deployed_environment
+        )
 
         with pytest.raises(ConfigError, match=r"declare secrets\.<name>") as refused:
             config.section("store", StoreAddress)
         assert "pw@" not in str(refused.value)
 
-    @pytest.mark.usefixtures("deployed_environment")
     def test_an_address_without_a_password_in_a_deployed_configuration_is_read(
-        self, yaml_tree: YamlTree
+        self, yaml_tree: YamlTree, deployed_environment: Environment
     ) -> None:
-        config = ConfigContext.from_yaml(yaml_tree.document(self._OPEN_ADDRESS))
+        config = ConfigContext.from_yaml(
+            yaml_tree.document(self._OPEN_ADDRESS), environment=deployed_environment
+        )
 
         assert config.section("store", StoreAddress).url.reveal() == "redis://cache:6379/0"
 
-    @pytest.mark.usefixtures("deployed_environment")
     def test_a_secret_declared_as_a_value_still_loads_for_its_deploy_check(
-        self, yaml_tree: YamlTree
+        self, yaml_tree: YamlTree, deployed_environment: Environment
     ) -> None:
         document = {"secrets": {"api_key": {"value": "x"}}, "token": "${secrets:api_key}"}
-        config = ConfigContext.from_yaml(yaml_tree.document(document))
+        config = ConfigContext.from_yaml(
+            yaml_tree.document(document), environment=deployed_environment
+        )
 
         assert config.section("token", Secret[str]).reveal() == "x"
+
+    @pytest.mark.usefixtures("local_process")
+    def test_the_deployed_environment_given_wins_over_a_local_process(
+        self, yaml_tree: YamlTree, deployed_environment: Environment
+    ) -> None:
+        config = ConfigContext.for_application(
+            yaml_tree.document(self._LITERAL), environment=deployed_environment
+        )
+
+        with pytest.raises(ConfigError, match=r"declare secrets\.<name>"):
+            config.section("payments", AddressedPayments)
+
+    @pytest.mark.usefixtures("unset_process")
+    def test_the_local_environment_given_wins_over_a_process_read_as_production(
+        self, yaml_tree: YamlTree, local_environment: Environment
+    ) -> None:
+        config = ConfigContext.for_application(
+            yaml_tree.document(self._LITERAL), environment=local_environment
+        )
+
+        assert config.section("payments", AddressedPayments).api_key.reveal() == "live-inline-key"
 
 
 class TestWhoOpensASecret:

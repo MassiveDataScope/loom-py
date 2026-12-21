@@ -5,7 +5,7 @@ from __future__ import annotations
 import copy
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 import pytest
 from omegaconf import OmegaConf
@@ -264,12 +264,24 @@ def recording_files() -> Iterator[RecordingFileSystem]:
 
 
 @pytest.fixture(params=[Environment.PRODUCTION, Environment.DEVELOPMENT], ids=str)
-def deployed_environment(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Run the test in a deployed environment, as ``LOOM_ENV`` selects it."""
-    monkeypatch.setenv(ENVIRONMENT_VARIABLE, request.param.value)
+def deployed_environment(request: pytest.FixtureRequest) -> Environment:
+    """A deployed environment, given to the configuration explicitly."""
+    return cast("Environment", request.param)
 
 
 @pytest.fixture(params=[Environment.LOCAL, Environment.TEST], ids=str)
-def local_environment(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Run the test outside a deployed environment, as ``LOOM_ENV`` selects it."""
-    monkeypatch.setenv(ENVIRONMENT_VARIABLE, request.param.value)
+def local_environment(request: pytest.FixtureRequest) -> Environment:
+    """An environment that is not deployed, given to the configuration explicitly."""
+    return cast("Environment", request.param)
+
+
+@pytest.fixture
+def local_process(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run the test in a process whose ``LOOM_ENV`` is ``local``."""
+    monkeypatch.setenv(ENVIRONMENT_VARIABLE, Environment.LOCAL.value)
+
+
+@pytest.fixture
+def unset_process(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run the test in a process with no ``LOOM_ENV``, which loom reads as production."""
+    monkeypatch.delenv(ENVIRONMENT_VARIABLE, raising=False)

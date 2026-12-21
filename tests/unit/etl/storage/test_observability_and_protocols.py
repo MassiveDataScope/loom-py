@@ -43,6 +43,7 @@ class TestObservabilityConfig:
             },
             ETLObservabilityConfig,
             strict=True,
+            environment=None,
         )
 
         assert cfg.log.enabled is True

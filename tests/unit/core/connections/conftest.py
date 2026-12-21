@@ -63,7 +63,9 @@ def reader_client(clients: AwsClients) -> ReaderClient:
 
 @pytest.fixture
 def storage() -> StorageAt:
-    return lambda sections: convert_storage_config(normalise_storage_section(sections))
+    return lambda sections: convert_storage_config(
+        normalise_storage_section(sections), environment=None
+    )
 
 
 @pytest.fixture

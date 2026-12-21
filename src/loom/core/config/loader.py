@@ -107,6 +107,7 @@ if TYPE_CHECKING:
     from omegaconf import DictConfig
 
     from loom.core.config.resolver import ConfigResolver
+    from loom.core.environment import Environment
 
 T = TypeVar("T")
 
@@ -631,7 +632,9 @@ def load_config(
     return _LoadState.load(config_files, resolvers, keyed_collections)
 
 
-def section(cfg: DictConfig, key: str, target_type: type[T]) -> T:
+def section(
+    cfg: DictConfig, key: str, target_type: type[T], *, environment: Environment | None
+) -> T:
     """Extract and validate a config section as a typed object.
 
     Navigates ``cfg`` by ``key`` (dot-notation supported, e.g.
@@ -647,6 +650,8 @@ def section(cfg: DictConfig, key: str, target_type: type[T]) -> T:
         key: Dot-separated path to the desired section or scalar leaf (e.g.
             ``"database"`` or ``"services.cache"``).
         target_type: Type to convert the section into.
+        environment: The environment the configuration serves (see
+            :func:`~loom.core.config.convert.convert_config`).
 
     Returns:
         Validated instance of ``target_type``.
@@ -664,7 +669,7 @@ def section(cfg: DictConfig, key: str, target_type: type[T]) -> T:
         config = ConfigContext.from_yaml("config.yaml")
         db = config.section("database", DatabaseConfig)
     """
-    return convert_section(resolved_node(cfg, key), key, target_type)
+    return convert_section(resolved_node(cfg, key), key, target_type, environment=environment)
 
 
 def resolved_node(cfg: DictConfig, key: str) -> Any:
@@ -698,8 +703,13 @@ def resolved_node(cfg: DictConfig, key: str) -> Any:
         ) from exc
 
 
-def convert_section(data: Any, key: str, target_type: type[T]) -> T:
+def convert_section(
+    data: Any, key: str, target_type: type[T], *, environment: Environment | None
+) -> T:
     """Convert resolved section data, read from *key*, to ``target_type`` leniently.
+
+    *environment* is the one the configuration serves, as its owner resolved
+    it (see :func:`~loom.core.config.convert.convert_config`).
 
     Raises:
         ConfigError: When ``msgspec`` validation fails.
@@ -707,7 +717,7 @@ def convert_section(data: Any, key: str, target_type: type[T]) -> T:
             plain text, naming its key.
     """
     try:
-        return convert_config(data, target_type, strict=False)
+        return convert_config(data, target_type, strict=False, environment=environment)
     except SecretFieldError as exc:
         raise exc.under(key) from None
     except msgspec.ValidationError as exc:
