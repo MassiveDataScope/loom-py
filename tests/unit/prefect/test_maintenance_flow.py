@@ -9,6 +9,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from loom.core.config.errors import ConfigError
 from loom.core.environment import Environment
 from loom.core.observability.event import Scope
 from loom.etl.maintenance._protocol import TableMaintenanceResult
@@ -34,6 +35,21 @@ def _build_flow(tmp_path: Path) -> object:
 
 
 class TestMaintenanceFlow:
+    @pytest.mark.parametrize("config", ["retry: {}\n", "run_key_field: run_date\n"])
+    def test_refuses_a_setting_it_does_not_take(self, tmp_path: Path, config: str) -> None:
+        config_path = tmp_path / "maintenance.yaml"
+        config_path.write_text(config, encoding="utf-8")
+        key = config.split(":")[0]
+
+        with pytest.raises(ConfigError, match=f"maintenance flows do not take {key}"):
+            _maintenance.maintenance_flow(
+                name="maintenance",
+                step=AcmeMaintenance,
+                params_type=AcmeMaintenanceParams,
+                config_path=str(config_path),
+                source_file=__file__,
+            )
+
     def test_runs_the_step_inside_the_maintenance_span(
         self,
         monkeypatch: pytest.MonkeyPatch,

@@ -59,7 +59,7 @@ def maintenance_flow(
         A ``@prefect.flow``-decorated callable with ``__loom_etl_meta__``
         attached for the deployer.
     """
-    settings = FlowSettings.from_yaml(config_path)
+    settings = FlowSettings.from_yaml(config_path, flow_kind="maintenance")
 
     def _flow_body(**kwargs: Any) -> None:
         environment = Environment.confirm(kwargs.pop("env", None), source=ENV_SOURCE)

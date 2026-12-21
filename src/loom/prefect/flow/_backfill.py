@@ -95,7 +95,7 @@ def backfill_flow(
             :class:`~loom.prefect.FlowIdentity`, and at run
             time when ``start_from`` resolves to neither a datetime nor a date.
     """
-    settings = FlowSettings.from_yaml(config_path)
+    settings = FlowSettings.from_yaml(config_path, flow_kind="backfill")
     identity = FlowIdentity.named(name, deployment)
 
     coordinator = DeploymentRunCoordinator(

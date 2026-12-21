@@ -77,11 +77,17 @@ def extract_pool_config(raw_cfg: Mapping[str, Any]) -> dict[Environment, dict[st
         ``environments`` block.
 
     Raises:
-        ConfigError: When a key of ``environments`` names no
+        ConfigError: When ``environments`` or one of its values is not a mapping, or
+            a key of ``environments`` names no
             :class:`~loom.core.environment.Environment`, or two keys name
             the same one, as ``dev`` and ``development`` do.
     """
     environments = raw_cfg.get("environments") or {}
+    if not isinstance(environments, Mapping):
+        raise ConfigError(
+            "environments must be a mapping of environment name to settings, "
+            f"got {type(environments).__name__}"
+        )
     out: dict[Environment, dict[str, Any]] = {}
     declared: set[Environment] = set()
     for env_name, env_block in environments.items():
@@ -89,8 +95,13 @@ def extract_pool_config(raw_cfg: Mapping[str, Any]) -> dict[Environment, dict[st
         if environment in declared:
             raise ConfigError(f"the environments block declares {environment.value!r} twice")
         declared.add(environment)
-        if not isinstance(env_block, dict):
+        if env_block is None:
             continue
+        if not isinstance(env_block, Mapping):
+            raise ConfigError(
+                f"the environments block: {environment.value!r} must be a mapping of settings, "
+                f"got {type(env_block).__name__}"
+            )
         raw_variables = env_block.get("job_variables", {}) or {}
         variables = (
             RedactedMap(raw_variables) if isinstance(raw_variables, Mapping) else raw_variables

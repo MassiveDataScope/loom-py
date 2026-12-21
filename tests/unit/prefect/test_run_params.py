@@ -271,7 +271,7 @@ class TestRunName:
         assert run_name(run_date="${yesterday}").startswith("20260921T000000-")
 
     def test_the_run_key_of_the_launch_comes_before_the_field(self) -> None:
-        run_name = RunNamePolicy("run_date")
+        run_name = RunNamePolicy("run_date", launch_run_key=True)
         assert run_name(run_key="orders-again", run_date="${yesterday}").startswith("orders-again-")
 
     def test_a_run_name_shows_whole_seconds(self) -> None:
@@ -289,7 +289,7 @@ class TestRunName:
         monkeypatch.setitem(
             prefect_flow_run.FIELDS, "parameters", lambda: {"run_key": "orders-again"}
         )
-        assert RunNamePolicy(None)().startswith("orders-again-")
+        assert RunNamePolicy(None, launch_run_key=True)().startswith("orders-again-")
 
 
 class TestRunNameOutsideAFlowRun:

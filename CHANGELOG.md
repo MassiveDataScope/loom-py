@@ -2455,6 +2455,12 @@
 
 ## 🐛 Fixes
 
+- **Prefect:** a flow YAML whose `environments` is not a mapping, or whose environment holds anything but a mapping of settings, raises a `ConfigError` that says so; it used to fail with an `AttributeError`.
+
+- **Prefect:** `backfill_flow` and `maintenance_flow` refuse a YAML that sets `retry` or `run_key_field` with a `ConfigError`; both kinds of flow ignored them without a word.
+
+- **Prefect:** in a backfill, a parameter called `run_key` is an ordinary parameter; it no longer names the flow run.
+
 - **Prefect:** an `etl_flow` runs its pending steps in one `ETLRunner.run` call
   instead of one per process. A process can now read an `IntoTemp` written by an
   earlier process; it used to fail with "Intermediate not found". Processes declared

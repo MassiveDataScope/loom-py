@@ -100,6 +100,7 @@ class ETLFlowDefinition:
             config_path=self.config_path,
             source_file=self.source_file,
             run_key_field=settings.run_key_field,
+            launch_run_key=True,
             retries=settings.retry_policy.retries,
             retry_delay_seconds=settings.retry_policy.delay_seconds,
         )

@@ -37,6 +37,7 @@ from loom.prefect.flow._run_name import RunNamePolicy
 from loom.prefect.notify import Notifier, build_notifiers
 from loom.prefect.observer._logging_bridge import log_bridge
 
+_RUN_SETTINGS = ("retry", "run_key_field")
 _INHERITABLE_TYPES: frozenset[Any] = frozenset({str, date, datetime})
 
 
@@ -54,16 +55,24 @@ class FlowSettings:
     trigger: FlowTrigger | None = None
 
     @classmethod
-    def from_yaml(cls, config_path: str) -> Self:
+    def from_yaml(cls, config_path: str, *, flow_kind: str | None = None) -> Self:
         """Read the settings of a per-flow YAML.
 
         Args:
             config_path: Path or URI of the YAML.
+            flow_kind: Name of a kind of flow that takes neither ``retry`` nor
+                ``run_key_field``; ``None`` for a flow that takes both.
 
         Raises:
-            ConfigError: When the file cannot be read, or as :meth:`from_mapping`.
+            ConfigError: When the file cannot be read, when it sets a key the
+                *flow_kind* does not take, or as :meth:`from_mapping`.
         """
-        return cls.from_mapping(read_yaml(config_path))
+        raw_cfg = read_yaml(config_path)
+        if flow_kind is not None:
+            for key in _RUN_SETTINGS:
+                if key in raw_cfg:
+                    raise ConfigError(f"{flow_kind} flows do not take {key}; remove it")
+        return cls.from_mapping(raw_cfg)
 
     @classmethod
     def from_mapping(cls, raw_cfg: Mapping[str, Any]) -> Self:
@@ -134,6 +143,7 @@ class FlowSettings:
         config_path: str,
         source_file: str,
         run_key_field: str | None = None,
+        launch_run_key: bool = False,
         retries: int | None = None,
         retry_delay_seconds: int | None = None,
     ) -> Any:
@@ -149,6 +159,8 @@ class FlowSettings:
             source_file: ``__file__`` of the user's flow module.
             run_key_field: Parameter whose value names the run, or ``None`` to
                 name it after its scheduled start.
+            launch_run_key: Whether the flow takes a ``run_key`` parameter that names
+                the run.
             retries: Prefect flow retries; ``None`` disables retries.
             retry_delay_seconds: Delay before a retry, which the flow process waits
                 for, so its container stays up meanwhile.
@@ -186,7 +198,7 @@ class FlowSettings:
         )
         decorated = prefect.flow(
             name=identity.flow,
-            flow_run_name=RunNamePolicy(run_key_field),
+            flow_run_name=RunNamePolicy(run_key_field, launch_run_key=launch_run_key),
             retries=retries,
             retry_delay_seconds=retry_delay_seconds,
             validate_parameters=False,
