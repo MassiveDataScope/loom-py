@@ -36,7 +36,7 @@ ai:
   a2a_agents:
     oncall:
       url: https://oncall.partner.example.com/a2a/rota
-      headers_ref: ${secrets:/loom/oncall/api-key}
+      headers_ref: ${secrets:oncall_api_key}
 ```
 
 `headers_ref` stores e.g. `X-API-Key=abc123`.
@@ -90,18 +90,18 @@ ai:
   a2a_agents:
     oncall:
       url: https://oncall.partner.example.com/a2a/rota
-      headers_ref: ${secrets:/loom/oncall/api-key}
+      headers_ref: ${secrets:oncall_api_key}
     market:
       url: https://market.partner.example.com/a2a
       auth:
         kind: bearer
-        token_ref: ${secrets:/loom/market/token}
+        token_ref: ${secrets:market_token}
     orders:
       url: https://orders.internal.example.com/a2a
       auth:
         kind: agent-session
         session_url: https://orders.internal.example.com/auth/agent/session
-        bootstrap_ref: ${secrets:/agents/prod/agent-sales}
+        bootstrap_ref: ${secrets:agent_sales}
 ```
 
 | Key | Meaning |

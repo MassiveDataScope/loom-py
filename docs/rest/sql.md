@@ -518,7 +518,7 @@ app:
   rest:
     auth:
       jwt:
-        secret: ${secrets:/myapp/jwt}   # a Secret: no repr, log or dump shows it
+        secret: ${secrets:jwt}   # a Secret: no repr, log or dump shows it
         algorithms: [HS256]
         audience: loom-api            # required in a deployed environment (loom.rest.E002)
         issuer: https://idp.example.com  # required in a deployed environment (loom.rest.E003)
@@ -529,13 +529,13 @@ app:
 
 | Key | Meaning |
 |---|---|
-| `secret` | HS secret, resolved by a placeholder (`${file:...}`, `${secrets:...}`). `secret_path` is the released form. |
+| `secret` | HS secret, resolved by a placeholder (`${file:...}`, `${secrets:<name>}`). `secret_path` is the released form. |
 | `algorithms` | The one HS algorithm, or the algorithms shared by PEM-text public keys; `none` always rejected. |
 | `audience` | Required by any `sql_endpoint` with `auth: identity`. |
 | `issuer` | Checked against `iss` when set; a deployed API must set it (deploy check `loom.rest.E003`). |
 
 For RS*/PS*/ES*/EdDSA the alternative is one public key per key id, each with its own
-algorithm and no `algorithms` list: `public_keys: {"2026-08": {alg: EdDSA, pem: "${ssm:/myapp/jwt/2026-08}"}}`.
+algorithm and no `algorithms` list: `public_keys: {"2026-08": {alg: EdDSA, pem: "${secrets:jwt_2026_08}"}}`.
 
 - **Stateless** — signature, `exp` and `sub` (both required) plus `nbf`, and `aud`/`iss`
   when configured, are verified per request. No Redis or server-side session store is

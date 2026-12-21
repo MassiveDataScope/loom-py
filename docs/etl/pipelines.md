@@ -297,7 +297,7 @@ respondio:
   page_size: 200
 ```
 
-`api_token: ${oc.env:RESPONDIO_API_TOKEN}` is injected by the task definition. The alternative is `api_token: ${secrets:/prod/respondio/token}` (AWS Secrets Manager).
+`api_token: ${oc.env:RESPONDIO_API_TOKEN}` is injected by the task definition. The alternative is `api_token: ${secrets:respondio_token}`, with `respondio_token: {secretsmanager: /prod/respondio/token}` declared under `secrets` (see [Secrets by service](../rest/secrets.md)).
 
 - **When it resolves.** `ETLRunner.run` compiles the pipeline and checks every
   `FromConfig` key before any step runs: a missing key, an interpolation that
@@ -305,7 +305,7 @@ respondio:
   with `ETLCompilationError` (`UNRESOLVED_CONFIG_VALUE`). Each step then
   resolves its values again when it executes, never at import.
   `${oc.env:...}` is read on every resolution; a resolver's result
-  (`${secrets:...}`, `${ssm:...}`) is cached by the config for the lifetime of
+  (`${secrets:<name>}`) is cached by the config for the lifetime of
   the runner, so a rotated secret takes effect with the next runner.
 - **What is checked without a config.** `ETLCompiler()` alone checks the shape:
   every `FromConfig` attribute needs a keyword-only parameter of the same name
@@ -752,16 +752,22 @@ class SsmResolver:
         return client.get_parameter(Name=key, WithDecryption=True)["Parameter"]["Value"]
 
 
-config = ConfigContext.from_yaml("config/etl.yaml", resolvers=[SsmResolver("eu-west-1")])
+config = ConfigContext.from_yaml(
+    "config/etl.yaml", resolvers=[SecretResolver(ssm=SsmResolver("eu-west-1"))]
+)
 ```
 
-In YAML, reference secrets via `${ssm:/path/to/secret}`:
+In YAML, declare each secret under `secrets` and read it by its name (see
+[Secrets by service](../rest/secrets.md)):
 
 ```yaml
+secrets:
+  databricks_token: {ssm: /prod/databricks/token}
+
 storage:
   catalogs:
     main:
-      token: ${ssm:/prod/databricks/token}
+      token: ${secrets:databricks_token}
 ```
 
 Resolvers run at job startup — secret rotation takes effect on the next run

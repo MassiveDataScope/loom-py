@@ -104,23 +104,38 @@
   `loom deploy manifest` refuses a store `backend` given by a placeholder: write its value.
   No value may be copied from a store with `${stores.<name>...}`: use that store by its name.
 
-- **Serverless:** a service opens only the `secrets` it lists. A secret is declared once under
-  `secrets.<name>`, with the one place it is kept (`ssm`, `secretsmanager`, or a `value` outside
-  a deployed environment), and read with `${secret:<name>}`. A secret the service does not list
-  is never fetched: in a `Secret` or `Dsn` field it stays closed and `reveal()` raises
-  `SecretNotGranted`, so a section that mixes it with other keys still reads; in a field of
-  another type the section read raises `SecretNotGranted`, naming the key. A process that
-  serves no service opens every secret. The service is fixed when the configuration loads:
-  `create_app` takes it from a runtime with a `service` property (`ServiceRuntime`, such as
-  `LambdaRuntime(service=...)`), and `Project.load(service=...)` directly; composing another
-  service gives its application a copy of the configuration. Where a secret is kept is written
-  as it is, with no `${...}` placeholder: write the whole name per environment, or `%VAR%`. The deploy manifest lists in each service the secrets
-  and parameters of the secrets it lists, the stores it opens and its own section, and refuses
-  a `${secrets:...}` or `${ssm:...}` placeholder anywhere else, which it used to give to every
-  service: move it under `secrets` and list it in the services that read it. A store keeps its
-  own placeholders. `loom check --deploy` reports `loom.secrets.E001` to `E004` and `W001`. No
-  value may be copied from `secrets`, and no `config.overridable` entry may open `secrets` or
-  `services.*.secrets`. `secret` is a built-in resolver name.
+- **Config:** every secret lives under `secrets`, and anywhere else a value reads it only by its
+  name, `${secrets:<name>}`. Each entry of `secrets.<name>` writes the one place it is kept,
+  as it is, with no `${...}` placeholder: `ssm`, `secretsmanager`, or a `value` outside a
+  deployed environment; write the whole path per environment, or `%VAR%`. A secret is named by
+  letters, digits and underscores. `loom.core.config` holds every file, as written and before
+  anything resolves, to this rule in every environment and every entry point (API, Lambda,
+  `loom serve`, Celery, ETL, Prefect, Kafka, Bytewax, Alembic): loading fails on a
+  `${ssm:...}`, a `${secretsmanager:...}`, a `${secrets:...}` that holds no single name (loom
+  11's `${secrets:/shop/jwt}`), a resolver named by a placeholder, and a `${secrets:...}` in
+  `includes`. The error names the file and the key and says how to move it: declare
+  `secrets.<name>: {ssm: /path}` and read `${secrets:<name>}`. The `ssm` and Secrets Manager
+  resolvers are no longer registered: `SsmResolver` and `SecretsManagerResolver` are the readers
+  of `SecretResolver`, the `secrets` resolver, which takes them to set a region
+  (`SecretResolver(ssm=SsmResolver("eu-west-1"))`); `SecretsManagerResolver.name` is
+  `secretsmanager`. Stores read their credentials by name too: `url: ${secrets:db_url}`.
+- **Serverless:** a service opens only the secrets it lists under `services.<name>.secrets` and
+  those the stores it opens read directly in `stores.<store>` (not `stores.settings`, nor a
+  value copied from another key), so a store's credentials are not declared twice. A secret the
+  service does not open is never fetched: in a `Secret` or `Dsn` field it stays closed and
+  `reveal()` raises `SecretNotGranted`, so a section that mixes it with other keys still reads;
+  in a field of another type the section read raises `SecretNotGranted`, naming the key. A
+  process that serves no service, and `app.entry: fastapi`, open every secret; an `app.entry`
+  that names no declared service opens none, and one written as a placeholder fails. The
+  service is fixed when the configuration loads: `create_app` takes it from a runtime with a
+  `service` property (`ServiceRuntime`, such as `LambdaRuntime(service=...)`), and
+  `Project.load(service=...)` directly; composing another service gives its application a copy
+  of the configuration as written, with no value a resolver cached. The deploy manifest lists
+  in each service where `secrets` keeps each secret it opens, `secretsmanager` under `secrets`
+  and `ssm` under `ssm_parameters`, and reads no placeholder. `loom check --deploy` reports
+  `loom.secrets.E002` to `E004` and `W001`. No `config.overridable` entry may open `secrets` or
+  `services.*.secrets`. A local `value` is plain text in a local file: `raw`, `document` and a
+  dump show it to every service.
 
 - **Jobs:** a job declares the queue it is read from as `__input_queue__` and the queues it
   sends other jobs to as `__output_queues__`, a tuple. Rename `__queue__`, which now raises

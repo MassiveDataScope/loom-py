@@ -511,7 +511,7 @@ installer, and `loom check --deploy` raises the same error, so CI catches it
 before a deploy. `loom check` reads the section as written and resolves no
 placeholder, so it runs without the application's secrets: a section with no
 placeholder is decoded in full, with the start-up error; one holding
-`${secrets:...}` or `${ssm:...}` values is checked for its shape only (it
+`${secrets:<name>}` values is checked for its shape only (it
 exists, no key the settings forbid, no required field missing) and its values
 are judged at start-up, once resolved. To build an installer differently, override `from_config`.
 `Recipe.overrides` is for test doubles only; production dependencies belong in

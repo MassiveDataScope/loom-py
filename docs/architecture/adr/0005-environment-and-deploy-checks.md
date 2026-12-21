@@ -231,8 +231,8 @@ no boundary against that access.
   application structure.
 - Secrets: on ECS, the task definition's `secrets` (`valueFrom` with a
   Secrets Manager or SSM ARN) inject them as variables, and the YAML reads
-  them with `${oc.env:...}`. On other platforms `${secrets:...}` and
-  `${ssm:...}` resolve them at load. Do not pass secrets through `LOOM__*`:
+  them with `${oc.env:...}`. On other platforms each secret is declared under
+  `secrets` and read by its name, `${secrets:<name>}`, at load. Do not pass secrets through `LOOM__*`:
   the override line names every key, and a `${...}` value is refused. loom
   builds no literal-secret check; the docs recommend gitleaks in pre-commit
   and CI.

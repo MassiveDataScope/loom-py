@@ -49,13 +49,14 @@ services:
     trigger: {source: sns, queue: {name: alerts}, job: ImportInvoice, identity: {subject: svc:alerts}}
     stores: [default]
 stores:
-  default: {backend: sqlalchemy, url: "${ssm:/shop/db-url}"}
+  default: {backend: sqlalchemy, url: "${secrets:db_url}"}
 secrets:
+  db_url: {ssm: /shop/db-url}
   jwt: {secretsmanager: /shop/jwt}
 app:
   rest:
     auth:
-      jwt: {secret_path: "${secret:jwt}"}
+      jwt: {secret_path: "${secrets:jwt}"}
 sqs:
   queue_defaults:
     message_retention_s: 345600
@@ -88,9 +89,10 @@ sqs:
   `StoreNotOpened`. An undeclared key,
   a repeated one and `settings` are refused.
 - `services.<name>.secrets` lists, by their keys of `secrets`, the secrets the
-  service opens, and the deployment gives it read access to them; none when
-  omitted. Another secret is never fetched: reading it into a `Secret` or `Dsn`
-  field leaves it closed, and revealing it fails with `SecretNotGranted` (see
+  service opens besides those the stores it opens read, and the deployment
+  gives it read access to all of them; none when omitted. Another secret is
+  never fetched: reading it into a `Secret` or `Dsn` field leaves it closed, and
+  revealing it fails with `SecretNotGranted` (see
   [Secrets by service](../rest/secrets.md)). Starting a service that lists an
   undeclared secret fails.
 - `services.<name>.runtime` may declare, beside its `kind`, what the
@@ -292,7 +294,7 @@ be delivered again while it still runs.
 | `stores` | The service's `stores`, sorted: the only ones it opens. loom does not compare it with the `__store__` of the models the service uses: a store left out fails the use case or job that uses it, not the manifest, and one listed need not be used. |
 | `jobs` | The jobs the service runs: for a `jobs` service, every discovered job whose input queue is the one it consumes; for an event trigger, its `job`; none for an HTTP service. A job moved to another queue only at dispatch, with `queue=`, is not listed under the service that reads that queue, nor are its output queues. The manifest does not see the entry point either: a service whose code passes `LambdaRuntime(jobs=[...])` may run fewer jobs than listed, so its grants may be wider than it needs. `loom check --deploy` warns of a discovered job that no service runs. |
 | `output_queues` | The `__output_queues__` of those `jobs`, joined. Each must be a key of `sqs.queues`. The service's own queue is left out unless a job names it: consuming it already needs permission to send to it. An HTTP service lists none, because a use case has nowhere to declare them: grant what its use cases send to by hand. loom does not compare the declaration with what the code sends. |
-| `secrets`, `ssm_parameters` | The Secrets Manager secrets and SSM parameters the service reads: where each secret of its `secrets` is kept, and the `${secrets:...}` and `${ssm:...}` placeholders of the stores it opens and of its own section. A secret kept as a `value` has nothing to grant. A dotted JSON tail is dropped, so `/shop/jwt.path` lists the secret `/shop/jwt`. `%VAR%` tokens stay as written. A `${secrets:...}` or `${ssm:...}` placeholder anywhere else would be read by every service, so the manifest refuses it: declare it under `secrets` and list it in the services that read it. |
+| `secrets`, `ssm_parameters` | The Secrets Manager secrets and SSM parameters the service reads: where `secrets` keeps each secret it opens, those of its `secrets` and the `${secrets:<name>}` of the stores it opens. A secret kept as a `value` has nothing to grant. A dotted JSON tail is dropped, so `/shop/jwt.path` lists the secret `/shop/jwt`. `%VAR%` tokens stay as written. |
 
 The deployment sets `LOOM_ENV` to `environment` and `LOOM__APP__ENTRY` to
 the service's key.
@@ -300,8 +302,7 @@ the service's key.
 The manifest reads the configuration as written and calls no resolver; a
 `secrets` entry holds no placeholder, so where it is kept is listed as written.
 A literal `secret_path` path or URI is masked in `event.auth`. The reference
-lists carry only names from `secrets` entries and from `${secrets:...}` and
-`${ssm:...}` placeholders.
+lists carry only names from `secrets` entries.
 
 Null auth means absent. A null trigger override inherits `app.rest.auth`,
 and the manifest emits `null` if both are absent. A non-null scalar auth
@@ -309,10 +310,10 @@ section is refused. Null secret entries stay null. Remove a blank `secret`
 written beside `secret_path`. A blank secret entry in any `trigger.auth`
 stops every service of the deployment at start-up.
 
-Surrounding spaces and one pair of quotes are dropped from a key, as the
-resolver receives it. A placeholder nested inside a `secrets` or `ssm` key
-cannot be named, so the command refuses it, and so it refuses a name holding
-a `*` or `?` wildcard.
+A secret read by anything but its name, such as loom 11's `${ssm:...}`, fails
+the load of its file before the manifest is built (see
+[Secrets by service](../rest/secrets.md)). The command refuses a secret kept in
+a name holding a `*` or `?` wildcard.
 The keys and lists come out sorted, so the same configuration always produces
 the same bytes and CI can diff the output.
 
@@ -380,9 +381,9 @@ the code is published.
 ## Limits
 
 - `queues` lists what the configuration declares, not what each service uses.
-- Only `secrets` entries and `secrets` and `ssm` placeholders are listed. The references of a
-  custom resolver that the application passes to `create_app` in code are
-  not; add them to the role in the deployment.
+- Only `secrets` entries are listed. The references of a custom resolver that
+  the application passes to `create_app` in code are not; add them to the role
+  in the deployment.
 - A secret or key that code reads, such as a `JwtIssuerConfig` built in code, does not
   appear in the configuration, so the manifest cannot list it. Declare the key under
   `secrets` and list it in the service to have it listed, or add it to the role in

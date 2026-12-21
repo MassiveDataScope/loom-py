@@ -225,7 +225,7 @@ app:
     auth:
       jwt:
         public_keys:
-          "2026-08": {alg: EdDSA, pem: "${ssm:/myapp/jwt/2026-08}"}
+          "2026-08": {alg: EdDSA, pem: "${secrets:jwt_2026_08}"}
         audience: loom-api
         issuer: https://idp.example.com
         roles_claim: loom_roles
@@ -277,7 +277,8 @@ matching config and a token minter.
 
 The configurator resolves the key; these settings only judge it. Any placeholder works:
 `${file:...}` reads a local file or a cloud object (`s3://`, `gs://`, `abfss://`, the
-same paths `ConfigContext.from_yaml` reads), and `${secrets:...}` or `${ssm:...}` read AWS. A secret
+same paths `ConfigContext.from_yaml` reads), and `${secrets:<name>}` reads a secret declared under
+`secrets` (see [Secrets by service](secrets.md)). A secret
 lands in a `Secret`, which no repr, log or dump shows. The raw configuration tree still
 holds the resolved text before it is typed, so never dump it whole (for example with
 `OmegaConf.to_yaml(cfg, resolve=True)`): dump typed sections with `dump_config`.
@@ -314,7 +315,7 @@ fallback, so leave the fallback out of secret placeholders.
 ```yaml
       jwt:
         public_keys:                               # RS*, PS*, ES*, EdDSA
-          rsa-2025: {alg: RS256, pem: "${ssm:/myapp/jwt/rsa-2025}"}
+          rsa-2025: {alg: RS256, pem: "${secrets:jwt_rsa_2025}"}
           ec-2026:  {alg: ES256, pem: "${file:s3://keys/jwt/ec-2026.pem}"}
 ```
 
@@ -457,7 +458,7 @@ configuration. Add `shop.auth` alongside the packages that declare the routes.
 ```yaml
 acme:
   api_key:
-    api_key: "${secrets:/shop/api-key}"
+    api_key: "${secrets:shop_api_key}"
     verification_url: "https://keys.example.com/verify"
 app:
   packages: [shop.orders, shop.auth]

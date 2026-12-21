@@ -395,14 +395,15 @@ payments:
 The variable is named, never interpolated.
 
 On other platforms, declare each secret once under `secrets`, with the SSM
-parameter or Secrets Manager secret that keeps it, and read it with
-`${secret:<name>}`: each service opens only the secrets it lists (see
-[Secrets by service](../rest/secrets.md)). The `${secrets:...}` and `${ssm:...}`
-resolvers, which read Secrets Manager and SSM by path, are kept for the
-sections of `stores`. `${file:...}` reads a mounted file
+parameter or Secrets Manager secret that keeps it, and read it everywhere
+else, stores included, by its name, `${secrets:<name>}`: each service opens
+only the secrets it lists and those its stores read (see
+[Secrets by service](../rest/secrets.md)). Every environment loads a file that
+reads a secret any other way, such as loom 11's `${ssm:/path}`, as an error
+that says how to declare it. `${file:...}` reads a mounted file
 or a cloud object (`s3://`, `gs://`, `abfss://`), the same paths `ConfigContext.from_yaml`
 reads. A field typed `Secret` keeps the value out of reprs, logs and dumps.
-These are loom's built-in resolvers; a new source is one more
+`secrets` and `file` are loom's built-in resolvers; a new source of values is one more
 `ConfigResolver` passed to `create_app` or `ConfigContext.from_yaml`.
 
 loom has no check for secrets written into the configuration. Scan the
@@ -566,7 +567,7 @@ The command cannot tell which process a configuration is for, so pass
 `--skip app.rest` (repeatable, a configuration path) for a worker, ETL or
 streaming configuration, as those processes leave the REST checks out at startup.
 The configuration loads with loom's default resolvers, and the checks read
-keys as written, so a `${secrets:...}` value no check reads needs no access. `app.code_path` (`src`
+keys as written, so a `${secrets:<name>}` value no check reads needs no access. `app.code_path` (`src`
 by default, relative to the first file) joins the import path as `create_app`
 adds it, so `checks.modules` import here as well. The checks read
 configuration keys only, so no secret needs to be reachable. A check
