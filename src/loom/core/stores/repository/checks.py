@@ -8,8 +8,10 @@ configured key. ``signing: unsigned`` lets any client forge a position, and
 fails at startup anyway; the check reports it in ``loom check --deploy`` too.
 Without the section no cursor is issued and nothing is checked.
 
-``loom.cursors.E002``: a service opens a store but does not open the secret of
-every signing key. Each key is a secret read by its name, and
+``loom.cursors.E002``: a service opens a store, the implicit default one
+included, but does not open the secret of every signing key. A service opens
+the stores it lists and, as composition does, the default store when
+``stores`` does not declare it. Each key is a secret read by its name, and
 ``stores.settings`` gives no service a secret, so every service that opens a
 store lists the secrets of the keys under ``services.<service>.secrets``.
 
@@ -26,9 +28,11 @@ from loom.core.checks import CheckSet, Finding
 from loom.core.config.keys import ConfigSection
 from loom.core.config.secret_reads import SecretReads
 from loom.core.config.secrets import ServiceSecrets
+from loom.core.stores.catalog import StoreCatalog
 from loom.core.stores.repository.cursor import CURSOR_SIGNING_CHECK, CURSORS_SECTION, CursorConfig
 
 if TYPE_CHECKING:
+    from loom.core.checks import CheckRun
     from loom.core.config.context import ConfigContext
 
 CHECKS: Final = CheckSet()
@@ -68,17 +72,18 @@ def _cursors_signed(config: ConfigContext) -> Finding | None:
     )
 
 
-@CHECKS.register(CURSOR_KEY_GRANT_CHECK)
-def _cursor_keys_opened(config: ConfigContext) -> Finding | None:
-    written = config.raw(_SECTION)
+@CHECKS.register_run_check(CURSOR_KEY_GRANT_CHECK)
+def _cursor_keys_opened(run: CheckRun) -> Finding | None:
+    written = run.config.raw(_SECTION)
     if not isinstance(written, dict) or written.get("signing", _SIGNED) != _SIGNED:
         return None
     keys = {name for _key, name in SecretReads(written.get("keys")).names()}
-    services = ServiceSecrets(config.document())
+    services = ServiceSecrets(run.config.document())
+    catalog = StoreCatalog.from_config(run.config, installed=run.installed)
     missing = {
         service: sorted(keys - (services.grant(service).names or frozenset()))
-        for service, declared in services.declared.items()
-        if declared.get(ConfigSection.STORES)
+        for service in services.declared
+        if catalog.opening(services.stores(service)).opens_a_store()
     }
     lacking = {service: names for service, names in missing.items() if names}
     if not lacking:

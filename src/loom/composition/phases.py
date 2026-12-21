@@ -139,7 +139,7 @@ class Stores:
                 f"{ConfigSection.STORES}.{default_label} would report its readiness under the "
                 f"key of {DEFAULT_STORE_PATH}, named after its backend; rename the store"
             )
-        opened = any(spec is None or spec.opened for spec in map(catalog.specs.get, stores))
+        opened = any(map(catalog.opens, stores))
         cursor_codec = recipe.build_cursor_codec(ctx) if opened else CursorCodec.disabled()
         wirings: dict[StoreKey, StoreWiring] = {}
         for key, models in stores.items():

@@ -199,16 +199,22 @@ class ServiceSecrets:
         names = self.declared.get(service, {}).get(ConfigSection.SECRETS)
         return tuple(map(str, names)) if isinstance(names, list) else ()
 
+    def stores(self, service: str) -> tuple[str, ...]:
+        """The stores *service* lists under ``services.<service>.stores``; none when unwritten."""
+        listed = self.declared.get(service, {}).get(ConfigSection.STORES)
+        if not isinstance(listed, list):
+            return ()
+        return tuple(store for store in listed if isinstance(store, str))
+
     def stored(self, service: str) -> frozenset[str]:
         """The secrets that the stores *service* opens read by name."""
         stores = self.document.get(ConfigSection.STORES)
-        opened = self.declared.get(service, {}).get(ConfigSection.STORES)
-        if not isinstance(stores, Mapping) or not isinstance(opened, list):
+        if not isinstance(stores, Mapping):
             return frozenset()
         return frozenset(
             name
-            for store in opened
-            if isinstance(store, str) and store != SETTINGS_KEY
+            for store in self.stores(service)
+            if store != SETTINGS_KEY
             for _key, name in SecretReads(stores.get(store)).names()
         )
 

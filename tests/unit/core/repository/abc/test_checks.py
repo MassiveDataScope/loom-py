@@ -77,9 +77,13 @@ class TestCursorSigningChecks:
 
 class TestCursorKeyGrantChecks:
     @staticmethod
-    def _findings(deploy_report: DeployReportFactory, services: dict[str, Any]) -> list[str]:
+    def _findings(
+        deploy_report: DeployReportFactory,
+        services: dict[str, Any],
+        stores: dict[str, Any] = _DATABASE,
+    ) -> list[str]:
         raw = {
-            **_with_cursors(_DATABASE, _SIGNED),
+            **_with_cursors(stores, _SIGNED),
             "secrets": _CURSOR_SECRETS,
             "services": services,
         }
@@ -106,3 +110,12 @@ class TestCursorKeyGrantChecks:
         self, deploy_report: DeployReportFactory
     ) -> None:
         assert self._findings(deploy_report, {"notify": {}}) == []
+
+    def test_a_service_listing_no_store_opens_the_implicit_default_store(
+        self, deploy_report: DeployReportFactory
+    ) -> None:
+        services = {"api": {"stores": []}}
+
+        assert self._findings(deploy_report, services, stores={}) == [
+            "services.api opens a store but not the cursor key secrets 'cursor_2026_10'"
+        ]

@@ -419,6 +419,19 @@ class StoreCatalog:
             specs={key: replace(spec, opened=key in stores) for key, spec in self.specs.items()},
         )
 
+    def opens(self, key: StoreKey) -> bool:
+        """Whether the entry point opens store *key*.
+
+        A store the catalog does not declare is the implicit default store,
+        which every entry point opens.
+        """
+        spec = self.specs.get(key)
+        return spec is None or spec.opened
+
+    def opens_a_store(self) -> bool:
+        """Whether the entry point opens any store: the default one or a declared one."""
+        return any(map(self.opens, (DEFAULT_STORE, *self.specs)))
+
     def resolve_plugin(self, key: StoreKey, *, default: str) -> StorePlugin:
         """Build the plugin serving store *key*: the one it declares, else *default*.
 
