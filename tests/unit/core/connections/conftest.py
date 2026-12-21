@@ -71,9 +71,9 @@ def storage() -> StorageAt:
 @pytest.fixture
 def sink_connection() -> SinkConnectionAt:
     def resolve(store: dict[str, Any]) -> ClickHouseConnection:
-        from loom.streaming.nodes._table.config import _clickhouse_connection
+        from loom.streaming.nodes._table.config import ClickHouseSinkStore
 
         ctx = ConfigContext.from_dict({"stores": {"warehouse": {"backend": "clickhouse", **store}}})
-        return _clickhouse_connection(catalog_of(ctx).specs[StoreKey("warehouse")])
+        return ClickHouseSinkStore(catalog_of(ctx).specs[StoreKey("warehouse")]).connection()
 
     return resolve

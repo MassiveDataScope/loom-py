@@ -101,7 +101,7 @@ class TestRetiredConnectionKeys:
 
     @pytest.mark.parametrize(("retired", "value", "replacement"), _CLICKHOUSE_RETIRED)
     def test_a_streaming_sink_database(self, retired: str, value: Any, replacement: str) -> None:
-        from loom.streaming.nodes._table.config import _clickhouse_connection
+        from loom.streaming.nodes._table.config import ClickHouseSinkStore
 
         store = {"backend": "clickhouse", "url": "clickhouse://h/db", retired: value}
         ctx = ConfigContext.from_dict({"stores": {"warehouse": store}})
@@ -109,7 +109,7 @@ class TestRetiredConnectionKeys:
         message = _names("stores.warehouse", retired, replacement)
         spec = catalog_of(ctx).specs[StoreKey("warehouse")]
         with pytest.raises(ConfigError, match=message):
-            _clickhouse_connection(spec)
+            ClickHouseSinkStore(spec).connection()
 
     @pytest.mark.parametrize(("retired", "value", "replacement"), _MONGO_RETIRED)
     @pytest.mark.parametrize("path", ["mongo.source", "mongo.sources.orders"])

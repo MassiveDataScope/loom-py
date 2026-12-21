@@ -39,11 +39,7 @@ from loom.streaming.nodes._mongo import FromMongoCDC
 from loom.streaming.nodes._shape import CollectBatch, StreamShape
 from loom.streaming.nodes._sink import IntoSink
 from loom.streaming.nodes._table import IntoTable, TableEngine
-from loom.streaming.nodes._table.config import (
-    resolve_clickhouse_table_config,
-    resolve_delta_table_config,
-    resolve_sqlalchemy_table_config,
-)
+from loom.streaming.nodes._table.config import TableSinkConfigs
 from loom.streaming.nodes._with import With, WithAsync
 
 
@@ -271,22 +267,23 @@ def _build_storage_sink(
     node: IntoSink[Any], ctx: ConfigContext, catalog: StoreCatalog
 ) -> CompiledStorageSink:
     if isinstance(node, IntoTable):
+        sinks = TableSinkConfigs(ctx, catalog)
         if node.engine is TableEngine.SQLALCHEMY:
-            sql_resolved = resolve_sqlalchemy_table_config(node, ctx, catalog)
+            sql_resolved = sinks.sqlalchemy_of(node)
             return CompiledStorageSink(
                 node=node,
                 config=sql_resolved.sink,
                 database_config=sql_resolved.database,
             )
         if node.engine is TableEngine.DELTA:
-            delta_resolved = resolve_delta_table_config(node, ctx)
+            delta_resolved = sinks.delta_of(node)
             return CompiledStorageSink(
                 node=node,
                 config=delta_resolved.sink,
                 database_config=None,
             )
         if node.engine is TableEngine.CLICKHOUSE:
-            ch_resolved = resolve_clickhouse_table_config(node, ctx, catalog)
+            ch_resolved = sinks.clickhouse_of(node)
             return CompiledStorageSink(
                 node=node,
                 config=ch_resolved.sink,
