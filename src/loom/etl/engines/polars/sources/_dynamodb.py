@@ -10,6 +10,7 @@ import time
 from collections.abc import Generator, Iterator, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from functools import partial
+from itertools import islice
 from typing import Any
 
 import polars as pl
@@ -23,10 +24,9 @@ from loom.etl.engines.polars.sources._dynamodb_items import normalize_dynamo_ite
 from loom.etl.engines.polars.sources._dynamodb_predicate import DynamoFilterExpression
 from loom.etl.engines.polars.sources._mongo_batch import (
     DocumentReadSchema,
+    InferredReadSchema,
     MongoBatchProcessor,
     _FieldDrift,
-    align_to_schema,
-    normalize_null_dtypes,
 )
 from loom.etl.engines.polars.sources._scan_request import ScanRequest
 from loom.etl.engines.polars.sources._serialization import _serialization_stats
@@ -76,9 +76,7 @@ class DynamoDBSourceReader:
             field_drift=_FieldDrift(),
         )
 
-        registered_schema = self._prepare_scan(
-            spec, scan_kwargs, declared_schema, batch_processor()
-        )
+        read_schema = self._prepare_scan(spec, scan_kwargs, declared_schema, batch_processor())
 
         def _io_source(
             with_columns: list[str] | None,
@@ -90,14 +88,13 @@ class DynamoDBSourceReader:
                 scan_kwargs,
                 spec,
                 batch_processor(),
-                declared_schema,
-                registered_schema,
+                read_schema,
                 ScanRequest(with_columns, predicate, n_rows),
             )
 
         return register_io_source(
             _io_source,
-            schema=registered_schema,
+            schema=read_schema.registered,
             validate_schema=False,
             is_pure=False,
         )
@@ -108,9 +105,9 @@ class DynamoDBSourceReader:
         scan_kwargs: dict[str, Any],
         declared_schema: DocumentReadSchema | None,
         batch_processor: MongoBatchProcessor,
-    ) -> dict[str, pl.DataType]:
+    ) -> DocumentReadSchema | InferredReadSchema:
         if declared_schema is not None:
-            return declared_schema.registered
+            return declared_schema
         return self._infer_schema_from_sample(scan_kwargs, spec, batch_processor)
 
     def _build_scan_kwargs(self, spec: DynamoDBSourceSpec, params_instance: Any) -> dict[str, Any]:
@@ -180,7 +177,7 @@ class DynamoDBSourceReader:
         scan_kwargs: dict[str, Any],
         spec: DynamoDBSourceSpec,
         batch_processor: MongoBatchProcessor,
-    ) -> dict[str, pl.DataType]:
+    ) -> InferredReadSchema:
         inference_size = min(spec.batch_size, 1024)
         items: list[dict[str, Any]] = []
         sample_kwargs = {**scan_kwargs, "Limit": inference_size}
@@ -192,49 +189,39 @@ class DynamoDBSourceReader:
                     break
         finally:
             source.close()
-        schema = normalize_null_dtypes(batch_processor.build_frame(items).schema, spec.columns)
+        read_schema = InferredReadSchema.from_sample(
+            batch_processor.build_frame(items), spec.columns, table=spec.table
+        )
         _log.info(
             ETLEvent.SOURCE_SCHEMA_INFERRED,
             extra={ETLKey.TABLE: spec.table, ETLKey.ROWS: len(items)},
         )
-        return schema  # noqa: RET504
+        return read_schema  # noqa: RET504
 
     def _frames_from_items(
         self,
         items: Generator[dict[str, Any], None, None] | _ParallelSegmentScanner,
         spec: DynamoDBSourceSpec,
         batch_processor: MongoBatchProcessor,
-        declared_schema: DocumentReadSchema | None,
-        registered_schema: dict[str, pl.DataType],
+        read_schema: DocumentReadSchema | InferredReadSchema,
         request: ScanRequest,
         tracker: _ScanTracker,
     ) -> Iterator[pl.DataFrame]:
-        def _emit(batch: list[dict[str, Any]]) -> pl.DataFrame:
-            frame = batch_processor.build_frame(batch, fallback_schema=registered_schema)
-            if declared_schema is not None:
-                frame = declared_schema.apply(frame)
-            else:
-                frame = align_to_schema(frame, registered_schema, table=spec.table)
+        iterator = iter(items)
+        registered = read_schema.registered
+        while batch := list(islice(iterator, spec.batch_size)):
+            frame = read_schema.apply(
+                batch_processor.build_frame(batch, fallback_schema=registered)
+            )
             tracker.record(len(batch))
-            return request.shape(frame)
-
-        batch: list[dict[str, Any]] = []
-        for item in items:
-            batch.append(item)
-            if len(batch) < spec.batch_size:
-                continue
-            yield _emit(batch)
-            batch = []
-        if batch:
-            yield _emit(batch)
+            yield request.shape(frame)
 
     def _scan(
         self,
         scan_kwargs: dict[str, Any],
         spec: DynamoDBSourceSpec,
         batch_processor: MongoBatchProcessor,
-        declared_schema: DocumentReadSchema | None,
-        registered_schema: dict[str, pl.DataType],
+        read_schema: DocumentReadSchema | InferredReadSchema,
         request: ScanRequest,
     ) -> Iterator[pl.DataFrame]:
         budget = request.row_budget(spec.limit)
@@ -245,8 +232,7 @@ class DynamoDBSourceReader:
                 source,
                 spec,
                 batch_processor,
-                declared_schema,
-                registered_schema,
+                read_schema,
                 request,
                 tracker,
             )

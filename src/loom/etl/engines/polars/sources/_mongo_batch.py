@@ -8,9 +8,10 @@ import logging
 import re
 from collections.abc import Collection, Iterator, Mapping
 from dataclasses import dataclass, field
+from enum import StrEnum
 from itertools import islice
 from threading import Lock
-from typing import Annotated, Any, Literal, cast
+from typing import Annotated, Any, cast
 
 import msgspec
 import polars as pl
@@ -20,7 +21,10 @@ from loom.core.errors import InvalidValue
 from loom.etl.declarative.source._specs import DynamoDBSourceSpec, ExtraFieldsMode, MongoSourceSpec
 from loom.etl.engines.polars.dtype import frame_type_to_polars
 from loom.etl.engines.polars.sources._mongo_bson import _is_bson_type, deep_normalize_for_json
-from loom.etl.engines.polars.sources._serialization import _serialization_stats
+from loom.etl.engines.polars.sources._serialization import (
+    SerializationStats,
+    _serialization_stats,
+)
 from loom.etl.event import ETLEvent, ETLKey, SchemaDrift
 from loom.etl.schema._schema import LoomDtype
 
@@ -32,6 +36,7 @@ _MAX_RISKY_ROWS_REPORTED = 5
 _MAX_RISKY_NOTES_PER_ROW = 8
 _SHAPE_SUMMARY_DEPTH = 8
 _SHAPE_SUMMARY_LIMIT = 24
+_EXTRA_COLUMN = "_extra"
 
 
 def _json_default(obj: object) -> object:
@@ -45,18 +50,58 @@ def _json_default(obj: object) -> object:
     return str(obj)
 
 
-def _json_dumps(obj: Any) -> str:
-    return json.dumps(obj, default=_json_default, ensure_ascii=False)
+_JSON_ENCODER = json.JSONEncoder(ensure_ascii=False, default=_json_default)
 
 
-def _safe_dumps(v: Any) -> str | None:
-    if v is None:
-        return None
-    try:
-        return _json_dumps(v)
-    except Exception as exc:  # noqa: BLE001
-        _serialization_stats.record(exc, v)
-        return None
+@dataclass(frozen=True, slots=True)
+class _DocumentJson:
+    """JSON text of document values; a value that cannot be serialised is None and counted."""
+
+    stats: SerializationStats
+
+    def text_of(self, value: Any) -> str | None:
+        """Return the JSON text of *value*, or None when it is None or cannot be serialised."""
+        if value is None:
+            return None
+        try:
+            return _JSON_ENCODER.encode(value)
+        except Exception as exc:  # noqa: BLE001
+            self.stats.record(exc, value)
+            return None
+
+    def declared_text_of(self, value: Any) -> str | None:
+        """Return a value declared as text: strings unchanged, anything else as normalised JSON."""
+        if value is None:
+            return None
+        if isinstance(value, str):
+            return value
+        try:
+            return _JSON_ENCODER.encode(deep_normalize_for_json(value))
+        except Exception as exc:  # noqa: BLE001
+            self.stats.record(exc, value)
+            return None
+
+    def series_of(self, name: str, values: list[Any]) -> pl.Series:
+        """Return a String series holding the JSON text of each value."""
+        return pl.Series(name=name, values=[self.text_of(v) for v in values], dtype=pl.String)
+
+    def as_text(self, series: pl.Series) -> pl.Series:
+        """Return *series* as String: nested values as JSON text, scalars cast."""
+        if series.dtype == pl.String:
+            return series
+        if isinstance(series.dtype, (pl.Struct, pl.List, pl.Array)):
+            return series.map_elements(self.text_of, return_dtype=pl.String)
+        return series.cast(pl.String)
+
+    def serialize_fields(self, batch: list[dict[str, Any]], fields: Collection[str]) -> None:
+        """Write the JSON text over each non-null value of *fields* in *batch*."""
+        for doc in batch:
+            for name in fields:
+                if name in doc and doc[name] is not None:
+                    doc[name] = self.text_of(doc[name])
+
+
+_document_json = _DocumentJson(_serialization_stats)
 
 
 def _classify_value(v: Any) -> str:
@@ -101,26 +146,6 @@ def _effective_type_set(ts: set[str]) -> set[str]:
     return base | ({"numeric"} if ts & {"int", "float"} else set())
 
 
-def _pre_serialize_value(v: Any) -> Any:
-    if v is None:
-        return None
-    if isinstance(v, str):
-        return v
-    try:
-        return _json_dumps(deep_normalize_for_json(v))
-    except Exception as exc:  # noqa: BLE001
-        _serialization_stats.record(exc, v)
-        return None
-
-
-def _series_to_json_string(s: pl.Series) -> pl.Series:
-    if s.dtype == pl.String:
-        return s
-    if isinstance(s.dtype, (pl.Struct, pl.List, pl.Array)):
-        return s.map_elements(_safe_dumps, return_dtype=pl.String)
-    return s.cast(pl.String)
-
-
 def _summarize_nested_shapes(
     value: Any, path: str = "$", depth: int = 0, limit: int = _SHAPE_SUMMARY_LIMIT
 ) -> list[str]:
@@ -149,6 +174,12 @@ def _summarize_nested_shapes(
         return lines
     lines.append(f"{path}: {type(value).__name__}")
     return lines
+
+
+class _ValueKind(StrEnum):
+    SCALAR = "scalar"
+    LIST = "list"
+    STRUCT = "struct"
 
 
 @dataclass(frozen=True, slots=True)
@@ -221,7 +252,7 @@ class _BatchRefusals:
 
 @dataclass(frozen=True, slots=True)
 class _CanonicalValuePlan:
-    kind: Literal["scalar", "list", "struct"]
+    kind: _ValueKind
     dtype: pl.DataType | DataTypeClass | None = None
     python_type: Any = None
     fields: tuple[_CanonicalFieldPlan, ...] = ()
@@ -231,22 +262,29 @@ class _CanonicalValuePlan:
     def of_dtype(cls, dtype: pl.DataType | DataTypeClass) -> _CanonicalValuePlan:
         if isinstance(dtype, pl.Struct):
             return cls(
-                kind="struct",
+                kind=_ValueKind.STRUCT,
                 fields=tuple(
                     _CanonicalFieldPlan(name=field.name, plan=cls.of_dtype(field.dtype))
                     for field in dtype.fields
                 ),
             )
         if isinstance(dtype, (pl.List, pl.Array)):
-            return cls(kind="list", inner=cls.of_dtype(dtype.inner))
-        return cls(kind="scalar", dtype=dtype, python_type=_SCALAR_TYPES.get(dtype.base_type()))
+            return cls(kind=_ValueKind.LIST, inner=cls.of_dtype(dtype.inner))
+        return cls(
+            kind=_ValueKind.SCALAR, dtype=dtype, python_type=_SCALAR_TYPES.get(dtype.base_type())
+        )
+
+    @property
+    def is_nested(self) -> bool:
+        """Whether the value is a list or a struct."""
+        return self.kind is not _ValueKind.SCALAR
 
     def canonical(self, value: Any, path: str, refusals: _BatchRefusals) -> Any:
         if value is None:
             return None
-        if self.kind == "list":
+        if self.kind is _ValueKind.LIST:
             return self._coerce_list_items(value, path, refusals)
-        if self.kind == "struct":
+        if self.kind is _ValueKind.STRUCT:
             return self._coerce_struct_fields(value, path, refusals)
         if self.python_type is None:
             return None if isinstance(value, str) and not value.strip() else value
@@ -312,9 +350,9 @@ class _CanonicalValuePlan:
         }
 
     def shape_notes(self, value: Any, path: str) -> Iterator[str]:
-        if value is None or self.kind == "scalar":
+        if value is None or not self.is_nested:
             return
-        if self.kind == "list":
+        if self.kind is _ValueKind.LIST:
             if not isinstance(value, list):
                 yield f"{path}: expected list got {type(value).__name__}"
             elif self.inner is not None:
@@ -336,11 +374,15 @@ class _CanonicalValuePlan:
 class _SchemaPlan:
     """Conversion and conflict handling for columns with a target dtype."""
 
+    dtypes: Mapping[str, pl.DataType | DataTypeClass]
     columns: Mapping[str, _CanonicalValuePlan]
 
     @classmethod
     def from_dtypes(cls, dtypes: Mapping[str, pl.DataType | DataTypeClass]) -> _SchemaPlan:
-        return cls({name: _CanonicalValuePlan.of_dtype(dtype) for name, dtype in dtypes.items()})
+        return cls(
+            dict(dtypes),
+            {name: _CanonicalValuePlan.of_dtype(dtype) for name, dtype in dtypes.items()},
+        )
 
     @property
     def typed_scalars(self) -> frozenset[str]:
@@ -350,7 +392,7 @@ class _SchemaPlan:
 
     @property
     def dtype_decided(self) -> frozenset[str]:
-        return frozenset(name for name, plan in self.columns.items() if plan.kind != "scalar")
+        return frozenset(name for name, plan in self.columns.items() if plan.is_nested)
 
     def canonicalize(
         self,
@@ -401,104 +443,39 @@ class _SchemaPlan:
         for name, value in doc.items():
             if name in declared_schema:
                 plan = self.columns.get(name)
-                if plan is not None and plan.kind != "scalar":
+                if plan is not None and plan.is_nested:
                     yield from plan.shape_notes(value, f"$.{name}")
             elif isinstance(value, (dict, list)):
                 yield f"$.{name}: undeclared complex {type(value).__name__}"
 
-
-def _apply_series_override(
-    s: pl.Series, k: str, values: list[Any], override: pl.DataType
-) -> pl.Series:
-    if s.dtype == override:
-        return s
-    if override == pl.String and isinstance(s.dtype, (pl.Struct, pl.List, pl.Array)):
-        return pl.Series(name=k, values=[_safe_dumps(v) for v in values], dtype=pl.String)
-    try:
-        return s.cast(override, strict=False)
-    except Exception as exc:
-        _log.debug(
-            ETLEvent.SOURCE_CAST_SKIPPED,
-            extra={ETLKey.COLUMNS: [k]},
-            exc_info=exc,
+    def build_frame_by_column(self, batch: list[dict[str, Any]]) -> pl.DataFrame:
+        """Build a frame column by column, as JSON text where a column cannot be built."""
+        if not batch:
+            return pl.DataFrame()
+        names = list(dict.fromkeys(k for doc in batch for k in doc))
+        return pl.DataFrame(
+            [self._column(name, [doc.get(name) for doc in batch]) for name in names]
         )
-        return s
 
-
-def _build_frame_fallback(
-    batch: list[dict[str, Any]],
-    schema_overrides: dict[str, pl.DataType] | None = None,
-) -> pl.DataFrame:
-    if not batch:
-        return pl.DataFrame()
-    all_keys = list(dict.fromkeys(k for doc in batch for k in doc))
-    cols = {k: [doc.get(k) for doc in batch] for k in all_keys}
-    series_list = []
-    for k in all_keys:
+    def _column(self, name: str, values: list[Any]) -> pl.Series:
         try:
-            s = pl.Series(name=k, values=cols[k])
+            series = pl.Series(name=name, values=values)
         except (pl.exceptions.ComputeError, pl.exceptions.SchemaError, TypeError):
-            s = pl.Series(name=k, values=[_safe_dumps(v) for v in cols[k]], dtype=pl.String)
-        override = (schema_overrides or {}).get(k)
-        if override is not None:
-            s = _apply_series_override(s, k, cols[k], override)
-        series_list.append(s)
-    return pl.DataFrame(series_list)
-
-
-def normalize_null_dtypes(schema: pl.Schema, columns: tuple[str, ...]) -> dict[str, pl.DataType]:
-    """Normalize inferred types in selection order, treating absent fields as Null."""
-    result: dict[str, pl.DataType] = {}
-    for name in columns or schema:
-        dtype = schema.get(name, pl.Null())
-        if dtype == pl.Null:
-            result[name] = pl.String()
-        elif dtype == pl.List(pl.Null):
-            result[name] = pl.List(pl.String())
-        else:
-            result[name] = dtype
-    return result
-
-
-def align_to_schema(
-    df: pl.DataFrame,
-    schema: dict[str, pl.DataType],
-    table: str,
-) -> pl.DataFrame:
-    """Align a schemaless-path batch to the sample-inferred registered schema.
-
-    Args:
-        df:     Batch frame to align.
-        schema: Registered schema (column → dtype).
-        table:  Table or collection named in the records it logs.
-    """
-    if not schema:
-        return df
-    exprs: list[pl.Expr | pl.Series] = []
-    for col_name, target_dtype in schema.items():
-        if col_name not in df.columns:
-            exprs.append(pl.lit(None, dtype=target_dtype).alias(col_name))
-            continue
-        col_dtype = df[col_name].dtype
-        if col_dtype == target_dtype:
-            continue
-        if target_dtype == pl.String and isinstance(col_dtype, (pl.Struct, pl.List, pl.Array)):
-            exprs.append(_series_to_json_string(df[col_name]).alias(col_name))
-        elif col_dtype != pl.String:
-            exprs.append(df[col_name].cast(target_dtype, strict=False).alias(col_name))
-    if exprs:
-        df = df.with_columns(exprs)
-    new_cols = [c for c in df.columns if c not in schema]
-    if new_cols:
-        _log.warning(
-            ETLEvent.SOURCE_SCHEMA_DRIFTED,
-            extra={
-                ETLKey.TABLE: table,
-                ETLKey.COLUMNS: sorted(new_cols),
-                ETLKey.DRIFT: SchemaDrift.FIELDS_DROPPED,
-            },
-        )
-    return df[list(schema.keys())]
+            series = _document_json.series_of(name, values)
+        override = self.dtypes.get(name)
+        if override is None or series.dtype == override:
+            return series
+        if override == pl.String and isinstance(series.dtype, (pl.Struct, pl.List, pl.Array)):
+            return _document_json.series_of(name, values)
+        try:
+            return series.cast(override, strict=False)
+        except Exception as exc:
+            _log.debug(
+                ETLEvent.SOURCE_CAST_SKIPPED,
+                extra={ETLKey.COLUMNS: [name]},
+                exc_info=exc,
+            )
+            return series
 
 
 @dataclass(frozen=True, slots=True)
@@ -531,7 +508,7 @@ class DocumentReadSchema:
         """Return the schema registered with the scan plugin."""
         schema = dict(self.dtypes)
         if self.mode == ExtraFieldsMode.CAPTURE:
-            schema["_extra"] = pl.String()
+            schema[_EXTRA_COLUMN] = pl.String()
         return schema
 
     def apply(self, df: pl.DataFrame) -> pl.DataFrame:
@@ -562,20 +539,78 @@ class DocumentReadSchema:
                 )
             if self.mode == ExtraFieldsMode.CAPTURE:
                 extra_struct = pl.struct([df[c] for c in extra_cols])
-                extra_series = extra_struct.map_elements(_safe_dumps, return_dtype=pl.String).alias(
-                    "_extra"
-                )
+                extra_series = extra_struct.map_elements(
+                    _document_json.text_of, return_dtype=pl.String
+                ).alias(_EXTRA_COLUMN)
                 df = df[[c for c in df.columns if c not in extra_cols]].with_columns(extra_series)
             else:
                 df = df[[c for c in df.columns if c not in extra_cols]]
 
-        if self.mode == ExtraFieldsMode.CAPTURE and "_extra" not in df.columns:
-            df = df.with_columns(pl.lit(None, pl.String()).alias("_extra"))
+        if self.mode == ExtraFieldsMode.CAPTURE and _EXTRA_COLUMN not in df.columns:
+            df = df.with_columns(pl.lit(None, pl.String()).alias(_EXTRA_COLUMN))
 
         output_cols = list(self.dtypes.keys()) + (
-            ["_extra"] if self.mode == ExtraFieldsMode.CAPTURE else []
+            [_EXTRA_COLUMN] if self.mode == ExtraFieldsMode.CAPTURE else []
         )
         return df if df.columns == output_cols else df[output_cols]
+
+
+@dataclass(frozen=True, slots=True)
+class InferredReadSchema:
+    """Shape batches and register columns for a schemaless document read."""
+
+    registered: dict[str, pl.DataType]
+    table: str
+
+    @classmethod
+    def from_sample(
+        cls, frame: pl.DataFrame, columns: tuple[str, ...], *, table: str
+    ) -> InferredReadSchema:
+        """Infer from the first batch, in selection order; a Null or absent column is String.
+
+        A list of Null is a list of String.
+        """
+        schema = frame.schema
+        registered: dict[str, pl.DataType] = {}
+        for name in columns or schema:
+            dtype = schema.get(name, pl.Null())
+            if dtype == pl.Null:
+                registered[name] = pl.String()
+            elif dtype == pl.List(pl.Null):
+                registered[name] = pl.List(pl.String())
+            else:
+                registered[name] = dtype
+        return cls(registered, table)
+
+    def apply(self, df: pl.DataFrame) -> pl.DataFrame:
+        """Cast to the registered types, pad missing columns, drop and log the rest."""
+        if not self.registered:
+            return df
+        exprs: list[pl.Expr | pl.Series] = []
+        for col_name, target_dtype in self.registered.items():
+            if col_name not in df.columns:
+                exprs.append(pl.lit(None, dtype=target_dtype).alias(col_name))
+                continue
+            col_dtype = df[col_name].dtype
+            if col_dtype == target_dtype:
+                continue
+            if target_dtype == pl.String and isinstance(col_dtype, (pl.Struct, pl.List, pl.Array)):
+                exprs.append(_document_json.as_text(df[col_name]).alias(col_name))
+            elif col_dtype != pl.String:
+                exprs.append(df[col_name].cast(target_dtype, strict=False).alias(col_name))
+        if exprs:
+            df = df.with_columns(exprs)
+        new_cols = [c for c in df.columns if c not in self.registered]
+        if new_cols:
+            _log.warning(
+                ETLEvent.SOURCE_SCHEMA_DRIFTED,
+                extra={
+                    ETLKey.TABLE: self.table,
+                    ETLKey.COLUMNS: sorted(new_cols),
+                    ETLKey.DRIFT: SchemaDrift.FIELDS_DROPPED,
+                },
+            )
+        return df[list(self.registered.keys())]
 
 
 class _FieldDrift:
@@ -614,13 +649,6 @@ class _FieldDrift:
                     ETLKey.DRIFT: SchemaDrift.FIELDS_ABSENT,
                 },
             )
-
-
-def _serialize_fields(batch: list[dict[str, Any]], fields: set[str]) -> None:
-    for doc in batch:
-        for name in fields:
-            if name in doc and doc[name] is not None:
-                doc[name] = _safe_dumps(doc[name])
 
 
 class BatchFieldTypes:
@@ -723,7 +751,6 @@ class MongoBatchProcessor:
         self._table = declared_schema.table if declared_schema else table
         self._str_coercion_warned = False
         self._plan = _SchemaPlan.from_dtypes({})
-        self._planned_dtypes: dict[str, pl.DataType] = {}
         self._refused_values = 0
         self._field_drift = field_drift if field_drift is not None else _FieldDrift()
 
@@ -736,9 +763,8 @@ class MongoBatchProcessor:
             return pl.DataFrame()
         declared_dtypes = self._declared_schema.dtypes if self._declared_schema else None
         dtypes = declared_dtypes if declared_dtypes is not None else fallback_schema or {}
-        if dtypes != self._planned_dtypes:
+        if dtypes != self._plan.dtypes:
             self._plan = _SchemaPlan.from_dtypes(dtypes)
-            self._planned_dtypes = dict(dtypes)
         self._field_drift.observe(batch, self._table)
         self._serialize_string_fields(batch)
         field_types = BatchFieldTypes(
@@ -746,7 +772,7 @@ class MongoBatchProcessor:
         )
         to_serialize = self._report_conflicts(field_types, self._plan.dtype_decided)
         if to_serialize:
-            _serialize_fields(batch, to_serialize)
+            _document_json.serialize_fields(batch, to_serialize)
         self._refused_values += self._plan.canonicalize(
             batch,
             self._table,
@@ -771,7 +797,7 @@ class MongoBatchProcessor:
                 value = doc[name]
                 if isinstance(value, (dict, list)):
                     complex_fields.add(name)
-                doc[name] = _pre_serialize_value(value)
+                doc[name] = _document_json.declared_text_of(value)
         if complex_fields and not self._str_coercion_warned:
             _log.debug(
                 ETLEvent.SOURCE_STRING_FIELDS_SERIALISED,
@@ -815,7 +841,7 @@ class MongoBatchProcessor:
         try:
             return pl.from_dicts(
                 batch,
-                schema_overrides=self._planned_dtypes or None,
+                schema_overrides=self._plan.dtypes or None,
                 strict=False,
                 infer_schema_length=None,
             )
@@ -828,11 +854,11 @@ class MongoBatchProcessor:
                         ETLKey.SHAPE: _summarize_nested_shapes(batch[0]),
                     },
                 )
-            return _build_frame_fallback(batch, self._planned_dtypes)
+            return self._plan.build_frame_by_column(batch)
 
 
 __all__ = [
     "DocumentReadSchema",
+    "InferredReadSchema",
     "MongoBatchProcessor",
-    "align_to_schema",
 ]

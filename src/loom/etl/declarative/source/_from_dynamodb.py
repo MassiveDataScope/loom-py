@@ -126,8 +126,8 @@ class FromDynamoDB:
 
     def batch_size(self, n: int) -> FromDynamoDB:
         """Override the DynamoDB scan page size (``Limit`` per page, 1–10 000)."""
-        if not 1 <= n <= 10_000:
-            raise InvalidValue("batch_size must be between 1 and 10000")
+        if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= 10_000:
+            raise InvalidValue("batch_size must be an integer between 1 and 10000")
         return self._clone(_batch_size=n)
 
     def limit(self, n: int) -> FromDynamoDB:

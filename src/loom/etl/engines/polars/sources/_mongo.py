@@ -18,10 +18,9 @@ from loom.etl.declarative.source._from_mongo import FromMongo
 from loom.etl.declarative.source._specs import MongoSourceSpec
 from loom.etl.engines.polars.sources._mongo_batch import (
     DocumentReadSchema,
+    InferredReadSchema,
     MongoBatchProcessor,
     _FieldDrift,
-    align_to_schema,
-    normalize_null_dtypes,
 )
 from loom.etl.engines.polars.sources._mongo_bson import normalize_bson_doc
 from loom.etl.engines.polars.sources._mongo_predicate import MongoPredicateDialect
@@ -80,7 +79,7 @@ class MongoSourceReader:
             field_drift=_FieldDrift(),
         )
 
-        registered_schema = self._prepare_scan(
+        read_schema = self._prepare_scan(
             spec,
             collection,
             filter_dict,
@@ -101,14 +100,13 @@ class MongoSourceReader:
                 projection,
                 spec,
                 batch_processor(),
-                declared_schema,
-                registered_schema,
+                read_schema,
                 ScanRequest(with_columns, predicate, n_rows),
             )
 
         return register_io_source(
             _io_source,
-            schema=registered_schema,
+            schema=read_schema.registered,
             validate_schema=False,
             is_pure=False,
         )
@@ -121,9 +119,9 @@ class MongoSourceReader:
         projection: dict[str, Any] | None,
         declared_schema: DocumentReadSchema | None,
         batch_processor: MongoBatchProcessor,
-    ) -> dict[str, pl.DataType]:
+    ) -> DocumentReadSchema | InferredReadSchema:
         if declared_schema is not None:
-            return declared_schema.registered
+            return declared_schema
         return self._infer_schema_from_first_batch(
             collection, filter_dict, projection, spec, batch_processor
         )
@@ -135,7 +133,7 @@ class MongoSourceReader:
         projection: dict[str, Any] | None,
         spec: Any,
         batch_processor: MongoBatchProcessor,
-    ) -> dict[str, pl.DataType]:
+    ) -> InferredReadSchema:
         cursor = self._open_cursor(collection, filter_dict, projection, spec.batch_size, spec.limit)
         inference_size = min(spec.batch_size, 1024)
         docs: list[dict[str, Any]] = []
@@ -146,12 +144,14 @@ class MongoSourceReader:
                     break
         finally:
             cursor.close()
-        schema = normalize_null_dtypes(batch_processor.build_frame(docs).schema, spec.columns)
+        read_schema = InferredReadSchema.from_sample(
+            batch_processor.build_frame(docs), spec.columns, table=spec.collection
+        )
         _log.info(
             ETLEvent.SOURCE_SCHEMA_INFERRED,
             extra={ETLKey.TABLE: collection.name, ETLKey.ROWS: len(docs)},
         )
-        return schema  # noqa: RET504
+        return read_schema  # noqa: RET504
 
     def _open_cursor(
         self,
@@ -182,8 +182,7 @@ class MongoSourceReader:
         projection: dict[str, Any] | None,
         spec: MongoSourceSpec,
         batch_processor: MongoBatchProcessor,
-        declared_schema: DocumentReadSchema | None,
-        registered_schema: dict[str, pl.DataType],
+        read_schema: DocumentReadSchema | InferredReadSchema,
         request: ScanRequest,
     ) -> Iterator[pl.DataFrame]:
         budget = request.row_budget(spec.limit)
@@ -198,6 +197,7 @@ class MongoSourceReader:
         serialization_failures_mark = _serialization_stats.failures
         try:
             documents = iter(() if cursor is None else cursor)
+            registered = read_schema.registered
             while True:
                 batch = [
                     normalize_bson_doc(doc, extended_json=spec.normalize_extended_json)
@@ -206,11 +206,9 @@ class MongoSourceReader:
                 if not batch:
                     return
                 rows = len(batch)
-                frame = batch_processor.build_frame(batch, fallback_schema=registered_schema)
-                if declared_schema is not None:
-                    frame = declared_schema.apply(frame)
-                else:
-                    frame = align_to_schema(frame, registered_schema, table=spec.collection)
+                frame = read_schema.apply(
+                    batch_processor.build_frame(batch, fallback_schema=registered)
+                )
                 total_rows += rows
                 batches_yielded += 1
                 _log.log(

@@ -154,6 +154,8 @@ class TestBatchSize:
         [
             pytest.param(0, id="batch_size_zero_raises"),
             pytest.param(10001, id="batch_size_too_high_raises"),
+            pytest.param(2.5, id="batch_size_not_integer_raises"),
+            pytest.param(True, id="batch_size_bool_raises"),
         ],
     )
     def test_batch_size_out_of_range_raises(self, batch_size: int) -> None:
@@ -220,9 +222,10 @@ class TestRepr:
 
 
 class TestDynamoDbSourceSpecValidation:
-    def test_batch_size_out_of_range_raises(self) -> None:
-        with pytest.raises(ValueError, match="batch_size"):
-            make(DynamoDBSourceSpec, alias="orders", table="orders", batch_size=0)
+    @pytest.mark.parametrize("batch_size", [0, 2.5, True], ids=["zero", "not_integer", "bool"])
+    def test_batch_size_out_of_range_raises(self, batch_size: float) -> None:
+        with pytest.raises(InvalidValue, match="batch_size"):
+            make(DynamoDBSourceSpec, alias="orders", table="orders", batch_size=batch_size)
 
     def test_total_segments_out_of_range_raises(self) -> None:
         with pytest.raises(ValueError, match="total_segments"):
