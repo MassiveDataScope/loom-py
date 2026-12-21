@@ -63,8 +63,8 @@ def create_app(
             with no *config_paths* and no *config_dir*, ``LOOM_CONFIG_DIR`` or ``./config``.
         environment: Environment of the application; overrides ``LOOM_ENV``.
         code_path: Overrides ``app.code_path``, relative to the first config file.
-        resolvers: Resolvers for ``${name:key}`` placeholders, ahead of the
-            built-in ``secrets`` and ``ssm``.
+        resolvers: Resolvers for ``${name:key}`` placeholders; the name
+            ``secrets`` is loom's own and refused.
         installed: The entry points plugins resolve from; read from the environment when
             omitted. Add entries with ``InstalledEntryPoints.read().with_entries(...)``.
             An ``InstalledEntryPoints(...)`` built by hand is the whole set: loom's own

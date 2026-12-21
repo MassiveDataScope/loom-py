@@ -264,6 +264,10 @@ class DsnRef(Dsn):
         """Whether the address carries a user, as :meth:`Dsn.has_userinfo` reads it."""
         return self._address().has_userinfo()
 
+    def carries_secret(self) -> bool:
+        """Whether the address carries a secret, as :meth:`Dsn.carries_secret` reads it."""
+        return self._address().carries_secret()
+
     def _address(self) -> Dsn:
         return Dsn(self._secret.reveal())
 

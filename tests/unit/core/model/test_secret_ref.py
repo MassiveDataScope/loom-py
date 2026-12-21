@@ -100,6 +100,11 @@ class TestSecretRefReveal:
             "***",
         )
 
+    def test_an_address_tells_from_the_secret_whether_it_carries_one(
+        self, opener: RecordingOpener
+    ) -> None:
+        assert SecretRef("db_url").bound(opener).as_dsn().carries_secret()
+
     def test_a_free_mapping_reveals_the_references_it_nests(self, opener: RecordingOpener) -> None:
         bound = SecretRef("api_key").bound(opener)
         options = RedactedMap({"auth": {"tokens": [bound]}, "retries": 3})

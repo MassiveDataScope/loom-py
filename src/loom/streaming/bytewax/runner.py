@@ -257,9 +257,8 @@ class StreamingRunner:
             flow: Flow to compile.
             path: Local path or cloud URI of the YAML config file, or a local
                 config directory: ``base.yaml`` then ``<environment>.yaml``.
-            resolvers: Resolvers for ``${name:key}`` placeholders, registered
-                before the built-in ``secrets`` and ``ssm`` defaults.  A
-                resolver named like a default replaces it.
+            resolvers: Resolvers for ``${name:key}`` placeholders; the name
+                ``secrets`` is loom's own and refused.
             observability: Optional runtime override.
             environment: Environment of the run; overrides ``LOOM_ENV``.
             installed: The entry points plugins resolve from; read from the environment when

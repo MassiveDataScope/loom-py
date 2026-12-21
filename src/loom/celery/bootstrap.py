@@ -116,9 +116,8 @@ def bootstrap_worker(
             scan does not find is refused.
         execution_observer: Optional execution observer forwarded to the compiler and
             executor.
-        resolvers: Resolvers for ``${name:key}`` placeholders, registered
-            before the built-in ``secrets`` and ``ssm`` defaults.  A resolver
-            named like a default replaces it.
+        resolvers: Resolvers for ``${name:key}`` placeholders; the name
+            ``secrets`` is loom's own and refused.
         installed: The entry points plugins resolve from; read from the environment when
             omitted. Add entries with ``InstalledEntryPoints.read().with_entries(...)``.
             An ``InstalledEntryPoints(...)`` built by hand is the whole set: loom's own

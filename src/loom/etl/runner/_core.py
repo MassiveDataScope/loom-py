@@ -293,9 +293,8 @@ class ETLRunner:
         leave it.
 
         Args:
-            resolvers: Resolvers for ``${name:key}`` placeholders, registered
-                before the built-in ``secrets`` and ``ssm`` defaults.  A
-                resolver named like a default replaces it.
+            resolvers: Resolvers for ``${name:key}`` placeholders; the name
+                ``secrets`` is loom's own and refused.
             extra_observers: Optional additional :class:`LifecycleObserver`
                 instances forwarded to :meth:`from_config`.
             environment: Environment of the run; overrides ``LOOM_ENV``. Picks

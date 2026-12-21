@@ -99,9 +99,8 @@ def create_app(
             avoid ``ValueError: Duplicated timeseries`` when multiple apps with
             ``observability.prometheus.enabled: true`` are created in the same
             process.
-        resolvers: Resolvers for ``${name:key}`` placeholders, registered
-            before the built-in ``secrets`` and ``ssm`` defaults.  A resolver
-            named like a default replaces it.
+        resolvers: Resolvers for ``${name:key}`` placeholders; the name
+            ``secrets`` is loom's own and refused.
         installed: The entry points plugins resolve from; read from the
             environment when omitted. Add entries with
             ``InstalledEntryPoints.read().with_entries(...)``. An
