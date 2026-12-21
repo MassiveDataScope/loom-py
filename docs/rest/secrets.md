@@ -110,6 +110,10 @@ placeholder.
 
 ## Limits
 
+- A secret written as a `value` is plain text in a local file, so it is not
+  closed to a service that does not list it: `raw`, `document` and a dump of
+  the configuration show it. Only a local command or a test reads one, since
+  `loom.secrets.E004` refuses a `value` in every deployed environment.
 - A `${secret:<name>}` is the whole value of its key. Written inside a longer
   text, a secret the service does not list fails the read of its section with a
   `ConfigError` naming it, since the text cannot be built without it.
