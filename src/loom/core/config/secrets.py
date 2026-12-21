@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any, Final, cast
 
 from loom.core.config._interpolations import referenced_keys
 from loom.core.config.errors import ConfigError
-from loom.core.config.keys import INTERPOLATION, ConfigSection
+from loom.core.config.keys import FASTAPI_ENTRY, INTERPOLATION, ConfigSection
 from loom.core.config.loader import config_strings, convert_section
 from loom.core.model import LoomFrozenStruct
 from loom.core.model.redaction import Secret
@@ -189,9 +189,10 @@ class SecretGrant:
         """The secrets *service* lists in *document*, as written.
 
         Without *service*, the service ``app.entry`` names, as a deployment sets
-        it with ``LOOM__APP__ENTRY``. Without ``app.entry``, or without services,
-        every secret opens. A *service*, or an ``app.entry``, that names no
-        declared service grants none.
+        it with ``LOOM__APP__ENTRY``. Without ``app.entry``, without services, or
+        with the FastAPI entry, which serves no service, every secret opens. A
+        *service*, or an ``app.entry``, that names no declared service grants
+        none.
 
         Raises:
             ConfigError: When ``app.entry`` is a placeholder, whose service no
@@ -206,7 +207,7 @@ class SecretGrant:
         if service is None:
             app = document.get(ConfigSection.APP)
             entry = app.get("entry") if isinstance(app, Mapping) else None
-            if not isinstance(entry, str) or not declared:
+            if not isinstance(entry, str) or not declared or entry == FASTAPI_ENTRY:
                 return cls()
             if INTERPOLATION in entry:
                 raise ConfigError(

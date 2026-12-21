@@ -159,6 +159,11 @@ class TestWhoOpensASecret:
         with pytest.raises(SecretNotGranted):
             payments.api_key.reveal()
 
+    def test_the_fastapi_entry_opens_every_secret(self, shop_config: ShopConfig) -> None:
+        config = shop_config(app={"name": "shop", "entry": "fastapi"})
+
+        assert config.section("payments", PaymentsConfig).api_key.reveal() == "fetched-key"
+
     def test_an_app_entry_naming_no_declared_service_opens_no_secret(
         self, shop_config: ShopConfig, secret_island: FakeAwsIsland
     ) -> None:

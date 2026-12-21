@@ -113,7 +113,8 @@ does not see a copy made by a resolver of your own.
 - When services are declared, `app.entry` decides which secrets open before
   any section is read. It is written as it is, or set with `LOOM__APP__ENTRY`:
   a placeholder fails, and a name that is no declared service opens none.
-  Without `app.entry`, as a local command or a test runs, every secret opens.
+  Without `app.entry`, as a local command or a test runs, and with
+  `app.entry: fastapi`, which serves no service, every secret opens.
 - A secret written as a `value` is plain text in a local file, so it is not
   closed to a service that does not list it: `raw`, `document` and a dump of
   the configuration show it. Only a local command or a test reads one, since
