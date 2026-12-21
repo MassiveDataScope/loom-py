@@ -686,6 +686,20 @@ type = "forbidden"
 source_modules = ["loom.etl"]
 forbidden_modules = ["loom.prefect", "prefect"]
 
+[[tool.importlinter.contracts]]
+name = "Only the engines and testing import Polars or Spark"
+type = "forbidden"
+source_modules = ["loom.etl"]
+forbidden_modules = ["polars", "pyspark"]
+allow_indirect_imports = true
+ignored_imports = [
+    "loom.etl.engines.** -> polars",
+    "loom.etl.engines.** -> pyspark",
+    "loom.etl.testing.** -> polars",
+    "loom.etl.testing.** -> pyspark",
+    "loom.etl.runner._core -> pyspark",
+]
+
 [tool.commitizen]
 name = "cz_conventional_commits"
 tag_format = "v$version"
