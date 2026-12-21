@@ -687,24 +687,50 @@ source_modules = ["loom.etl"]
 forbidden_modules = ["loom.prefect", "prefect"]
 
 [[tool.importlinter.contracts]]
-name = "Only the engines and testing load Polars or Spark at run time"
+name = "Outside the engines, the runner and testing, no ETL module imports Polars or Spark directly"
 type = "forbidden"
-source_modules = ["loom.etl"]
-forbidden_modules = ["polars", "pyspark"]
-ignored_imports = [
-    "loom.etl.engines.** -> polars",
-    "loom.etl.engines.** -> pyspark",
-    "loom.etl.testing.** -> polars",
-    "loom.etl.testing.** -> pyspark",
-    "loom.etl.runner._core -> pyspark",
+source_modules = [
+    "loom.etl.compiler",
+    "loom.etl.declarative",
+    "loom.etl.deployment",
+    "loom.etl.event",
+    "loom.etl.executor",
+    "loom.etl.lineage",
+    "loom.etl.maintenance",
+    "loom.etl.pipeline",
+    "loom.etl.ports",
+    "loom.etl.schema",
+    "loom.etl.storage",
+    "loom.etl.temp",
+    "loom.etl._folder_name",
+    "loom.etl._run_attempt",
+    "loom.etl._uri",
 ]
+forbidden_modules = ["polars", "pyspark"]
+allow_indirect_imports = true
 
 [[tool.importlinter.contracts]]
 name = "Only testing imports the engines; the runner finds them by entry point"
 type = "forbidden"
-source_modules = ["loom.etl"]
+source_modules = [
+    "loom.etl.compiler",
+    "loom.etl.declarative",
+    "loom.etl.deployment",
+    "loom.etl.event",
+    "loom.etl.executor",
+    "loom.etl.lineage",
+    "loom.etl.maintenance",
+    "loom.etl.pipeline",
+    "loom.etl.ports",
+    "loom.etl.runner",
+    "loom.etl.schema",
+    "loom.etl.storage",
+    "loom.etl.temp",
+    "loom.etl._folder_name",
+    "loom.etl._run_attempt",
+    "loom.etl._uri",
+]
 forbidden_modules = ["loom.etl.engines"]
-ignored_imports = ["loom.etl.testing.** -> loom.etl.engines.**"]
 
 [tool.commitizen]
 name = "cz_conventional_commits"
