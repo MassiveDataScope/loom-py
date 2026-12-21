@@ -8,6 +8,11 @@ configured key. ``signing: unsigned`` lets any client forge a position, and
 fails at startup anyway; the check reports it in ``loom check --deploy`` too.
 Without the section no cursor is issued and nothing is checked.
 
+``loom.cursors.E002``: a service opens a store but does not open the secret of
+every signing key. Each key is a secret read by its name, and
+``stores.settings`` gives no service a secret, so every service that opens a
+store lists the secrets of the keys under ``services.<service>.secrets``.
+
 The check reads the keys as written and resolves no placeholder, so it runs
 in CI without the keys themselves: ``signing`` must be absent or the literal
 ``signed``, and ``current_key_id`` a literal entry of ``keys``.
@@ -18,6 +23,9 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Final
 
 from loom.core.checks import CheckSet, Finding
+from loom.core.config.keys import ConfigSection
+from loom.core.config.secret_reads import SecretReads
+from loom.core.config.secrets import ServiceSecrets
 from loom.core.stores.repository.cursor import CURSOR_SIGNING_CHECK, CURSORS_SECTION, CursorConfig
 
 if TYPE_CHECKING:
@@ -30,9 +38,11 @@ _SECTION = CURSORS_SECTION
 _SIGNED = CursorConfig().signing
 _HINT = (
     f"drop {_SECTION}.signing from the deployed configuration (signed is the default) "
-    f"and set {_SECTION}.current_key_id and {_SECTION}.keys, each key read from a "
-    "mounted file (path) or an injected secret variable (env)."
+    f"and set {_SECTION}.current_key_id and {_SECTION}.keys, each key a secret read by "
+    "its name: ${secrets:<name>}."
 )
+CURSOR_KEY_GRANT_CHECK: Final = "loom.cursors.E002"
+"""The id of the check that every service opening a store opens the cursor keys."""
 
 
 @CHECKS.register(CURSOR_SIGNING_CHECK)
@@ -58,4 +68,30 @@ def _cursors_signed(config: ConfigContext) -> Finding | None:
     )
 
 
-__all__ = ["CHECKS"]
+@CHECKS.register(CURSOR_KEY_GRANT_CHECK)
+def _cursor_keys_opened(config: ConfigContext) -> Finding | None:
+    written = config.raw(_SECTION)
+    if not isinstance(written, dict) or written.get("signing", _SIGNED) != _SIGNED:
+        return None
+    keys = {name for _key, name in SecretReads(written.get("keys")).names()}
+    services = ServiceSecrets(config.document())
+    missing = {
+        service: sorted(keys - (services.grant(service).names or frozenset()))
+        for service, declared in services.declared.items()
+        if declared.get(ConfigSection.STORES)
+    }
+    lacking = {service: names for service, names in missing.items() if names}
+    if not lacking:
+        return None
+    return Finding(
+        message="; ".join(
+            f"{ConfigSection.SERVICES}.{service} opens a store but not the cursor key "
+            f"secrets {', '.join(map(repr, names))}"
+            for service, names in sorted(lacking.items())
+        ),
+        hint=f"list the secrets of {_SECTION}.keys under services.<service>.secrets of every "
+        "service that opens a store: stores.settings gives no service a secret.",
+    )
+
+
+__all__ = ["CHECKS", "CURSOR_KEY_GRANT_CHECK"]

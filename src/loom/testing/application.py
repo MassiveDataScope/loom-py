@@ -154,8 +154,7 @@ class TestApp:
         return copied
 
     def _project(self, workspace: Path) -> Project:
-        key = workspace / "cursor.key"
-        key.write_text(base64.b64encode(secrets.token_bytes(MIN_KEY_BYTES)).decode())
+        key = base64.b64encode(secrets.token_bytes(MIN_KEY_BYTES)).decode()
         config = ConfigContext.from_dict(
             {
                 "app": {"name": "test-app", "job_service": "inline"},
@@ -169,7 +168,7 @@ class TestApp:
                         "cursors": {
                             "signing": "signed",
                             "current_key_id": "test",
-                            "keys": {"test": {"path": str(key)}},
+                            "keys": {"test": key},
                         }
                     },
                 },

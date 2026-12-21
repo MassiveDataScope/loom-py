@@ -84,11 +84,9 @@ def store_context(store: Mapping[str, object] | None = None, **sections: object)
 
 
 @pytest.fixture
-def signed_cursors(tmp_path: Path) -> dict[str, Any]:
-    """Provide a ``stores.settings`` section with a signing key on disk."""
-    key = tmp_path / "cursor.key"
-    key.write_text(base64.b64encode(secrets.token_bytes(32)).decode(), encoding="utf-8")
-    keys = {"k1": {"path": str(key)}}
+def signed_cursors() -> dict[str, Any]:
+    """Provide a ``stores.settings`` section with a literal signing key."""
+    keys = {"k1": base64.b64encode(secrets.token_bytes(32)).decode()}
     return {"cursors": {"signing": "signed", "current_key_id": "k1", "keys": keys}}
 
 

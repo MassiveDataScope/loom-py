@@ -48,7 +48,7 @@ from loom.core.stores.catalog import (
     StoreSetting,
 )
 from loom.core.stores.elevation import ScopedElevationSink
-from loom.core.stores.repository import RepositoryCatalog
+from loom.core.stores.repository import CursorCodec, RepositoryCatalog
 from loom.core.stores.uow.abc import UnitOfWorkFactory
 from loom.core.stores.uow.coordinator import ROLLBACK_TIMEOUT_S, OrderedCommits
 from loom.core.use_case.factory import ModelRead
@@ -139,7 +139,8 @@ class Stores:
                 f"{ConfigSection.STORES}.{default_label} would report its readiness under the "
                 f"key of {DEFAULT_STORE_PATH}, named after its backend; rename the store"
             )
-        cursor_codec = recipe.build_cursor_codec(ctx)
+        opened = any(spec is None or spec.opened for spec in map(catalog.specs.get, stores))
+        cursor_codec = recipe.build_cursor_codec(ctx) if opened else CursorCodec.disabled()
         wirings: dict[StoreKey, StoreWiring] = {}
         for key, models in stores.items():
             spec = catalog.specs.get(key)

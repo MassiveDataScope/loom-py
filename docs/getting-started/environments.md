@@ -175,6 +175,7 @@ In `config/production.yaml`:
 ```yaml
 secrets:
   jwt: {file: /run/secrets/jwt}
+  cursor_2026_10: {file: /run/secrets/cursor-2026-10}
 app:
   rest:
     docs_url: null
@@ -191,7 +192,7 @@ stores:
     cursors:
       current_key_id: "2026-10"
       keys:
-        "2026-10": {path: /run/secrets/cursor-2026-10}
+        "2026-10": ${secrets:cursor_2026_10}
 ```
 
 ```bash
@@ -367,10 +368,6 @@ injects them as variables, and the YAML references them with
         {
           "name": "PAYMENTS_API_KEY",
           "valueFrom": "arn:aws:ssm:eu-west-1:123456789012:parameter/store/payments-api-key"
-        },
-        {
-          "name": "CURSOR_KEY_2026_10",
-          "valueFrom": "arn:aws:secretsmanager:eu-west-1:123456789012:secret:store/cursor-2026-10"
         }
       ]
     }
@@ -381,12 +378,14 @@ injects them as variables, and the YAML references them with
 In `config/base.yaml`:
 
 ```yaml
+secrets:
+  cursor_2026_10: {secretsmanager: store/cursor-2026-10}
 stores:
   settings:
     cursors:
       current_key_id: "2026-10"
       keys:
-        "2026-10": {env: CURSOR_KEY_2026_10}
+        "2026-10": ${secrets:cursor_2026_10}
   default:
     backend: sqlalchemy
     url: ${oc.env:DATABASE_URL}
@@ -468,6 +467,7 @@ check fails startup, a `W` check logs a warning.
 | `loom.logger.E002` | `observability.log.level` or `named_levels` values are not a log level (`DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`, in capitals); one finding names every one. |
 | `loom.discovery.W001` | A required group of `app.entry_points` has no installed entry point: it adds nothing to the scan. A typo in the name shows here; declare a legitimately empty group as `{group: <name>, optional: true}` to leave it out of the check. |
 | `loom.cursors.E001` | `stores.settings.cursors` is configured and pagination cursors are not signed with a configured key (without that section no cursor is issued and nothing is checked): `stores.settings.cursors.signing` is set to anything but the literal `signed`, or `current_key_id` names no entry of `keys`. |
+| `loom.cursors.E002` | Cursors are signed and a service that opens a store does not list, under `services.<service>.secrets`, the secret of every key of `stores.settings.cursors.keys`. `stores.settings` gives no service a secret. |
 
 Processes that serve no HTTP (the worker and the runners) skip the
 `loom.rest` checks. A runner built from a whole configuration (a file, a

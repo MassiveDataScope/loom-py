@@ -19,7 +19,6 @@ from loom.core.stores.repository.cursor import (
     Cursor,
     CursorCodec,
     CursorConfig,
-    CursorKeySource,
 )
 from loom.core.stores.repository.mutation import MutationEvent
 from loom.core.stores.repository.query import (
@@ -77,7 +76,6 @@ __all__ = [
     "Cursor",
     "CursorCodec",
     "CursorConfig",
-    "CursorKeySource",
     "CursorResult",
     "FilterGroup",
     "FilterOp",

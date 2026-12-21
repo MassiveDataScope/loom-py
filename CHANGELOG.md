@@ -127,6 +127,11 @@
   every service and absent from the manifest. Declare the file and read it by name:
   `secrets.jwt: {file: /run/secrets/jwt}` and `app.rest.auth.jwt.secret: ${secrets:jwt}`. A
   configuration that still writes `secret_path` fails to load naming the unknown field.
+- **Stores:** each key of `stores.settings.cursors.keys` is a secret read by its name
+  (`"2026-10": ${secrets:cursor_2026_10}`); the `path` and `env` key sources are removed and
+  fail to load. `stores.settings` gives no service a secret, so every service that opens a store
+  lists the cursor key secrets under `services.<service>.secrets`; the new deploy check
+  `loom.cursors.E002` names each one that does not.
 - **Serverless:** a service opens only the secrets it lists under `services.<name>.secrets` and
   those the stores it opens read directly in `stores.<store>` (not `stores.settings`, nor a
   value copied from another key), so a store's credentials are not declared twice. A secret the

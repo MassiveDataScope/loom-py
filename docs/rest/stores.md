@@ -60,7 +60,7 @@ store cannot take that name. It has two keys, each global:
 stores:
   settings:
     rollback_timeout: 5
-    cursors: {current_key_id: "2026-10", keys: {"2026-10": {env: CURSOR_KEY_2026_10}}}
+    cursors: {current_key_id: "2026-10", keys: {"2026-10": "${secrets:cursor_2026_10}"}}
   default:
     backend: sqlalchemy
     url: ${oc.env:DATABASE_URL}
@@ -448,19 +448,26 @@ file of the environment that needs it:
 In `production.yaml`:
 
 ```yaml
+secrets:
+  cursor_2026_10: {ssm: /shop/production/cursor-2026-10}
+  cursor_2026_07: {ssm: /shop/production/cursor-2026-07}
 stores:
   settings:
     cursors:
       current_key_id: "2026-10"
       keys:
-        "2026-10": {env: CURSOR_KEY_2026_10}
-        "2026-07": {env: CURSOR_KEY_2026_07}
+        "2026-10": ${secrets:cursor_2026_10}
+        "2026-07": ${secrets:cursor_2026_07}
+services:
+  api:
+    stores: [default]
+    secrets: [cursor_2026_10, cursor_2026_07]
 ```
 
 | Key | Meaning |
 |---|---|
 | `current_key_id` | Signs new tokens. |
-| `keys` | Every key that still verifies. |
+| `keys` | Every key that still verifies, each a secret read by its name. |
 
 In `local.yaml`:
 
@@ -509,9 +516,11 @@ when the section is absent (see
 [Environments](../getting-started/environments.md#deploy-checks)).
 `stores.settings.cursors` cannot be set from a `LOOM__*` variable in those
 environments: it is not on the override allowlist, and no `config.overridable`
-entry may open a key under it. A key's `env` source names
-the variable holding the key, which must not start with `LOOM_`; on ECS it is
-a `secrets` entry of the task definition.
+entry may open a key under it. Each key is a secret declared under `secrets:`
+and read by its name (see [Secrets](secrets.md)). `stores.settings` gives no
+service a secret, so every service that opens a store lists the key secrets
+under `services.<service>.secrets`; the deploy check `loom.cursors.E002` names
+each service that opens a store without them.
 
 Decoding is strict in every mode: a token that is not
 unpadded base64url, a payload that is not the token record, a datetime key
