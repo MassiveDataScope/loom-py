@@ -10,6 +10,7 @@ import pytest
 
 from loom.connections.aws import AwsSecretReader
 from loom.core.config import ConfigContext, ConfigError
+from loom.core.model.redaction import Secret
 from tests.integration.aws.conftest import AwsClientFactory, ConfigWriter, unique
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(60)]
@@ -57,18 +58,21 @@ def stored(request: pytest.FixtureRequest, aws: AwsClientFactory) -> Iterator[_S
     value.delete()
 
 
-def _load(write_config: ConfigWriter, entry: dict[str, str]) -> ConfigContext:
+def _referenced(write_config: ConfigWriter, entry: dict[str, str]) -> Secret[object]:
     path = write_config({"secrets": {"stored": entry}, _SECTION: {"resolved": "${secrets:stored}"}})
-    return ConfigContext.from_yaml(str(path), secret_reader=AwsSecretReader())
+    config = ConfigContext.from_yaml(str(path), secret_reader=AwsSecretReader())
+    reference = config.section(_SECTION, dict[str, object])["resolved"]
+    assert isinstance(reference, Secret)
+    return reference
 
 
 class TestResolvers:
     def test_a_placeholder_resolves_from_the_emulator_aws_names(
         self, write_config: ConfigWriter, stored: _Stored
     ) -> None:
-        config = _load(write_config, stored.entry)
+        reference = _referenced(write_config, stored.entry)
 
-        assert config.section(_SECTION, dict[str, object])["resolved"] == stored.expected
+        assert reference.reveal() == stored.expected
 
     @pytest.mark.parametrize(
         ("entry", "code"),
@@ -81,7 +85,7 @@ class TestResolvers:
     def test_a_missing_value_fails_naming_the_aws_error_code(
         self, write_config: ConfigWriter, entry: dict[str, str], code: str
     ) -> None:
-        config = _load(write_config, entry)
+        reference = _referenced(write_config, entry)
 
         with pytest.raises(ConfigError, match=code):
-            config.section(_SECTION, dict[str, object])
+            reference.reveal()
