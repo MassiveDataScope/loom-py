@@ -199,7 +199,7 @@ class TempStore:
         """Refuse an attempt this store could not keep results for, before it runs.
 
         Raises:
-            InvalidValue: When its run key or its id cannot name a folder.
+            InvalidValue: When its id cannot name a folder.
         """
         self._root.folders(attempt)
 
@@ -236,7 +236,7 @@ class TempStore:
         As in :meth:`close_attempt`, a failed deletion is logged and never raised.
 
         Raises:
-            InvalidValue: When *run_key* cannot name a folder.
+            InvalidValue: When *run_key* breaks the rule of a run key.
         """
         self._delete(self._root.run_key(run_key))
 

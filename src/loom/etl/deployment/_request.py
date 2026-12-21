@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Any
 
 from loom.core.model import LoomFrozenStruct
-from loom.etl._run_attempt import RunAttempt
+from loom.etl._run_attempt import RunAttempt, _RunKey
 
 
 class DeploymentRunRequest(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fields=True):
@@ -16,8 +16,9 @@ class DeploymentRunRequest(LoomFrozenStruct, frozen=True, kw_only=True, forbid_u
     Args:
         params: Parameters of the run; a value may be a placeholder such as
             ``${yesterday}``. Leave it out when the launcher passes decoded ones.
-        run_key: The unit of work, used as given. ``None`` takes it from the
-            run key field of the deployment.
+        run_key: The unit of work, used as given: 1 to 255 lower-case ASCII
+            letters, digits, ``-`` and ``_``. ``None`` takes it from the run key
+            field of the deployment.
         launch: Name the launcher gives this execution, such as a Prefect flow
             run id, the same when it tries or delivers the execution again: one that
             worked on a run that is completed then runs nothing. It is the unit of work of a
@@ -27,6 +28,10 @@ class DeploymentRunRequest(LoomFrozenStruct, frozen=True, kw_only=True, forbid_u
         anchor: Instant the placeholders count from; ``None`` for now.
         environment: Environment the launch is meant for. The run fails when the
             process is in another one.
+
+    Raises:
+        InvalidValue: When *run_key* breaks the rule of a run key. Decoding a request
+            from JSON reports the same refusal as ``msgspec.ValidationError``.
     """
 
     params: dict[str, Any] = {}
@@ -35,6 +40,10 @@ class DeploymentRunRequest(LoomFrozenStruct, frozen=True, kw_only=True, forbid_u
     include: tuple[str, ...] | None = None
     anchor: datetime | None = None
     environment: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.run_key is not None:
+            _RunKey(self.run_key)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

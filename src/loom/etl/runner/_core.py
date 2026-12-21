@@ -454,7 +454,7 @@ class ETLRunner:
         Raises:
             InvalidUse: When a selected step writes or reads a ``RUN_KEY`` temporary
                 and *attempt* has no run key. No step has run.
-            InvalidValue: When temporaries are configured and the run key cannot
+            InvalidValue: When temporaries are configured and the attempt id cannot
                 name a folder. No step has run.
         """
         compiled = plan = self._compiler.compile(pipeline)

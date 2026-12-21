@@ -14,8 +14,11 @@ from types import SimpleNamespace
 
 import polars as pl
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 from prefect.events import DeploymentEventTrigger
 
+from loom.etl._run_attempt import _RunKey
 from loom.etl.temp._paths import TempRoot
 from loom.prefect import FlowIdentity as RootFlowIdentity
 from loom.prefect import deploy_flow, maintenance_flow
@@ -125,6 +128,15 @@ class TestFlowIdentity:
 
         assert len({root.run_key(key) for key in keys}) == 2
         assert max(map(len, keys)) <= 255
+
+    @given(
+        flow=st.text(st.characters(exclude_categories=("Cs",), exclude_characters="/"), min_size=1),
+        value=st.text(st.characters(exclude_categories=("Cs",)), max_size=300),
+    )
+    def test_every_run_key_keeps_the_rule_of_a_run_key(self, flow: str, value: str) -> None:
+        key = FlowIdentity.named(flow).run_key(value)
+
+        assert _RunKey(key) == key
 
     def test_it_is_exported_from_loom_prefect(self) -> None:
         assert RootFlowIdentity is FlowIdentity

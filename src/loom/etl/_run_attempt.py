@@ -3,10 +3,44 @@
 from __future__ import annotations
 
 import dataclasses
+import re
 from dataclasses import dataclass
-from typing import Any, Self
+from typing import Any, ClassVar, Self
 
+from loom.core.errors import InvalidValue
 from loom.core.uuid7 import uuid7
+
+
+class _RunKey(str):
+    """A run key: 1 to 255 lower-case ASCII letters, digits, ``-`` and ``_``.
+
+    A key that breaks the rule is refused, never rewritten: rewriting would
+    give ``Sales`` and ``sales`` one lock and one progress.
+
+    Attributes:
+        UNSAFE: A character that cannot be part of a run key.
+        MAX_LENGTH: The most characters a run key has.
+
+    Args:
+        key: The key to check.
+
+    Raises:
+        InvalidValue: When *key* is empty, longer than ``MAX_LENGTH`` or has an
+            unsafe character.
+    """
+
+    __slots__ = ()
+
+    UNSAFE: ClassVar[re.Pattern[str]] = re.compile(r"[^a-z0-9_-]")
+    MAX_LENGTH: ClassVar[int] = 255
+
+    def __new__(cls, key: str) -> Self:
+        if not key or len(key) > cls.MAX_LENGTH or cls.UNSAFE.search(key):
+            raise InvalidValue(
+                f"run_key is refused: a run key is 1 to {cls.MAX_LENGTH} "
+                "lower-case ASCII letters, digits, '-' and '_'."
+            )
+        return super().__new__(cls, key)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -20,8 +54,12 @@ class RunAttempt:
         run_id: The run, the same on every attempt.
         attempt_id: This execution, new on every attempt.
         number: Position of the attempt in its run, from 1.
-        run_key: The unit of work, such as ``"sales-daily-2026-12-18"``. ``None``
-            for a run that nothing resumes.
+        run_key: The unit of work, such as ``"sales-daily-2026-12-18"``: 1 to 255
+            lower-case ASCII letters, digits, ``-`` and ``_``. ``None`` for a run
+            that nothing resumes.
+
+    Raises:
+        InvalidValue: When *run_key* breaks the rule of a run key.
 
     Example::
 
@@ -32,6 +70,10 @@ class RunAttempt:
     attempt_id: str
     number: int = 1
     run_key: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.run_key is not None:
+            _RunKey(self.run_key)
 
     @classmethod
     def first(cls, *, run_key: str | None = None) -> Self:

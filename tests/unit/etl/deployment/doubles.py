@@ -76,6 +76,16 @@ class _WriteConflict(Exception):
     response = {"Error": {"Code": "ConditionalRequestConflict"}}
 
 
+class UnreachableS3:
+    """``AwsClientSource`` that fails any test which asks it for a client."""
+
+    def client(self, service: str, config: AwsClientConfig) -> Any:
+        raise AssertionError("the store asked for an S3 client")
+
+    def close(self) -> None:
+        return None
+
+
 class BusyS3:
     """``AwsClientSource`` whose S3 always has another write of the same object under way."""
 

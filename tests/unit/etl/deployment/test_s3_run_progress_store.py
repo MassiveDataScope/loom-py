@@ -6,6 +6,7 @@ import json
 from datetime import UTC, datetime
 from typing import Any
 
+import msgspec
 import pytest
 
 from loom.core.connections.aws import aws_error_code
@@ -18,7 +19,7 @@ from loom.etl.deployment import (
 )
 from loom.etl.lineage._records import RunStatus
 from loom.testing import make
-from tests.unit.etl.deployment.doubles import BusyS3
+from tests.unit.etl.deployment.doubles import BusyS3, UnreachableS3
 
 _OBJECT = {"Bucket": "acme-state", "Key": "loom/run-progress/orders-2024-01-01.json"}
 _PROGRESS = make(
@@ -122,9 +123,19 @@ class TestS3RunProgressStore:
 
         assert store.save(_PROGRESS) is None
 
-    @pytest.mark.parametrize("run_key", ["../other", "orders\n"])
-    def test_a_run_key_that_cannot_name_an_object_is_refused(self, run_key: str) -> None:
-        store = S3RunProgressStore(bucket="acme-state")
+    def test_a_load_with_a_run_key_that_breaks_the_rule_is_refused_before_s3_is_asked(
+        self,
+    ) -> None:
+        store = S3RunProgressStore(bucket="acme-state", clients=UnreachableS3())
 
-        with pytest.raises(InvalidValue, match="cannot name an S3 object"):
-            store.load(run_key)
+        with pytest.raises(InvalidValue, match="run_key is refused"):
+            store.load("../other")
+
+    def test_a_save_with_a_run_key_that_breaks_the_rule_is_refused_before_s3_is_asked(
+        self,
+    ) -> None:
+        store = S3RunProgressStore(bucket="acme-state", clients=UnreachableS3())
+        progress = msgspec.structs.replace(_PROGRESS, run_key="../other")
+
+        with pytest.raises(InvalidValue, match="run_key is refused"):
+            store.save(progress)

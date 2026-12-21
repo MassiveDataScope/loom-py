@@ -4,6 +4,14 @@
 
 ## 💥 Breaking
 
+- **ETL:** one rule decides a valid run key: 1 to 255 lower-case ASCII letters, digits, `-` and
+  `_`. `RunAttempt`, `DeploymentRunRequest`, `S3RunProgressStore.load`/`save` and
+  `ETLRunner.cleanup_run_key` refuse any other key, such as `Sales` or `orders.2024`, with
+  `InvalidValue` instead of rewriting it; the message reads `run_key is refused: a run key is 1 to
+  255 lower-case ASCII letters, digits, '-' and '_'.` A request decoded from JSON reports it as
+  `msgspec.ValidationError`. Before, `S3RunProgressStore` accepted upper case and 256 characters,
+  and the temp folders accepted a dot inside a key, such as `orders.2024`.
+
 - **ETL:** `FromMongo.batch_size`, `FromDynamoDB.batch_size` and their specs reject a value that is not an
   integer (a float or a bool) with `InvalidValue` at declaration; the message reads
   `batch_size must be an integer between 1 and <max>`.

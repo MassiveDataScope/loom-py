@@ -420,10 +420,10 @@ class TestRunnerTempCleanup:
         assert ETLEvent.PIPELINE_STARTED not in caplog.messages
 
     @pytest.mark.parametrize("pipeline", [TempPipeline, RunKeyPipeline])
-    @pytest.mark.parametrize("run_key", ["", ".."], ids=["empty", "parent"])
-    def test_a_run_key_that_is_no_folder_name_is_refused_before_any_step(
+    @pytest.mark.parametrize("attempt_id", ["", ".."], ids=["empty", "parent"])
+    def test_an_attempt_id_that_is_no_folder_name_is_refused_before_any_step(
         self,
-        run_key: str,
+        attempt_id: str,
         pipeline: type[ETLPipeline[RunDateIgnoredParams]],
         caplog: pytest.LogCaptureFixture,
     ) -> None:
@@ -435,13 +435,10 @@ class TestRunnerTempCleanup:
             writer,
             temp_store=TempStore("mem://t", InMemoryTempIO(), cleaner=cleaner),
         )
+        attempt = RunAttempt(run_id="run-1", attempt_id=attempt_id, run_key="sales-2026")
 
         with pytest.raises(InvalidValue, match="temp folder"):
-            runner.run(
-                pipeline,
-                RunDateIgnoredParams(run_date=date(2026, 1, 1)),
-                attempt=RunAttempt.first(run_key=run_key),
-            )
+            runner.run(pipeline, RunDateIgnoredParams(run_date=date(2026, 1, 1)), attempt=attempt)
 
         assert (writer.written, cleaner.deleted) == ([], [])
         assert ETLEvent.PIPELINE_STARTED not in caplog.messages
