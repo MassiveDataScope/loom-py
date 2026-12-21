@@ -15,6 +15,7 @@ for name in ("polars", "pyspark", "deltalake", "pyarrow"):
     sys.modules[name] = None
 
 import loom.etl
+import loom.etl.compiler
 import loom.etl.runner
 
 print([name for name in sys.modules if name.startswith("loom.etl.engines")])

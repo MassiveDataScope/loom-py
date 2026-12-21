@@ -687,17 +687,26 @@ source_modules = ["loom.etl"]
 forbidden_modules = ["loom.prefect", "prefect"]
 
 [[tool.importlinter.contracts]]
-name = "Only the engines and testing import Polars or Spark"
+name = "Only the engines and testing load Polars or Spark at run time"
 type = "forbidden"
 source_modules = ["loom.etl"]
 forbidden_modules = ["polars", "pyspark"]
-allow_indirect_imports = true
 ignored_imports = [
     "loom.etl.engines.** -> polars",
     "loom.etl.engines.** -> pyspark",
     "loom.etl.testing.** -> polars",
     "loom.etl.testing.** -> pyspark",
     "loom.etl.runner._core -> pyspark",
+]
+
+[[tool.importlinter.contracts]]
+name = "Only testing imports the engines; the runner finds them by entry point"
+type = "forbidden"
+source_modules = ["loom.etl"]
+forbidden_modules = ["loom.etl.engines"]
+ignored_imports = [
+    "loom.etl.engines.** -> loom.etl.engines.**",
+    "loom.etl.testing.** -> loom.etl.engines.**",
 ]
 
 [tool.commitizen]
