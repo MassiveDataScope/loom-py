@@ -24,6 +24,7 @@ from loom.prefect import backfill_flow, etl_flow
 from loom.prefect.event import PrefectEvent, PrefectKey
 from loom.prefect.flow import _backfill_body, _maintenance, _params
 from loom.prefect.flow._common import prefect_run_anchor
+from loom.prefect.flow._kind import FlowKind
 from loom.prefect.flow._run_name import RunNamePolicy
 from tests.helpers.loggers import logged_fields
 from tests.unit.prefect.doubles import (
@@ -271,8 +272,18 @@ class TestRunName:
         assert run_name(run_date="${yesterday}").startswith("20260921T000000-")
 
     def test_the_run_key_of_the_launch_comes_before_the_field(self) -> None:
-        run_name = RunNamePolicy("run_date", launch_run_key=True)
+        run_name = RunNamePolicy("run_date")
         assert run_name(run_key="orders-again", run_date="${yesterday}").startswith("orders-again-")
+
+    def test_an_etl_flow_names_its_run_by_the_run_key(self, tmp_path: Path) -> None:
+        run_name = _etl(tmp_path).flow_run_name
+
+        assert run_name(run_key="orders-again", run_date="${yesterday}").startswith("orders-again-")
+
+    def test_a_run_key_parameter_of_a_backfill_does_not_name_the_run(self) -> None:
+        run_name = RunNamePolicy(None, FlowKind.BACKFILL)
+
+        assert run_name(run_key="orders") == "2026-09-22T23:30"
 
     def test_a_run_name_shows_whole_seconds(self) -> None:
         run_name = RunNamePolicy("at")
@@ -289,7 +300,7 @@ class TestRunName:
         monkeypatch.setitem(
             prefect_flow_run.FIELDS, "parameters", lambda: {"run_key": "orders-again"}
         )
-        assert RunNamePolicy(None, launch_run_key=True)().startswith("orders-again-")
+        assert RunNamePolicy(None)().startswith("orders-again-")
 
 
 class TestRunNameOutsideAFlowRun:

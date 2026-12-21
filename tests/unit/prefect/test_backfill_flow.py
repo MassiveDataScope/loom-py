@@ -19,7 +19,6 @@ from loom.etl.pipeline import ETLPipeline, ETLProcess, ETLStep
 from loom.etl.runner import ETLRunner
 from loom.prefect import BackfillChunk, backfill_flow
 from loom.prefect.flow import _backfill_body
-from loom.prefect.flow._run_name import RunNamePolicy
 from loom.testing import make
 from tests.helpers.run_progress import InMemoryProgressStore
 from tests.unit.prefect.doubles import AcmeSampleParams, AcmeWindowStagingProcess
@@ -343,17 +342,16 @@ class TestBackfillFlow:
             datetime(2018, 1, 1, tzinfo=UTC),
         ]
 
-    @pytest.mark.parametrize("config", ["retry: {}\n", "run_key_field: run_date\n"])
-    def test_factory_refuses_a_setting_it_does_not_take(self, tmp_path: Path, config: str) -> None:
-        key = config.split(":")[0]
-
+    @pytest.mark.parametrize(
+        ("config", "key"),
+        [("retry: {}\n", "retry"), ("run_key_field: run_date\n", "run_key_field")],
+        ids=["retry", "run_key_field"],
+    )
+    def test_factory_refuses_a_setting_it_does_not_take(
+        self, tmp_path: Path, config: str, key: str
+    ) -> None:
         with pytest.raises(ConfigError, match=f"backfill flows do not take {key}"):
             _build_flow(tmp_path, config=config)
-
-    def test_a_parameter_called_run_key_does_not_name_the_run(self) -> None:
-        name = RunNamePolicy(None)(run_key="orders")
-
-        assert not name.startswith("orders-")
 
     def test_factory_rejects_unknown_per_chunk_process(self, tmp_path: Path) -> None:
         with pytest.raises(ValueError, match="per_chunk_processes"):

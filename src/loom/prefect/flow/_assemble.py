@@ -12,7 +12,7 @@ from __future__ import annotations
 import functools
 import inspect
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Self, get_type_hints
@@ -33,11 +33,11 @@ from loom.prefect._flow_yaml import (
 from loom.prefect._meta import LOOM_ETL_META_ATTR, ETLFlowMeta, FlowIdentity, FlowTrigger
 from loom.prefect.flow._common import coerce_tags, prefect_flow_run_id
 from loom.prefect.flow._hooks import make_notification_hooks, pause_schedule_on_failure
+from loom.prefect.flow._kind import FlowKind
 from loom.prefect.flow._run_name import RunNamePolicy
 from loom.prefect.notify import Notifier, build_notifiers
 from loom.prefect.observer._logging_bridge import log_bridge
 
-_RUN_SETTINGS = ("retry", "run_key_field")
 _INHERITABLE_TYPES: frozenset[Any] = frozenset({str, date, datetime})
 
 
@@ -53,26 +53,23 @@ class FlowSettings:
     notifiers: tuple[Notifier, ...]
     retry_policy: RetryPolicy
     trigger: FlowTrigger | None = None
+    kind: FlowKind = FlowKind.ETL
 
     @classmethod
-    def from_yaml(cls, config_path: str, *, flow_kind: str | None = None) -> Self:
+    def from_yaml(cls, config_path: str, kind: FlowKind = FlowKind.ETL) -> Self:
         """Read the settings of a per-flow YAML.
 
         Args:
             config_path: Path or URI of the YAML.
-            flow_kind: Name of a kind of flow that takes neither ``retry`` nor
-                ``run_key_field``; ``None`` for a flow that takes both.
+            kind: Kind of flow the YAML configures.
 
         Raises:
             ConfigError: When the file cannot be read, when it sets a key the
-                *flow_kind* does not take, or as :meth:`from_mapping`.
+                *kind* of flow does not take, or as :meth:`from_mapping`.
         """
         raw_cfg = read_yaml(config_path)
-        if flow_kind is not None:
-            for key in _RUN_SETTINGS:
-                if key in raw_cfg:
-                    raise ConfigError(f"{flow_kind} flows do not take {key}; remove it")
-        return cls.from_mapping(raw_cfg)
+        kind.check(raw_cfg)
+        return replace(cls.from_mapping(raw_cfg), kind=kind)
 
     @classmethod
     def from_mapping(cls, raw_cfg: Mapping[str, Any]) -> Self:
@@ -143,7 +140,6 @@ class FlowSettings:
         config_path: str,
         source_file: str,
         run_key_field: str | None = None,
-        launch_run_key: bool = False,
         retries: int | None = None,
         retry_delay_seconds: int | None = None,
     ) -> Any:
@@ -159,8 +155,6 @@ class FlowSettings:
             source_file: ``__file__`` of the user's flow module.
             run_key_field: Parameter whose value names the run, or ``None`` to
                 name it after its scheduled start.
-            launch_run_key: Whether the flow takes a ``run_key`` parameter that names
-                the run.
             retries: Prefect flow retries; ``None`` disables retries.
             retry_delay_seconds: Delay before a retry, which the flow process waits
                 for, so its container stays up meanwhile.
@@ -198,7 +192,7 @@ class FlowSettings:
         )
         decorated = prefect.flow(
             name=identity.flow,
-            flow_run_name=RunNamePolicy(run_key_field, launch_run_key=launch_run_key),
+            flow_run_name=RunNamePolicy(run_key_field, self.kind),
             retries=retries,
             retry_delay_seconds=retry_delay_seconds,
             validate_parameters=False,

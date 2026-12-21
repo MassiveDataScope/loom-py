@@ -108,14 +108,18 @@ class TestEnvironmentsBlock:
         with pytest.raises(ConfigError, match="'live'"):
             extract_pool_config({"environments": {"live": {"work_pool": "p"}}})
 
-    @pytest.mark.parametrize("environments", [1, ["production"], "production"])
+    @pytest.mark.parametrize(
+        "environments",
+        [1, ["production"], "production", 0, False, [], ""],
+        ids=["int", "list", "text", "zero", "false", "empty-list", "empty-text"],
+    )
     def test_environments_that_is_not_a_mapping_is_refused(self, environments: object) -> None:
         raw_cfg = {"environments": environments}
 
         with pytest.raises(ConfigError, match="environments must be a mapping"):
             extract_pool_config(raw_cfg)
 
-    @pytest.mark.parametrize("settings", [1, ["p"], "p"])
+    @pytest.mark.parametrize("settings", [1, ["p"], "p"], ids=["int", "list", "text"])
     def test_an_environment_whose_settings_are_not_a_mapping_is_refused(
         self, settings: object
     ) -> None:
@@ -123,6 +127,9 @@ class TestEnvironmentsBlock:
 
         with pytest.raises(ConfigError, match="'production' must be a mapping"):
             extract_pool_config(raw_cfg)
+
+    def test_an_environment_without_settings_is_accepted(self) -> None:
+        assert extract_pool_config({"environments": {"production": None}}) == {}
 
     def test_two_keys_naming_one_environment_are_refused(self) -> None:
         pools = {"dev": {"work_pool": "a"}, "development": {"work_pool": "b"}}

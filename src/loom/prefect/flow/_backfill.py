@@ -14,6 +14,7 @@ from loom.etl.pipeline import ETLPipeline
 from loom.prefect._meta import FlowIdentity
 from loom.prefect.flow._assemble import FlowSettings
 from loom.prefect.flow._backfill_body import BackfillBody, BackfillChunk
+from loom.prefect.flow._kind import FlowKind
 from loom.prefect.flow._signature import synthesise_flow_signature
 
 
@@ -89,13 +90,15 @@ def backfill_flow(
         ``LOOM_ENV`` and a run whose ``env`` differs fails.
 
     Raises:
+        ConfigError: When the YAML sets ``retry`` or ``run_key_field``, which a
+            backfill does not take.
         TypeError: When a process list is not ``list[str]``.
         ValueError: When a process/step name does not exist in *pipeline*, when
             ``name`` and ``deployment`` break a rule of
             :class:`~loom.prefect.FlowIdentity`, and at run
             time when ``start_from`` resolves to neither a datetime nor a date.
     """
-    settings = FlowSettings.from_yaml(config_path, flow_kind="backfill")
+    settings = FlowSettings.from_yaml(config_path, FlowKind.BACKFILL)
     identity = FlowIdentity.named(name, deployment)
 
     coordinator = DeploymentRunCoordinator(

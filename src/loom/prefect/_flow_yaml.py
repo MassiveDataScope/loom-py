@@ -82,7 +82,9 @@ def extract_pool_config(raw_cfg: Mapping[str, Any]) -> dict[Environment, dict[st
             :class:`~loom.core.environment.Environment`, or two keys name
             the same one, as ``dev`` and ``development`` do.
     """
-    environments = raw_cfg.get("environments") or {}
+    environments = raw_cfg.get("environments")
+    if environments is None:
+        environments = {}
     if not isinstance(environments, Mapping):
         raise ConfigError(
             "environments must be a mapping of environment name to settings, "

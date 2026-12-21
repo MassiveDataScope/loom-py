@@ -10,6 +10,7 @@ from typing import Any
 from loom.etl.deployment._params import COMPACT_TIMESTAMP, render_value
 from loom.etl.deployment._placeholders import resolve_placeholder
 from loom.prefect.flow._common import prefect_run_anchor
+from loom.prefect.flow._kind import FlowKind
 
 _UNSAFE_CHARS = re.compile(r"[^a-zA-Z0-9_\-]")
 
@@ -29,19 +30,19 @@ class RunNamePolicy:
     Args:
         run_key_field: Parameter whose value identifies the unit of work, or
             ``None``.
-        launch_run_key: Whether the flow has a ``run_key`` parameter that names
-            the run; otherwise a parameter called ``run_key`` is an ordinary one.
+        kind: Kind of flow; only an ETL flow takes a ``run_key`` parameter that
+            names the run.
     """
 
     run_key_field: str | None
-    launch_run_key: bool = False
+    kind: FlowKind = FlowKind.ETL
 
     def __call__(self, **params: Any) -> str:
         """Return the name of the current run, reading its parameters when none are given."""
         params = params or self._stored_params()
         anchor = prefect_run_anchor()
         now = datetime.now(tz=UTC)
-        launched = params.get("run_key") if self.launch_run_key else None
+        launched = params.get("run_key") if self.kind.names_run_by_run_key else None
         work = launched or self._field_value(params, anchor)
         if work is not None:
             return f"{work}-{now:%H%M%S}"

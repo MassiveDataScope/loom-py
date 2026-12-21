@@ -18,37 +18,33 @@ from loom.prefect.flow import _maintenance
 from tests.unit.prefect.doubles import AcmeMaintenance, AcmeMaintenanceParams
 
 
-def _write_config(tmp_path: Path) -> Path:
+def _write_config(tmp_path: Path, config: str = "params: {}\n") -> Path:
     config_path = tmp_path / "maintenance.yaml"
-    config_path.write_text("params: {}\n", encoding="utf-8")
+    config_path.write_text(config, encoding="utf-8")
     return config_path
 
 
-def _build_flow(tmp_path: Path) -> object:
+def _build_flow(tmp_path: Path, config: str = "params: {}\n") -> object:
     return _maintenance.maintenance_flow(
         name="maintenance",
         step=AcmeMaintenance,
         params_type=AcmeMaintenanceParams,
-        config_path=str(_write_config(tmp_path)),
+        config_path=str(_write_config(tmp_path, config)),
         source_file=__file__,
     )
 
 
 class TestMaintenanceFlow:
-    @pytest.mark.parametrize("config", ["retry: {}\n", "run_key_field: run_date\n"])
-    def test_refuses_a_setting_it_does_not_take(self, tmp_path: Path, config: str) -> None:
-        config_path = tmp_path / "maintenance.yaml"
-        config_path.write_text(config, encoding="utf-8")
-        key = config.split(":")[0]
-
+    @pytest.mark.parametrize(
+        ("config", "key"),
+        [("retry: {}\n", "retry"), ("run_key_field: run_date\n", "run_key_field")],
+        ids=["retry", "run_key_field"],
+    )
+    def test_refuses_a_setting_it_does_not_take(
+        self, tmp_path: Path, config: str, key: str
+    ) -> None:
         with pytest.raises(ConfigError, match=f"maintenance flows do not take {key}"):
-            _maintenance.maintenance_flow(
-                name="maintenance",
-                step=AcmeMaintenance,
-                params_type=AcmeMaintenanceParams,
-                config_path=str(config_path),
-                source_file=__file__,
-            )
+            _build_flow(tmp_path, config=config)
 
     def test_runs_the_step_inside_the_maintenance_span(
         self,

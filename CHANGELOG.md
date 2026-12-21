@@ -2186,6 +2186,8 @@
 
 - **core (model):** the repr of every Loom struct masks secret-named entries of mapping fields as `***`. `LoomStruct`, `LoomFrozenStruct` and `StrictStruct` share one display, used by `repr` and by rich's `__rich_repr__`: each field goes through `mask_structure`, so a plain `dict` field such as a job payload no longer prints a password, token or API key, at any depth of mappings, lists, tuples and nested Loom structs; a struct outside the Loom family shows its own repr. A container that holds itself shows the cycle as builtins do (`{...}`, `[...]`, `(...)`), and a struct met again inside its own fields as `...`, as msgspec does. A struct with nothing to mask shows exactly as msgspec shows it, and a `Secret`, `Dsn` or `RedactedMap` field as before. What changes for a test that pins a repr: a `Secret` or `Dsn` inside a mapping, list or tuple field shows as the quoted string `'***'` or the quoted masked address. `mask_structure` keeps keys as written and returns a value with nothing to mask as it is, so `repr`, `str` and `format` of a `RedactedMap` and `dump_config` keep a non-string key such as `{1: 'http'}`, where they showed `{'1': 'http'}`.
 
+- **Prefect:** `backfill_flow` and `maintenance_flow` refuse a YAML that sets `retry` or `run_key_field` with a `ConfigError`, and so does one that inherits either through `includes`; both kinds of flow ignored them without a word. Remove the key from the YAML of such a flow.
+
 ## ✨ Features
 
 - **ETL:** `DeploymentRunCoordinator` (`loom.etl.deployment`) runs a deployment from any
@@ -2455,11 +2457,9 @@
 
 ## 🐛 Fixes
 
-- **Prefect:** a flow YAML whose `environments` is not a mapping, or whose environment holds anything but a mapping of settings, raises a `ConfigError` that says so; it used to fail with an `AttributeError`.
+- **Prefect:** a flow YAML whose `environments` is not a mapping, even an empty list or `false`, raises a `ConfigError` that says so; a non-empty one used to fail with an `AttributeError`. An environment whose settings are neither a mapping nor null raises one too; it used to be skipped without a word.
 
-- **Prefect:** `backfill_flow` and `maintenance_flow` refuse a YAML that sets `retry` or `run_key_field` with a `ConfigError`; both kinds of flow ignored them without a word.
-
-- **Prefect:** in a backfill, a parameter called `run_key` is an ordinary parameter; it no longer names the flow run.
+- **Prefect:** in a backfill or a maintenance flow, a parameter called `run_key` is an ordinary parameter; it no longer names the flow run.
 
 - **Prefect:** an `etl_flow` runs its pending steps in one `ETLRunner.run` call
   instead of one per process. A process can now read an `IntoTemp` written by an
