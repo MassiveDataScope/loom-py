@@ -2606,8 +2606,9 @@
 
 - **ETL:** ClickHouse source reads bind predicate values as server-side parameters and quote
   predicate column identifiers. Strings containing backslashes and quotes are passed as data.
-- **Prefect:** `SlackNotifier` refuses a webhook URL that does not use https with `InvalidValue`
-  when it is built. Before, `urllib` opened any scheme, `file:` included, at the first notification.
+- **Prefect:** `SlackNotifier` refuses to post to a webhook URL that does not use https, raising
+  `InvalidValue` from `notify`. The URL is checked each time it is read, so a `DsnRef` whose secret
+  changes is checked too. Before, `urllib` opened any scheme, `file:` included.
 
 - **Streaming:** a `ContextSupplier` that returns the wrong kind of context manager for its node
   (an async one under `With`, a sync one under `WithAsync`) in batch scope is refused with

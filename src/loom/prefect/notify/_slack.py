@@ -52,9 +52,6 @@ class SlackNotifier:
         channel: str | None = None,
         http_post: HttpPost | None = None,
     ) -> None:
-        webhook = webhook_url.reveal() if isinstance(webhook_url, Dsn) else webhook_url
-        if urllib.parse.urlsplit(webhook).scheme != "https":
-            raise InvalidValue("A Slack webhook URL must use https.")
         self._webhook_url = webhook_url
         if notify_filter is None:
             notify_filter = NotifyFilter(
@@ -71,6 +68,8 @@ class SlackNotifier:
         payload = self._render(event)
         url = self._webhook_url
         webhook = url.reveal() if isinstance(url, Dsn) else url
+        if urllib.parse.urlsplit(webhook).scheme != "https":
+            raise InvalidValue("A Slack webhook URL must use https.")
         try:
             self._http_post(webhook, json=payload, timeout=5.0)
         except (urllib.error.URLError, TimeoutError, RuntimeError):

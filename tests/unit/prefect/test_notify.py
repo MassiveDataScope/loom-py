@@ -12,6 +12,7 @@ from botocore.exceptions import ClientError
 
 from loom.core.errors import InvalidValue
 from loom.core.log_names import LogField
+from loom.core.model.redaction import Dsn
 from loom.etl.event import ETLKey
 from loom.prefect import FlowIdentity
 from loom.prefect.event import PrefectEvent, PrefectKey
@@ -99,10 +100,15 @@ class TestSlackNotifier:
         )
         notifier.notify(notification_event(state="Failed"))  # must not raise
 
-    @pytest.mark.parametrize("webhook_url", ["http://hooks.slack.com/X", "file:///etc/passwd"])
-    def test_refuses_a_webhook_url_without_https(self, webhook_url: str) -> None:
+    @pytest.mark.parametrize("webhook_url", ["http://hooks.slack.com/X", Dsn("file:///etc/passwd")])
+    def test_refuses_to_post_to_a_webhook_url_without_https(
+        self, webhook_url: Dsn | str, notification_event
+    ) -> None:
+        http = MagicMock()
+        notifier = SlackNotifier(webhook_url=webhook_url, http_post=http)
         with pytest.raises(InvalidValue, match="https"):
-            SlackNotifier(webhook_url=webhook_url)
+            notifier.notify(notification_event(state="Failed"))
+        http.assert_not_called()
 
 
 class TestBuildNotifiers:
