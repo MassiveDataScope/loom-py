@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import enum
+import functools
 import hashlib
 import logging
 import random
@@ -37,6 +38,7 @@ from loom.core.cache.calls import _render, _UnconfiguredCalls
 from loom.core.cache.decorators import cache_call
 from loom.core.cache.event import CacheEvent
 from loom.core.di.container import LoomContainer
+from loom.core.errors import InvalidType
 from loom.testing import make
 from tests.helpers.loggers import CapturedLog
 
@@ -167,6 +169,26 @@ class TestWrappingIsIdempotent:
         calls.wrap(fetch)
 
         assert call_warnings.levels(CacheEvent.CALL_NOT_CACHEABLE) == [logging.WARNING]
+
+
+class TestAPartialThatCopiedTheMarkerIsRefusedWhenWrapped:
+    """``update_wrapper`` copies the name and the policy without the decorator."""
+
+    @pytest.mark.parametrize("configured", [True, False])
+    def test_the_binder_refuses_it(
+        self, configured: bool, configured_calls: ConfiguredCallsFactory
+    ) -> None:
+        """Wrapped, it would share every entry of the coroutine it copied."""
+
+        @cache_call()
+        async def fetch(query: str) -> AcmeCallDoc:
+            return make(AcmeCallDoc, title=query)
+
+        copied = functools.update_wrapper(functools.partial(fetch, "q"), fetch)
+        calls = configured_calls(CountingCacheStore()) if configured else _UnconfiguredCalls()
+
+        with pytest.raises(InvalidType, match="qualified name of its own"):
+            calls.wrap(copied)
 
 
 class TestTheKeyIsTheArguments:
