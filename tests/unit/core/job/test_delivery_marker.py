@@ -98,11 +98,16 @@ class TestDeliveryMarker:
         assert InnerJob.seen == [None]
 
     async def test_a_job_run_by_another_job_does_not_see_the_delivery_of_its_caller(
-        self, factory: UseCaseFactory, executor: UseCaseExecutor
+        self,
+        factory: UseCaseFactory,
+        executor: UseCaseExecutor,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         InnerJob.seen.clear()
         OuterJob.seen.clear()
-        OuterJob.service = InlineServiceFixture(factory, executor)
+        monkeypatch.setattr(
+            OuterJob, "service", InlineServiceFixture(factory, executor), raising=False
+        )
         outer = JobTestData().with_job_type(OuterJob).delivery(attempt=2, postponements=1)
 
         await executor.run(OuterJob, factory=factory, delivery=outer)

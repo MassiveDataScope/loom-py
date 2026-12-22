@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Collection, Iterator
+from collections.abc import Collection
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -294,7 +294,7 @@ class TestModelWriteObservability:
         assert fields[ETLKey.COLUMNS] == list(_ORDER.column_names)
 
     @pytest.fixture
-    def actions_refused(self, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    def actions_refused(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from pyspark.sql import DataFrame
 
         def refuse(*args: Any, **kwargs: Any) -> Any:
@@ -302,7 +302,6 @@ class TestModelWriteObservability:
 
         for action in _SPARK_ACTIONS:
             monkeypatch.setattr(DataFrame, action, refuse)
-        yield
 
     @pytest.mark.parametrize("target", _SPARK_TARGETS.values(), ids=list(_SPARK_TARGETS))
     def test_a_model_write_runs_no_spark_action(

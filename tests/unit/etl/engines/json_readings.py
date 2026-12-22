@@ -13,7 +13,7 @@ from math import inf, nan
 from operator import attrgetter
 from typing import Any
 
-from pytest import approx
+import pytest
 
 from loom.etl.schema import (
     ArrayType,
@@ -261,7 +261,7 @@ SPARK_FITS = [
     Fit("uint8-above-its-maximum", LoomDtype.UINT8, "256", 256),
     Fit("unsigned-negative", LoomDtype.UINT8, "-1", -1),
     Fit("float32-beyond-its-maximum", LoomDtype.FLOAT32, "1e300", inf),
-    Fit("nan", LoomDtype.FLOAT64, "NaN", approx(nan, nan_ok=True)),
+    Fit("nan", LoomDtype.FLOAT64, "NaN", pytest.approx(nan, nan_ok=True)),
     Fit("infinity", LoomDtype.FLOAT64, "Infinity", inf),
     Fit("decimal-thousands", PRICE, '"1,000"', Decimal("1000.00")),
     Fit("date-with-a-garbage-suffix", LoomDtype.DATE, '"2026-11-28Tgarbage"', DAY),

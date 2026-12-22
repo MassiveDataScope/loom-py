@@ -121,7 +121,8 @@ class TestContractCache:
         await updates.update(first["id"], {"amount": 99, "note": msgspec.UNSET})
         loaded = await cached.get_by_id(first["id"])
 
-        assert loaded is not None and loaded.amount == 99
+        assert loaded is not None
+        assert loaded.amount == 99
 
     async def test_cache_hit_returns_the_typed_output_struct(
         self, case: BackendCase, seeded: Any

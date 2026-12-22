@@ -99,19 +99,18 @@ class _ModuleExports:
         ]
         assert len(mentions) == 1, message
         declaration = bindings[0]
-        assert declaration in self._top_level and (
-            isinstance(declaration, ast.AnnAssign)
-            or (
-                isinstance(declaration, ast.Assign)
-                and len(declaration.targets) == 1
-                and isinstance(declaration.targets[0], ast.Name)
-            )
+        assert declaration in self._top_level, message
+        assert isinstance(declaration, ast.AnnAssign) or (
+            isinstance(declaration, ast.Assign)
+            and len(declaration.targets) == 1
+            and isinstance(declaration.targets[0], ast.Name)
         ), message
         assert isinstance(declaration.value, (ast.List, ast.Tuple)), message
 
         names: set[str] = set()
         for item in declaration.value.elts:
-            assert isinstance(item, ast.Constant) and isinstance(item.value, str), message
+            assert isinstance(item, ast.Constant), message
+            assert isinstance(item.value, str), message
             names.add(item.value)
         return names
 
@@ -190,7 +189,9 @@ class TestRestHttpPublicExports:
         path = Path(package) / "__init__.py"
         module = _ModuleExports(path).module
         statements = [(type(statement).__name__, statement.lineno) for statement in module.body]
-
-        assert ast.get_docstring(module) is not None and len(module.body) == 1, (
+        message = (
             f"{path}: expected only a module docstring, found statements (type, line) {statements}"
         )
+
+        assert ast.get_docstring(module) is not None, message
+        assert len(module.body) == 1, message

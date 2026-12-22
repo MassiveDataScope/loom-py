@@ -124,7 +124,8 @@ class TestSqlEndpointMounting:
         app = create_app(config_path)
 
         middleware = [entry.cls for entry in app.user_middleware]
-        assert SQL_PATH in AppSurface(app).paths() and AuthenticationMiddleware in middleware
+        assert SQL_PATH in AppSurface(app).paths()
+        assert AuthenticationMiddleware in middleware
 
     def test_an_enabled_endpoint_without_auth_is_not_mounted(
         self, fixture_project: ProjectFactory, sql_section: SqlSection

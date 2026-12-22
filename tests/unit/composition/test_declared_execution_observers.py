@@ -107,7 +107,9 @@ class TestAbandonedJob:
         assert JobOutcomeRecorder.abandonments() == [AbandonReason.JOB_ASKED]
         assert caplog.messages.count(ExecutionObserverEvent.FAILED) == len(own.events)
 
-    async def test_a_module_under_the_code_path_resolves(self, tmp_path: Path) -> None:
+    async def test_a_module_under_the_code_path_resolves(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         module = f"acme_observers_{uuid.uuid4().hex}"
         code = tmp_path / "src"
         code.mkdir()
@@ -126,13 +128,14 @@ class TestAbandonedJob:
             encoding="utf-8",
         )
         sys.modules.pop(module, None)
+        monkeypatch.setattr(sys, "path", sys.path.copy())
 
         project = Project.load(str(tmp_path / "base.yaml"), environment="test")
         await _run_give_up_job(project, JobsAdapter(GiveUpJob))
 
         assert JobOutcomeRecorder.abandonments() == [AbandonReason.JOB_ASKED]
+        assert str(code.resolve()) in sys.path
         sys.modules.pop(module, None)
-        sys.path.remove(str(code.resolve()))
 
     def test_an_entry_that_does_not_build_refuses_composition_naming_it(
         self, tmp_path: Path

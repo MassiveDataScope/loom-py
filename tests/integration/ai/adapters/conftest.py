@@ -8,7 +8,7 @@ network.
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -116,7 +116,7 @@ def project(
     island: FakeAwsIsland,
     scanned_package: ScanPackage,
     engines: CountingEngineProvider,
-) -> Iterator[Project]:
+) -> Project:
     """A Lambda jobs function ``worker`` with ``pricing`` configured and two agent artefacts.
 
     Its SQS client is a stand-in for the test's duration, and its engine is *engines*.
@@ -137,7 +137,7 @@ def project(
         **jobs_queue(),
         "services": {WORKER: lambda_service(jobs_trigger())},
     }
-    yield composition_project(
+    return composition_project(
         ConfigContext.from_dict(document),
         app=_scanning(scanned_package(AcmeMarket)),
         code_path=tmp_path,
