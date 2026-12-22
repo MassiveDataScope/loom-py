@@ -55,14 +55,22 @@ class TestClickHouseReaderArrowPath:
             ("SELECT * FROM `events` WHERE (`display name` = {p0:String})", {"p0": value})
         ]
 
-    def test_binds_an_integral_decimal_exactly(self) -> None:
+    @pytest.mark.parametrize(
+        ("value", "bound"),
+        [
+            (Decimal("9007199254740993"), ("Int64", 9007199254740993)),
+            (Decimal("Infinity"), ("Float64", Decimal("Infinity"))),
+        ],
+        ids=["integral-stays-exact", "infinity-is-a-float"],
+    )
+    def test_binds_a_decimal_by_its_kind(self, value: Decimal, bound: tuple[str, object]) -> None:
         client = _FakeArrowClient(pa.table({"id": [1]}))
-        spec = FromClickHouse("e").where(col("id") == Decimal("9007199254740993"))._to_spec("e")
+        spec = FromClickHouse("e").where(col("id") == value)._to_spec("e")
 
         ClickHouseSourceReader(client=client).read(spec, None)
 
         assert client.queries == [
-            ("SELECT * FROM `e` WHERE (`id` = {p0:Int64})", {"p0": 9007199254740993})
+            (f"SELECT * FROM `e` WHERE (`id` = {{p0:{bound[0]}}})", {"p0": bound[1]})
         ]
 
     def test_binds_a_str_enum_by_its_value(self) -> None:
