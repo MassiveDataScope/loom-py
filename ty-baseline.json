@@ -327,75 +327,11 @@
         "lineCount": 1
       }
     ],
-    "src/loom/streaming/bytewax/_operators.py": [
-      {
-        "rule": "invalid-assignment",
-        "startColumn": 12,
-        "endColumn": 45,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-assignment",
-        "startColumn": 12,
-        "endColumn": 45,
-        "lineCount": 1
-      }
-    ],
-    "src/loom/streaming/bytewax/runner.py": [
-      {
-        "rule": "invalid-assignment",
-        "startColumn": 12,
-        "endColumn": 38,
-        "lineCount": 1
-      }
-    ],
-    "src/loom/streaming/compiler/phases/build_plan.py": [
-      {
-        "rule": "invalid-assignment",
-        "startColumn": 29,
-        "endColumn": 40,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-assignment",
-        "startColumn": 38,
-        "endColumn": 49,
-        "lineCount": 1
-      }
-    ],
-    "src/loom/streaming/graph/_flow.py": [
-      {
-        "rule": "invalid-generic-class",
-        "startColumn": 24,
-        "endColumn": 46,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-generic-class",
-        "startColumn": 24,
-        "endColumn": 84,
-        "lineCount": 1
-      }
-    ],
     "src/loom/streaming/kafka/_codec.py": [
       {
         "rule": "invalid-type-form",
         "startColumn": 27,
         "endColumn": 39,
-        "lineCount": 1
-      }
-    ],
-    "src/loom/streaming/nodes/_table/common.py": [
-      {
-        "rule": "redundant-cast",
-        "startColumn": 11,
-        "endColumn": 68,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-explicit-return",
-        "startColumn": 11,
-        "endColumn": 15,
         "lineCount": 1
       }
     ]

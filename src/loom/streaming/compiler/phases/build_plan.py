@@ -97,7 +97,9 @@ def _build_mongo_source(flow: StreamFlow[Any, Any], ctx: ConfigContext) -> Compi
 
 
 def _build_single_source(flow: StreamFlow[Any, Any], ctx: ConfigContext) -> CompiledSingleSource:
-    source: FromTopic[Any] = flow.source  # type: ignore[assignment]
+    source = flow.source
+    if not isinstance(source, FromTopic):
+        raise InternalError(f"Expected FromTopic source, got {type(source).__name__}.")
     kafka = ctx.section(ConfigSection.KAFKA, KafkaSettings)
     consumer = kafka.consumer_for(source.logical_ref)
     decode_strategy: Literal["record", "batch"] = (
@@ -113,7 +115,9 @@ def _build_single_source(flow: StreamFlow[Any, Any], ctx: ConfigContext) -> Comp
 
 
 def _build_multi_source(flow: StreamFlow[Any, Any], ctx: ConfigContext) -> CompiledMultiSource:
-    source: FromMultiTypeTopic[Any] = flow.source  # type: ignore[assignment]
+    source = flow.source
+    if not isinstance(source, FromMultiTypeTopic):
+        raise InternalError(f"Expected FromMultiTypeTopic source, got {type(source).__name__}.")
     kafka = ctx.section(ConfigSection.KAFKA, KafkaSettings)
     consumer = kafka.consumer_for(source.logical_ref)
     decode_strategy: Literal["record", "batch"] = (

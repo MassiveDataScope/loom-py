@@ -39,11 +39,13 @@ ProcessNode: TypeAlias = (
     | ExpandRoutes[Any]
 )
 
-InT = TypeVar("InT", bound=StreamPayload, contravariant=True)
-OutT = TypeVar("OutT", bound=StreamPayload, covariant=True)
+InT = TypeVar("InT", bound=StreamPayload)
+OutT = TypeVar("OutT", bound=StreamPayload)
+_ProcessInT = TypeVar("_ProcessInT", bound=StreamPayload, contravariant=True)
+_ProcessOutT = TypeVar("_ProcessOutT", bound=StreamPayload, covariant=True)
 
 
-class Process(Generic[InT, OutT]):
+class Process(Generic[_ProcessInT, _ProcessOutT]):
     """Ordered collection of streaming nodes.
 
     Args:

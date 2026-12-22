@@ -20,6 +20,10 @@
   `CoreModel(struct_cls=...)` and `CoreRelationStep(related_struct=...)`. This changes types only:
   a loom model is a `Struct`, so code that runs keeps running. A caller that passes a value typed
   `type[object]` now gets a type-checker error; type it as the model class.
+- **Streaming:** `StreamFlow[InT, OutT]` is invariant in both payload types. This changes types
+  only. A type checker may now reject an assignment that relied on input contravariance or output
+  covariance; annotate the consumer with the flow's own payload types, or make it generic in them.
+  `Process` keeps its contravariant input and covariant output.
 - **HTTP:** every REST and auth name has one public import path, the module that defines it, and
   only that module lists it in `__all__`: `AuthenticationUnavailable` and `InvalidCredentials` from
   `loom.http.auth.errors` (no longer exported by `loom.http.auth.abc`); `JwtAlgorithm` and
@@ -2596,6 +2600,11 @@
   also given in `unserved`.
 
 ## 🐛 Fixes
+
+- **Streaming:** a `ContextSupplier` that returns the wrong kind of context manager for its node
+  (an async one under `With`, a sync one under `WithAsync`) in batch scope is refused with
+  `TypeError` when a batch opens, after the contexts already entered are exited. Before, it raised
+  `AttributeError`.
 
 - **Core, AI, stores:** a `functools.partial` or a callable instance no longer raises `AttributeError` where loom reads a name. `qualified_name` names a partial without a qualified name of its own by the function it wraps and any other callable without one by its class, and takes a keyword-only `separator`. `@transactional` logs the callable's `__name__`, or the last part of that qualified name. The AI plan fingerprint refuses an output check that is a partial, or a callable without a qualified name of its own, with `InvalidType`, since two such checks would share one fingerprint; declare the check as a module-level function. Names and fingerprints of functions, methods, classes and generic aliases are unchanged.
 

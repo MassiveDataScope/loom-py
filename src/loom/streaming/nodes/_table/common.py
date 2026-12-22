@@ -88,6 +88,7 @@ from typing import (
     Literal,
     Protocol,
     Self,
+    TypeGuard,
     TypeVar,
     cast,
 )
@@ -459,10 +460,13 @@ class DeltaSinkConfig:
             _mapping_section(config, "writer_properties")
         )
         target_file_size_raw = config.get("target_file_size")
+        mode = str(config.get("mode", "append"))
+        if not cls._is_delta_mode(mode):
+            raise InvalidValue(f"Invalid Delta write mode. Must be one of: {sorted(_DELTA_MODES)}")
         return cls(
             uri=uri,
             table=table,
-            mode=_validate_delta_mode(config.get("mode", "append")),
+            mode=mode,
             storage_options=RedactedMap(
                 {
                     k: v if isinstance(v, SecretRef) else str(v)
@@ -479,6 +483,11 @@ class DeltaSinkConfig:
             buffer_policy=_TableBufferPolicy.from_config(config),
             mini_batch_size=_optional_int(staging_config.get("mini_batch_size"), 500),
         )
+
+    @staticmethod
+    def _is_delta_mode(mode: str) -> TypeGuard[Literal["error", "append", "ignore"]]:
+        """Check whether the mode is accepted by the Delta sink."""
+        return mode in _DELTA_MODES
 
 
 @dataclass(frozen=True, slots=True)
@@ -596,13 +605,6 @@ def _set_column_values(item: Any, column_names: Sequence[str], target: str) -> l
         message = "; ".join(f"{name}: {reason}" for name, reason in violations)
         raise BoundaryValidationError(message, violations, code=ErrorCode.BOUNDARY_VALIDATION)
     return [to_column_value(value) for value in values]
-
-
-def _validate_delta_mode(value: object) -> Literal["error", "append", "ignore"]:
-    mode = str(value)
-    if mode not in _DELTA_MODES:
-        raise InvalidValue(f"Invalid Delta write mode. Must be one of: {sorted(_DELTA_MODES)}")
-    return mode  # type: ignore[return-value]
 
 
 __all__ = [

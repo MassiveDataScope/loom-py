@@ -168,7 +168,7 @@ class StreamingRunner:
         self._log = logger
         self._shutdown: Callable[[], None] | None = None
         self._sink_registry: SinkRegistry = _registry or SinkRegistry()
-        self._resolved_error_sinks: dict[ErrorKind, Any] = {}
+        self._resolved_error_sinks: Mapping[ErrorKind, Any] = {}
 
     def _configure(
         self,
@@ -433,7 +433,7 @@ class StreamingRunner:
                 kind: b.sink for b in bindings if b.purpose == "errors" for kind in b.kinds
             }
         if error_sinks is not None:
-            self._resolved_error_sinks = error_sinks  # type: ignore[assignment]
+            self._resolved_error_sinks = error_sinks
         if self._plan is None:
             raise InvalidUse(
                 "StreamingRunner has no compiled plan. "
