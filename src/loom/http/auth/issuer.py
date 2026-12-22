@@ -1,7 +1,7 @@
 """Stateless JWT bearer token issuing.
 
 Mints tokens for a verified :class:`~loom.core.identity.identity.Identity`;
-:mod:`loom.http.auth.jwt` verifies them. Both apply the key rules of
+the built-in JWT verifier checks them. Both apply the key rules of
 :mod:`loom.http.auth.keys`.
 
 Install the optional dependency with::

@@ -24,7 +24,7 @@ from loom.core.errors import (
 )
 from loom.core.errors.codes import ErrorCode
 from loom.core.tracing import set_trace_id
-from loom.http.asgi import ErrorField
+from loom.http._asgi import ErrorField
 from loom.http.event import HttpEvent
 from loom.http.fastapi.error_handlers import register_error_handlers
 from tests.helpers.loggers import CapturedLog

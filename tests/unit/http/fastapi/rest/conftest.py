@@ -29,8 +29,8 @@ from loom.core.stores.repository.registration import classify_key
 from loom.core.use_case.factory import UseCaseFactory, main_repository
 from loom.core.use_case.markers import Caller
 from loom.core.use_case.use_case import UseCase
+from loom.http.auth._jwt import JwtAuthenticator
 from loom.http.auth.abc import Authenticator
-from loom.http.auth.jwt import JwtAuthenticator
 from loom.http.fastapi.error_handlers import register_error_handlers
 from loom.http.fastapi.rest.router import FastAPIRouter
 from loom.http.fastapi.runtime import FastAPIRuntime

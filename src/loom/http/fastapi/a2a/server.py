@@ -4,7 +4,7 @@ Serves the A2A protocol on top of
 :class:`~loom.ai.execution.AgentHost`, reusing the pure projections of
 :mod:`loom.ai.a2a.card` and :mod:`loom.ai.a2a.events`. Nothing here re-derives
 the card or the event mapping: this module is transport only. The body cap is
-:class:`~loom.http.asgi.RequestBodyLimit`; the caller rule every agent
+:class:`~loom.http._asgi.RequestBodyLimit`; the caller rule every agent
 transport shares comes from :mod:`loom.http.fastapi.agents.transport`, the
 stream from :class:`~loom.http.fastapi.sse.EventStreamResponse`, and the run span from
 :meth:`~loom.ai.execution.AgentHost.projected_run` under
@@ -41,13 +41,13 @@ from loom.ai.errors import AgentCompilationError, AgentErrorCode
 from loom.ai.event import AiEvent, AiKey
 from loom.ai.execution import AgentHost
 from loom.core.observability.observability import Observability
-from loom.http.asgi import RequestBodyLimit
+from loom.http._asgi import RequestBodyLimit
+from loom.http._json import ENCODER
 from loom.http.fastapi.a2a.binding import PublishedAgent
 from loom.http.fastapi.a2a.handlers import A2AMethods, Call
 from loom.http.fastapi.a2a.rpc import RpcEnvelope, RpcFault
 from loom.http.fastapi.agents.transport import BODY_OVERHEAD_BYTES, TransportError, require_caller
 from loom.http.fastapi.auth.wiring import ResolvedAuth
-from loom.http.json import ENCODER
 
 _logger = logging.getLogger(__name__)
 

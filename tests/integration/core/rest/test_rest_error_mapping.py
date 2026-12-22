@@ -17,7 +17,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from loom.core.errors import Conflict, Forbidden, NotFound
-from loom.http.asgi import ErrorField
+from loom.http._asgi import ErrorField
 from loom.testing import HttpTestHarness
 from tests.helpers.asgi import HttpExceptionRecorder
 from tests.helpers.deep_json import assert_too_deep_for_msgspec, fixed_thread_stack, nested_array

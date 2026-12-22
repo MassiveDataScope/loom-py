@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from prometheus_client import CollectorRegistry
 from starlette.middleware.cors import CORSMiddleware
 
-from loom.http.asgi import BodySizeLimitMiddleware, TraceIdMiddleware
+from loom.http._asgi import BodySizeLimitMiddleware, TraceIdMiddleware
 from loom.http.fastapi.app import create_app
 from loom.prometheus.middleware import PrometheusMiddleware
 from tests.helpers.composition import NO_DOCS, ProjectFactory

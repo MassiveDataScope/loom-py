@@ -16,9 +16,9 @@ from cryptography.hazmat.primitives.asymmetric.types import PrivateKeyTypes
 from fastapi import FastAPI
 
 from loom.core.identity import Identity
+from loom.http.auth._jwt import JwtAuthenticator
 from loom.http.auth.abc import Authenticator, RequestCredentials
 from loom.http.auth.config import JwtAuthConfig, JwtIssuerConfig
-from loom.http.auth.jwt import JwtAuthenticator
 from loom.http.auth.keys import JwtAlgorithm, JwtPublicKey
 from loom.http.auth.middleware import RequestCaller
 from loom.testing import make
@@ -36,7 +36,7 @@ OPEN_PATH = "/health"
 AUTH_LOGGER = "loom.http.auth.middleware"
 """The logger the lock of a private route writes its refusals and outages to."""
 
-JWT_LOGGER = "loom.http.auth.jwt"
+JWT_LOGGER = "loom.http.auth._jwt"
 """The logger the JWT authenticator writes the tokens it refuses to."""
 
 OUTAGE = "https://idp.internal/jwks unreachable"

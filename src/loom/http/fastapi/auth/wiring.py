@@ -15,9 +15,9 @@ from loom.core.config.keys import ConfigSection
 from loom.core.di.graph import KeyNode
 from loom.core.di.scope import Scope
 from loom.core.errors import InvalidValue
+from loom.http.auth._jwt import JwtAuthenticator
 from loom.http.auth.abc import Authenticator
 from loom.http.auth.config import JwtAuthConfig, RestAuthConfig
-from loom.http.auth.jwt import JwtAuthenticator
 from loom.http.auth.middleware import AuthenticationMiddleware, RequestCaller
 from loom.rest.checks import AUDIENCE_CHECK, ISSUER_CHECK
 

@@ -28,7 +28,7 @@ from loom.core.errors import BODY_FIELD, CodedError, Unauthenticated
 from loom.core.errors.codes import ErrorCode
 from loom.core.log_names import LogField
 from loom.core.tracing import get_trace_id
-from loom.http.asgi import ErrorField
+from loom.http._asgi import ErrorField
 from loom.http.auth.errors import AuthenticationUnavailable
 from loom.http.auth.middleware import RequestCaller
 from loom.http.errors import HttpErrorMapper

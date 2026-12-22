@@ -17,7 +17,7 @@ from starlette.requests import Request
 
 from loom.core.model.redaction import Secret
 from loom.core.tracing import active_trace_id, get_trace_id
-from loom.http.asgi import BodySizeLimitMiddleware, TraceIdMiddleware
+from loom.http._asgi import BodySizeLimitMiddleware, TraceIdMiddleware
 from loom.http.auth.abc import Authenticator
 from loom.http.auth.config import JwtAuthConfig
 from loom.http.errors import HttpErrorMapper

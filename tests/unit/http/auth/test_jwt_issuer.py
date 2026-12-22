@@ -19,9 +19,9 @@ from loom.core.errors import InternalError
 from loom.core.identity.issuer import IssuedToken, TokenIssuer
 from loom.core.log_names import LogField
 from loom.core.model.redaction import Secret
+from loom.http.auth._jwt import JwtAuthenticator
 from loom.http.auth.config import ATTRIBUTE_CLAIM_PREFIX, JwtAuthConfig, JwtIssuerConfig
 from loom.http.auth.issuer import JwtIssuer
-from loom.http.auth.jwt import JwtAuthenticator
 from loom.http.auth.keys import JwtAlgorithm, JwtPublicKey
 from loom.http.event import HttpEvent
 from loom.testing.jwt_auth import TEST_AUDIENCE, TEST_ISSUER, JwtTestAuth

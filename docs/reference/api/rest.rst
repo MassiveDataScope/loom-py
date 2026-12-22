@@ -23,15 +23,6 @@ FastAPI adapter
    loom.http.fastapi.response
    loom.http.fastapi.sql.endpoints
 
-Request edge
-------------
-
-.. autosummary::
-   :toctree: generated
-
-   loom.http.asgi
-   loom.http.cors
-
 Authentication
 --------------
 

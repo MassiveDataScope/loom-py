@@ -128,7 +128,7 @@ class _PublicKeys:
 
 
 class JwtAuthConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fields=True):
-    """Validated settings of the JWT verifier, :class:`~loom.http.auth.jwt.JwtAuthenticator`.
+    """Validated settings of the built-in JWT verifier.
 
     Binds from the ``app.rest.auth.jwt`` config section.  Validation runs on
     construction (fail-fast): exactly one key source, each algorithm fit for

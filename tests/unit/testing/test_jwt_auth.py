@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pytest
 
+from loom.http.auth._jwt import JwtAuthenticator
 from loom.http.auth.abc import RequestCredentials
-from loom.http.auth.jwt import JwtAuthenticator
 from loom.testing import jwt_test_auth, make
 
 

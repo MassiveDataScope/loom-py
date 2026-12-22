@@ -5,8 +5,8 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Literal
 
+from loom.http.auth._jwt import JwtAuthenticator
 from loom.http.auth.abc import Authenticator
-from loom.http.auth.jwt import JwtAuthenticator
 from loom.testing import make
 from loom.testing.jwt_auth import jwt_test_auth
 from tests.helpers.authenticators import SUBJECT_HEADER, HeaderAuthenticator

@@ -12,7 +12,7 @@ from starlette.requests import Request
 from starlette.responses import Response
 
 from loom.core.identity import Identity, IdentityContext
-from loom.http.asgi import BodySizeLimitMiddleware, BodyTooLarge
+from loom.http._asgi import BodySizeLimitMiddleware, BodyTooLarge
 from loom.testing import make
 from tests.helpers.authenticators import SUBJECT_HEADER
 

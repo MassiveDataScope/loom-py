@@ -18,8 +18,8 @@ from loom.core.observability.config import (
     OtelObservabilityConfig,
     PrometheusObservabilityConfig,
 )
+from loom.http._cors import CorsConfig
 from loom.http.auth.config import JwtAuthConfig, RestAuthConfig
-from loom.http.cors import CorsConfig
 from loom.http.fastapi.runtime import RestConfig
 
 

@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 from loom.core.errors import SystemError, Unauthenticated
 from loom.core.identity import ANONYMOUS
 from loom.core.log_names import LogField
-from loom.http.asgi import TraceIdMiddleware
+from loom.http._asgi import TraceIdMiddleware
 from loom.http.auth.abc import RequestCredentials
 from loom.http.auth.errors import AuthenticationUnavailable, InvalidCredentials
 from loom.http.auth.middleware import AuthenticationMiddleware, RequestCaller
