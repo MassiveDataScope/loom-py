@@ -83,16 +83,20 @@ class TestDisabledCodec:
     def test_encode_refuses_with_the_documented_error(self) -> None:
         cursor = Cursor(backend="sqlalchemy", keys=(1,), tie_breaker=1)
 
+        codec = CursorCodec.disabled()
+        query = make(QuerySpec)
         with pytest.raises(UnsupportedQuery, match=r"cursor pagination is not enabled"):
-            CursorCodec.disabled().encode(cursor, model="m", query=make(QuerySpec), scope="")
+            codec.encode(cursor, model="m", query=query, scope="")
 
     def test_decode_refuses_with_the_documented_error(self) -> None:
+        codec = CursorCodec.disabled()
+        query = make(QuerySpec)
         with pytest.raises(UnsupportedQuery, match=r"cursor pagination is not enabled"):
-            CursorCodec.disabled().decode(
+            codec.decode(
                 "token",
                 backend="sqlalchemy",
                 model="m",
-                query=make(QuerySpec),
+                query=query,
                 scope="",
                 columns={},
                 primary_key=("id",),

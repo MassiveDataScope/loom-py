@@ -129,9 +129,11 @@ class TestAlembicRegistration:
         self, operation_type: type[GuardOperation]
     ) -> None:
         context = MigrationContext.configure(dialect_name="postgresql", opts={"as_sql": True})
+        guard = operation_type.__new__(operation_type)
+        operations = Operations(context)
 
         with pytest.raises(ConfigError) as refused:
-            Operations(context).invoke(operation_type.__new__(operation_type))
+            operations.invoke(guard)
 
         assert str(refused.value) == (
             "guard operations run only through loom's RevisionLine.run_alembic_env"

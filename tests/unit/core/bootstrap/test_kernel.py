@@ -192,14 +192,17 @@ class TestCreateKernelFailures:
         class BrokenUseCase(UseCase[Any, str]):
             pass
 
+        config = AcmeKernelConfig()
+
         with pytest.raises(BootstrapError):
-            Kernel.create(config=AcmeKernelConfig(), use_cases=[BrokenUseCase])  # type: ignore[type-abstract]
+            Kernel.create(config=config, use_cases=[BrokenUseCase])  # type: ignore[type-abstract]
 
     def test_a_module_exception_raises_bootstrap_error_naming_the_module(self) -> None:
+        config = AcmeKernelConfig()
         with pytest.raises(
             BootstrapError, match=r"^Bootstrap failed in _refused_module: RuntimeError$"
         ):
-            Kernel.create(config=AcmeKernelConfig(), use_cases=[], modules=[_refused_module])
+            Kernel.create(config=config, use_cases=[], modules=[_refused_module])
 
     @pytest.mark.parametrize(
         ("module", "registered"),

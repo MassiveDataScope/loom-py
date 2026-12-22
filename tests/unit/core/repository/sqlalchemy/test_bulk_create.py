@@ -191,10 +191,9 @@ class TestCreateManyIgnore:
     ) -> None:
         monkeypatch.setattr(bulk_session_manager.engine.dialect, attribute, value)
 
+        batch = [make(_CreateKeyedItem, sku="a", id=1)]
         with pytest.raises(UnsupportedQuery, match="on _Item: create_many") as refused:
-            await item_repository.create_many(
-                [make(_CreateKeyedItem, sku="a", id=1)], on_conflict=OnConflict.IGNORE
-            )
+            await item_repository.create_many(batch, on_conflict=OnConflict.IGNORE)
 
         assert refused.value.backend == "sqlalchemy"
 

@@ -184,8 +184,9 @@ class TestDynamoDBFailedWriteCheckpoint:
         async with InvocationScope.open(coordinator) as scope:
             async with scope.frame(Frame(DEFAULT_STORE, frozenset({AUDIT}))):
                 scope.participant_for(AUDIT, audit.owner, write=True)
+                creates = [ProductCreate(id=2), ProductCreate(id=1)]
                 with pytest.raises(Conflict) as failed:
-                    await products.create_many([ProductCreate(id=2), ProductCreate(id=1)])
+                    await products.create_many(creates)
             outcome = await coordinator.finish(scope, failed.value)
 
         assert isinstance(outcome.exception_to_raise(failed.value), Conflict)

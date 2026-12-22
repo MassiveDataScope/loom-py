@@ -344,8 +344,9 @@ class TestDependencySpecs:
 
     def test_invalid_dependency_spec_fails_fast(self, cache_config: CacheConfig) -> None:
         repository = _RepoWithInvalidDependsOn()
+        store = _MemoryCacheStore()
         with pytest.raises(ValueError, match="dependency spec"):
-            _MemoryCacheStore().wrap(repository, cache_config)
+            store.wrap(repository, cache_config)
 
     def test_otm_relation_dep_auto_inferred_when_depends_on_empty(
         self, cache_config: CacheConfig
@@ -897,9 +898,10 @@ class TestDelegationPrecondition:
         """Read every required method from the refusal of an empty repository."""
         repository = cast(Any, _ReadOnlyRepository())
         repository.get_by_id = None
+        store = _MemoryCacheStore()
 
         with pytest.raises(InvalidType) as refusal:
-            _MemoryCacheStore().wrap(repository, cache_config)
+            store.wrap(repository, cache_config)
 
         missing = str(refusal.value).split("it does not implement ", 1)[1].split(". ", 1)[0]
         return tuple(missing.split(", "))
@@ -988,12 +990,14 @@ class TestModelReads:
             pass
 
         cache = _MemoryCacheStore()
+        repository = cast(Any, _ReadOnlyRepository())
+        dependency_resolver = GenerationalDependencyResolver(cache)
         with pytest.raises(InvalidType, match="does not implement"):
             _Wrapper(
-                cast(Any, _ReadOnlyRepository()),
+                repository,
                 config=cache_config,
                 cache=cache,
-                dependency_resolver=GenerationalDependencyResolver(cache),
+                dependency_resolver=dependency_resolver,
             )
 
 
@@ -1053,8 +1057,9 @@ class TestWrappingRefusalOrder:
             count=None if "methods" in invalid_inputs else repository.count,
         )
         vars(repository.session_manager)["has_session_settings"] = "scope" in invalid_inputs
+        store = _MemoryCacheStore()
 
         with pytest.raises(error) as refusal:
-            _MemoryCacheStore().wrap(repository, cache_config)
+            store.wrap(repository, cache_config)
 
         assert str(refusal.value) == message

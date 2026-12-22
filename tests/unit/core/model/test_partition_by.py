@@ -64,10 +64,11 @@ class TestPartitionDeclaration:
     )
     def test_list_and_hash_are_refused_by_name(self, strategy: str) -> None:
         model = _model((strategy, "at"))
+        constraints = make(ModelConstraints, model=model)
         with pytest.raises(
             InvalidValue, match=rf"Bad: __partition_by__ strategy {strategy!r}.*RANGE"
         ):
-            make(ModelConstraints, model=model).partition()
+            constraints.partition()
 
     @pytest.mark.parametrize(
         ("value", "error"),
@@ -83,39 +84,45 @@ class TestPartitionDeclaration:
         self, value: object, error: type[Exception]
     ) -> None:
         model = _model(value)
+        constraints = make(ModelConstraints, model=model)
         with pytest.raises(error, match=r"Bad: __partition_by__"):
-            make(ModelConstraints, model=model).partition()
+            constraints.partition()
 
     def test_an_unknown_column_is_refused(self) -> None:
         model = _model(("RANGE", "when"))
+        constraints = make(ModelConstraints, model=model)
         with pytest.raises(ValueError, match="names unknown column 'when'"):
-            make(ModelConstraints, model=model).partition()
+            constraints.partition()
 
     def test_a_column_outside_the_primary_key_is_refused(self) -> None:
         model = _model(("RANGE", "at"), at=ColumnField(DateTime()))
 
+        constraints = make(ModelConstraints, model=model)
         with pytest.raises(ValueError, match="'at' must be part of the primary key"):
-            make(ModelConstraints, model=model).partition()
+            constraints.partition()
 
     def test_a_column_that_is_not_a_timestamp_is_refused(self) -> None:
         model = _model(("RANGE", "n"), n=ColumnField(Integer, primary_key=True))
 
+        constraints = make(ModelConstraints, model=model)
         with pytest.raises(ValueError, match="'n' must be a DateTime column"):
-            make(ModelConstraints, model=model).partition()
+            constraints.partition()
 
     def test_a_unique_key_without_the_partition_column_is_refused(self) -> None:
         model = _model(("RANGE", "at"), __unique__=(("owner_id", "code"),))
 
+        constraints = make(ModelConstraints, model=model)
         with pytest.raises(ValueError, match=r"unique key \(owner_id, code\) lacks .* 'at'"):
-            make(ModelConstraints, model=model).partition()
+            constraints.partition()
 
     def test_a_partial_unique_without_the_partition_column_is_refused(self) -> None:
         model = _model(
             ("RANGE", "at"), __partial_unique__={"live": (("owner_id", "code"), "n > 0")}
         )
 
+        constraints = make(ModelConstraints, model=model)
         with pytest.raises(ValueError, match=r"unique key \(owner_id, code\) lacks .* 'at'"):
-            make(ModelConstraints, model=model).partition()
+            constraints.partition()
 
     def test_an_unscoped_model_cannot_be_partitioned(self) -> None:
         class Loose(BaseModel):
@@ -124,10 +131,11 @@ class TestPartitionDeclaration:
             id: int = ColumnField(Integer, primary_key=True)
             at: dt.datetime = ColumnField(DateTime(), primary_key=True)
 
+        constraints = make(ModelConstraints, model=Loose)
         with pytest.raises(
             ValueError, match="Loose: __partition_by__ is only for row-scoped models"
         ):
-            make(ModelConstraints, model=Loose).partition()
+            constraints.partition()
 
     def test_monthly_partitions_cover_the_range_from_the_month_of_start(self) -> None:
         partitions = PartitionRange.from_date_range(

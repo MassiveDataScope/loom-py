@@ -147,20 +147,26 @@ class TestInstalledChecks:
         } <= names
 
     def test_a_missing_module_of_loom_propagates_unchanged(self) -> None:
+        checks = InstalledChecks(REST_WITHOUT_ITS_MODULE)
+
         with pytest.raises(ModuleNotFoundError) as caught:
-            InstalledChecks(REST_WITHOUT_ITS_MODULE).load()
+            checks.load()
 
         assert caught.value.name == "loom.x"
 
     def test_a_missing_third_party_module_is_a_config_error_naming_path_and_module(self) -> None:
+        checks = InstalledChecks(BILLING_WITHOUT_ITS_GATEWAY)
+
         with pytest.raises(ConfigError, match=r"billing.*'acme_gateway'.*--skip billing"):
-            InstalledChecks(BILLING_WITHOUT_ITS_GATEWAY).load()
+            checks.load()
 
     def test_the_extras_that_install_the_module_are_named(
         self, billing_of_a_distribution: EntryPoint
     ) -> None:
+        checks = InstalledChecks(billing_of_a_distribution)
+
         with pytest.raises(ConfigError) as caught:
-            InstalledChecks(billing_of_a_distribution).load()
+            checks.load()
 
         message = str(caught.value)
         assert "billing" in message
@@ -238,9 +244,11 @@ class TestInstalledSetsRun:
 
     def test_the_same_id_in_two_sets_is_refused(self, deploy_report: DeployReportFactory) -> None:
         both = make(InstalledEntryPoints, entries=[BILLING, SHIPPING])
+        config = _config(billing={}, shipping={})
+        application = CheckSet()
 
         with pytest.raises(ValueError, match="registered by two check sets"):
-            deploy_report(_config(billing={}, shipping={}), installed=both, application=CheckSet())
+            deploy_report(config, installed=both, application=application)
 
     def test_each_run_scopes_its_own_configuration(
         self, deploy_report: DeployReportFactory

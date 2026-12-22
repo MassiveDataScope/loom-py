@@ -108,9 +108,11 @@ class TestInstallerResourceLifecycle:
     ) -> None:
         application = compose(second="fail_open: true")
 
+        opened = False
         with pytest.raises(RuntimeError, match="open second"):
             async with application.running(check=False):
-                pytest.fail("the application must not open")
+                opened = True
+        assert not opened
 
         assert events == ["open:first", "open:second", "close:first"]
 

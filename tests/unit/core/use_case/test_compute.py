@@ -84,8 +84,10 @@ class TestCompute:
     def test_dsl_raises_key_error_for_a_missing_dict_key(self) -> None:
         compute = Compute.set(F(TagArticle).slug).from_command(F(TagArticle).meta.items)
 
+        article = TagArticle(meta={})
+        fields = frozenset()
         with pytest.raises(KeyError):
-            compute(TagArticle(meta={}), frozenset())
+            compute(article, fields)
 
     def test_dsl_can_use_execute_params(self) -> None:
         compute = (
