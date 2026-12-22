@@ -275,8 +275,10 @@ class TestModelDeclaration:
     def test_a_model_target_refuses_explicitly_empty_keys(
         self, merge: Callable[..., IntoTable]
     ) -> None:
+        target = merge(IntoTable(Order), keys=())
+
         with pytest.raises(ETLCompilationError) as refused:
-            compile_target(merge(IntoTable(Order), keys=()))
+            compile_target(target)
 
         assert refused.value.code is ETLErrorCode.UPSERT_NO_KEYS
 
@@ -353,11 +355,13 @@ class TestModelTargetLogs:
     def test_a_refused_model_logs_the_blamed_field_and_code_once(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
+        target = IntoTable(Order).upsert(keys=("order_ref",))
+
         with (
             caplog.at_level(logging.DEBUG, logger=_MODEL_LOGGER),
             pytest.raises(ETLCompilationError),
         ):
-            compile_target(IntoTable(Order).upsert(keys=("order_ref",)))
+            compile_target(target)
 
         (logged,) = CapturedLog(caplog, _MODEL_LOGGER).named(ETLEvent.MODEL_REFUSED)
         assert (logged[ETLKey.FIELD], logged[ETLKey.REASON]) == (

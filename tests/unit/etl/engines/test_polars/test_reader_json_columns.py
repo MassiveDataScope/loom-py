@@ -50,8 +50,10 @@ class TestUnsupportedLeaf:
     def test_a_leaf_no_json_rule_reads_is_refused_naming_its_path(
         self, decode_json: DecodeJson
     ) -> None:
+        documents = _documents("[1]")
+
         with pytest.raises(JsonLeafUnsupported, match=r"at \$"):
-            decode_json(LoomDtype.LIST, _documents("[1]"))
+            decode_json(LoomDtype.LIST, documents)
 
 
 class TestWholeDocuments:
@@ -79,8 +81,10 @@ class TestWholeDocuments:
     def test_fail_policy_refuses_a_document_naming_the_root(
         self, decode_json: DecodeJson, document: str, rule: str
     ) -> None:
+        documents = _documents(document)
+
         with pytest.raises(JsonRefusal, match=rf"\$ expected {rule}, in JSON column payload"):
-            decode_json(_PAIR, _documents(document))
+            decode_json(_PAIR, documents)
 
     @pytest.mark.parametrize("on_mismatch", list(JsonMismatch), ids=lambda mode: mode.value)
     def test_a_null_document_is_null_under_both_policies(

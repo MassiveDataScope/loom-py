@@ -262,7 +262,9 @@ class TestETLStepIntegration:
 
 class TestMessagesOmitTheReceivedValue:
     def test_batch_size_error_does_not_echo_the_value(self) -> None:
+        source = FromDynamoDB("orders")
+
         with pytest.raises(ValueError, match="between 1 and 10000") as excinfo:
-            FromDynamoDB("orders").batch_size(54321)
+            source.batch_size(54321)
 
         assert "54321" not in str(excinfo.value)

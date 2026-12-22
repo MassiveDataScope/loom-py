@@ -80,8 +80,11 @@ class TestSeedRows:
     def test_a_key_given_twice_is_refused_naming_model_and_key(
         self, runner: PolarsStepRunner
     ) -> None:
+        order = _order("o1", "1")
+        duplicate = _order("o1", "2")
+
         with pytest.raises(InvalidValue, match=r"Order repeats the key \{'order_id': 'o1'\}"):
-            runner.seed_rows(_order("o1", "1"), _order("o1", "2"))
+            runner.seed_rows(order, duplicate)
 
 
 class TestAssertRows:
@@ -97,9 +100,10 @@ class TestAssertRows:
     ) -> None:
         delta_runner.seed_rows(_order("o1", "10"), _order("o2", "12"))
         result = delta_runner.table("sales.order")
+        expected_rows = [_order(*row) for row in expected]
 
         with pytest.raises(AssertionError, match=message):
-            result.assert_rows(*(_order(*row) for row in expected))
+            result.assert_rows(*expected_rows)
 
     def test_the_order_of_the_rows_does_not_matter(self, delta_runner: PolarsStepRunner) -> None:
         delta_runner.seed_rows(_order("o1", "10"), _order("o2", "12"))
@@ -108,6 +112,8 @@ class TestAssertRows:
 
     def test_rows_of_two_models_are_refused(self, delta_runner: PolarsStepRunner) -> None:
         result = delta_runner.seed_rows(_order("o1", "1")).table("sales.order")
+        order = _order("o1", "1")
+        total = make(CustomerTotal)
 
         with pytest.raises(InvalidUse, match="exactly one model"):
-            result.assert_rows(_order("o1", "1"), make(CustomerTotal))
+            result.assert_rows(order, total)

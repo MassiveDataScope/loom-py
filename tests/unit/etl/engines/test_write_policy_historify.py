@@ -113,9 +113,10 @@ class TestHistorifyMissingTablePolicy:
         self, schema_mode: SchemaMode
     ) -> None:
         writer = _HistorifyWriter(exists=False, missing_table_policy=MissingTablePolicy.ERROR)
+        spec = replace(_DIM_PLAYERS, schema_mode=schema_mode)
 
         with pytest.raises(SchemaNotFoundError):
-            writer.write([1], replace(_DIM_PLAYERS, schema_mode=schema_mode), None)
+            writer.write([1], spec, None)
 
 
 class TestHistorifyDoesNotAffectTempDispatch:

@@ -154,9 +154,10 @@ class TestWriteWork:
         self, delta_root: Path
     ) -> None:
         step = RecordedStep(_BATCH)
+        writer = make_polars_writer(delta_root)
 
         with pytest.raises(SchemaNotFoundError):
-            make_polars_writer(delta_root).write(step.frame, _HISTORY, _FIRST_RUN)
+            writer.write(step.frame, _HISTORY, _FIRST_RUN)
 
         assert step.runs == 0
 
