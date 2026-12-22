@@ -7,8 +7,8 @@
 - **Prefect:** `SlackNotifier` refuses to post to a webhook URL that does not use https, raising
   `InvalidValue` from `notify`. The URL is checked each time it is read, so a `DsnRef` whose secret
   changes is checked too. Before, `urllib` opened any scheme, `file:` included.
-- **Core:** internal invariants that were `assert x is not None` (unit of work, ClickHouse
-  store, Lambda handler, `@transactional` and others) now raise `InternalError` instead of
+- **Core:** internal invariants that were `assert x is not None` (unit of work, ClickHouse source
+  reader, Lambda handler, `@transactional` and others) now raise `InternalError` instead of
   `AssertionError`, and still fire under `python -O`. Valid input never reaches them.
 - **AI:** an output check that is a `functools.partial`, or a callable without a qualified name of
   its own, is refused with `InvalidType` when the plan fingerprint is computed. Before, an unnamed
