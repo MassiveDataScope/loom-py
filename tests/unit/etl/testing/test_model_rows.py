@@ -6,9 +6,9 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 
-import polars as pl
 import pytest
 
+pl = pytest.importorskip("polars")
 pytest.importorskip("deltalake")
 
 from loom.core.errors import InvalidType, InvalidUse, InvalidValue  # noqa: E402
@@ -132,3 +132,8 @@ class TestDecodeModel:
 
         with pytest.raises(InvalidType, match="_PlainLedger is not one"):
             rows.instances_in(pl.DataFrame({"amount": [1]}))
+
+    def test_an_empty_frame_of_a_model_that_is_not_a_struct_has_no_rows(self) -> None:
+        empty = pl.DataFrame({"amount": pl.Series([], dtype=pl.Int64)})
+
+        assert ModelRows(_PlainLedger).instances_in(empty) == []

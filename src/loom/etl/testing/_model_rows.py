@@ -154,14 +154,10 @@ class ModelRows:
         """The instances of the rows of *frame*, cast to the lake types of the model.
 
         Raises:
-            InvalidType: the model is not a msgspec Struct, so rows cannot decode into it.
             InvalidValue: *frame* lacks a column of the model.
+            InvalidType: *frame* has rows and the model is not a msgspec Struct.
         """
         model = self.table.model
-        if not issubclass(model, msgspec.Struct):
-            raise InvalidType(
-                f"Rows decode only into msgspec Struct models; {model.__name__} is not one."
-            )
         present = set(frame.columns)
         absent = [name for name in self.table.column_names if name not in present]
         if absent:
@@ -172,6 +168,12 @@ class ModelRows:
         cast = frame.select(
             pl.col(column.name).cast(column.polars_dtype) for column in self._columns
         )
+        if cast.is_empty():
+            return []
+        if not issubclass(model, msgspec.Struct):
+            raise InvalidType(
+                f"Rows decode only into msgspec Struct models; {model.__name__} is not one."
+            )
         return [
             to_struct(
                 model,
