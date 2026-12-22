@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import logging
 from functools import partial
 from typing import Any
 
@@ -57,7 +56,7 @@ class TestTransactionalDecorator:
     ) -> None:
         async def run(owner: _NestedService) -> None: ...
 
-        caplog.set_level(logging.INFO)
+        caplog.set_level("INFO")
         await transactional(partial(run))(_NestedService(mock_session_manager))
         assert vars(caplog.records[-1])[SqlalchemyKey.METHOD] == "run"
 
