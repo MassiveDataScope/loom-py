@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from loom.core.errors import InvalidType
+from loom.core.errors import InvalidType, InvalidValue
 from loom.streaming.nodes._table import DeltaSinkConfig
 
 
@@ -41,6 +41,33 @@ class TestDeltaSinkConfig:
         config = DeltaSinkConfig.from_config({"uri": "s3://lake/events"}, default_table="events")
 
         assert config.writer_properties.max_row_group_size == 10_000
+
+    @pytest.mark.parametrize(
+        ("staging", "codec"),
+        [
+            ({}, "uncompressed"),
+            ({"compression": None}, "uncompressed"),
+            ({"compression": ""}, "uncompressed"),
+            ({"compression": "  LZ4 "}, "lz4"),
+            ({"compression": "ZSTD"}, "zstd"),
+        ],
+        ids=["absent", "none", "empty", "padded-lz4", "upper-zstd"],
+    )
+    def test_delta_sink_config_normalizes_the_staging_compression(
+        self, staging: dict[str, object], codec: str
+    ) -> None:
+        config = DeltaSinkConfig.from_config(
+            {"uri": "s3://lake/events", "staging": staging}, default_table="events"
+        )
+
+        assert config.staging_compression == codec
+
+    def test_delta_sink_config_refuses_an_unknown_staging_compression(self) -> None:
+        with pytest.raises(InvalidValue, match="Invalid IPC compression"):
+            DeltaSinkConfig.from_config(
+                {"uri": "s3://lake/events", "staging": {"compression": "gzip"}},
+                default_table="events",
+            )
 
     def test_delta_sink_config_refuses_part_max_records(self) -> None:
         with pytest.raises(ValueError, match="unknown key 'part_max_records'"):
