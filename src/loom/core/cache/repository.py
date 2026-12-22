@@ -377,7 +377,7 @@ class CachedRepository(
         self._depends_on = self._parse_dependency_specs(self._collect_dependency_specs(repository))
         self._primary_key = _PrimaryKey.from_model(model)
         self._single_flight = SingleFlight(self._log_abandoned_load)
-        self._rng = random.Random()
+        self._rng = random.Random()  # noqa: S311
         self._log = logging.getLogger(__name__)
         self._cached_method_wrappers: dict[str, Callable[..., Awaitable[Any]]] = {}
         self._result_codecs = wrapped.result_codecs()

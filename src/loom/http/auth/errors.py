@@ -8,7 +8,7 @@ from typing import Final, TypeGuard
 from loom.core.errors import InvalidValue, SystemError, Unauthenticated
 from loom.core.errors.codes import ErrorCode
 
-_TOKEN: Final = r"[!#$%&'*+.\-^_`|~0-9A-Za-z]+"
+_TOKEN: Final = r"[!#$%&'*+.\-^_`|~0-9A-Za-z]+"  # noqa: S105
 _TOKEN68: Final = r"[0-9A-Za-z._~+/\-]+=*"
 _QUOTED_STRING: Final = r'"(?:[\t !\x23-\x5b\x5d-\x7e]|\\[\t \x21-\x7e])*"'
 _AUTH_PARAM: Final = rf"({_TOKEN})[ \t]*=[ \t]*(?:{_TOKEN}|{_QUOTED_STRING})"

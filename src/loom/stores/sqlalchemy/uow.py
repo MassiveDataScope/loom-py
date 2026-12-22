@@ -33,7 +33,7 @@ from typing import Any, Self
 from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from loom.core.errors import InvalidUse
+from loom.core.errors import InternalError, InvalidUse
 from loom.core.stores.uow.abc import UnitOfWork, UowEvent
 from loom.core.stores.uow.coordinator import CommitUncertain, Participant, PhysicalStore
 from loom.core.stores.uow.scope import InvocationScope, TransactionalUnitOfWork
@@ -112,7 +112,8 @@ class SQLAlchemyUnitOfWork(TransactionalUnitOfWork):
                 yield joined
         elif write:
             async with cls(manager) as unit, translate_integrity_errors():
-                assert unit.session is not None
+                if unit.session is None:
+                    raise InternalError("An open unit of work holds a session.")
                 yield unit.session
         else:
             async with InvocationScope.owned_or_read_only() as scope, manager.session() as session:

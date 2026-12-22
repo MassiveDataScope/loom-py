@@ -229,7 +229,7 @@ class ClickHouseSourceReader(SourceReader, ClientCommandExecutor):
             else "*"
         )
         distinct = "DISTINCT " if spec.distinct else ""
-        query = f"SELECT {distinct}{columns} FROM {dialect.quote_identifier(spec.table_ref.ref)}"
+        query = f"SELECT {distinct}{columns} FROM {dialect.quote_identifier(spec.table_ref.ref)}"  # noqa: S608
 
         predicates = tuple(dialect.render(pred) for pred in spec.predicates)
         if predicates:
@@ -295,7 +295,8 @@ class ClickHouseSourceReader(SourceReader, ClientCommandExecutor):
 
     @staticmethod
     def _write_arrow_chunk(writer: Any, chunk: Any) -> int:
-        assert _pa is not None
+        if _pa is None:
+            raise InternalError("Arrow chunks are written only when pyarrow is installed.")
         if isinstance(chunk, _pa.Table):
             rows = 0
             for batch in chunk.to_batches():

@@ -10,12 +10,12 @@ __all__ = ["HttpEvent", "HttpKey"]
 class HttpEvent(LogEvent):
     """The authentication, error and SQL endpoint events the HTTP layer logs."""
 
-    TOKEN_ISSUED = "loom.http.token_issued"
-    TOKEN_SIGNING_FAILED = "loom.http.token_signing_failed"
-    TOKEN_INVALID = "loom.http.token_invalid"
-    TOKEN_TYPE_REFUSED = "loom.http.token_type_refused"
-    TOKEN_KEY_UNKNOWN = "loom.http.token_key_unknown"
-    TOKEN_ROLES_CLAIM_MISSING = "loom.http.token_roles_claim_missing"
+    TOKEN_ISSUED = "loom.http.token_issued"  # noqa: S105
+    TOKEN_SIGNING_FAILED = "loom.http.token_signing_failed"  # noqa: S105
+    TOKEN_INVALID = "loom.http.token_invalid"  # noqa: S105
+    TOKEN_TYPE_REFUSED = "loom.http.token_type_refused"  # noqa: S105
+    TOKEN_KEY_UNKNOWN = "loom.http.token_key_unknown"  # noqa: S105
+    TOKEN_ROLES_CLAIM_MISSING = "loom.http.token_roles_claim_missing"  # noqa: S105
     AUTHENTICATION_UNAVAILABLE = "loom.http.authentication_unavailable"
     AUTHENTICATION_REFUSED = "loom.http.authentication_refused"
     AUTHORIZATION_DENIED = "loom.http.authorization_denied"

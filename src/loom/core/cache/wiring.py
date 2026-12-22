@@ -146,7 +146,7 @@ class CacheRegistration:
         container.register_instance(GenerationalDependencyResolver, resolver)
         container.register_instance(CacheGateways, CacheGateways(data=data, counters=counters))
         flight = SingleFlight(_ConfiguredCalls._log_abandoned_call)
-        _CALLS_SLOT.claim(container, _ConfiguredCalls(config, data, flight, random.Random()))
+        _CALLS_SLOT.claim(container, _ConfiguredCalls(config, data, flight, random.Random()))  # noqa: S311
         _DECORATOR_SLOT.claim(container, decorate)
 
 

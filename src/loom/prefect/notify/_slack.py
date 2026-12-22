@@ -5,11 +5,12 @@ from __future__ import annotations
 import json as _json
 import logging
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from typing import Any
 
-from loom.core.errors import InvalidUse
+from loom.core.errors import InvalidUse, InvalidValue
 from loom.core.model.redaction import Dsn
 from loom.prefect.event import PrefectEvent
 from loom.prefect.notify._event import NotifyEvent
@@ -25,7 +26,7 @@ class SlackNotifier:
     """Post terminal flow events to a Slack incoming webhook.
 
     Args:
-        webhook_url: Slack incoming webhook URL.
+        webhook_url: Slack incoming webhook URL; it must use https.
         on_failure: Post when state is ``"Failed"``.
         on_completion: Post when state is ``"Completed"``.
         on_crashed: Post when state is ``"Crashed"``. ``None`` follows
@@ -51,6 +52,9 @@ class SlackNotifier:
         channel: str | None = None,
         http_post: HttpPost | None = None,
     ) -> None:
+        webhook = webhook_url.reveal() if isinstance(webhook_url, Dsn) else webhook_url
+        if urllib.parse.urlsplit(webhook).scheme != "https":
+            raise InvalidValue("A Slack webhook URL must use https.")
         self._webhook_url = webhook_url
         if notify_filter is None:
             notify_filter = NotifyFilter(
@@ -98,7 +102,7 @@ class SlackNotifier:
 
 def _default_http_post(url: str, *, json: dict[str, Any], timeout: float) -> None:
     data = _json.dumps(json).encode("utf-8")
-    req = urllib.request.Request(
+    req = urllib.request.Request(  # noqa: S310
         url,
         data=data,
         headers={"Content-Type": "application/json"},
