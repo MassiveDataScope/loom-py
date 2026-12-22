@@ -5,7 +5,9 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
+import msgspec
 import pytest
 
 pl = pytest.importorskip("polars")
@@ -126,6 +128,11 @@ class _PlainLedger:
     amount: int
 
 
+class _PlainPayload:
+    __tablename__ = "acme.payloads"
+    payload: dict[str, Any]
+
+
 class TestDecodeModel:
     def test_rows_of_a_model_that_is_not_a_struct_are_refused(self) -> None:
         rows = ModelRows(_PlainLedger)
@@ -137,3 +144,9 @@ class TestDecodeModel:
         empty = pl.DataFrame({"amount": pl.Series([], dtype=pl.Int64)})
 
         assert ModelRows(_PlainLedger).instances_in(empty) == []
+
+    def test_a_malformed_json_value_fails_before_the_model_check(self) -> None:
+        rows = ModelRows(_PlainPayload)
+
+        with pytest.raises(msgspec.DecodeError):
+            rows.instances_in(pl.DataFrame({"payload": ["{"]}))

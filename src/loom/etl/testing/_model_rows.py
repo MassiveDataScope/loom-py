@@ -168,22 +168,18 @@ class ModelRows:
         cast = frame.select(
             pl.col(column.name).cast(column.polars_dtype) for column in self._columns
         )
-        if cast.is_empty():
-            return []
-        if not issubclass(model, msgspec.Struct):
-            raise InvalidType(
-                f"Rows decode only into msgspec Struct models; {model.__name__} is not one."
-            )
-        return [
-            to_struct(
-                model,
-                {
-                    column.name: column.from_lake(value)
-                    for column, value in zip(self._columns, row, strict=True)
-                },
-            )
-            for row in cast.iter_rows()
-        ]
+        instances: list[Any] = []
+        for row in cast.iter_rows():
+            values = {
+                column.name: column.from_lake(value)
+                for column, value in zip(self._columns, row, strict=True)
+            }
+            if not issubclass(model, msgspec.Struct):
+                raise InvalidType(
+                    f"Rows decode only into msgspec Struct models; {model.__name__} is not one."
+                )
+            instances.append(to_struct(model, values))
+        return instances
 
     def _require_distinct_keys(self, instances: list[Any]) -> None:
         key = ModelKeys.of(self.table.model).conflict

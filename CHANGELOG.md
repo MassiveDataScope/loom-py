@@ -16,6 +16,9 @@
 - **Core:** internal invariants that were `assert x is not None` (unit of work, ClickHouse source
   reader, Lambda handler, `@transactional` and others) now raise `InternalError` instead of
   `AssertionError`, and still fire under `python -O`. Valid input never reaches them.
+- **ETL:** decoding a row of a `ModelTable` whose model is not a msgspec Struct raises `InvalidType`
+  naming the model, after the row's values convert. Before, it raised a bare `TypeError`. An empty
+  frame still returns `[]`.
 - **AI:** an output check that is a `functools.partial`, or a callable without a qualified name of
   its own, is refused with `InvalidType` when the plan fingerprint is computed. Before, an unnamed
   one raised `AttributeError` and a partial named by `update_wrapper` shared its function's
@@ -2613,8 +2616,6 @@
 
 ## 🐛 Fixes
 
-- **ETL:** reading rows of a `ModelTable` whose model is not a msgspec Struct raises `InvalidType`
-  naming the model. Before, decoding raised a bare `TypeError`.
 - **ETL:** ClickHouse source reads bind predicate values as server-side parameters and quote
   predicate column identifiers. Strings containing backslashes and quotes are passed as data.
 - **Streaming:** a `ContextSupplier` that returns the wrong kind of context manager for its node
