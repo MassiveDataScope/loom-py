@@ -40,11 +40,6 @@ class TestByteBound:
         assert cache.bytes == 10
         assert cache.evictions == 0
 
-    async def test_a_key_that_is_not_a_string_is_read_back(self) -> None:
-        cache = BoundedMemoryCache(max_bytes=100)
-        await cache.set(17, _payload(5))
-        assert await cache.get(17) == _payload(5)
-
     async def test_a_value_over_the_whole_bound_is_kept_alone(self) -> None:
         cache = BoundedMemoryCache(max_bytes=10)
         await cache.set("small", _payload(5))

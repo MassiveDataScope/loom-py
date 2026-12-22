@@ -11,9 +11,9 @@
 - **Core:** `@cache_call` refuses a `functools.partial`, or a callable without a qualified name of
   its own, with `InvalidType` when it is applied, and `CachedCalls.wrap` refuses one that carries
   the marker, such as a partial named by `update_wrapper`. Before, the decorator accepted a partial
-  and every call through a configured cache raised `AttributeError`, a callable instance raised
-  `AttributeError` instead of `InvalidType`, and a partial named by `update_wrapper` was wrapped
-  and shared the cache entries of its function. Declare the cached call as a coroutine function.
+  and it ran uncached with a warning, a callable instance raised `AttributeError` instead of
+  `InvalidType`, and a partial named by `update_wrapper` was wrapped and shared the cache entries
+  of its function. Declare the cached call as a coroutine function.
 - **HTTP:** every REST and auth name has one public import path, the module that defines it, and
   only that module lists it in `__all__`: `AuthenticationUnavailable` and `InvalidCredentials` from
   `loom.http.auth.errors` (no longer exported by `loom.http.auth.abc`); `JwtAlgorithm` and
