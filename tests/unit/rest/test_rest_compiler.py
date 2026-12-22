@@ -247,38 +247,34 @@ class TestProfilePolicy:
 
 
 class TestErrors:
-    def test_compile_missing_prefix_raises(
+    def test_selecting_missing_prefix_raises(
         self,
         select_routes: SelectRoutes,
-        rest_compiler: RestInterfaceCompiler,
         rest_interface: RestInterfaceFactory,
     ) -> None:
+        interface = rest_interface(_POST, prefix="")
         with pytest.raises(InterfaceCompilationError, match="prefix"):
-            rest_compiler.compile_selection(select_routes(rest_interface(_POST, prefix="")))
+            select_routes(interface)
 
-    def test_compile_prefix_placeholder_raises(
-        self, select_routes: SelectRoutes, rest_compiler: RestInterfaceCompiler
-    ) -> None:
+    def test_selecting_prefix_placeholder_raises(self, select_routes: SelectRoutes) -> None:
         class IFace(RestInterface[str]):
             prefix = "/customers/{customer_id}/tickets"
             routes = (_GET,)
 
         with pytest.raises(InterfaceCompilationError) as excinfo:
-            rest_compiler.compile_selection(select_routes(IFace))
+            select_routes(IFace)
         message = str(excinfo.value)
         assert "IFace" in message
         assert "'/customers/{customer_id}/tickets'" in message
         assert "path" in message
 
-    def test_compile_empty_routes_raises(
-        self, select_routes: SelectRoutes, rest_compiler: RestInterfaceCompiler
-    ) -> None:
+    def test_selecting_empty_routes_raises(self, select_routes: SelectRoutes) -> None:
         class IFace(RestInterface[str]):
             prefix = "/users"
             routes = ()
 
         with pytest.raises(InterfaceCompilationError, match="routes"):
-            rest_compiler.compile_selection(select_routes(IFace))
+            select_routes(IFace)
 
     def test_compile_uncompiled_use_case_raises(
         self,
@@ -286,22 +282,22 @@ class TestErrors:
         rest_compiler: RestInterfaceCompiler,
         rest_interface: RestInterfaceFactory,
     ) -> None:
+        selection = select_routes(rest_interface(_UNCOMPILED_POST))
         with pytest.raises(InterfaceCompilationError, match="the kernel did not compile"):
-            rest_compiler.compile_selection(select_routes(rest_interface(_UNCOMPILED_POST)))
+            rest_compiler.compile_selection(selection)
 
     @pytest.mark.parametrize(
         "use_case", [CreateUserUseCase, GetUserUseCase], ids=["same-handler", "other-handler"]
     )
-    def test_compile_duplicate_method_path_raises(
+    def test_selecting_duplicate_method_path_raises(
         self,
         select_routes: SelectRoutes,
-        rest_compiler: RestInterfaceCompiler,
         rest_interface: RestInterfaceFactory,
         use_case: type[UseCase[Any, Any]],
     ) -> None:
         iface = rest_interface(_POST, dataclasses.replace(_POST, use_case=use_case))
         with pytest.raises(InterfaceCompilationError, match="duplicate"):
-            rest_compiler.compile_selection(select_routes(iface))
+            select_routes(iface)
 
     def test_compile_expose_profile_without_allowed_profiles_raises(
         self,
@@ -310,9 +306,10 @@ class TestErrors:
         rest_interface: RestInterfaceFactory,
     ) -> None:
         route = dataclasses.replace(_GET_ID, expose_profile=True, allowed_profiles=())
+        selection = select_routes(rest_interface(route))
 
         with pytest.raises(InterfaceCompilationError, match=_PROFILE_EXPOSURE_ERROR):
-            rest_compiler.compile_selection(select_routes(rest_interface(route)))
+            rest_compiler.compile_selection(selection)
 
     def test_compile_expose_profile_with_allowed_profiles_ok(
         self,
@@ -343,10 +340,9 @@ class TestErrors:
         rest_compiler: RestInterfaceCompiler,
         rest_interface: RestInterfaceFactory,
     ) -> None:
+        selection = select_routes(rest_interface(_GET_ID, expose_profile=True, allowed_profiles=()))
         with pytest.raises(InterfaceCompilationError, match=_PROFILE_EXPOSURE_ERROR):
-            rest_compiler.compile_selection(
-                select_routes(rest_interface(_GET_ID, expose_profile=True, allowed_profiles=()))
-            )
+            rest_compiler.compile_selection(selection)
 
 
 class TestReadOnly:
@@ -463,10 +459,10 @@ class TestCreatedResult:
     def test_created_on_a_route_whose_status_is_201_is_refused(
         self, select_routes: SelectRoutes, prepare_route: PrepareRoute
     ) -> None:
-        compiler, interface = prepare_route(self.CreatesOrReturns, status_code=201)
+        _, interface = prepare_route(self.CreatesOrReturns, status_code=201)
 
         with pytest.raises(InterfaceCompilationError, match="201"):
-            compiler.compile_selection(select_routes(interface))
+            select_routes(interface)
 
     def test_a_201_route_is_refused_when_its_declaration_is_read(
         self, rest_interface: RestInterfaceFactory
@@ -490,10 +486,10 @@ class TestCreatedResult:
         prepare_route: PrepareRoute,
         use_case: type[UseCase[Any, Any]],
     ) -> None:
-        compiler, interface = prepare_route(use_case)
+        _, interface = prepare_route(use_case)
 
         with pytest.raises(CompilationError, match=r"Created\[T\]"):
-            compiler.compile_selection(select_routes(interface))
+            select_routes(interface)
 
 
 class ItemQuery(msgspec.Struct, frozen=True, forbid_unknown_fields=True, rename="camel"):
@@ -612,8 +608,9 @@ class TestDeclaredQuery:
         compiler, interface = prepare_route(use_case)
 
         message = f"IFace: route (GET, '/{{item_id}}/children'): {reason}"
+        selection = select_routes(interface)
         with pytest.raises(InterfaceCompilationError, match=rf"\A{re.escape(message)}\Z"):
-            compiler.compile_selection(select_routes(interface))
+            compiler.compile_selection(selection)
 
 
 class _ListBooks(UseCase[Book, PageResult[Book] | CursorResult[Book]]):
@@ -827,8 +824,9 @@ class TestDeclaredColumns:
     def test_a_filterable_column_a_query_value_cannot_decode_fails_compilation(
         self, compile_columns: CompileColumns, rest_interface: RestInterfaceFactory
     ) -> None:
+        interface = rest_interface(_OPAQUE_BLOB, prefix="/opaque", model=_Opaque)
         with pytest.raises(InterfaceCompilationError, match=r"\(GET, '/'\).*'blob'"):
-            compile_columns(rest_interface(_OPAQUE_BLOB, prefix="/opaque", model=_Opaque))
+            compile_columns(interface)
 
     @pytest.mark.parametrize("use_case", [_ListBookCards, _CountBooks], ids=["hidden", "untyped"])
     def test_a_sortable_column_the_response_does_not_show_fails_compilation(
@@ -943,8 +941,9 @@ class TestCursorCapableRoutes:
     def test_a_primary_key_a_token_cannot_carry_fails_compilation(
         self, compile_columns: CompileColumns, rest_interface: RestInterfaceFactory
     ) -> None:
+        interface = rest_interface(_BLOB_LIST, prefix="/blobs", model=_Blobbed)
         with pytest.raises(InterfaceCompilationError, match=r"primary key 'id'.*cursor"):
-            compile_columns(rest_interface(_BLOB_LIST, prefix="/blobs", model=_Blobbed))
+            compile_columns(interface)
 
     def test_a_bare_uuid_primary_key_compiles_on_a_cursor_capable_route(
         self, compile_columns: CompileColumns, rest_interface: RestInterfaceFactory
@@ -959,8 +958,9 @@ class TestCursorCapableRoutes:
     def test_a_primary_key_in_a_json_column_fails_compilation(
         self, compile_columns: CompileColumns, rest_interface: RestInterfaceFactory
     ) -> None:
+        interface = rest_interface(_JSON_LIST, prefix="/keyed", model=_JsonKeyed)
         with pytest.raises(InterfaceCompilationError, match=r"primary key 'id'.*cursor"):
-            compile_columns(rest_interface(_JSON_LIST, prefix="/keyed", model=_JsonKeyed))
+            compile_columns(interface)
 
 
 class TestPydanticResponses:

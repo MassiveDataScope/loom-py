@@ -53,10 +53,9 @@ class TestBulkInsertSentinels:
     ) -> None:
         repository, _ = bulk_insert
 
+        rows = [
+            {"price": Decimal("3.005"), "label": "first"},
+            {"price": Decimal("1.005"), "label": "last"},
+        ]
         with pytest.raises(InvalidRequestError, match="sentinel"):
-            await repository.create_many(
-                [
-                    {"price": Decimal("3.005"), "label": "first"},
-                    {"price": Decimal("1.005"), "label": "last"},
-                ]
-            )
+            await repository.create_many(rows)

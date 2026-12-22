@@ -359,8 +359,9 @@ class TestWhereTheQueueLives:
             "use loom.testing.TEST_QUEUE"
         )
 
+        path = config(url=url, region=region)
         with pytest.raises(ConfigError) as refused:
-            _open(config(url=url, region=region))
+            _open(path)
 
         assert str(refused.value) == expected
 
@@ -374,8 +375,9 @@ class TestWhereTheQueueLives:
             "use loom.testing.TEST_QUEUE or a URL of that shape"
         )
 
+        path = config(url=url)
         with pytest.raises(ConfigError) as refused:
-            _open(config(url=url))
+            _open(path)
 
         assert str(refused.value) == expected
 
@@ -404,17 +406,19 @@ class TestWhereTheQueueLives:
             "set aws.region or AWS_DEFAULT_REGION to the URL's region, MOTO_ACCOUNT_ID to its "
             "account, or use loom.testing.TEST_QUEUE"
         )
+        path = config(region=None)
 
         with pytest.raises(ConfigError) as refused:
-            _open(config(region=None))
+            _open(path)
 
         assert str(refused.value) == expected
 
     def test_a_queue_the_service_names_but_the_configuration_does_not_map_is_refused(
         self, config: Config
     ) -> None:
+        path = config(mapped=False)
         with pytest.raises(ConfigError, match=r"sqs\.queues\.jobs is missing"):
-            _open(config(mapped=False))
+            _open(path)
 
     def test_a_service_that_is_no_jobs_service_is_refused_naming_it(self, config: Config) -> None:
         path = config(public=lambda_service({"source": "http", "interfaces": ["Items"]}))
@@ -488,9 +492,10 @@ class TestNothingReachesAnotherEndpoint:
         profile = tmp_path / "aws-config"
         profile.write_text(f"[default]\nregion = {_QUEUE_REGION}\nendpoint_url = {endpoint}\n")
         monkeypatch.setenv("AWS_CONFIG_FILE", str(profile))
+        path = config(region=None)
 
         with pytest.raises(ConfigError) as refused:
-            _open(config(region=None))
+            _open(path)
 
         assert str(refused.value) == _ENDPOINT_REFUSAL.format(endpoint=endpoint)
 
@@ -501,8 +506,9 @@ class TestNothingReachesAnotherEndpoint:
         endpoint = f"http://127.0.0.1:{server.server_address[1]}"
         try:
             thread.start()
+            path = config(endpoint=endpoint)
             with pytest.raises(ConfigError):
-                _open(config(endpoint=endpoint))
+                _open(path)
         finally:
             server.shutdown()
             server.server_close()
@@ -532,9 +538,10 @@ class TestNothingReachesAnotherEndpoint:
     ) -> None:
         monkeypatch.setenv("AWS_USE_DUALSTACK_ENDPOINT", "true")
         endpoint = f"https://sqs.{_QUEUE_REGION}.api.aws"
+        path = config()
 
         with pytest.raises(ConfigError) as refused:
-            _open(config())
+            _open(path)
 
         assert str(refused.value) == _ENDPOINT_REFUSAL.format(endpoint=endpoint)
 
@@ -542,9 +549,10 @@ class TestNothingReachesAnotherEndpoint:
         self, config: Config, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv("AWS_USE_FIPS_ENDPOINT", "true")
+        path = config()
 
         with pytest.raises(ClientError, match="Not yet implemented"):
-            _open(config())
+            _open(path)
 
 
 class TestApplication:
@@ -600,8 +608,9 @@ class TestLifecycle:
     def test_a_configuration_failure_while_opening_leaves_the_mock_stopped(
         self, config: Config
     ) -> None:
+        path = config(region=OTHER_REGION)
         with pytest.raises(ConfigError):
-            _open(config(region=OTHER_REGION))
+            _open(path)
 
         assert not is_moto_answering()
 
@@ -621,5 +630,6 @@ class TestLifecycle:
         monkeypatch.setitem(sys.modules, "moto", None)
         monkeypatch.delitem(sys.modules, "loom.testing._moto", raising=False)
 
+        path = config()
         with pytest.raises(MissingExtraError, match="testing-aws"):
-            _open(config())
+            _open(path)

@@ -62,8 +62,10 @@ class TestDuplicateJobQualnames:
 
             return Duplicate
 
+        first = make_job()
+        second = make_job()
         with pytest.raises(DuplicateJobName, match="Duplicate job qualname"):
-            AppComponents.from_classes([make_job(), make_job()])
+            AppComponents.from_classes([first, second])
 
 
 # ---------------------------------------------------------------------------
@@ -345,6 +347,7 @@ class TestWorkerInterfaces:
             disable_list=True,
         )
 
+        chosen = runtime()
         with pytest.raises(
             BootstrapError,
             match=(
@@ -352,7 +355,7 @@ class TestWorkerInterfaces:
                 r"is not served by the repository of worker_interfaces\.<locals>\.Record"
             ),
         ):
-            project.compose(runtime())
+            project.compose(chosen)
 
     @_COMPOSITIONS
     def test_every_composition_boots_when_include_names_what_the_store_serves(

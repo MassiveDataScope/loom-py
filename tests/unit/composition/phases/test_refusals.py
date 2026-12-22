@@ -288,10 +288,10 @@ class TestStartupRefusals:
         config["app"]["job_service"] = "inline"
         config_path.write_text(yaml.safe_dump(config), encoding="utf-8")
 
+        loaded = Project.load(str(config_path), environment="test")
+        runtime = paths.fastapi_runtime.FastAPIRuntime()
         with pytest.raises(BootstrapError) as caught:
-            Project.load(str(config_path), environment="test").compose(
-                paths.fastapi_runtime.FastAPIRuntime()
-            )
+            loaded.compose(runtime)
 
         recorded = describe_refusal(caught.value, tmp_path=tmp_path)
         matches_snapshot("refusals/job-compilation", recorded)

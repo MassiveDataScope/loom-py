@@ -125,9 +125,10 @@ class TestAwsClientsCannotBeSwappedAfterComposition:
         harness = HttpTestHarness(aws=RecordingAwsClients())
         harness.build_app(interfaces=[])
 
+        override = Override.instance(AwsClients, RecordingAwsClients())
         with (
             pytest.raises(ReservedBindingError, match="aws parameter") as caught,
-            harness.overriding(Override.instance(AwsClients, RecordingAwsClients())),
+            harness.overriding(override),
         ):
             pass
 

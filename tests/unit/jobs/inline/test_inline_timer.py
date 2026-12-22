@@ -183,12 +183,14 @@ class TestRetries:
 
 class TestWithoutATimer:
     def test_dispatch_after_commit_refuses_a_countdown(self) -> None:
+        acme = Acme(timed=False)
         with pytest.raises(JobDelayRefusedError, match="60s"):
-            Acme(timed=False).service.dispatch_after_commit(SucceedingJob, countdown=60)
+            acme.service.dispatch_after_commit(SucceedingJob, countdown=60)
 
     async def test_dispatch_now_refuses_a_countdown(self) -> None:
+        acme = Acme(timed=False)
         with pytest.raises(JobDelayRefusedError, match="60s"):
-            await Acme(timed=False).service.dispatch_now(SucceedingJob, countdown=60)
+            await acme.service.dispatch_now(SucceedingJob, countdown=60)
 
     async def test_a_zero_countdown_still_runs(self) -> None:
         acme = Acme(timed=False)

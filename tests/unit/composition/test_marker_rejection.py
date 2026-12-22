@@ -128,6 +128,7 @@ class TestMarkerRejection:
     ) -> None:
         project = fixture_project()
         adapter = _WithoutAgents()
+        loaded = Project.load(project, environment="test")
 
         with pytest.raises(AgentCompilationError, match="AcmeNotifyIncident"):
-            Project.load(project, environment="test").compose(adapter)
+            loaded.compose(adapter)

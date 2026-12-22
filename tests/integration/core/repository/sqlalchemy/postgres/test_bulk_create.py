@@ -402,8 +402,9 @@ class TestPostgresWriteSessions:
         ) as scope:
             scope.mutations = []
 
+            child = asyncio.create_task(skus.create({"id": 1, "code": "child"}))
             with pytest.raises(ScopeOwnershipError, match="task other than the one that owns it"):
-                await asyncio.create_task(skus.create({"id": 1, "code": "child"}))
+                await child
 
             assert (statements, scope.mutations, session_probe.loans) == ([], [], 0)
 

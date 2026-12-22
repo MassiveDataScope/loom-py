@@ -168,10 +168,12 @@ class TestDecoratedScope:
 
         async def parent() -> None:
             await primary.repository.count()
+            bridged = asyncio.create_task(secondary.repository.child_bridge(primary.repository))
             with pytest.raises(ScopeOwnershipError, match="task other than"):
-                await asyncio.create_task(secondary.repository.child_bridge(primary.repository))
+                await bridged
+            counted = asyncio.create_task(primary.repository.count())
             with pytest.raises(ScopeOwnershipError, match="task other than"):
-                await asyncio.create_task(primary.repository.count())
+                await counted
             await asyncio.create_task(secondary.repository.read())
 
         await getattr(primary, boundary)(parent)
@@ -192,10 +194,10 @@ class TestDecoratedScope:
             await asyncio.create_task(
                 executor.execute(Run(secondary.repository.read), read_only=True)
             )
+            run = Run(primary.repository.read)
+            child = asyncio.create_task(executor.execute(run, read_only=True))
             with pytest.raises(ScopeOwnershipError, match="task other than"):
-                await asyncio.create_task(
-                    executor.execute(Run(primary.repository.read), read_only=True)
-                )
+                await child
 
         await primary.in_read(parent)
 

@@ -87,8 +87,9 @@ class TestCreateSchema:
         landing_path = f"ALTER ROLE notes_land_migrator SET search_path = {landing}"
         await database.superuser_user.execute(landing_path)
 
+        connection = getattr(database, login)
         with pytest.raises(ConfigError) as refused:
-            await application.create_tables(getattr(database, login))
+            await application.create_tables(connection)
 
         assert str(refused.value) == (
             "the migrator must act as 'notes_land_owner' inside schema 'notes_land', "

@@ -123,8 +123,9 @@ class TestEagerInlineChildren:
     ) -> None:
         runtime = _CeleryProcessBridge(jobs=inline_jobs)
 
+        task = dispatch_then_fail()
         with pytest.raises(AcmeTaskError):
-            runtime.run(dispatch_then_fail(), eager_fallback=True)
+            runtime.run(task, eager_fallback=True)
 
         assert activity.entries == ["child"]
 

@@ -96,9 +96,10 @@ class TestLambdaRecipe:
         config = contract_project(**options)
 
         adapter = LambdaRuntime()
+        loaded = Project.load(config, environment=_TEST)
 
         with pytest.raises(LambdaUnservedConfigError) as raised:
-            Project.load(config, environment=_TEST).compose(adapter)
+            loaded.compose(adapter)
         assert raised.value.key == key
 
     def test_an_sql_connection_without_an_endpoint_composes_with_its_sql(
@@ -145,7 +146,8 @@ class TestLambdaRecipe:
         adapter = LambdaRuntime()
         Project.load(contract_project(), environment=_TEST).compose(adapter)
         second = contract_project()
+        loaded = Project.load(second, environment=_TEST)
 
         with pytest.raises(CompositionStateError, match="one runtime instance") as raised:
-            Project.load(second, environment=_TEST).compose(adapter)
+            loaded.compose(adapter)
         assert raised.value.issue.code is CompositionErrorCode.RUNTIME_ALREADY_COMPOSED
