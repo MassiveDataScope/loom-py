@@ -163,18 +163,20 @@ class TestDecideWithExpiry:
     def test_grants_without_expiry_never_need_now(self) -> None:
         assert SubjectGrants(CATALOG, [VIEWER_ON_T]).decide(READ, T)
 
-    def test_construction_rejects_expiry_without_now(self) -> None:
-        grants = [
-            VIEWER_ON_T,
-            make(Grant, subject="ada", role="operator", scope=U, expires_at=NOW),
-        ]
-
+    @pytest.mark.parametrize(
+        "grants",
+        [
+            [VIEWER_ON_T, make(Grant, subject="ada", role="operator", scope=U, expires_at=NOW)],
+            [make(Grant, role="admin", scope=T, expires_at=NOW)],
+        ],
+        ids=["beside_a_lasting_grant", "alone"],
+    )
+    def test_construction_rejects_expiry_without_now(self, grants: list[Grant]) -> None:
         with pytest.raises(ValueError, match="now"):
             SubjectGrants(CATALOG, grants)
 
-    def test_naive_now_is_rejected_even_without_expiry(self) -> None:
-        grants = [VIEWER_ON_T]
-
+    @pytest.mark.parametrize("grants", [[VIEWER_ON_T], []], ids=["lasting_grant", "no_grants"])
+    def test_naive_now_is_rejected_even_without_expiry(self, grants: list[Grant]) -> None:
         with pytest.raises(ValueError, match="timezone-aware"):
             SubjectGrants(CATALOG, grants, now=NAIVE)
 
