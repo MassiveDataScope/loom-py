@@ -26,7 +26,9 @@ from loom.streaming.nodes._with import (
 
 InT = TypeVar("InT", bound=LoomStruct | LoomFrozenStruct)
 OutT = TypeVar("OutT", bound=LoomStruct | LoomFrozenStruct)
-ContextT = TypeVar("ContextT", AbstractContextManager[object], AbstractAsyncContextManager[object])
+_ContextT = TypeVar(
+    "_ContextT", AbstractContextManager[object], AbstractAsyncContextManager[object]
+)
 
 
 class ResourceLifecycle(Protocol):
@@ -49,7 +51,7 @@ class ResourceLifecycle(Protocol):
         ...
 
 
-class _ScopedResourceLifecycle(ABC, Generic[ContextT]):
+class _ScopedResourceLifecycle(ABC, Generic[_ContextT]):
     """Scope handling shared by the sync and the async resource lifecycle.
 
     This class decides when resources open and close for each
@@ -70,15 +72,15 @@ class _ScopedResourceLifecycle(ABC, Generic[ContextT]):
         self,
         *,
         scope: ResourceScope,
-        contexts: Mapping[str, ContextT],
+        contexts: Mapping[str, _ContextT],
         context_suppliers: Mapping[str, ContextSupplier],
         plain_deps: Mapping[str, object],
     ) -> None:
         self._scope = scope
-        self._contexts: dict[str, ContextT] = dict(contexts)
+        self._contexts: dict[str, _ContextT] = dict(contexts)
         self._context_suppliers = dict(context_suppliers)
         self._plain_deps = dict(plain_deps)
-        self._entered: list[tuple[str, ContextT]] = []
+        self._entered: list[tuple[str, _ContextT]] = []
         self._resources: dict[str, object] = {}
 
     def open_worker(self) -> dict[str, object]:
