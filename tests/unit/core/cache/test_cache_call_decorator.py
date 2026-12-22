@@ -20,6 +20,7 @@ import pytest
 
 from loom.core.cache import cache_call
 from loom.core.cache.decorators import declares_cache_call
+from loom.core.errors import InvalidType
 
 
 class TestACoroutineIsMarkedAndReturnedUnchanged:
@@ -96,7 +97,7 @@ class TestOnlyACoroutineFunctionMayBeMarked:
         async def read(region: str) -> str:
             return region
 
-        with pytest.raises(TypeError, match="pass bound values as call arguments"):
+        with pytest.raises(InvalidType, match="pass bound values as call arguments"):
             cache_call()(partial(read, "east"))
 
     def test_a_plain_function_is_refused_naming_it(self) -> None:

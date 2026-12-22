@@ -70,7 +70,10 @@ def transactional(
         PostCommitError: If a hook failed after the commit.
     """
 
-    method_name = getattr(method, "__name__", None) or qualified_name(method).rsplit(".", 1)[-1]
+    own_name = getattr(method, "__name__", None)
+    method_name = (
+        own_name if isinstance(own_name, str) else qualified_name(method).rsplit(".", 1)[-1]
+    )
 
     @wraps(method)
     async def wrapper(self: Any, *args: Any, **kwargs: Any) -> T:

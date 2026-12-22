@@ -4,6 +4,9 @@
 
 ## 💥 Breaking
 
+- **Core:** `@cache_call` on a `functools.partial`, or on a callable without a qualified name of its own,
+  raises `InvalidType` when it is applied. It used to be accepted and then raised `AttributeError` on
+  the first call. Decorate the coroutine function and pass the bound values as call arguments.
 - **HTTP:** every REST and auth name has one public import path, the module that defines it, and
   only that module lists it in `__all__`: `AuthenticationUnavailable` and `InvalidCredentials` from
   `loom.http.auth.errors` (no longer exported by `loom.http.auth.abc`); `JwtAlgorithm` and
@@ -2581,7 +2584,7 @@
 
 ## 🐛 Fixes
 
-- **Core, AI, stores:** a `functools.partial` or a callable instance no longer raises `AttributeError` where loom reads a name. `qualified_name` and the AI plan fingerprint name a partial by the function it wraps and any other callable without a qualified name by its class; `qualified_name` takes a keyword-only `separator`. `@transactional` logs the callable's `__name__`, or the last part of that qualified name. `@cache_call` refuses a partial and a callable without a qualified name of its own with `InvalidType`, so two sets of bound values never share a cache entry; pass those values as call arguments. Names, cache keys and fingerprints of functions, methods, classes and generic aliases are unchanged.
+- **Core, AI, stores:** a `functools.partial` or a callable instance no longer raises `AttributeError` where loom reads a name. `qualified_name` and the AI plan fingerprint name a partial without a qualified name of its own by the function it wraps and any other callable without a qualified name by its class; `qualified_name` takes a keyword-only `separator`. `@transactional` logs the callable's `__name__`, or the last part of that qualified name. `@cache_call` refuses a partial and a callable without a qualified name of its own with `InvalidType`, so two sets of bound values never share a cache entry; pass those values as call arguments. Names, cache keys and fingerprints of functions, methods, classes and generic aliases are unchanged.
 
 - **Core (security):** a payload sets only a command's input fields. A key that names an `Internal` or `Computed` field, by its Python or its wire name, is treated like an unknown key: ignored, or refused with `422 boundary_validation` and the violation ``(key, "Object contains unknown field `key`")`` when the command sets `forbid_unknown_fields=True`. It is never in `fields_set`. Before, any caller of `from_payload` (REST, AI tool calls, Lambda, jobs, Celery) could set such a field, for example a `tenant_id` that `execute` trusts. A job or invoker payload that carries an internal value now loses it; a `Compute` step sets it. AI output hooks and conversation loaders are no longer fed internal or calculated names, and `UseCaseTest.with_command` sends only input fields. An internal or calculated field with a `default_factory` keeps its factory value instead of becoming `None`.
 
