@@ -8,10 +8,9 @@ import time
 from collections.abc import Callable
 from datetime import UTC, date, datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, override
 
 import polars as pl
-from typing_extensions import override
 
 from loom.core.errors import InternalError, InvalidType, InvalidValue
 from loom.core.log_names import LogField

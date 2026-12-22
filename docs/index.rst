@@ -31,7 +31,7 @@ loom-kernel documentation
        <img src="https://img.shields.io/pypi/v/loom-kernel" alt="PyPI" />
      </a>
      &nbsp;
-     <img src="https://img.shields.io/badge/python-3.11%2B-blue" alt="Python" />
+     <img src="https://img.shields.io/badge/python-3.12%2B-blue" alt="Python" />
    </p>
 
 Framework-agnostic toolkit to build backend applications with typed use cases,

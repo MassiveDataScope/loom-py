@@ -47,7 +47,7 @@ secrets:
 
 ```python
 class PaymentsConfig(LoomFrozenStruct, frozen=True, kw_only=True):
-    api_key: Secret[str]      # a secret goes in a Secret[...], Dsn or RedactedMap field, never str
+    api_key: Secret[str]  # a secret goes in a Secret[...], Dsn or RedactedMap field, never str
     timeout_s: PositiveSeconds
 ```
 

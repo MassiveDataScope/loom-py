@@ -11,7 +11,7 @@
 [![Vulnerabilities](https://sonarcloud.io/api/project_badges/measure?project=the-reacher-data_loom-py&metric=vulnerabilities)](https://sonarcloud.io/summary/new_code?id=the-reacher-data_loom-py)
 [![Coverage](https://codecov.io/gh/MassiveDataScope/loom-py/branch/master/graph/badge.svg)](https://app.codecov.io/gh/MassiveDataScope/loom-py/tree/master)
 [![PyPI](https://img.shields.io/pypi/v/loom-kernel)](https://pypi.org/project/loom-kernel/)
-[![Python](https://img.shields.io/badge/python-3.11%2B-blue)](https://github.com/MassiveDataScope/loom-py/blob/master/pyproject.toml)
+[![Python](https://img.shields.io/badge/python-3.12%2B-blue)](https://github.com/MassiveDataScope/loom-py/blob/master/pyproject.toml)
 
 Framework-agnostic Python toolkit to build backend applications with:
 
@@ -25,7 +25,7 @@ Framework-agnostic Python toolkit to build backend applications with:
 
 ## Python versions
 
-`loom-kernel` supports Python 3.11, 3.12, 3.13 and 3.14. Two extras are limited
+`loom-kernel` supports Python 3.12, 3.13 and 3.14. Two extras are limited
 to Python < 3.13 until their upstream packages publish wheels for later versions:
 `streaming` (Bytewax) and `etl-spark`/`pyspark` (PySpark 3.5). On Python 3.13 or
 later those extras install without that dependency.

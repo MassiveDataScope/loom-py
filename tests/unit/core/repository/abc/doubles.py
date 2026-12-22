@@ -1,9 +1,8 @@
 """Bindings shared by the cursor contract tests."""
 
-from typing import Any
+from typing import Any, override
 
 import pytest
-from typing_extensions import override
 
 from loom.core.errors import UnsupportedQuery
 from loom.core.stores.repository import Cursor, CursorCodec, PaginationMode, QuerySpec, SortSpec

@@ -3,8 +3,8 @@
 Both round trips the cached list path performs grow with the page size, and
 each is bounded for its own reason, so the two limits are declared separately.
 
-``itertools.batched`` would do the job but requires Python 3.12; this package
-supports 3.11.
+``itertools.batched`` yields tuples; these helpers keep the input's slice type and
+refuse a bad size with ``InvalidValue``.
 """
 
 from __future__ import annotations

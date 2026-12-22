@@ -4,6 +4,12 @@
 
 ## 💥 Breaking
 
+- **Packaging:** `loom-kernel` requires Python 3.12 or later. Python 3.11 is no longer supported
+  or tested; stay on 11.x for it. `loom.streaming.core.StreamPayload` is now a
+  `typing.TypeAliasType`. The Bytewax import error now asks to pin Python `>=3.12,<3.13`.
+- **ETL:** a ClickHouse source predicate whose value is not a string, number, boolean, date,
+  datetime or `None` (a `UUID`, for example) raises `InvalidType` before the query runs. Before,
+  its text was written into the SQL bare, which did not parse as the intended value.
 - **Prefect:** `SlackNotifier` refuses to post to a webhook URL that does not use https, raising
   `InvalidValue` from `notify`. The URL is checked each time it is read, so a `DsnRef` whose secret
   changes is checked too. Before, `urllib` opened any scheme, `file:` included.
