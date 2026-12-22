@@ -5,8 +5,8 @@ Serves the A2A protocol on top of
 :mod:`loom.ai.a2a.card` and :mod:`loom.ai.a2a.events`. Nothing here re-derives
 the card or the event mapping: this module is transport only. The body cap is
 :class:`~loom.http._asgi.RequestBodyLimit`; the caller rule every agent
-transport shares comes from :mod:`loom.http.fastapi.agents.transport`, the
-stream from :class:`~loom.http.fastapi.sse.EventStreamResponse`, and the run span from
+transport shares comes from :mod:`loom.http.fastapi._agents.transport`, the
+stream from :class:`~loom.http.fastapi._sse.EventStreamResponse`, and the run span from
 :meth:`~loom.ai.execution.AgentHost.projected_run` under
 :meth:`~loom.core.observability.span.LoomSpan.end_on_exit`.
 
@@ -17,9 +17,9 @@ ready-made ``fasta2a`` application is not mounted. Every run goes through
 redaction.
 
 This module is composition only. The three layers it assembles each state
-their own rules: :mod:`loom.http.fastapi.a2a.rpc` owns the JSON-RPC envelope and the
-error taxonomy, :mod:`loom.http.fastapi.a2a.handlers` owns the methods, and
-:mod:`loom.http.fastapi.a2a.binding` owns what may be published and how safely — the
+their own rules: :mod:`loom.http.fastapi._a2a.rpc` owns the JSON-RPC envelope and the
+error taxonomy, :mod:`loom.http.fastapi._a2a.handlers` owns the methods, and
+:mod:`loom.http.fastapi._a2a.binding` owns what may be published and how safely — the
 start-up refusals included.
 """
 
@@ -43,11 +43,11 @@ from loom.ai.execution import AgentHost
 from loom.core.observability.observability import Observability
 from loom.http._asgi import RequestBodyLimit
 from loom.http._json import ENCODER
-from loom.http.fastapi.a2a.binding import PublishedAgent
-from loom.http.fastapi.a2a.handlers import A2AMethods, Call
-from loom.http.fastapi.a2a.rpc import RpcEnvelope, RpcFault
-from loom.http.fastapi.agents.transport import BODY_OVERHEAD_BYTES, TransportError, require_caller
-from loom.http.fastapi.auth.wiring import ResolvedAuth
+from loom.http.fastapi._a2a.binding import PublishedAgent
+from loom.http.fastapi._a2a.handlers import A2AMethods, Call
+from loom.http.fastapi._a2a.rpc import RpcEnvelope, RpcFault
+from loom.http.fastapi._agents.transport import BODY_OVERHEAD_BYTES, TransportError, require_caller
+from loom.http.fastapi._auth.wiring import ResolvedAuth
 
 _logger = logging.getLogger(__name__)
 

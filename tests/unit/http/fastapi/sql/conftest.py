@@ -20,9 +20,9 @@ from loom.core.stores.sql.service import SqlQueryService
 from loom.http.auth._jwt import JwtAuthenticator
 from loom.http.auth.abc import Authenticator
 from loom.http.auth.middleware import AuthenticationMiddleware
-from loom.http.fastapi.auth.wiring import ResolvedAuth
-from loom.http.fastapi.error_handlers import register_error_handlers
-from loom.http.fastapi.sql.exposure import SqlExposure
+from loom.http.fastapi._auth.wiring import ResolvedAuth
+from loom.http.fastapi._error_handlers import register_error_handlers
+from loom.http.fastapi._sql.exposure import SqlExposure
 from loom.testing import make
 from loom.testing.jwt_auth import TEST_AUDIENCE
 from tests.helpers.asgi import FixedIdentityMiddleware

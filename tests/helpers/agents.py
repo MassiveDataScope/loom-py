@@ -2,7 +2,7 @@
 
 Nothing here touches the network, a credential or a token: every live client
 is a local stub and every engine replays a fixed script.  The module imports
-no symbol from ``loom.ai.execution`` or ``loom.http.fastapi.agents``, so a
+no symbol from ``loom.ai.execution`` or ``loom.http.fastapi._agents``, so a
 broken runtime module fails the tests that import it, not every test that
 needs a fake.
 """

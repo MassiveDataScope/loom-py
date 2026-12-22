@@ -10,7 +10,7 @@ against a hand-mounted ``FastAPI``.
 The engine entry point is faked in-process: no provider SDK, no network, no
 credential. The agent opts into anonymous callers so the assertions stay on the
 wiring rather than on token minting, which
-``tests/integration/http/fastapi/a2a/test_a2a.py`` already covers.
+``tests/integration/http/fastapi/_a2a/test_a2a.py`` already covers.
 """
 
 from __future__ import annotations

@@ -9,7 +9,7 @@ import pytest
 
 from loom.ai.abc import FinalEvent, StateShape, TextDeltaEvent
 from loom.core.identity import Identity
-from loom.http.fastapi.agents.streaming import stream_sse
+from loom.http.fastapi._agents.streaming import stream_sse
 from loom.testing import make
 from tests.helpers.agents import PYDANTIC_STATE_SHAPE, SCHEMA_STATE_SHAPE
 from tests.helpers.ai import DEFAULT_USAGE, ScriptedEngine

@@ -53,11 +53,11 @@ from loom.core.use_case.factory import UseCaseFactory
 from loom.http._asgi import DEFAULT_MAX_BODY_BYTES, BodySizeLimitMiddleware, TraceIdMiddleware
 from loom.http._cors import CorsConfig
 from loom.http.auth.config import RestAuthConfig
-from loom.http.fastapi.auth.wiring import ResolvedAuth
-from loom.http.fastapi.error_handlers import register_error_handlers
-from loom.http.fastapi.health import HEALTH_PATH, HealthEndpoint
-from loom.http.fastapi.rest.router import FastAPIRouter
-from loom.http.fastapi.sql.exposure import SqlExposure
+from loom.http.fastapi._auth.wiring import ResolvedAuth
+from loom.http.fastapi._error_handlers import register_error_handlers
+from loom.http.fastapi._health import HEALTH_PATH, HealthEndpoint
+from loom.http.fastapi._rest.router import FastAPIRouter
+from loom.http.fastapi._sql.exposure import SqlExposure
 from loom.http.middleware import RequestMiddleware
 from loom.rest import _discovery
 from loom.rest._compiler import CompiledRoute, RestInterfaceCompiler
@@ -405,12 +405,12 @@ class RestDeclaration:
         config, host = ai.config, ai.agent_host
         if config is None or host is None:
             return
-        from loom.http.fastapi.agents.endpoints import AgentExposure
+        from loom.http.fastapi._agents.endpoints import AgentExposure
 
         AgentExposure(host, config, self.auth, observability).mount_on(app)
         if config.a2a is None:
             return
-        from loom.http.fastapi.a2a.server import A2AExposure
+        from loom.http.fastapi._a2a.server import A2AExposure
 
         A2AExposure(host, config, ai.plans, self.auth, observability).mount_on(app)
 

@@ -63,9 +63,9 @@ from loom.core.observability.observability import Observability
 from loom.http._asgi import BodyTooLarge
 from loom.http.auth._jwt import INVALID_TOKEN_CHALLENGE, JwtAuthenticator
 from loom.http.auth.middleware import AuthenticationMiddleware
-from loom.http.fastapi.a2a.server import A2AExposure
-from loom.http.fastapi.agents.transport import TransportError
-from loom.http.fastapi.auth.wiring import ResolvedAuth
+from loom.http.fastapi._a2a.server import A2AExposure
+from loom.http.fastapi._agents.transport import TransportError
+from loom.http.fastapi._auth.wiring import ResolvedAuth
 from loom.testing import make
 from loom.testing.jwt_auth import jwt_test_auth
 from tests.helpers.agent_apps import (

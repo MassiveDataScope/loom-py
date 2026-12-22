@@ -266,7 +266,7 @@ def agent_app(
     from fastapi import FastAPI
 
     from loom.core.observability.observability import Observability
-    from loom.http.fastapi.error_handlers import register_error_handlers
+    from loom.http.fastapi._error_handlers import register_error_handlers
     from tests.helpers.agent_apps import SERVED_BASE_URL, AgentDeployment, ServedAgents
     from tests.helpers.agents import AGENT, scripted_plan
 

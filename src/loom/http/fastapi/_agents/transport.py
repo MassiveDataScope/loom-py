@@ -3,7 +3,7 @@
 Both surfaces put the same run behind two different wire protocols, so both
 need the same request-path rules: the failure that is still a status code and
 the body headroom. The stream itself is
-:class:`~loom.http.fastapi.sse.EventStreamResponse`; which frames exist and
+:class:`~loom.http.fastapi._sse.EventStreamResponse`; which frames exist and
 what they are named stays with the surface that defines them.
 
 The caller rule is here too: :func:`require_caller` is the one lock both

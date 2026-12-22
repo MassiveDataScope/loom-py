@@ -24,7 +24,7 @@ from loom.ai.abc import (
 )
 from loom.ai.errors import AgentRunErrorCode
 from loom.ai.event import AiEvent
-from loom.http.fastapi.agents.streaming import encode_sse_event, stream_sse
+from loom.http.fastapi._agents.streaming import encode_sse_event, stream_sse
 from loom.testing import make
 from tests.helpers.ai import EventReplay, ScriptedEngine, TimeoutWithContext
 from tests.helpers.loggers import CapturedLog

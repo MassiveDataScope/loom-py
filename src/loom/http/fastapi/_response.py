@@ -13,7 +13,7 @@ result, a ``list`` of them, or an envelope holding one — falls through to
 
 Usage::
 
-    from loom.http.fastapi.response import MsgspecJSONResponse
+    from loom.http.fastapi._response import MsgspecJSONResponse
 
     @app.get("/items/{item_id}")
     async def get_item(item_id: int) -> MsgspecJSONResponse:

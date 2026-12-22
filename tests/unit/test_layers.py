@@ -36,30 +36,30 @@ _FASTAPI_ROOT = sorted(entry.stem for entry in _FASTAPI.glob("*.py") if entry.na
 
 _FASTAPI_ROOT_EDGES: dict[str, tuple[str, ...]] = {
     "runtime": (
-        "loom.http.fastapi.a2a.server",
-        "loom.http.fastapi.agents.endpoints",
-        "loom.http.fastapi.auth.wiring",
-        "loom.http.fastapi.rest.router",
-        "loom.http.fastapi.sql.endpoints",
-        "loom.http.fastapi.sql.exposure",
+        "loom.http.fastapi._a2a.server",
+        "loom.http.fastapi._agents.endpoints",
+        "loom.http.fastapi._auth.wiring",
+        "loom.http.fastapi._rest.router",
+        "loom.http.fastapi._sql.endpoints",
+        "loom.http.fastapi._sql.exposure",
     ),
 }
 """The surface modules a root module may import: runtime mounts them."""
 
 _FASTAPI_FOLDER_EDGES: dict[str, tuple[str, ...]] = {
-    "auth": (),
-    "rest": ("loom.http.fastapi.response",),
-    "sql": ("loom.http.fastapi.response", "loom.http.fastapi.auth.wiring"),
-    "agents": (
-        "loom.http.fastapi.response",
-        "loom.http.fastapi.auth.wiring",
-        "loom.http.fastapi.sse",
+    "_auth": (),
+    "_rest": ("loom.http.fastapi._response",),
+    "_sql": ("loom.http.fastapi._response", "loom.http.fastapi._auth.wiring"),
+    "_agents": (
+        "loom.http.fastapi._response",
+        "loom.http.fastapi._auth.wiring",
+        "loom.http.fastapi._sse",
     ),
-    "a2a": (
-        "loom.http.fastapi.agents.response",
-        "loom.http.fastapi.agents.transport",
-        "loom.http.fastapi.auth.wiring",
-        "loom.http.fastapi.sse",
+    "_a2a": (
+        "loom.http.fastapi._agents.response",
+        "loom.http.fastapi._agents.transport",
+        "loom.http.fastapi._auth.wiring",
+        "loom.http.fastapi._sse",
     ),
 }
 """What each ``loom.http.fastapi`` folder may import from the rest of the adapter."""
@@ -180,7 +180,7 @@ _RULES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     # Each adapter folder imports the others only through today's edges; only a2a loads fasta2a.
     **{
         f"loom.http.fastapi.{folder}": (
-            ("loom.http.fastapi", *(() if folder == "a2a" else ("fasta2a",))),
+            ("loom.http.fastapi", *(() if folder == "_a2a" else ("fasta2a",))),
             (f"loom.http.fastapi.{folder}", *edges),
         )
         for folder, edges in _FASTAPI_FOLDER_EDGES.items()
@@ -188,11 +188,11 @@ _RULES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     # The agent run endpoints know nothing of A2A; only the publication mounts it, lazily.
     **dict.fromkeys(
         (
-            "loom.http.fastapi.agents.endpoints",
-            "loom.http.fastapi.agents.response",
-            "loom.http.fastapi.agents.streaming",
+            "loom.http.fastapi._agents.endpoints",
+            "loom.http.fastapi._agents.response",
+            "loom.http.fastapi._agents.streaming",
         ),
-        (("loom.http.fastapi.a2a",), ()),
+        (("loom.http.fastapi._a2a",), ()),
     ),
     # The agent pillar is served by the adapter, never the other way round.
     "loom.ai": (("loom.rest", "loom.http.fastapi", "fasta2a", "fastapi", "starlette"), ()),
@@ -290,7 +290,7 @@ class TestFrameworkImporters:
                 ["loom.serverless.aws.lambda_.triggers.http", "loom.testing.http_harness"],
                 id="fastapi",
             ),
-            pytest.param(("fasta2a",), "loom.http.fastapi.a2a", [], id="fasta2a"),
+            pytest.param(("fasta2a",), "loom.http.fastapi._a2a", [], id="fasta2a"),
         ],
         ids=["fastapi", "fasta2a"],
     )

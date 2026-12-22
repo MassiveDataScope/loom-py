@@ -14,7 +14,7 @@ can only narrow them.  The endpoint never learns which mechanism that was.
 
 Errors reuse the framework standard body (``code``/``message``/``trace_id``)
 through :class:`~loom.http.errors.HttpErrorMapper`, exactly as the router
-runtime does. :class:`~loom.http.fastapi.sql.exposure.SqlExposure` decides
+runtime does. :class:`~loom.http.fastapi._sql.exposure.SqlExposure` decides
 which connections are served and mounts one :class:`SqlEndpoint` for each.
 """
 
@@ -49,8 +49,8 @@ from loom.http._json import ENCODER
 from loom.http.auth.middleware import RequestCaller
 from loom.http.errors import HttpErrorMapper
 from loom.http.event import HttpEvent, HttpKey
-from loom.http.fastapi.auth.wiring import ResolvedAuth
-from loom.http.fastapi.response import MsgspecJSONResponse
+from loom.http.fastapi._auth.wiring import ResolvedAuth
+from loom.http.fastapi._response import MsgspecJSONResponse
 
 _logger = logging.getLogger(__name__)
 _error_mapper = HttpErrorMapper()

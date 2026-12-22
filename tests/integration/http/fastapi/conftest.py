@@ -17,9 +17,9 @@ from loom.core.errors import Unauthenticated
 from loom.core.observability.observability import Observability
 from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.core.stores.sql.config import SqlEndpointConfig
-from loom.http.fastapi.auth.wiring import ResolvedAuth
+from loom.http.fastapi._auth.wiring import ResolvedAuth
+from loom.http.fastapi._sql.endpoints import SqlEndpoint
 from loom.http.fastapi.runtime import FastAPIRuntime
-from loom.http.fastapi.sql.endpoints import SqlEndpoint
 from loom.serverless.aws.lambda_ import LambdaRuntime
 from loom.testing import LambdaTestClient, make
 from tests.helpers.agents import (

@@ -8,7 +8,7 @@ import msgspec
 import pydantic
 import pytest
 
-from loom.http.fastapi.response import MsgspecJSONResponse
+from loom.http.fastapi._response import MsgspecJSONResponse
 
 # ---------------------------------------------------------------------------
 # Fixtures

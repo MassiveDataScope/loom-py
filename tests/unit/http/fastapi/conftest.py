@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from loom.composition import Project, create_app
 from loom.core.bootstrap import Kernel
 from loom.core.use_case.use_case import UseCase
-from loom.http.fastapi import health as health_module
+from loom.http.fastapi import _health as health_module
 from loom.http.fastapi.runtime import FastAPIRuntime
 from loom.serverless.aws.lambda_ import LambdaRuntime
 from loom.testing import LambdaTestClient

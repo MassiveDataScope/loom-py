@@ -111,12 +111,3 @@ class HealthEndpoint:
             {"status": "ok" if ready else "degraded", "backends": backends},
             status_code=HTTPStatus.OK if ready else HTTPStatus.SERVICE_UNAVAILABLE,
         )
-
-
-__all__ = [
-    "HEALTH_PATH",
-    "PROBE_TIMEOUT_SECONDS",
-    "PROBE_TTL_SECONDS",
-    "HealthEndpoint",
-    "ReadinessProbe",
-]

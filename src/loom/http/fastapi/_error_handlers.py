@@ -33,7 +33,7 @@ from loom.http.auth.errors import AuthenticationUnavailable
 from loom.http.auth.middleware import RequestCaller
 from loom.http.errors import HttpErrorMapper
 from loom.http.event import HttpEvent
-from loom.http.fastapi.response import MsgspecJSONResponse
+from loom.http.fastapi._response import MsgspecJSONResponse
 
 _VALIDATION_MESSAGE = "Request validation failed"
 _FALLBACK_CODE = "http_error"

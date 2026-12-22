@@ -54,8 +54,8 @@ from loom.http.auth._jwt import INVALID_TOKEN_CHALLENGE, JwtAuthenticator
 from loom.http.auth.abc import Authenticator
 from loom.http.auth.errors import AuthenticationUnavailable
 from loom.http.auth.middleware import AuthenticationMiddleware
-from loom.http.fastapi.agents.endpoints import AgentExposure
-from loom.http.fastapi.auth.wiring import ResolvedAuth
+from loom.http.fastapi._agents.endpoints import AgentExposure
+from loom.http.fastapi._auth.wiring import ResolvedAuth
 from loom.testing import make
 from loom.testing.jwt_auth import jwt_test_auth
 from tests.helpers.agent_apps import (
