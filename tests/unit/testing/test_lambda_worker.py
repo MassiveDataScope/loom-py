@@ -499,8 +499,10 @@ class TestNothingReachesAnotherEndpoint:
 
         assert str(refused.value) == _ENDPOINT_REFUSAL.format(endpoint=endpoint)
 
-    def test_a_live_endpoint_receives_nothing(self, config: Config) -> None:
-        _Endpoint.requests = []
+    def test_a_live_endpoint_receives_nothing(
+        self, config: Config, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(_Endpoint, "requests", [])
         server = http.server.HTTPServer(("127.0.0.1", 0), _Endpoint)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         endpoint = f"http://127.0.0.1:{server.server_address[1]}"

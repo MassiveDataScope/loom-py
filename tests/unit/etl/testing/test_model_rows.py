@@ -136,9 +136,10 @@ class _PlainPayload:
 class TestDecodeModel:
     def test_rows_of_a_model_that_is_not_a_struct_are_refused(self) -> None:
         rows = ModelRows(_PlainLedger)
+        frame = pl.DataFrame({"amount": [1]})
 
         with pytest.raises(InvalidType, match="_PlainLedger is not one"):
-            rows.instances_in(pl.DataFrame({"amount": [1]}))
+            rows.instances_in(frame)
 
     def test_an_empty_frame_of_a_model_that_is_not_a_struct_has_no_rows(self) -> None:
         empty = pl.DataFrame({"amount": pl.Series([], dtype=pl.Int64)})
@@ -147,6 +148,7 @@ class TestDecodeModel:
 
     def test_a_malformed_json_value_fails_before_the_model_check(self) -> None:
         rows = ModelRows(_PlainPayload)
+        frame = pl.DataFrame({"payload": ["{"]})
 
         with pytest.raises(msgspec.DecodeError):
-            rows.instances_in(pl.DataFrame({"payload": ["{"]}))
+            rows.instances_in(frame)

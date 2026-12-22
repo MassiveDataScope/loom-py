@@ -46,7 +46,8 @@ class TestEventStreamResponse:
             await closed.wait()
 
         (error,) = [record for record in caplog.records if record.name == "uvicorn.error"]
-        assert error.exc_info and error.exc_info[0] is ClientDisconnect, error.getMessage()
+        assert error.exc_info, error.getMessage()
+        assert error.exc_info[0] is ClientDisconnect, error.getMessage()
 
     async def test_pings_through_a_silence_then_relays_what_follows_in_order(self) -> None:
         """Each frame is one body message, the ping ``: ping`` every 15 s, the end an empty body."""
@@ -80,11 +81,12 @@ class TestEventStreamResponse:
             tasks.create_task(client.call(response, http_scope(method="POST")))
             await client.stalled.wait()
             if shutdown:
-                AppStatus.should_exit = True
+                monkeypatch.setattr(AppStatus, "should_exit", True)
             else:
                 client.leave.set()
 
-        assert held.closed_by is not None and held.closed_by is held.yielded_by
+        assert held.closed_by is not None
+        assert held.closed_by is held.yielded_by
 
     @pytest.mark.parametrize(
         ("before", "spec_version", "raised"),

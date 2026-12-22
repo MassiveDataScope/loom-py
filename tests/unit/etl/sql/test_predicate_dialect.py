@@ -68,12 +68,10 @@ class TestPredicateDialect:
         )
         result = _TraceDialect(predicate_run_params).render(node)
 
-        assert (
-            result.startswith("OR(")
-            and "EQ(C[year],L[2024])" in result
-            and "IN(C[country],('ES', 'FR'))" in result
-            and "NOT(EQ(C[is_deleted],L[True]))" in result
-        )
+        assert result.startswith("OR(")
+        assert "EQ(C[year],L[2024])" in result
+        assert "IN(C[country],('ES', 'FR'))" in result
+        assert "NOT(EQ(C[is_deleted],L[True]))" in result
 
     def test_render_comparison_subclass_uses_its_base_kind(
         self, predicate_run_params: RunDateCountriesFrozenParams

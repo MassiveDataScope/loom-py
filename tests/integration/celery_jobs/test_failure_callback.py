@@ -52,9 +52,13 @@ class TestFailureCallbackAcrossSerializers:
         ],
     )
     def test_an_abandoned_job_notifies_once_with_the_error_class_and_code(
-        self, served: Workbench, error: Exception, code: ErrorCode | None
+        self,
+        served: Workbench,
+        error: Exception,
+        code: ErrorCode | None,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        RaisingJob.error = error
+        monkeypatch.setattr(RaisingJob, "error", error, raising=False)
 
         task_id = served.send(served.tasks[RaisingJob], failure_callback=FAILURE_CALLBACK)
         stored, calls = served.settle(task_id, notified=1)
@@ -118,8 +122,10 @@ class TestFailureCallbackFromTheWorker:
 
         assert served.calls(task_id) == []
 
-    def test_a_failure_that_is_retried_notifies_no_one(self, served: Workbench) -> None:
-        FlakyJob.attempts = 0
+    def test_a_failure_that_is_retried_notifies_no_one(
+        self, served: Workbench, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(FlakyJob, "attempts", 0)
 
         task_id = served.send(served.tasks[FlakyJob], failure_callback=FAILURE_CALLBACK)
         stored, calls = served.settle(task_id, notified=0)
