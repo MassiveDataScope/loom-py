@@ -24,6 +24,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+import msgspec
 from sqlalchemy import Column, ColumnElement, FromClause, Join, Select, Table, and_, select, tuple_
 from sqlalchemy.engine import MappingResult
 
@@ -47,7 +48,7 @@ class CoreRelationStep:
     owner_table: Table
     target_table: Table
     target_cols: tuple[Column[Any], ...]
-    related_struct: type
+    related_struct: type[msgspec.Struct]
     owner_pk_col: str
     join_columns: tuple[tuple[Column[Any], Column[Any]], ...]
     secondary_table: Table | None = None
@@ -164,7 +165,7 @@ class CoreModel:
 
     def __init__(
         self,
-        struct_cls: type,
+        struct_cls: type[msgspec.Struct],
         table: Table,
         id_attr: str,
         profiles: dict[str, CoreProfilePlan],

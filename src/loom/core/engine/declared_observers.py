@@ -27,7 +27,11 @@ def resolve_execution_observer_class(ref: str) -> type[ExecutionObserver]:
         raise ConfigError(
             f"{EXECUTION_OBSERVERS_KEY} entry {ref!r} cannot be imported: {exc}"
         ) from exc
-    if not isinstance(symbol, type) or not callable(getattr(symbol, "on_event", None)):
+    if (
+        not isinstance(symbol, type)
+        or not callable(getattr(symbol, "on_event", None))
+        or not issubclass(symbol, ExecutionObserver)
+    ):
         raise ConfigError(
             f"{EXECUTION_OBSERVERS_KEY} entry {ref!r} is not an execution observer: "
             "it must be a class with an on_event(event) method"
