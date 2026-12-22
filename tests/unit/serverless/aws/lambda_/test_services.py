@@ -395,8 +395,10 @@ class TestServiceRuntimes:
             self._declared_in(services)
 
     def test_the_handler_belongs_to_the_application_and_no_service_takes_one(self) -> None:
+        service = lambda_service(_HTTP, handler="entry.other")
+
         with pytest.raises(ConfigError, match=r"'services\.worker' .*unknown field `handler`"):
-            self._declared_in({"worker": lambda_service(_HTTP, handler="entry.other")})
+            self._declared_in({"worker": service})
 
     @pytest.mark.parametrize("key", ["runtime", "trigger"])
     def test_a_service_called_defaults_is_refused_as_a_reserved_name(self, key: str) -> None:
@@ -407,12 +409,16 @@ class TestServiceRuntimes:
 
     @pytest.mark.parametrize("name", ["acme-api", "admin.api", "función", "1st"])
     def test_a_service_named_by_no_identifier_is_refused(self, name: str) -> None:
+        service = lambda_service(_HTTP)
+
         with pytest.raises(ConfigError, match="must be named by a Python identifier"):
-            self._declared_in({name: lambda_service(_HTTP)})
+            self._declared_in({name: service})
 
     def test_a_service_called_as_the_fastapi_entry_is_refused(self) -> None:
+        service = lambda_service(_HTTP)
+
         with pytest.raises(ConfigError, match=r"services\.fastapi is reserved"):
-            self._declared_in({"fastapi": lambda_service(_HTTP)})
+            self._declared_in({"fastapi": service})
 
     @pytest.mark.parametrize("key", ["container", "memory_mb", "stores"])
     def test_the_defaults_take_only_kinds_of_runtime(self, key: str) -> None:
@@ -551,12 +557,14 @@ class TestConsumedQueues:
         config = ConfigContext.from_dict({"services": {"worker": service}})
         declared = ServicesConfig.declared_in(config)
 
+        mail = make(QueueConfig, url=_QUEUE_URL)
+
         with pytest.raises(
             ConfigError,
             match=r"services\.worker\.trigger\.queue\.name must name the queue "
             r"it consumes, a key of sqs\.queues \(declared: mail\)",
         ):
-            declared.consumed_queues({"mail": make(QueueConfig, url=_QUEUE_URL)})
+            declared.consumed_queues({"mail": mail})
 
     @pytest.mark.parametrize(
         ("url", "mapping", "timeout_s", "outcome"),

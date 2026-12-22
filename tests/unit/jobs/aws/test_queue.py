@@ -571,10 +571,10 @@ class TestAttemptLimit:
         assert client.metadata_calls == 0
 
     def test_a_dead_letter_queue_without_a_policy_is_refused(self) -> None:
-        settings = self._settings()
+        client = FakeSqs()
 
         with pytest.raises(SQSQueueConfigError, match="RedrivePolicy"):
-            _primed(FakeSqs()).retries_for([EmailJob], lambda job: settings.options_for(job).retry)
+            _primed(client)
 
 
 class TestWire:

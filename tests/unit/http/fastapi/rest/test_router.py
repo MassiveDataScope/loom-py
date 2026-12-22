@@ -467,8 +467,9 @@ class TestPathParameters:
         cause: type[Exception] | None,
     ) -> None:
         for annotation in annotations:
+            interface = path_interface(annotation)
             with pytest.raises(InterfaceCompilationError) as raised:
-                DeclaredInterface.from_interface(path_interface(annotation))
+                DeclaredInterface.from_interface(interface)
 
             assert str(raised.value).startswith(f"{_REFUSED_PATH} is annotated {annotation!r}")
             error = raised.value.__cause__
@@ -476,8 +477,10 @@ class TestPathParameters:
             assert type(error.__cause__) is (cause or type(None))
 
     def test_refusal_explains_the_supported_path_types(self, path_interface: PathInterface) -> None:
+        interface = path_interface(Literal[1.1])
+
         with pytest.raises(InterfaceCompilationError) as raised:
-            DeclaredInterface.from_interface(path_interface(Literal[1.1]))
+            DeclaredInterface.from_interface(interface)
 
         assert str(raised.value) == (
             "PathItemInterface: route (GET, '/{item_id}'): path parameter 'item_id' is annotated "

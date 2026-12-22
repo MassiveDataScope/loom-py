@@ -62,8 +62,10 @@ class TestRunning:
         assert "TestApp composing Category did not start" in raised.value.__notes__
 
     async def test_an_error_of_the_test_body_passes_unchanged(self, tmp_path: Path) -> None:
+        running = CATALOG.running(tmp_path)
+
         with pytest.raises(LookupError) as raised:
-            async with CATALOG.running(tmp_path):
+            async with running:
                 raise LookupError("from the test")
 
         assert not getattr(raised.value, "__notes__", ())

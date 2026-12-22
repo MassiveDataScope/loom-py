@@ -66,6 +66,7 @@ class TestImportDebt:
         self, files: PyprojectFiles, candidate: dict[str, list[str]] | None, named: str
     ) -> None:
         base = files.write("base", {_LAYERS: [_OLD]})
+        candidate_path = files.write("new", candidate)
 
         with pytest.raises(SystemExit, match=named):
-            main([base, files.write("new", candidate)])
+            main([base, candidate_path])

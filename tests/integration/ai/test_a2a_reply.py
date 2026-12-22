@@ -131,8 +131,10 @@ class TestRemoteReply:
             RemoteReply.from_sdk([response])
 
     def test_refuses_a_response_without_message_or_task(self) -> None:
+        response = StreamResponse()
+
         with pytest.raises(RemoteReplyError) as failure:
-            RemoteReply.from_sdk([StreamResponse()]).text()
+            RemoteReply.from_sdk([response])
 
         assert str(failure.value) == NO_CONTENT
 

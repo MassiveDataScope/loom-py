@@ -211,9 +211,11 @@ class TestRunWithConfigPath:
         config_path = _write_streaming_yaml(tmp_path, "2")
         runner = StreamingRunner()
 
+        resolvers = [MappingResolver("secrets", {"workers": 4})]
+
         with pytest.raises(ConfigError, match="a resolver may not be named 'secrets'"):
             runner.run(
                 flow=bytewax_stream_flow,
                 config_path=config_path,
-                resolvers=[MappingResolver("secrets", {"workers": 4})],
+                resolvers=resolvers,
             )

@@ -332,5 +332,7 @@ class TestNamedServices:
         named = project("admin_api", PUBLIC_AND_ADMIN)
         named.auth_through_secret("admin_api", str(named.path.parent / "absent.key"))
 
+        path = named.save()
+
         with pytest.raises(ConfigError, match="Could not read secret 'admin_api_jwt'"):
-            serve(named.save())
+            serve(path)

@@ -222,9 +222,10 @@ class TestSelection:
         self, rest_interface: RestInterfaceFactory
     ) -> None:
         route = dataclasses.replace(_GET_ROOT, method=None)
+        interface = rest_interface(route)
 
         with pytest.raises(InterfaceCompilationError, match=r"is missing 'method'\.$"):
-            RouteSources.from_interfaces(python=[rest_interface(route)])
+            RouteSources.from_interfaces(python=[interface])
 
     @pytest.mark.parametrize(
         ("route", "interface_roles", "message"),

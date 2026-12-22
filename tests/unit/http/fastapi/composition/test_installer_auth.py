@@ -118,10 +118,13 @@ class TestInstallerAuthentication:
             rest={"auth": CUSTOM_AUTH}, packages=(auth_installer.package(binding),)
         )
 
+        project = Project.load(path)
+        runtime = FastAPIRuntime()
+
         with pytest.raises(
             ConfigError, match=rf"{type(binding).__qualname__}.*async def authenticate"
         ):
-            Project.load(path).compose(FastAPIRuntime())
+            project.compose(runtime)
 
     @pytest.mark.parametrize(
         "auth_entry",
@@ -156,8 +159,10 @@ class TestInstallerAuthentication:
         )
         application = Project.load(path).compose(runtime())
 
+        running = application.running()
+
         with pytest.raises(ConfigError, match=refusal):
-            async with application.running():
+            async with running:
                 pytest.fail("the application started with an invalid credential")
 
 

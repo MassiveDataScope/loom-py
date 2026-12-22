@@ -28,8 +28,10 @@ class TestUserResolver:
     def test_a_user_resolver_named_secrets_is_refused(self, tmp_path: Path) -> None:
         config_path = write_project(tmp_path)
 
+        resolvers = [MappingResolver("secrets", {"title": "vault"})]
+
         with pytest.raises(ConfigError, match="a resolver may not be named 'secrets'"):
-            create_app(config_path, resolvers=[MappingResolver("secrets", {"title": "vault"})])
+            create_app(config_path, resolvers=resolvers)
 
 
 class TestSecretsPlaceholder:

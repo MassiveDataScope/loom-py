@@ -88,5 +88,8 @@ class TestCreateAppInstalled:
     def test_resolves_the_store_plugins_from_the_installed_it_is_given(
         self, fixture_project: ProjectFactory
     ) -> None:
+        config = fixture_project()
+        installed = InstalledEntryPoints(())
+
         with pytest.raises(ConfigError, match="Unknown store plugin 'sqlalchemy'"):
-            create_app(fixture_project(), environment="test", installed=InstalledEntryPoints(()))
+            create_app(config, environment="test", installed=installed)

@@ -60,24 +60,30 @@ class TestStoreSinkCompilation:
 
         node = _node(TableEngine.CLICKHOUSE)
         catalog = catalog_of(ctx)
+        configs = TableSinkConfigs(ctx, catalog)
+
         with pytest.raises(ConfigError, match=r"stores\.warehouse\.backend is 'sqlalchemy'"):
-            TableSinkConfigs(ctx, catalog).clickhouse_of(node)
+            configs.clickhouse_of(node)
 
     def test_a_sqlalchemy_sink_refuses_a_clickhouse_store(self) -> None:
         ctx = _context({"events": _CLICKHOUSE_STORE}, {"store": "events"})
 
         node = _node(TableEngine.SQLALCHEMY)
         catalog = catalog_of(ctx)
+        configs = TableSinkConfigs(ctx, catalog)
+
         with pytest.raises(ConfigError, match=r"stores\.events\.backend is 'clickhouse'"):
-            TableSinkConfigs(ctx, catalog).sqlalchemy_of(node)
+            configs.sqlalchemy_of(node)
 
     def test_a_clickhouse_sink_names_the_renamed_database_key(self) -> None:
         ctx = _context({"events": _CLICKHOUSE_STORE}, {"database": "events"})
 
         node = _node(TableEngine.CLICKHOUSE)
         catalog = catalog_of(ctx)
+        configs = TableSinkConfigs(ctx, catalog)
+
         with pytest.raises(ConfigError, match="'database' was renamed to 'store'"):
-            TableSinkConfigs(ctx, catalog).clickhouse_of(node)
+            configs.clickhouse_of(node)
 
     def test_a_flow_compiles_with_the_store_plugins_it_is_given(
         self, streaming_kafka_config_dict: dict[str, object]

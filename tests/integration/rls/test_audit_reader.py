@@ -101,8 +101,9 @@ class TestAuditReader:
                 "read": database.read,
                 "bypass": database.bypass,
             }.items():
+                connection = make(UserConnection, url=url)
                 with pytest.raises(DBAPIError, match="permission denied"):
-                    await make(UserConnection, url=url).execute(statement)
+                    await connection.execute(statement)
                 refused.append(who)
             await database.superuser_user.execute(f"SET LOCAL ROLE {SCHEMA}_auditor", statement)
             await database.migrator_user.execute(statement)

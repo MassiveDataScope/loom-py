@@ -164,8 +164,11 @@ class TestRefusedToken:
         self, hmac_config: HmacConfig, sign: SignToken, bearer: Bearer
     ) -> None:
         """A valid signature over an empty ``sub`` is a refused credential, never ``None``."""
+        authenticator = JwtAuthenticator(hmac_config())
+        credentials = bearer(sign(sub=""))
+
         with pytest.raises(InvalidCredentials):
-            await JwtAuthenticator(hmac_config()).authenticate(bearer(sign(sub="")))
+            await authenticator.authenticate(credentials)
 
 
 class TestTokenType:
@@ -184,9 +187,10 @@ class TestTokenType:
         self, typ: str | None, hmac_config: HmacConfig, sign: SignToken, bearer: Bearer
     ) -> None:
         authenticator = JwtAuthenticator(hmac_config(accepted_types=("at+jwt",)))
+        credentials = bearer(sign(headers={"typ": typ}))
 
         with pytest.raises(InvalidCredentials):
-            await authenticator.authenticate(bearer(sign(headers={"typ": typ})))
+            await authenticator.authenticate(credentials)
 
     @pytest.mark.parametrize("typ", ["JWT", None])
     def test_the_refused_token_names_the_type_it_was_signed_with(
@@ -264,9 +268,11 @@ class TestKeyMaterialStaysOut:
     ) -> None:
         """Fail closed, logging the error type only: a traceback would hold the key."""
         expired = sign(_CURRENT.private_key, "EdDSA", expires_in=-3600)
+        authenticator = verifier({KID: _CURRENT.public_pem})
+        credentials = bearer(expired)
 
         with pytest.raises(InvalidCredentials):
-            await verifier({KID: _CURRENT.public_pem}).authenticate(bearer(expired))
+            await authenticator.authenticate(credentials)
 
         assert jwt_log.entries == [
             (
@@ -284,9 +290,10 @@ class TestKeyMaterialStaysOut:
         authenticator = JwtAuthenticator(
             hmac_config(), codec=FailingCodec(RuntimeError("backend detail"))
         )
+        credentials = bearer(sign())
 
         with pytest.raises(InvalidCredentials):
-            await authenticator.authenticate(bearer(sign()))
+            await authenticator.authenticate(credentials)
 
         assert jwt_log.entries == [
             (HttpEvent.TOKEN_INVALID, logging.DEBUG, {LogField.ERROR_TYPE: "RuntimeError"}, "")
@@ -519,9 +526,10 @@ class TestJwtAuthenticatorKeySelection:
         )
 
         token = sign(_RSA.private_key, "PS256", headers={"kid": "rsa"})
+        credentials = bearer(token)
 
         with pytest.raises(InvalidCredentials):
-            await authenticator.authenticate(bearer(token))
+            await authenticator.authenticate(credentials)
 
     @pytest.mark.parametrize(
         ("headers", "public_keys"),
@@ -541,9 +549,11 @@ class TestJwtAuthenticatorKeySelection:
     ) -> None:
         """Try-all-keys would break the algorithm-to-key-family binding."""
         token = sign(_CURRENT.private_key, "EdDSA", headers=headers)
+        authenticator = verifier(public_keys)
+        credentials = bearer(token)
 
         with pytest.raises(InvalidCredentials):
-            await verifier(public_keys).authenticate(bearer(token))
+            await authenticator.authenticate(credentials)
 
     @pytest.mark.parametrize("kid", [1, ["a"], {"k": "a"}])
     async def test_a_kid_that_is_not_a_string_matches_nothing(
@@ -555,9 +565,10 @@ class TestJwtAuthenticatorKeySelection:
         _, payload, signature = sign(_CURRENT.private_key, "EdDSA").split(".")
         header = json.dumps({"alg": "EdDSA", "typ": "JWT", "kid": kid}).encode()
         forged = base64.urlsafe_b64encode(header).rstrip(b"=").decode()
+        credentials = bearer(f"{forged}.{payload}.{signature}")
 
         with pytest.raises(InvalidCredentials):
-            await authenticator.authenticate(bearer(f"{forged}.{payload}.{signature}"))
+            await authenticator.authenticate(credentials)
 
     async def test_mutating_the_config_cannot_widen_what_the_authenticator_accepts(
         self, sign: SignToken, bearer: Bearer
@@ -570,9 +581,10 @@ class TestJwtAuthenticatorKeySelection:
         config.public_keys["injected"] = _ROTATED.public_pem
 
         token = sign(_ROTATED.private_key, "EdDSA", headers={"kid": "injected"})
+        credentials = bearer(token)
 
         with pytest.raises(InvalidCredentials):
-            await authenticator.authenticate(bearer(token))
+            await authenticator.authenticate(credentials)
 
     @pytest.mark.parametrize("encode", [msgspec.json.encode, msgspec.to_builtins])
     def test_the_verification_config_stays_serializable(

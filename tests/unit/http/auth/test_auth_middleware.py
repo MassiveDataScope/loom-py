@@ -205,8 +205,10 @@ class TestRequestCaller:
 
     async def test_without_the_middleware_the_caller_is_the_identity_acting(self) -> None:
         """No mechanism on the request: the lock reads what the transport installed."""
+        caller = RequestCaller.from_scope(http_scope())
+
         with pytest.raises(Unauthenticated):
-            await RequestCaller.from_scope(http_scope()).identity_for(LOCKED_PATH, is_locked=True)
+            await caller.identity_for(LOCKED_PATH, is_locked=True)
 
     async def test_non_http_scopes_are_passed_through_untouched(self) -> None:
         """Lifespan and websocket scopes carry no caller."""
@@ -345,8 +347,10 @@ class TestAuthenticatorOutage:
         self, error: Exception, caller_of: CallerOf
     ) -> None:
         """Only the declared outage is mapped, keyed on its type, not on loom's hierarchy."""
+        caller = caller_of(FailingAuthenticator(error))
+
         with pytest.raises(type(error), match=str(error)):
-            await caller_of(FailingAuthenticator(error)).identity()
+            await caller.identity()
 
     async def test_any_other_authenticator_error_still_answers_500(
         self, locked_route_app: LockedRouteApp, locked_get: LockedGet

@@ -93,10 +93,11 @@ class TestGuard:
             names=SchemaNames.derived("guard_c"),
         )
 
+        bootstrap = make(GuardBootstrap, config=bootstrap_config)
+        database = DatabaseConfig(url=Dsn(database_uri))
+
         with pytest.raises(asyncpg.PostgresError) as failure:
-            await make(GuardBootstrap, config=bootstrap_config).apply(
-                DatabaseConfig(url=Dsn(database_uri)), passwords={}
-            )
+            await bootstrap.apply(database, passwords={})
 
         assert failure.value.sqlstate == "42501"
         assert "never adopts a role" in str(failure.value)

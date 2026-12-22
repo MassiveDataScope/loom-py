@@ -163,10 +163,11 @@ class TestGuardReview:
             )
             victim_url = victim.write
 
+        bootstrap = make(GuardBootstrap, config=config)
+        database = DatabaseConfig(url=Dsn(database_uri))
+
         with pytest.raises(asyncpg.InsufficientPrivilegeError, match="never adopts"):
-            await make(GuardBootstrap, config=config).apply(
-                DatabaseConfig(url=Dsn(database_uri)), {foreign: "taken-over"}
-            )
+            await bootstrap.apply(database, {foreign: "taken-over"})
 
         assert await make(UserConnection, url=victim_url).scalar("SELECT 1") == 1
 
@@ -194,10 +195,11 @@ class TestGuardReview:
             database_users=_users(database.schema, **{foreign: DatabaseUser(True, "read")}),
         )
 
+        bootstrap = make(GuardBootstrap, config=config)
+        database = DatabaseConfig(url=Dsn(database_uri))
+
         with pytest.raises(asyncpg.InsufficientPrivilegeError, match="never adopts"):
-            await make(GuardBootstrap, config=config).apply(
-                DatabaseConfig(url=Dsn(database_uri)), {}
-            )
+            await bootstrap.apply(database, {})
 
     async def test_n2_unprotect_and_a_hand_policy_fail_at_commit(
         self,
@@ -458,7 +460,8 @@ class TestGuardReview:
             ),
         )
 
+        bootstrap = make(GuardBootstrap, config=config)
+        database = DatabaseConfig(url=Dsn(database_uri))
+
         with pytest.raises(asyncpg.InsufficientPrivilegeError, match="configured for another"):
-            await make(GuardBootstrap, config=config).apply(
-                DatabaseConfig(url=Dsn(database_uri)), {}
-            )
+            await bootstrap.apply(database, {})
