@@ -50,9 +50,9 @@ from loom.core.stores.repository.cursor import CURSORS_SECTION
 from loom.core.stores.repository.query import PaginationMode
 from loom.core.stores.sql import SqlConfig
 from loom.core.use_case.factory import UseCaseFactory
-from loom.http.asgi import DEFAULT_MAX_BODY_BYTES, BodySizeLimitMiddleware, TraceIdMiddleware
+from loom.http._asgi import DEFAULT_MAX_BODY_BYTES, BodySizeLimitMiddleware, TraceIdMiddleware
+from loom.http._cors import CorsConfig
 from loom.http.auth.config import RestAuthConfig
-from loom.http.cors import CorsConfig
 from loom.http.fastapi.auth.wiring import ResolvedAuth
 from loom.http.fastapi.error_handlers import register_error_handlers
 from loom.http.fastapi.health import HEALTH_PATH, HealthEndpoint

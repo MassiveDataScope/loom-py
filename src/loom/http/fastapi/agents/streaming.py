@@ -21,7 +21,7 @@ from typing import Final, cast
 
 from loom.ai.abc import TERMINAL_EVENTS, AgentEvent, ErrorEvent
 from loom.ai.event import AiEvent
-from loom.http.json import ENCODER
+from loom.http._json import ENCODER
 
 __all__ = ["encode_sse_event", "stream_sse"]
 

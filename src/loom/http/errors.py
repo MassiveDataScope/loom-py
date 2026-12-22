@@ -19,8 +19,8 @@ from loom.core.errors import (
     RuleViolationsError,
 )
 from loom.core.errors.codes import ErrorCode
-from loom.http import asgi
-from loom.http.asgi import (
+from loom.http import _asgi
+from loom.http._asgi import (
     DEFAULT_WWW_AUTHENTICATE,
     RETRY_AFTER_HEADER,
     WWW_AUTHENTICATE_HEADER,
@@ -133,25 +133,25 @@ class HttpErrorMapper:
         (
             NotFound,
             lambda error: {
-                asgi.ErrorField.ENTITY: error.entity,
-                asgi.ErrorField.ID: error.id,
+                _asgi.ErrorField.ENTITY: error.entity,
+                _asgi.ErrorField.ID: error.id,
             },
         ),
         (
             Forbidden,
             lambda error: {
-                **({asgi.ErrorField.REASON: error.reason} if error.reason is not None else {}),
-                **({asgi.ErrorField.MISSING: list(error.missing)} if error.missing else {}),
+                **({_asgi.ErrorField.REASON: error.reason} if error.reason is not None else {}),
+                **({_asgi.ErrorField.MISSING: list(error.missing)} if error.missing else {}),
             },
         ),
-        (RuleViolationError, lambda error: {asgi.ErrorField.FIELD: error.field}),
+        (RuleViolationError, lambda error: {_asgi.ErrorField.FIELD: error.field}),
         (
             RuleViolationsError,
             lambda error: {
-                asgi.ErrorField.VIOLATIONS: [
+                _asgi.ErrorField.VIOLATIONS: [
                     {
-                        asgi.ErrorField.FIELD: violation.field,
-                        asgi.ErrorField.MESSAGE: violation.message,
+                        _asgi.ErrorField.FIELD: violation.field,
+                        _asgi.ErrorField.MESSAGE: violation.message,
                     }
                     for violation in error.violations
                 ]
@@ -160,13 +160,13 @@ class HttpErrorMapper:
         (
             BoundaryValidationError,
             lambda error: {
-                asgi.ErrorField.VIOLATIONS: [
-                    {asgi.ErrorField.FIELD: field, asgi.ErrorField.MESSAGE: message}
+                _asgi.ErrorField.VIOLATIONS: [
+                    {_asgi.ErrorField.FIELD: field, _asgi.ErrorField.MESSAGE: message}
                     for field, message in error.violations
                 ]
             },
         ),
-        (PostCommitError, lambda error: {asgi.ErrorField.COMMITTED: error.committed}),
+        (PostCommitError, lambda error: {_asgi.ErrorField.COMMITTED: error.committed}),
     )
 
     def response_for(self, error: CodedError) -> HttpErrorResponse:
@@ -176,8 +176,8 @@ class HttpErrorMapper:
             error: Domain or system error raised by the UseCase pipeline.
 
         Returns:
-            :class:`~loom.http.asgi.HttpErrorResponse` with the appropriate
-            status and a detail keyed by :class:`~loom.http.asgi.ErrorField`.
+            ``HttpErrorResponse`` with the appropriate status and a detail
+            keyed by ``ErrorField``.
             Explicit challenges are mapped into ``WWW-Authenticate``. For a
             plain 401 (such as ``Unauthenticated()``), the transport fills the
             challenge, as the FastAPI exception handlers do. A

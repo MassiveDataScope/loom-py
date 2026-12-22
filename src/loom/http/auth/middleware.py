@@ -22,7 +22,7 @@ from typing import Any
 from loom.core.errors import InvalidValue, Unauthenticated
 from loom.core.identity import ANONYMOUS, Identity, IdentityContext
 from loom.core.log_names import LogField
-from loom.http.asgi import DEFAULT_WWW_AUTHENTICATE, WWW_AUTHENTICATE_HEADER
+from loom.http._asgi import DEFAULT_WWW_AUTHENTICATE, WWW_AUTHENTICATE_HEADER
 from loom.http.auth.abc import Authenticator, RequestCredentials
 from loom.http.auth.errors import AuthenticationUnavailable, InvalidCredentials, is_challenge
 from loom.http.event import HttpEvent

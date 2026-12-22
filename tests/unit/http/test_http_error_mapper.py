@@ -32,7 +32,7 @@ from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.sql import SqlExecutionError
 from loom.core.stores.uow.coordinator import Committed, InvocationOutcome
 from loom.etl.declarative import Format, UnsupportedFormatError
-from loom.http.asgi import ErrorField, HttpErrorResponse
+from loom.http._asgi import ErrorField, HttpErrorResponse
 from loom.http.auth.errors import AuthenticationUnavailable
 from loom.http.errors import HttpErrorMapper
 from loom.http.event import HttpEvent, HttpKey
@@ -382,7 +382,7 @@ class TestDeclaredPublicErrorBody:
 
     @pytest.mark.parametrize("module", ["loom.http.errors", "loom.rest._constants"])
     def test_error_field_is_gone_from_its_former_homes(self, module: str) -> None:
-        """``ErrorField`` lives in ``loom.http.asgi`` alone; no REST module re-exports it."""
+        """``ErrorField`` lives in ``loom.http._asgi`` alone; no REST module re-exports it."""
         assert not hasattr(importlib.import_module(module), "ErrorField")
 
     def test_a_query_failure_answers_502_with_exactly_its_public_fields(

@@ -18,7 +18,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from loom.core.tracing import get_trace_id
-from loom.http.asgi import (
+from loom.http._asgi import (
     DEFAULT_MAX_BODY_BYTES,
     BodySizeLimitMiddleware,
     HttpErrorResponse,

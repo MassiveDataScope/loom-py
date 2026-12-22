@@ -1491,11 +1491,12 @@
   class-level annotations, not the parameters of `execute`. Define use cases, jobs
   and the types they annotate at module level. Code that caught the refusal must
   catch `CompilationError` and `BootstrapError` (reading its `__cause__`).
-- **http:** One encoder, `loom.http.json.ENCODER`, serves the SQL and agent
+- **http:** One encoder serves the SQL and agent
   surfaces; values `msgspec` does not encode natively are written as their `str()`.
   Responses are byte-identical.
   **Migration:** `loom.http.fastapi.agents.response.encode_exotic` and `ENCODER`
-  are gone; import `ENCODER` from `loom.http.json`.
+  are gone, with no public replacement; `msgspec.json.Encoder(enc_hook=str)`
+  encodes the same way.
 - **http:** The events of the HTTP layer are named `loom.http.*`. Every `HttpEvent`
   and `HttpKey` value changes from `loom.rest.<name>` to `loom.http.<name>`, and
   the SQL endpoint events (`SQL_ENDPOINT_MOUNTED`, `SQL_ENDPOINT_FAILED`,
@@ -1543,19 +1544,29 @@
   messages are unchanged.
   **Migration:** change the import paths:
   - `loom.rest.auth.*` → `loom.http.auth.*` (`abc`, `config`, `errors`, `issuer`,
-    `jwt`, `keys`, `middleware`);
+    `keys`, `middleware`); the built-in JWT verifier is internal;
   - `loom.rest.errors` → `loom.http.errors`;
-  - `loom.rest.cors` → `loom.http.cors`;
-  - `loom.rest.middleware.TraceIdMiddleware` → `loom.http.asgi.TraceIdMiddleware`;
-  - `WWW_AUTHENTICATE_HEADER`, `RETRY_AFTER_HEADER`, `LOCATION_HEADER` and
-    `BEARER_CHALLENGE`: `loom.rest.constants` → `loom.http.asgi`;
+  - `loom.rest.cors`, `loom.rest.middleware.TraceIdMiddleware` and the header
+    constants of `loom.rest.constants` are internal: the runtime mounts CORS
+    from `app.rest.cors` and the trace id middleware by itself;
   - the authentication and HTTP error events (`TOKEN_*`, `AUTHENTICATION_*`,
     `AUTHORIZATION_DENIED`, `REQUEST_UNHANDLED`, `HTTP_ERROR_*`) and the
     `ERROR_CLASS` key: `RestEvent`/`RestKey` in `loom.rest.event` →
     `HttpEvent`/`HttpKey` in `loom.http.event`, with the same values;
   - `loom.ai._transport` → `loom.ai.transport`.
   The loggers of the moved modules take their new module names, e.g.
-  `loom.http.auth.jwt` instead of `loom.rest.auth.jwt`.
+  `loom.http.auth._jwt` instead of `loom.rest.auth.jwt`.
+- **http:** `loom.http.asgi`, `loom.http.cors`, `loom.http.json` and
+  `loom.http.auth.jwt` are internal and become `loom.http._asgi`,
+  `loom.http._cors`, `loom.http._json` and `loom.http.auth._jwt`, with no
+  alias. The names they define (`RequestBodyLimit`, `BodySizeLimitMiddleware`,
+  `TraceIdMiddleware`, `HttpErrorResponse`, `ErrorField`, the header constants,
+  `CorsConfig`, `ENCODER`, `JwtAuthenticator`) are not public API. The JWT
+  verifier logs as `loom.http.auth._jwt`; a filter on `loom.http.auth` still
+  matches it.
+  **Migration:** configure CORS in `app.rest.cors` and JWT in
+  `app.rest.auth.jwt`; a custom authenticator implements
+  `loom.http.auth.abc.Authenticator`.
 - **rest:** `loom.rest`, `loom.rest.auth` and `loom.rest.fastapi` no longer
   re-export names; each package holds only its docstring, so
   `import loom.rest.model` loads no web framework and no route compiler.
@@ -2174,7 +2185,7 @@
 
 - **model (keys):** `KeyMismatch` gains `field`, the derived field that does not hold its value, as its third field: `KeyMismatch(row, expected, field)`. `ModelKeys.verify` reports one per drifted derived field of a row.
 
-- **rest:** the request body limit, the standard error reply and the HTTP error conversion each have one owner. `loom.rest._body` is the public `loom.http.asgi`, in a new framework-neutral `loom.http` package that imports neither FastAPI, Starlette, `loom.rest` nor `loom.ai` (so `loom.ai._transport` no longer needs FastAPI through it): `RequestBodyLimit(max_bytes)` reads a request body (`await limit.read(request)`, any object with `headers` and `stream()` such as Starlette's `Request`; `None` when the body is over this limit, while whatever the stream raises, the application limit's `BodyTooLarge` included, propagates) and judges a declared `Content-Length` (`is_exceeded_by_content_length(raw)`, the raw `bytes` or `str` value); `HttpErrorResponse(status, code, message, headers)` is the standard `{"detail": {code, message, trace_id}}` reply, with `payload_too_large(max_bytes)`, `malformed_body()`, `detail()` and `send(send)`. `HttpErrorMapper.http_exception_of(response)` turns it into the `HTTPException` a FastAPI handler raises, and `HttpErrorMapper.public_message(status, message, reveal=)` and `loom.rest.errors.INTERNAL_ERROR_MESSAGE` are public. `ErrorField` moved from `loom.rest.errors` to `loom.http.asgi`; `from loom.rest.errors import ErrorField` fails. Removed with no alias: `loom.rest.auth.middleware.send_unauthorized(send)`, `loom.ai._transport.read_body_capped(request, max_bytes=)` (the agent and A2A endpoints read through `RequestBodyLimit` and keep answering `PROMPT_TOO_LARGE` and `-32602`; `TransportError.prompt_too_large(max_bytes)` builds that 413), and the private `send_payload_too_large`, `payload_too_large_message`, `payload_too_large_detail`, `malformed_body_detail`, `malformed_body_error` and `_public_message`. Same status codes, headers and body bytes on every refusal; `HttpErrorMapper.to_http` details keep their `ErrorField` keys. One builder now makes every detail, so the `HTTPException` the SQL endpoint raises for a `413` or malformed JSON, and the router for malformed JSON, carries a detail keyed by `ErrorField` (it was plain `str` keys): a custom FastAPI exception handler reading `type(key)` sees the enum, while equality, lookups by text and the JSON body are unchanged. The SQL `413` keeps no cause, as before.
+- **rest:** the request body limit, the standard error reply and the HTTP error conversion each have one owner, in the framework-neutral `loom.http` package, which imports neither FastAPI, Starlette, `loom.rest` nor `loom.ai`. The body limit and the error reply are internal (`loom.http._asgi`); `HttpErrorMapper` (`loom.http.errors`) is the public conversion. `ErrorField` left `loom.rest.errors`: `from loom.rest.errors import ErrorField` fails. Removed with no alias: `loom.rest.auth.middleware.send_unauthorized(send)`, `loom.ai._transport.read_body_capped(request, max_bytes=)` (the agent and A2A endpoints keep answering `PROMPT_TOO_LARGE` and `-32602`), and the private `send_payload_too_large`, `payload_too_large_message`, `payload_too_large_detail`, `malformed_body_detail`, `malformed_body_error` and `_public_message`. Same status codes, headers and body bytes on every refusal. The `HTTPException` the SQL endpoint raises for a `413` or malformed JSON, and the router for malformed JSON, carries a detail keyed by `ErrorField` (it was plain `str` keys): a custom FastAPI exception handler reading `type(key)` sees the enum, while equality, lookups by text and the JSON body are unchanged.
 
 - **jobs:** the job envelope owns its JSON wire form. Removed from `loom.core.job.envelope`, with no alias: `wire_job_name(qualname)` is `JobEnvelope.wire_name_for(job_type)`; `encode_job_message(job_type, payload=, params=, identity=, trace_id=, task_id=)` is `JobEnvelope.for_job(job_type, delegation=, payload=, params=, trace_id=, task_id=).encode()` (pass `Delegation(identity, None)` for a bare identity); `decode_job_envelope(body)` is `JobEnvelope.from_json(body)`, which also takes bytes; `job_context(trace_id, identity)` is `envelope.act_as_caller()`, and `resumed_delegation` now yields the caller. `loom.celery.constants.TASK_JOB_PREFIX` is gone: import it from `loom.core.job.envelope`. `JobEnvelope` is a `LoomFrozenStruct`. The Celery worker still rebuilds the envelope from its task kwargs in `loom.celery.runner`. Same wire bytes and field names.
 

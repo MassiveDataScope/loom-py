@@ -12,7 +12,7 @@ from __future__ import annotations
 import pytest
 
 from loom.core.config.errors import ConfigError
-from loom.http.cors import CorsConfig
+from loom.http._cors import CorsConfig
 from loom.testing import make
 from tests.helpers.authenticators import RefusingAuthenticator
 from tests.unit.http.doubles import CorsClient

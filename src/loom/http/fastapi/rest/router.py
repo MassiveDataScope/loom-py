@@ -69,7 +69,7 @@ from loom.core.stores.repository.query import (
 from loom.core.tracing import get_trace_id
 from loom.core.use_case.factory import UseCaseFactory
 from loom.core.use_case.outcome import Created
-from loom.http.asgi import MALFORMED_BODY_ERRORS, BodyTooLarge, HttpErrorResponse
+from loom.http._asgi import MALFORMED_BODY_ERRORS, BodyTooLarge, HttpErrorResponse
 from loom.http.auth.middleware import RequestCaller
 from loom.http.errors import HttpErrorMapper
 from loom.http.event import HttpEvent

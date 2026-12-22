@@ -22,7 +22,7 @@ from loom.core.identity import ANONYMOUS, Identity
 from loom.core.log_names import LogField
 from loom.core.observability.observability import Observability
 from loom.core.stores.event import StoresKey
-from loom.http.auth.jwt import JwtAuthenticator
+from loom.http.auth._jwt import JwtAuthenticator
 from loom.http.event import HttpEvent, HttpKey
 from loom.testing import make
 from loom.testing.jwt_auth import TEST_AUDIENCE

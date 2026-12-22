@@ -4,7 +4,7 @@
 ``msgspec`` cannot encode natively, and an agent's answer is decoded from the
 model's output into whatever shape the artifact declared — including backend
 types that arrive through a capability. A bodyless 500 at the last moment of a
-paid run is the failure mode :mod:`loom.http.json` removes; this module
+paid run is the failure mode :mod:`loom.http._json` removes; this module
 encodes with its encoder.
 """
 
@@ -12,12 +12,12 @@ from __future__ import annotations
 
 from starlette.responses import Response
 
+from loom.http._json import ENCODER
 from loom.http.fastapi.response import MsgspecJSONResponse
-from loom.http.json import ENCODER
 
 
 class AgentJSONResponse(MsgspecJSONResponse):
-    """Agent response encoded once by the shared :data:`loom.http.json.ENCODER`.
+    """Agent response encoded once by the shared :data:`loom.http._json.ENCODER`.
 
     Example::
 

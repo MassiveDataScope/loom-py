@@ -33,7 +33,7 @@ from loom.core.errors import InvalidType, UnsupportedBoundaryType
 from loom.core.model import loom_type_of
 from loom.core.tracing import get_trace_id
 from loom.core.use_case.outcome import Created
-from loom.http.asgi import LOCATION_HEADER, ErrorField
+from loom.http._asgi import LOCATION_HEADER, ErrorField
 from loom.http.errors import INTERNAL_ERROR_MESSAGE
 
 _INTERNAL_ERROR_CODE = "internal_error"

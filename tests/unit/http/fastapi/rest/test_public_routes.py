@@ -11,8 +11,8 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from loom.http.auth._jwt import INVALID_TOKEN_CHALLENGE
 from loom.http.auth.errors import AuthenticationUnavailable
-from loom.http.auth.jwt import INVALID_TOKEN_CHALLENGE
 from loom.testing import LambdaTestClient
 from loom.testing.jwt_auth import TEST_AUDIENCE
 from tests.helpers.authenticators import FailingAuthenticator, RecordingAuthenticator

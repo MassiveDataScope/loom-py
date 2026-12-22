@@ -10,7 +10,7 @@ The caller rule is here too: :func:`require_caller` is the one lock both
 surfaces ask before they look the agent up.
 
 Nothing here renders a response: the two surfaces encode their own bodies. The
-body cap is :class:`~loom.http.asgi.RequestBodyLimit`, which each surface reads
+body cap is :class:`~loom.http._asgi.RequestBodyLimit`, which each surface reads
 through and answers as :meth:`TransportError.prompt_too_large`.
 """
 
@@ -20,7 +20,7 @@ from collections.abc import MutableMapping
 from typing import Any, Final
 
 from loom.core.identity import Identity
-from loom.http.asgi import HttpErrorResponse
+from loom.http._asgi import HttpErrorResponse
 from loom.http.auth.middleware import RequestCaller
 
 BODY_OVERHEAD_BYTES: Final[int] = 64 * 1024

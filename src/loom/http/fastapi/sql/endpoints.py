@@ -5,7 +5,7 @@ route per connection that opted in with ``sql_endpoint.enabled`` **and** an
 explicit ``sql_endpoint.auth`` value. The request body only admits
 ``{sql, roles?, parameters?, limit?, offset?}`` — backend settings are rejected
 by schema — and the response is the single :class:`SqlQueryResult` envelope
-encoded in one pass by the encoder of :mod:`loom.http.json`.
+encoded in one pass by the shared msgspec encoder.
 
 Roles are bound to the authenticated identity: when the configured
 authentication mechanism binds roles to the caller, the effective roles are the
@@ -40,17 +40,17 @@ from loom.core.stores.event import StoresKey
 from loom.core.stores.sql.config import SqlConnectionConfig
 from loom.core.stores.sql.service import SqlQueryService
 from loom.core.tracing import get_trace_id
-from loom.http.asgi import (
+from loom.http._asgi import (
     MALFORMED_BODY_ERRORS,
     HttpErrorResponse,
     RequestBodyLimit,
 )
+from loom.http._json import ENCODER
 from loom.http.auth.middleware import RequestCaller
 from loom.http.errors import HttpErrorMapper
 from loom.http.event import HttpEvent, HttpKey
 from loom.http.fastapi.auth.wiring import ResolvedAuth
 from loom.http.fastapi.response import MsgspecJSONResponse
-from loom.http.json import ENCODER
 
 _logger = logging.getLogger(__name__)
 _error_mapper = HttpErrorMapper()

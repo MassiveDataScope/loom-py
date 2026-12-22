@@ -9,7 +9,7 @@ from typing import Any
 
 from loom.core.errors import CodedError, Forbidden, NotFound, RateLimited
 from loom.core.errors.codes import ErrorCode
-from loom.http.asgi import ErrorField
+from loom.http._asgi import ErrorField
 
 LEAKY = "postgresql://db.internal:5432/orders"
 """A connection string no error body may show."""

@@ -18,7 +18,7 @@ from loom.core.observability.observability import Observability
 from loom.core.stores.event import StoresKey
 from loom.core.stores.sql.abc import SqlExecutionError
 from loom.core.stores.sql.config import SqlConnectionConfig, SqlEndpointConfig
-from loom.http.asgi import BodySizeLimitMiddleware, BodyTooLarge, ErrorField
+from loom.http._asgi import BodySizeLimitMiddleware, BodyTooLarge, ErrorField
 from loom.http.event import HttpEvent
 from loom.testing import make
 from tests.helpers.asgi import (

@@ -15,8 +15,8 @@ from loom.core.config import ConfigContext
 from loom.core.config.convert import dump_config
 from loom.core.config.errors import ConfigError
 from loom.core.model.redaction import Secret
+from loom.http.auth._jwt import JwtAuthenticator
 from loom.http.auth.config import JwtAuthConfig, RestAuthConfig
-from loom.http.auth.jwt import JwtAuthenticator
 from loom.http.auth.keys import JwtAlgorithm, Key
 from loom.testing.jwt_auth import TEST_AUDIENCE, JwtTestAuth
 from tests.helpers.extras import without_extra

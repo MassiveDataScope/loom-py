@@ -17,8 +17,8 @@ from loom.core.observability.observability import Observability
 from loom.core.stores.sql.abc import SqlColumn
 from loom.core.stores.sql.config import SqlConfig, SqlConnectionConfig
 from loom.core.stores.sql.service import SqlQueryService
+from loom.http.auth._jwt import JwtAuthenticator
 from loom.http.auth.abc import Authenticator
-from loom.http.auth.jwt import JwtAuthenticator
 from loom.http.auth.middleware import AuthenticationMiddleware
 from loom.http.fastapi.auth.wiring import ResolvedAuth
 from loom.http.fastapi.error_handlers import register_error_handlers
