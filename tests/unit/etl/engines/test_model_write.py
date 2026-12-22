@@ -189,23 +189,25 @@ class TestJsonTextOnWrite:
         self, polars_engine: PolarsEngine
     ) -> None:
         reader = _PlainReader(_entry_text(polars_engine, profile="{broken"))
+        executor = ETLExecutor(reader, polars_engine.writer)
+        plan = ETLCompiler().compile_step(_WriteEntries)
+        params = NoParams()
 
         with pytest.raises(
             JsonRefusal, match=r"\$ expected a JSON document, in JSON column profile"
         ):
-            ETLExecutor(reader, polars_engine.writer).run_step(
-                ETLCompiler().compile_step(_WriteEntries), NoParams()
-            )
+            executor.run_step(plan, params)
 
     def test_spark_refuses_malformed_json_text_naming_the_target_column(
         self, spark_engine: SparkEngine
     ) -> None:
         reader = _PlainReader(_entry_text(spark_engine, profile="{broken"))
+        executor = ETLExecutor(reader, spark_engine.writer)
+        plan = ETLCompiler().compile_step(_WriteEntries)
+        params = NoParams()
 
         with pytest.raises(InvalidValue, match=r"entries\.profile as StructType"):
-            ETLExecutor(reader, spark_engine.writer).run_step(
-                ETLCompiler().compile_step(_WriteEntries), NoParams()
-            )
+            executor.run_step(plan, params)
 
 
 class TestLakeTypeRoundTrip:

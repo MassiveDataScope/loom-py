@@ -118,7 +118,9 @@ class _DeltaSpec:
 class TestSpecGuards:
     def test_a_spec_of_another_kind_is_refused(self) -> None:
         writer, client = _make_writer()
+        frame = pl.DataFrame({"a": [1]})
+        spec = _DeltaSpec()
 
         with pytest.raises(InternalError, match="does not handle _DeltaSpec"):
-            writer.write(pl.DataFrame({"a": [1]}), _DeltaSpec(), _PARAMS)  # type: ignore[arg-type]
+            writer.write(frame, spec, _PARAMS)  # type: ignore[arg-type]
         client.insert_df.assert_not_called()

@@ -215,9 +215,10 @@ class TestBoto3Missing:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr("loom.etl.engines.polars.sources._dynamodb_predicate._ddb_types", None)
+        predicate = col("status") == "active"
 
         with pytest.raises(MissingExtraError) as excinfo:
-            DynamoFilterExpression.from_predicate(col("status") == "active", NO_PARAMS)
+            DynamoFilterExpression.from_predicate(predicate, NO_PARAMS)
 
         assert excinfo.value.extra == "aws"
         assert excinfo.value.missing == "boto3"

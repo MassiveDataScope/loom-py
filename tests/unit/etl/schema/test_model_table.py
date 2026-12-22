@@ -46,5 +46,7 @@ class TestLakeTable:
         assert ModelTable.from_model(model) is ModelTable.from_model(model)
 
     def test_a_model_without_a_table_name_is_refused(self) -> None:
+        nameless = type("Nameless", (BaseModel,), {"__annotations__": {"id": int}})
+
         with pytest.raises(InvalidType, match="__tablename__"):
-            ModelTable.from_model(type("Nameless", (BaseModel,), {"__annotations__": {"id": int}}))
+            ModelTable.from_model(nameless)

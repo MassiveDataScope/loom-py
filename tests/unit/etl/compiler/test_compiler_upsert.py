@@ -133,7 +133,9 @@ class TestCompileUpsertSpecs:
         assert exc_info.value.code is code
 
     def test_a_bad_signature_is_reported_before_a_merge_rule(self) -> None:
+        compiler = ETLCompiler()
+
         with pytest.raises(ETLCompilationError) as exc_info:
-            ETLCompiler().compile_step(_NoParamsAndNoKeys)
+            compiler.compile_step(_NoParamsAndNoKeys)
 
         assert exc_info.value.code is ETLErrorCode.INVALID_PARAMS_TYPE

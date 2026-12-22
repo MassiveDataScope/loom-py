@@ -111,16 +111,18 @@ class TestPinRowsWithoutLocalCheckpoint:
 
     def test_an_empty_frame_is_released_before_the_error(self, writer: SparkTargetWriter) -> None:
         frame = _ConnectLikeFrame(rows=0)
+        spec = _spec()
 
         with pytest.raises(EmptyReplaceError, match="silver.dim_dealer"):
-            writer.write(frame, _spec(), None)  # type: ignore[arg-type]
+            writer.write(frame, spec, None)  # type: ignore[arg-type]
 
         assert [name for name, _ in frame.calls] == ["persist", "count", "unpersist"]
 
     def test_the_frame_is_released_when_the_write_fails(self, writer: SparkTargetWriter) -> None:
         frame = _ConnectLikeFrame(rows=1, save_error=RuntimeError("write failed"))
+        spec = _spec()
 
         with pytest.raises(RuntimeError, match="write failed"):
-            writer.write(frame, _spec(), None)  # type: ignore[arg-type]
+            writer.write(frame, spec, None)  # type: ignore[arg-type]
 
         assert [name for name, _ in frame.calls] == ["persist", "count", "unpersist"]

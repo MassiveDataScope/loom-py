@@ -183,9 +183,10 @@ class TestIntoTableModes:
 
     def test_partition_values_refuse_a_literal_value(self) -> None:
         values: dict[str, Any] = {"year": params.run_date.year, "month": 1}
+        orders = IntoTable("staging.orders")
 
         with pytest.raises(InvalidType, match=r"\['month'\] are not"):
-            IntoTable("staging.orders").replace_partitions(values=values)
+            orders.replace_partitions(values=values)
 
     def test_write_methods_return_new_instance(self) -> None:
         base = IntoTable("staging.orders")

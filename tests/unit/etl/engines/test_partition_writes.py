@@ -115,9 +115,11 @@ class TestPartialReplace:
     ) -> None:
         engine.seed(_KEYED, {"k": [2023, 2024], "v": [10, 20]}, _INTS)
         frame = engine.frame({"k": [2024], "v": [99]}, _INTS)
+        spec = declared._to_spec()
+        params = _KeyParams(2024)
 
         with pytest.raises(ValueError, match="partitioned by nothing but the write asked"):
-            engine.writer.write(frame, declared._to_spec(), _KeyParams(2024))
+            engine.writer.write(frame, spec, params)
 
     def test_a_streaming_replace_by_two_columns_replaces_only_their_combinations(
         self, engine: ModelEngine

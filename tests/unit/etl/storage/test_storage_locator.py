@@ -232,9 +232,10 @@ class TestLineageLocator:
 
     def test_polars_refuses_a_lineage_database(self) -> None:
         lineage = LineageConfig(enabled=True, database="ops")
+        config = _config()
 
         with pytest.raises(ConfigError, match="observability.lineage.database"):
-            lineage.locator(_config(), StorageEngine.POLARS)
+            lineage.locator(config, StorageEngine.POLARS)
 
     def test_a_lineage_root_places_every_lineage_table_there(self) -> None:
         lineage = LineageConfig(enabled=True, root=Dsn("/runs"))

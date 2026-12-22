@@ -38,8 +38,10 @@ class TestAbsentTable:
         assert not _table(str(tmp_path / "missing")).exists()
 
     def test_an_absent_table_has_no_delta_table(self, tmp_path: Path) -> None:
+        missing = _table(str(tmp_path / "missing"))
+
         with pytest.raises(SchemaNotFoundError, match="does not exist"):
-            _table(str(tmp_path / "missing")).delta_table()
+            missing.delta_table()
 
 
 class TestStoredTable:
