@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
 
@@ -25,6 +26,69 @@ _ENV_INTERPOLATION = re.compile(r"\$\{oc\.[^}]*\}")
 _NOT_A_MAPPING: Final = "top-level YAML must be a mapping"
 
 
+@dataclass(frozen=True, slots=True)
+class _FlowYaml:
+    """One per-flow YAML document.
+
+    Args:
+        config_path: Local path or cloud URI of the document.
+    """
+
+    config_path: str
+
+    def read(self) -> dict[str, Any]:
+        from omegaconf import DictConfig, OmegaConf  # noqa: PLC0415
+
+        self._ensure_mapping_top_level()
+        merged = load_config(self.config_path, keyed_collections=("etls",))
+        if not isinstance(merged, DictConfig):
+            raise ConfigError(_NOT_A_MAPPING)
+        container = OmegaConf.to_container(merged, resolve=False)
+        if not isinstance(container, dict):
+            raise ConfigError(_NOT_A_MAPPING)
+        container.pop("includes", None)
+        return {str(k): self._resolve_oc_only(v) for k, v in container.items()}
+
+    def _ensure_mapping_top_level(self) -> None:
+        """Reject a non-mapping document.
+
+        Unreadable or malformed files are left to ``load_config``.
+        """
+        import yaml  # noqa: PLC0415
+        from omegaconf import DictConfig, OmegaConf  # noqa: PLC0415
+
+        try:
+            raw = OmegaConf.load(self.config_path)
+        except (OSError, yaml.YAMLError):
+            return
+        if not isinstance(raw, DictConfig):
+            raise ConfigError(_NOT_A_MAPPING)
+
+    @classmethod
+    def _resolve_oc_only(cls, value: Any) -> Any:
+        if isinstance(value, dict):
+            return {str(k): cls._resolve_oc_only(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [cls._resolve_oc_only(v) for v in value]
+        if isinstance(value, str) and _ENV_INTERPOLATION.search(value):
+            return cls._resolve_string(value)
+        return value
+
+    @staticmethod
+    def _resolve_string(value: str) -> Any:
+        from omegaconf import OmegaConf  # noqa: PLC0415
+        from omegaconf.errors import OmegaConfBaseException  # noqa: PLC0415
+
+        try:
+            node = OmegaConf.create({"_": value})
+            resolved = OmegaConf.to_container(node, resolve=True)
+        except OmegaConfBaseException:
+            return value
+        if isinstance(resolved, dict):
+            return resolved.get("_", value)
+        return value
+
+
 def read_yaml(config_path: str) -> dict[str, Any]:
     """Load a per-flow YAML via ``loom.core.config.loader.load_config``.
 
@@ -39,17 +103,7 @@ def read_yaml(config_path: str) -> dict[str, Any]:
         loom.core.config.errors.ConfigError: When the top level is not a mapping, or on
             underlying load failures.
     """
-    from omegaconf import DictConfig, OmegaConf  # noqa: PLC0415
-
-    _ensure_mapping_top_level(config_path)
-    merged = load_config(config_path, keyed_collections=("etls",))
-    if not isinstance(merged, DictConfig):
-        raise ConfigError(_NOT_A_MAPPING)
-    container = OmegaConf.to_container(merged, resolve=False)
-    if not isinstance(container, dict):
-        raise ConfigError(_NOT_A_MAPPING)
-    container.pop("includes", None)
-    return {str(k): _resolve_oc_only(v) for k, v in container.items()}
+    return _FlowYaml(config_path).read()
 
 
 def resolve_config_uri(config_path: str) -> str:
@@ -132,43 +186,6 @@ def extract_trigger(raw_cfg: Mapping[str, Any]) -> FlowTrigger | None:
         return msgspec.convert(raw, type=FlowTrigger)
     except msgspec.ValidationError as exc:
         raise InvalidValue(f"trigger: {exc}") from exc
-
-
-def _ensure_mapping_top_level(config_path: str) -> None:
-    """Reject a non-mapping document; unreadable or malformed files are left to ``load_config``."""
-    import yaml  # noqa: PLC0415
-    from omegaconf import DictConfig, OmegaConf  # noqa: PLC0415
-
-    try:
-        raw = OmegaConf.load(config_path)
-    except (OSError, yaml.YAMLError):
-        return
-    if not isinstance(raw, DictConfig):
-        raise ConfigError(_NOT_A_MAPPING)
-
-
-def _resolve_oc_only(value: Any) -> Any:
-    if isinstance(value, dict):
-        return {str(k): _resolve_oc_only(v) for k, v in value.items()}
-    if isinstance(value, list):
-        return [_resolve_oc_only(v) for v in value]
-    if isinstance(value, str) and _ENV_INTERPOLATION.search(value):
-        return _resolve_string(value)
-    return value
-
-
-def _resolve_string(value: str) -> Any:
-    from omegaconf import OmegaConf  # noqa: PLC0415
-    from omegaconf.errors import OmegaConfBaseException  # noqa: PLC0415
-
-    try:
-        node = OmegaConf.create({"_": value})
-        resolved = OmegaConf.to_container(node, resolve=True)
-    except OmegaConfBaseException:
-        return value
-    if isinstance(resolved, dict):
-        return resolved.get("_", value)
-    return value
 
 
 __all__ = ["extract_pool_config", "extract_trigger", "read_yaml", "resolve_config_uri"]

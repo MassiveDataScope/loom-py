@@ -133,7 +133,7 @@ class PolarsAgentRunner:
             reservation=self._reservation(plan, max_usd),
             to_builtins=loom_type(output_type).to_builtins,
         )
-        outcomes = _run_blocking(partial(batch.answer_all, prompts))
+        outcomes = self._run_blocking(partial(batch.answer_all, prompts))
         return answers_frame(rows, outcomes, columns, plan.fingerprint)
 
     def _host(self, name: str) -> AgentHost:
@@ -152,16 +152,25 @@ class PolarsAgentRunner:
 
     @staticmethod
     def _only_plan(plans: tuple[AgentPlan, ...]) -> AgentPlan:
+        """Return the first plan.
+
+        Raises:
+            UnknownKey: When there is no plan.
+        """
         if not plans:
             raise UnknownKey("no agent artifact declares the agent asked for")
         return plans[0]
 
     @staticmethod
     def _reservation(plan: AgentPlan, max_usd: Decimal | None) -> Decimal:
-        """Reserve ``policies.max_usd`` per run.
+        """Return the amount to reserve per run, ``policies.max_usd``.
 
         A run exceeds it by at most the cost of its last response, when all
         responses are priced.
+
+        Raises:
+            InvalidValue: When the step has a budget but the agent declares
+                no ``policies.max_usd``.
         """
         if plan.policies.max_usd is not None:
             return plan.policies.max_usd
@@ -172,12 +181,13 @@ class PolarsAgentRunner:
             )
         return Decimal(0)
 
-
-def _run_blocking(work: Callable[[], Coroutine[Any, Any, ResultT]]) -> ResultT:
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        return asyncio.run(work())
-    context = contextvars.copy_context()
-    with ThreadPoolExecutor(max_workers=1) as thread:
-        return thread.submit(context.run, lambda: asyncio.run(work())).result()
+    @staticmethod
+    def _run_blocking(work: Callable[[], Coroutine[Any, Any, ResultT]]) -> ResultT:
+        """Run *work* on its own event loop, on a new thread if the caller already runs one."""
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return asyncio.run(work())
+        context = contextvars.copy_context()
+        with ThreadPoolExecutor(max_workers=1) as thread:
+            return thread.submit(context.run, lambda: asyncio.run(work())).result()
