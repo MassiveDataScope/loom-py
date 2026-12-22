@@ -138,10 +138,8 @@ class _Flattener:
             return self._bases[name]
         self._enter(name)
         spec = self._specs[name]
-        permissions = {permission for base in spec.extends for permission in self._base(name, base)}
-        permissions |= {
-            self._permission(name, permission) for permission in sorted(spec.permissions)
-        }
+        permissions = {permission for base in spec.extends for permission in self._base(base)}
+        permissions |= {self._permission(permission) for permission in sorted(spec.permissions)}
         self._visiting.pop()
         self._resolved[name] = frozenset(permissions)
         return self._resolved[name]
@@ -151,19 +149,19 @@ class _Flattener:
             raise ValueError("Role extends form a cycle.")
         self._visiting.append(name)
 
-    def _base(self, name: str, base: str) -> frozenset[Permission]:
+    def _base(self, base: str) -> frozenset[Permission]:
         if base not in self._specs and base not in self._bases:
             raise ValueError("A role extends an unknown role.")
         return self._resolve(base)
 
-    def _permission(self, name: str, permission: str) -> Permission:
+    def _permission(self, permission: str) -> Permission:
         if permission not in self._declared:
             raise ValueError("A role uses an undeclared permission.")
         return self._declared[permission]
 
 
 def _check_extensions(
-    name: str, spec: RoleSpec, base_roles: Mapping[str, object], rules: CompositionRules
+    spec: RoleSpec, base_roles: Mapping[str, object], rules: CompositionRules
 ) -> None:
     for extended in spec.extends:
         if extended not in base_roles:
@@ -291,7 +289,7 @@ class RoleCatalog:
         declared = {permission.name: permission for permission in base.permissions}
         for name, spec in custom.items():
             _require_segment("custom role name", name)
-            _check_extensions(name, spec, base_roles, rules)
+            _check_extensions(spec, base_roles, rules)
         flattened = _Flattener(custom, declared, base_roles).flatten()
         customs = [
             _custom_role(name, flattened[name], rules, namespace, base_roles) for name in custom

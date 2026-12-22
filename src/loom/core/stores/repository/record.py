@@ -160,6 +160,14 @@ class WriteSchema:
             ],
             kw_only=True,
         )
+        temporal = MappingProxyType(
+            {
+                name: column_type
+                for name, info in columns.items()
+                if (column_type := info.column_type) is not None
+                and column_type.takes_utc_offset is not None
+            }
+        )
         return WriteSchema(
             model=model,
             entity_name=declaration.entity_name,
@@ -170,14 +178,7 @@ class WriteSchema:
             non_nullable=frozenset(
                 name for name, info in columns.items() if not info.field.nullable
             ),
-            temporal=MappingProxyType(
-                {
-                    name: column_type
-                    for name, info in columns.items()
-                    if (column_type := info.column_type) is not None
-                    and column_type.takes_utc_offset is not None
-                }
-            ),
+            temporal=temporal,
             creation_fills=creation_fills,
             update_fills=update_fills,
             required=frozenset(name for name, info in columns.items() if info.required),

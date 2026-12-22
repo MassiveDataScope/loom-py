@@ -83,7 +83,7 @@ class PolarsAgentRunner:
 
     def version(self, name: str) -> str:
         """Return the fingerprint of agent *name*'s latest compiled plan."""
-        return _only_plan(self._plans(name), name).fingerprint
+        return _only_plan(self._plans(name)).fingerprint
 
     def map(
         self,
@@ -123,7 +123,7 @@ class PolarsAgentRunner:
         if not prompts:
             return no_answers(rows, columns)
         host = self._host(name)
-        plan = _only_plan(host.plans, name)
+        plan = _only_plan(host.plans)
         self._compiled[name] = host.plans
         batch = Batch(
             host=host,
@@ -151,7 +151,7 @@ class PolarsAgentRunner:
         return plans
 
 
-def _only_plan(plans: tuple[AgentPlan, ...], name: str) -> AgentPlan:
+def _only_plan(plans: tuple[AgentPlan, ...]) -> AgentPlan:
     if not plans:
         raise UnknownKey("no agent artifact declares the agent asked for")
     return plans[0]

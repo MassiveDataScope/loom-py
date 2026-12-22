@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 import msgspec
 
@@ -22,6 +22,7 @@ from loom.core.model.redaction import RedactedMap
 from loom.prefect._meta import FlowTrigger
 
 _ENV_INTERPOLATION = re.compile(r"\$\{oc\.[^}]*\}")
+_NOT_A_MAPPING: Final = "top-level YAML must be a mapping"
 
 
 def read_yaml(config_path: str) -> dict[str, Any]:
@@ -43,10 +44,10 @@ def read_yaml(config_path: str) -> dict[str, Any]:
     _ensure_mapping_top_level(config_path)
     merged = load_config(config_path, keyed_collections=("etls",))
     if not isinstance(merged, DictConfig):
-        raise ConfigError("top-level YAML must be a mapping")
+        raise ConfigError(_NOT_A_MAPPING)
     container = OmegaConf.to_container(merged, resolve=False)
     if not isinstance(container, dict):
-        raise ConfigError("top-level YAML must be a mapping")
+        raise ConfigError(_NOT_A_MAPPING)
     container.pop("includes", None)
     return {str(k): _resolve_oc_only(v) for k, v in container.items()}
 
@@ -143,7 +144,7 @@ def _ensure_mapping_top_level(config_path: str) -> None:
     except (OSError, yaml.YAMLError):
         return
     if not isinstance(raw, DictConfig):
-        raise ConfigError("top-level YAML must be a mapping")
+        raise ConfigError(_NOT_A_MAPPING)
 
 
 def _resolve_oc_only(value: Any) -> Any:

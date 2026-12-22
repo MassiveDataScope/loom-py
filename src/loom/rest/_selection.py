@@ -33,7 +33,7 @@ from loom.rest.model import RestInterface, RestRoute
 
 _MAX_LISTED_CANDIDATES = 20
 _BRACED = re.compile(r"\{([^{}]*)\}")
-_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_NAME = re.compile(r"[A-Za-z_]\w*", re.ASCII)
 _WRITE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 
 

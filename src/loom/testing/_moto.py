@@ -13,6 +13,8 @@ from typing import Any
 from botocore.awsrequest import AWSResponse  # type: ignore[import-untyped]
 from moto import mock_aws
 
+from loom.jobs.aws import FIFO_SUFFIX
+
 UNANSWERED = "LoomUnansweredRequest"
 """The error code of :func:`unanswered`."""
 
@@ -49,12 +51,12 @@ def declare_queue(
     Returns:
         The queue's URL and its dead-letter queue's, or ``None`` without one.
     """
-    fifo = {"FifoQueue": "true"} if name.endswith(".fifo") else {}
+    fifo = {"FifoQueue": "true"} if name.endswith(FIFO_SUFFIX) else {}
     dead_url: str | None = None
     attributes = dict(fifo)
     if with_dead_letter_queue:
-        stem = name.removesuffix(".fifo")
-        dead_name = f"{stem}-dlq" + (".fifo" if fifo else "")
+        stem = name.removesuffix(FIFO_SUFFIX)
+        dead_name = f"{stem}-dlq" + (FIFO_SUFFIX if fifo else "")
         dead_url = sqs.create_queue(QueueName=dead_name, Attributes=fifo)["QueueUrl"]
         arn = sqs.get_queue_attributes(QueueUrl=dead_url, AttributeNames=["QueueArn"])
         policy = {
