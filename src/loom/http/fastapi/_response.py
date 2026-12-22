@@ -11,14 +11,7 @@ and ``dataclasses``. A type msgspec declines — a strict ``pydantic.BaseModel``
 result, a ``list`` of them, or an envelope holding one — falls through to
 ``enc_hook``, which renders it through the loom type instead.
 
-Usage::
-
-    from loom.http.fastapi._response import MsgspecJSONResponse
-
-    @app.get("/items/{item_id}")
-    async def get_item(item_id: int) -> MsgspecJSONResponse:
-        item = await repo.get(item_id)
-        return MsgspecJSONResponse(content=item)
+Internal to ``loom.http.fastapi``: the generated routes return it.
 """
 
 from __future__ import annotations
