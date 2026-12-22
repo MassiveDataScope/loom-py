@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+from enum import Enum
+from uuid import uuid4
 
 import polars as pl
 import pyarrow as pa
 import pytest
 
+from loom.core.errors import InvalidType
 from loom.etl.declarative.expr import col
 from loom.etl.declarative.source import FromClickHouse
 from loom.etl.engines.polars.sources._clickhouse import ClickHouseSourceReader
@@ -20,6 +24,10 @@ _ARROW_SUFFIX = ".arrow"
 _TEMP_MARKER = "loom-clickhouse-"
 
 
+class _Color(str, Enum):  # noqa: UP042
+    RED = "red"
+
+
 @dataclass(frozen=True)
 class _Params:
     updated_at_from: datetime
@@ -28,14 +36,57 @@ class _Params:
 class _FakeArrowClient:
     def __init__(self, table: pa.Table) -> None:
         self.table = table
-        self.queries: list[str] = []
+        self.queries: list[tuple[str, dict[str, object] | None]] = []
 
-    def query_arrow(self, query: str) -> pa.Table:
-        self.queries.append(query)
+    def query_arrow(self, query: str, *, parameters: dict[str, object] | None = None) -> pa.Table:
+        self.queries.append((query, parameters))
         return self.table
 
 
 class TestClickHouseReaderArrowPath:
+    def test_binds_string_with_backslash_and_quote(self) -> None:
+        client = _FakeArrowClient(pa.table({"display name": ["example"]}))
+        value = "backslash\\'quote"
+        spec = FromClickHouse("events").where(col("display name") == value)._to_spec("events")
+
+        ClickHouseSourceReader(client=client).read(spec, None)
+
+        assert client.queries == [
+            ("SELECT * FROM `events` WHERE (`display name` = {p0:String})", {"p0": value})
+        ]
+
+    @pytest.mark.parametrize(
+        ("value", "bound"),
+        [
+            (Decimal("9007199254740993"), ("Int64", 9007199254740993)),
+            (Decimal("Infinity"), ("Float64", Decimal("Infinity"))),
+        ],
+        ids=["integral-stays-exact", "infinity-is-a-float"],
+    )
+    def test_binds_a_decimal_by_its_kind(self, value: Decimal, bound: tuple[str, object]) -> None:
+        client = _FakeArrowClient(pa.table({"id": [1]}))
+        spec = FromClickHouse("e").where(col("id") == value)._to_spec("e")
+
+        ClickHouseSourceReader(client=client).read(spec, None)
+
+        assert client.queries == [
+            (f"SELECT * FROM `e` WHERE (`id` = {{p0:{bound[0]}}})", {"p0": bound[1]})
+        ]
+
+    def test_binds_a_str_enum_by_its_value(self) -> None:
+        client = _FakeArrowClient(pa.table({"id": [1]}))
+        spec = FromClickHouse("e").where(col("c") == _Color.RED)._to_spec("e")
+
+        ClickHouseSourceReader(client=client).read(spec, None)
+
+        assert client.queries[0][1] == {"p0": "red"}
+
+    def test_refuses_a_value_with_no_clickhouse_type(self) -> None:
+        spec = FromClickHouse("e").where(col("id") == uuid4())._to_spec("e")
+
+        with pytest.raises(InvalidType, match="UUID"):
+            ClickHouseSourceReader(client=_FakeArrowClient(pa.table({}))).read(spec, None)
+
     def test_builds_query_and_applies_schema(self) -> None:
         table = pa.table({"id": ["1"], "amount": [1]})
         client = _FakeArrowClient(table)
@@ -58,7 +109,11 @@ class TestClickHouseReaderArrowPath:
         result = reader.read(spec, object()).collect()
 
         assert client.queries == [
-            "SELECT DISTINCT `id`, `amount` FROM `analytics`.`cdc_events` WHERE (year = 2024)"
+            (
+                "SELECT DISTINCT `id`, `amount` FROM `analytics`.`cdc_events`"
+                " WHERE (`year` = {p0:Int64})",
+                {"p0": 2024},
+            )
         ]
         assert result.schema == {"id": pl.Int64, "amount": pl.Float64}
         assert result["id"].to_list() == [1]
@@ -83,7 +138,7 @@ class TestClickHouseReaderArrowPath:
 
         assert result.schema == {"id": pl.Int64}
 
-    def test_quotes_datetime_predicates_in_query(self) -> None:
+    def test_binds_datetime_predicates_at_the_utc_cutoff(self) -> None:
         table = pa.table({"id": ["1"]})
         client = _FakeArrowClient(table)
         reader = ClickHouseSourceReader(client=client)
@@ -92,7 +147,12 @@ class TestClickHouseReaderArrowPath:
             FromClickHouse("analytics.cdc_events")
             .where(
                 col("source_time")
-                >= make(_Params, updated_at_from=datetime(2026, 5, 25, tzinfo=UTC)).updated_at_from
+                >= make(
+                    _Params,
+                    updated_at_from=datetime(
+                        2026, 5, 25, 2, microsecond=123456, tzinfo=timezone(timedelta(hours=2))
+                    ),
+                ).updated_at_from
             )
             .unbounded()
             ._to_spec("events")
@@ -101,8 +161,11 @@ class TestClickHouseReaderArrowPath:
         reader.read(spec, object()).collect()
 
         assert client.queries == [
-            "SELECT * FROM `analytics`.`cdc_events`"
-            " WHERE (source_time >= toDateTime64('2026-05-25 00:00:00', 3, 'UTC'))"
+            (
+                "SELECT * FROM `analytics`.`cdc_events`"
+                " WHERE (`source_time` >= {p0:DateTime64(3, 'UTC')})",
+                {"p0": "2026-05-25 00:00:00.000"},
+            )
         ]
 
     def test_renders_none_as_null_in_predicate(self) -> None:
@@ -112,7 +175,7 @@ class TestClickHouseReaderArrowPath:
 
         reader.read(spec, object())
 
-        assert client.queries == ["SELECT * FROM `events` WHERE (deleted_at IN (NULL))"]
+        assert client.queries == [("SELECT * FROM `events` WHERE (`deleted_at` IN (NULL))", None)]
 
     def test_the_query_record_carries_no_predicate_value(
         self, caplog: pytest.LogCaptureFixture
@@ -131,7 +194,7 @@ class TestClickHouseReaderArrowPath:
 
         result = ClickHouseSourceReader(client=client).read(spec, None).collect()
 
-        assert "SELECT * FROM" in client.queries[0]
+        assert "SELECT * FROM" in client.queries[0][0]
         assert result.columns == ["x", "y"]
 
     def test_no_schema_returns_frame_as_is(self) -> None:
