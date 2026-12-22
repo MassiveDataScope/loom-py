@@ -174,9 +174,10 @@ class TestWrappingIsIdempotent:
 class TestAPartialThatCopiedTheMarkerIsRefusedWhenWrapped:
     """``update_wrapper`` copies the name and the policy without the decorator."""
 
+    @pytest.mark.parametrize("assigned", [functools.WRAPPER_ASSIGNMENTS, ()], ids=["named", "bare"])
     @pytest.mark.parametrize("configured", [True, False], ids=["configured", "unconfigured"])
     def test_the_binder_refuses_it(
-        self, configured: bool, configured_calls: ConfiguredCallsFactory
+        self, configured: bool, assigned: tuple[str, ...], configured_calls: ConfiguredCallsFactory
     ) -> None:
         """Wrapped, it would share every entry of the coroutine it copied."""
 
@@ -184,7 +185,7 @@ class TestAPartialThatCopiedTheMarkerIsRefusedWhenWrapped:
         async def fetch(query: str) -> AcmeCallDoc:
             return make(AcmeCallDoc, title=query)
 
-        copied = functools.update_wrapper(functools.partial(fetch, "q"), fetch)
+        copied = functools.update_wrapper(functools.partial(fetch, "q"), fetch, assigned)
         calls = configured_calls(CountingCacheStore()) if configured else _UnconfiguredCalls()
 
         with pytest.raises(InvalidType, match="qualified name of its own"):

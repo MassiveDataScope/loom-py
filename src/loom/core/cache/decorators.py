@@ -115,9 +115,16 @@ def cache_query(
     return decorator
 
 
-def declares_cache_query(attr: object) -> TypeIs[_DeclaresCacheQuery]:
-    """Return whether *attr* is a coroutine function marked with :func:`cache_query`."""
-    return getattr(attr, "__cache_query__", None) is not None and inspect.iscoroutinefunction(attr)
+def _declares_cache_query(attr: object) -> TypeIs[_DeclaresCacheQuery]:
+    """Return whether *attr* is a coroutine function marked with :func:`cache_query`.
+
+    A value that is not callable is answered first, so its marker is never read.
+    """
+    return (
+        callable(attr)
+        and getattr(attr, "__cache_query__", None) is not None
+        and inspect.iscoroutinefunction(attr)
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -231,8 +238,7 @@ def declares_cache_call(func: Callable[..., object]) -> TypeIs[_DeclaresCacheCal
         func: Any callable, marked or not.
 
     Returns:
-        Whether *func* carries a policy and a ``__qualname__`` of its own.
+        Whether *func* carries a policy. Whether it may carry one is
+        :meth:`_CallPolicy.require_own_name`'s answer, which the binders ask next.
     """
-    return isinstance(getattr(func, "__cache_call__", None), _CallPolicy) and isinstance(
-        getattr(func, "__qualname__", None), str
-    )
+    return isinstance(getattr(func, "__cache_call__", None), _CallPolicy)

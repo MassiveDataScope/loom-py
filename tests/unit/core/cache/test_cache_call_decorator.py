@@ -44,7 +44,7 @@ class TestACoroutineIsMarkedAndReturnedUnchanged:
         async def fetch() -> str:
             return "x"
 
-        assert declares_cache_call(fetch)
+        assert declares_cache_call(fetch) is True
         policy = fetch.__cache_call__
 
         assert policy.ttl_key is None
@@ -61,7 +61,7 @@ class TestACoroutineIsMarkedAndReturnedUnchanged:
         async def fetch() -> list[str]:
             return []
 
-        assert declares_cache_call(fetch)
+        assert declares_cache_call(fetch) is True
         policy = fetch.__cache_call__
 
         assert policy.ttl_key == "web_search"
@@ -75,7 +75,7 @@ class TestACoroutineIsMarkedAndReturnedUnchanged:
         async def fetch() -> str:
             return "x"
 
-        assert declares_cache_call(fetch)
+        assert declares_cache_call(fetch) is True
         policy = fetch.__cache_call__
 
         with pytest.raises(AttributeError):
@@ -87,7 +87,7 @@ class TestACoroutineIsMarkedAndReturnedUnchanged:
         async def fetch() -> str:
             return "x"
 
-        assert not declares_cache_call(fetch)
+        assert declares_cache_call(fetch) is False
 
 
 class TestOnlyACoroutineFunctionMayBeMarked:

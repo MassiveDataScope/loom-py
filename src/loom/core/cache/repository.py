@@ -17,7 +17,7 @@ from loom.core.cache._single_flight import SingleFlight
 from loom.core.cache.abc.config import CacheConfig
 from loom.core.cache.abc.dependency import BatchFingerprintResolver, DependencyResolver
 from loom.core.cache.abc.store import CacheStore
-from loom.core.cache.decorators import declares_cache_policy, declares_cache_query
+from loom.core.cache.decorators import _declares_cache_query, declares_cache_policy
 from loom.core.cache.event import CacheEvent, CacheKey
 from loom.core.cache.keys import (
     custom_query_key,
@@ -264,7 +264,7 @@ class _WrappedRepository:
                 if name in declared:
                     continue
                 declared.add(name)
-                if declares_cache_query(attr):
+                if _declares_cache_query(attr):
                     codecs[name] = self._codec_of(name, attr, model)
         return codecs
 
@@ -688,7 +688,7 @@ class CachedRepository(
         attr = getattr(self._repository, name)
         if name == "create_many":
             return self._create_many
-        if declares_cache_query(attr):
+        if _declares_cache_query(attr):
             return self._cached_method(name, attr, attr.__cache_query__)
         return attr
 
