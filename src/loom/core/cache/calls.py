@@ -39,7 +39,7 @@ from loom.core.cache.keys import call_key
 from loom.core.cache.result_codec import ResultCodec, build_call_codec
 from loom.core.di.container import LoomContainer
 from loom.core.model.inference import resolve_type_hints
-from loom.core.symbols import definition_of, qualified_name
+from loom.core.symbols import qualified_name
 
 AsyncCallable = Callable[..., Awaitable[Any]]
 
@@ -313,18 +313,20 @@ class _CallSpec:
                 guard, an argument that refers to itself included.
             TypeError: The arguments do not fit the signature; the body would
                 raise the same error.
+            InvalidType: The callable cannot be identified by its name and
+                explicit arguments.
         """
+        name = self.policy.key_name(self.func)
         bound = self.signature.bind(*args, **kwargs)
         bound.apply_defaults()
         try:
             arguments = _render(dict(bound.arguments))
         except RecursionError as error:
             raise _Unrenderable(f"refers to itself, or nests too deeply: {error}") from error
-        definition = definition_of(self.func)
         try:
             return call_key(
-                module=definition.__module__,
-                qualname=definition.__qualname__,
+                module=self.func.__module__,
+                qualname=name,
                 version=self.policy.version,
                 arguments=arguments,
             )

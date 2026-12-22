@@ -1,6 +1,6 @@
 """Name application code and resolve it back, offline.
 
-``qualified_name`` names application callables as ``module.QualName``;
+``qualified_name`` names a class or callable as ``module.QualName``;
 ``import_symbol`` resolves a ``module:symbol`` reference. Neutral on purpose:
 both are conventions every declarative surface of the framework shares, so they
 belong where any pillar can reach them without depending on another one.
@@ -11,54 +11,33 @@ from __future__ import annotations
 from collections.abc import Callable
 from functools import partial
 from importlib import import_module
-from types import BuiltinFunctionType, FunctionType, GenericAlias, MethodType
-from typing import overload
+from types import GenericAlias
 
 from loom.core.errors import InvalidValue
 
 
-@overload
-def definition_of(obj: type | GenericAlias) -> type | GenericAlias: ...
+def qualified_name(
+    obj: type | GenericAlias | Callable[..., object], *, separator: str = "."
+) -> str:
+    """Return the module and qualified name of the definition that names *obj*.
 
-
-@overload
-def definition_of(
-    obj: Callable[..., object],
-) -> type | FunctionType | BuiltinFunctionType | MethodType | GenericAlias: ...
-
-
-def definition_of(obj: type | GenericAlias | Callable[..., object]) -> object:
-    """Return the object whose module and qualified name identify the callable.
-
-    Objects with a qualified name identify themselves. A generic alias such as
-    ``list[int]`` exposes its origin's name. An unnamed partial uses its wrapped
-    callable's definition, and any other unnamed callable uses its class.
+    Objects with a qualified name name themselves; a generic alias such as
+    ``list[int]`` exposes its origin's name. A partial without one is named by
+    its wrapped callable, and any other callable without one by its class.
 
     Args:
         obj: A class, generic alias or callable.
+        separator: Text between the module and the qualified name.
 
     Returns:
-        The class, function or generic alias that names *obj*.
+        The name, identical for the same definition on every run.
     """
-    if hasattr(obj, "__qualname__"):
-        return obj
+    name = getattr(obj, "__qualname__", None)
+    if isinstance(name, str):
+        return f"{obj.__module__}{separator}{name}"
     if isinstance(obj, partial):
-        return definition_of(obj.func)
-    return type(obj)
-
-
-def qualified_name(obj: type | GenericAlias | Callable[..., object]) -> str:
-    """Return the ``module.QualName`` of the definition that names *obj*.
-
-    Args:
-        obj: A class, generic alias or callable, named as :func:`definition_of`
-            resolves it.
-
-    Returns:
-        The dotted name, identical for the same definition on every run.
-    """
-    definition = definition_of(obj)
-    return f"{definition.__module__}.{definition.__qualname__}"
+        return qualified_name(obj.func, separator=separator)
+    return qualified_name(type(obj), separator=separator)
 
 
 def import_symbol(ref: str) -> object:

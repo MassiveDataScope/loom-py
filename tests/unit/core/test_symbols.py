@@ -1,6 +1,7 @@
 import types
 from collections.abc import Callable
 from functools import partial
+from operator import itemgetter
 
 import pytest
 
@@ -12,11 +13,6 @@ class Outer:
     class Inner: ...
 
 
-class CallableObject:
-    def __call__(self) -> None:
-        pass
-
-
 class TestQualifiedName:
     @pytest.mark.parametrize(
         ("obj", "expected"),
@@ -25,7 +21,7 @@ class TestQualifiedName:
             pytest.param(qualified_name, "loom.core.symbols.qualified_name", id="function"),
             pytest.param(list[int], "builtins.list", id="generic-alias"),
             pytest.param(partial(pow, 2), "builtins.pow", id="partial"),
-            pytest.param(CallableObject(), f"{__name__}.CallableObject", id="callable-instance"),
+            pytest.param(itemgetter(0), "operator.itemgetter", id="callable-instance"),
         ],
     )
     def test_it_is_the_module_and_the_qualname(

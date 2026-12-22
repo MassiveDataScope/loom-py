@@ -10,7 +10,6 @@ from typing import Any
 import msgspec
 import pytest
 
-from loom.ai.abc import OutputCheck
 from loom.ai.compiler import (
     AgentPlan,
     CompiledA2ACapability,
@@ -100,17 +99,10 @@ class TestStability:
             _BASE.fingerprint == "dd47e083e4eb352c9b90d261e5af7408d3b4c163cef71bdda16eef917029ac90"
         )
 
-    @pytest.mark.parametrize(
-        "check",
-        [reject_nothing, partial(reject_nothing)],
-        ids=["function", "partial"],
-    )
-    def test_check_name_keeps_the_function_fingerprint(self, check: OutputCheck) -> None:
-        plan = msgspec.structs.replace(_BASE, output_check=check)
+    def test_a_partial_check_keeps_the_fingerprint_of_its_function(self) -> None:
+        plan = msgspec.structs.replace(_BASE, output_check=partial(reject_nothing))
 
-        assert (
-            plan.fingerprint == "058f14f7db2d84dc356bc8d8aea176a3a74060f63975c23aa81faca2d67f6095"
-        )
+        assert plan.fingerprint == _SENSITIVE["output check"].fingerprint
 
     def test_option_order_does_not_change_it(self) -> None:
         first = _target(options={"max_tokens": 3000, "temperature": 0})

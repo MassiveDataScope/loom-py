@@ -20,7 +20,7 @@ from loom.core.errors import (
 )
 from loom.core.stores.repository.mutation import MutationEvent
 from loom.core.stores.uow.scope import InvocationScope
-from loom.core.symbols import definition_of
+from loom.core.symbols import qualified_name
 from loom.stores.sqlalchemy.event import SqlalchemyEvent, SqlalchemyKey
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWork
 
@@ -70,7 +70,7 @@ def transactional(
         PostCommitError: If a hook failed after the commit.
     """
 
-    method_name = definition_of(method).__name__
+    method_name = getattr(method, "__name__", None) or qualified_name(method).rsplit(".", 1)[-1]
 
     @wraps(method)
     async def wrapper(self: Any, *args: Any, **kwargs: Any) -> T:

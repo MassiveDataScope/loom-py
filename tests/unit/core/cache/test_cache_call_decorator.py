@@ -20,7 +20,6 @@ import pytest
 
 from loom.core.cache import cache_call
 from loom.core.cache.decorators import declares_cache_call
-from loom.core.errors import InvalidType
 
 
 class TestACoroutineIsMarkedAndReturnedUnchanged:
@@ -93,9 +92,12 @@ class TestACoroutineIsMarkedAndReturnedUnchanged:
 class TestOnlyACoroutineFunctionMayBeMarked:
     """A synchronous, generator or async-generator function is refused by name."""
 
-    def test_a_sync_partial_is_refused_naming_its_function(self) -> None:
-        with pytest.raises(InvalidType, match=r"; pow is not one$"):
-            cache_call()(partial(pow, 2))
+    def test_a_partial_is_refused_at_decoration(self) -> None:
+        async def read(region: str) -> str:
+            return region
+
+        with pytest.raises(TypeError, match="pass bound values as call arguments"):
+            cache_call()(partial(read, "east"))
 
     def test_a_plain_function_is_refused_naming_it(self) -> None:
         """A ``def`` cannot be awaited, so the decorator raises at import time."""

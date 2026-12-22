@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Final
 import msgspec
 
 from loom.ai.abc import OutputCheck
-from loom.core.symbols import definition_of
+from loom.core.symbols import qualified_name
 
 if TYPE_CHECKING:
     from loom.ai.compiler._plan import AgentPlan, CompiledCapability
@@ -54,8 +54,7 @@ def _as_dict(value: object) -> dict[object, object]:
 def _reference(check: OutputCheck | None) -> str | None:
     if check is None:
         return None
-    definition = definition_of(check)
-    return f"{definition.__module__}:{definition.__qualname__}"
+    return qualified_name(check, separator=":")
 
 
 def _capability(capability: CompiledCapability) -> list[object]:
