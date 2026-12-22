@@ -47,9 +47,11 @@ class TestDeltaSinkConfig:
         [
             ({}, "uncompressed"),
             ({"compression": None}, "uncompressed"),
+            ({"compression": ""}, "uncompressed"),
             ({"compression": "  LZ4 "}, "lz4"),
+            ({"compression": "ZSTD"}, "zstd"),
         ],
-        ids=["absent", "none", "padded-upper"],
+        ids=["absent", "none", "empty", "padded-lz4", "upper-zstd"],
     )
     def test_delta_sink_config_normalizes_the_staging_compression(
         self, staging: dict[str, object], codec: str
