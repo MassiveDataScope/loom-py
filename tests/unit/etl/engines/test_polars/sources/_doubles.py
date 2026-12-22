@@ -6,10 +6,9 @@ import time
 from collections.abc import ItemsView
 from concurrent.futures import Future
 from threading import Condition, Event, Lock
-from typing import Any, NamedTuple, Protocol
+from typing import Any, NamedTuple, Protocol, override
 
 import polars as pl
-from typing_extensions import override
 
 from loom.etl.schema._schema import FrameType
 

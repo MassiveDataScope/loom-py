@@ -28,11 +28,9 @@ from __future__ import annotations
 import logging
 import math
 import re
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Buffer, Callable, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, SupportsFloat, SupportsIndex, SupportsInt
-
-from typing_extensions import Buffer
 
 from loom.core.errors import InvalidType, InvalidValue
 from loom.etl.engines.polars.sources._serialization import _serialization_stats

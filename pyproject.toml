@@ -3,11 +3,10 @@ name = "loom-kernel"
 dynamic = ["version"]
 description = "Loom Python project"
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 classifiers = [
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
-    "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
@@ -355,7 +354,7 @@ only-include = [
 
 [tool.ruff]
 line-length = 100
-target-version = "py311"
+target-version = "py312"
 
 [tool.ruff.lint]
 select = [
@@ -369,6 +368,9 @@ select = [
     "S",
     "TID251",
 ]
+# PEP 695 generics (type parameter syntax, `type` aliases) need Python 3.12, the
+# floor since 12.0.0. Moving the existing TypeVar declarations is its own change.
+ignore = ["UP040", "UP046", "UP047"]
 
 [tool.ruff.lint.flake8-bugbear]
 extend-immutable-calls = [
@@ -470,7 +472,7 @@ extend-immutable-calls = [
 baseline = "ty-baseline.json"
 
 [tool.pyright]
-pythonVersion = "3.11"
+pythonVersion = "3.12"
 # Resolve imports against the project venv even when pyright is invoked
 # directly (editor, hooks) instead of through `uv run`, so a globally
 # installed, older dependency never shadows the pinned one.
@@ -493,7 +495,7 @@ ignore = [
 ]
 
 [tool.mypy]
-python_version = "3.11"
+python_version = "3.12"
 strict = true
 mypy_path = [
     "src",
