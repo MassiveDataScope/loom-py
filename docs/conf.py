@@ -142,7 +142,6 @@ _DUPLICATED_REEXPORTS = {
     ("loom.etl.compiler", "InvalidStageError"),
     ("loom.etl.lineage", "ETLObservabilityConfig"),
     ("loom.testing", "CompilationError"),
-    ("loom.rest.model", "PaginationMode"),
     ("loom.core.identity", "Delegation"),
     ("loom.core.identity", "IdentityFixed"),
     *((_SQL_PACKAGE, symbol) for symbol in _SQL_REEXPORTED_NAMES),

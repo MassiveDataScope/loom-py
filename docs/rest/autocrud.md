@@ -150,7 +150,7 @@ column, a JSON, array or text-search column, and a field reference rooted at
 another model fail compilation. An enum mixed with a scalar type, such as a
 `StrEnum` or `IntEnum`, is a scalar column of that type; a plain `Enum` or a
 `Literal` needs a declared column type (e.g. `ColumnField(String(16))`), and
-a SQLAlchemy model refuses one without it. `ALL` (from `loom.rest`)
+a SQLAlchemy model refuses one without it. `ALL` (from `loom.rest.model`)
 declares every scalar column, those the response does not show included, and
 logs a warning naming the route at startup.
 
