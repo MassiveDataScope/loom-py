@@ -216,9 +216,13 @@ class TestMaintainSchema:
 
 class TestMaintenanceSpec:
     def test_clean_log_before_checkpoint_raises_on_a_spec_built_directly(self) -> None:
+        ops = (CleanLogSpec(), CheckpointSpec())
+
         with pytest.raises(InvalidValue, match=r"MaintenanceSpec\('raw.events'\): clean_log\(\)"):
-            MaintenanceSpec("raw.events", (CleanLogSpec(), CheckpointSpec()))
+            MaintenanceSpec("raw.events", ops)
 
     def test_compact_and_z_order_raise_on_a_spec_built_directly(self) -> None:
+        ops = (CompactSpec(), ZOrderSpec(columns=["day"]))
+
         with pytest.raises(InvalidValue, match="mutually exclusive"):
-            MaintenanceSpec("raw.events", (CompactSpec(), ZOrderSpec(columns=["day"])))
+            MaintenanceSpec("raw.events", ops)

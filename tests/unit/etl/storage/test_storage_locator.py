@@ -114,34 +114,39 @@ class TestQualification:
         assert locator.locate_table(TableRef(ref)) == location
 
     @pytest.mark.parametrize(
-        ("routes", "ref", "advice"),
+        ("ref", "advice"),
         [
             pytest.param(
-                (TableRoute(name="sales", ref="raw.orders"),),
-                "sales",
+                "raw.orders",
                 "set the route's catalog or declare storage.catalogs.default",
                 id="route_without_catalog",
             ),
             pytest.param(
-                (TableRoute(name="sales", ref="main.raw.orders"),),
-                "sales",
+                "main.raw.orders",
                 "set the route's catalog or declare storage.catalogs.main",
                 id="route_of_an_undeclared_catalog",
             ),
-            pytest.param((), "raw.orders", _UNROUTED_ADVICE, id="unrouted_two_part"),
-            pytest.param((), "orders", _UNROUTED_ADVICE, id="unrouted_one_part"),
-            pytest.param(
-                (), "main.raw.orders", _UNROUTED_ADVICE, id="unrouted_of_an_undeclared_catalog"
-            ),
         ],
     )
-    def test_polars_refuses_a_catalog_table_it_cannot_place_with_its_fix(
-        self, routes: tuple[TableRoute, ...], ref: str, advice: str
+    def test_polars_refuses_a_route_it_cannot_place_with_its_fix(
+        self, ref: str, advice: str
     ) -> None:
+        config = _config(TableRoute(name="sales", ref=ref), catalogs=("unity",))
+
         with pytest.raises(UnplacedTableError, match=re.escape(advice)):
-            StorageLocator.from_config(
-                _config(*routes, catalogs=("unity",)), StorageEngine.POLARS
-            ).locate_table(TableRef(ref))
+            StorageLocator.from_config(config, StorageEngine.POLARS)
+
+    @pytest.mark.parametrize(
+        "ref",
+        ["raw.orders", "orders", "main.raw.orders"],
+        ids=["two_part", "one_part", "of_an_undeclared_catalog"],
+    )
+    def test_polars_refuses_an_unrouted_table_it_cannot_place_with_its_fix(self, ref: str) -> None:
+        locator = StorageLocator.from_config(_config(catalogs=("unity",)), StorageEngine.POLARS)
+        table = TableRef(ref)
+
+        with pytest.raises(UnplacedTableError, match=re.escape(_UNROUTED_ADVICE)):
+            locator.locate_table(table)
 
     def test_a_route_refusal_does_not_suggest_a_default_root(self) -> None:
         config = _config(TableRoute(name="sales", ref="raw.orders"), catalogs=())

@@ -83,9 +83,10 @@ class TestClickHouseReaderArrowPath:
 
     def test_refuses_a_value_with_no_clickhouse_type(self) -> None:
         spec = FromClickHouse("e").where(col("id") == uuid4())._to_spec("e")
+        reader = ClickHouseSourceReader(client=_FakeArrowClient(pa.table({})))
 
         with pytest.raises(InvalidType, match="UUID"):
-            ClickHouseSourceReader(client=_FakeArrowClient(pa.table({}))).read(spec, None)
+            reader.read(spec, None)
 
     def test_builds_query_and_applies_schema(self) -> None:
         table = pa.table({"id": ["1"], "amount": [1]})

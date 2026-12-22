@@ -70,12 +70,16 @@ class TestColumns:
         "name", ["address.city", "$elemMatch", "price$usd"], ids=["dot", "dollar", "inner-dollar"]
     )
     def test_columns_rejects_paths_and_operators(self, name: str) -> None:
+        source = FromMongo("orders")
+
         with pytest.raises(InvalidValue, match=r"\$.*top-level field.*sub-fields in the step"):
-            FromMongo("orders").columns(name)
+            source.columns(name)
 
     def test_columns_requires_at_least_one_name(self) -> None:
+        source = FromMongo("orders")
+
         with pytest.raises(InvalidValue, match="requires at least one column name"):
-            FromMongo("orders").columns()
+            source.columns()
 
     def test_columns_is_immutable(self) -> None:
         base = FromMongo("orders")

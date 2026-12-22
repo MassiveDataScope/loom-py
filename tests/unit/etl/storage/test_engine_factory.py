@@ -78,8 +78,11 @@ class TestETLEngineBackends:
         )
 
     def test_the_spark_engine_requires_a_session(self, etl_engines: ETLEngines) -> None:
+        engine = etl_engines.load("spark")
+        config = StorageConfig(engine="spark")
+
         with pytest.raises(InvalidUse) as error:
-            etl_engines.load("spark").for_run(StorageConfig(engine="spark"))
+            engine.for_run(config)
 
         assert str(error.value) == (
             "A SparkSession is required for the Spark ETL engine. "
@@ -87,8 +90,10 @@ class TestETLEngineBackends:
         )
 
     def test_a_spark_config_without_a_session_is_refused(self) -> None:
+        config = StorageConfig(engine="spark")
+
         with pytest.raises(InvalidUse) as error:
-            StorageConfig(engine="spark").run_engine(None)
+            config.run_engine(None)
 
         assert str(error.value) == (
             "A SparkSession is required when storage.engine='spark'. "
@@ -149,8 +154,10 @@ class TestETLEngineBackends:
         config = StorageConfig(
             tables=(TableRoute(name="raw.orders", ref="raw.orders"),),
         )
+        backends = etl_engines.load("polars").for_run(config)
+
         with pytest.raises(ConfigError, match="cannot place table"):
-            etl_engines.load("polars").for_run(config).io()
+            backends.io()
 
     def test_engine_creates_backends_spark_catalog_route_builds_backends(
         self, etl_engines: ETLEngines
@@ -185,8 +192,10 @@ class TestLineageWiring:
     ) -> None:
         lineage = LineageConfig(enabled=True, database="ops")
         config = StorageConfig(engine="polars")
+        backends = etl_engines.load("polars").for_run(config)
+
         with pytest.raises(ConfigError, match="observability.lineage.database"):
-            etl_engines.load("polars").for_run(config).lineage_writer(lineage)
+            backends.lineage_writer(lineage)
 
     def test_lineage_writer_polars_root_returns_writer(self, etl_engines: ETLEngines) -> None:
         lineage = LineageConfig(enabled=True, root=Dsn("s3://bucket/runs"))

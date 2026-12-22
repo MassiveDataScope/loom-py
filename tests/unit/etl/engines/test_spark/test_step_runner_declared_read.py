@@ -101,10 +101,11 @@ class TestSparkDeclaredRead:
             ._to_spec("orders")
         )
 
+        declared = SparkDeclaredRead.of(spec, make(_ReadParams, minimum=2))
+        frame = spark.createDataFrame(_ROWS, ["gate", "buyer"])
+
         with pytest.raises(AnalysisException, match="missing"):
-            SparkDeclaredRead.of(spec, make(_ReadParams, minimum=2)).apply(
-                spark.createDataFrame(_ROWS, ["gate", "buyer"])
-            )
+            declared.apply(frame)
 
     def test_plan_filters_projects_casts_and_decodes_in_order(self, spark: SparkSession) -> None:
         shaped = SparkDeclaredRead.of(

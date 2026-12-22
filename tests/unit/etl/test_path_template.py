@@ -54,12 +54,16 @@ class TestPathTemplateResolve:
         assert PathTemplate(path).resolve(PARAMS) == "s3://raw/es/20260803/m8.csv"
 
     def test_missing_field_raises_with_available_fields(self) -> None:
+        template = PathTemplate("s3://raw/{nope}.csv")
+
         with pytest.raises(ValueError, match="unknown params field.*nope"):
-            PathTemplate("s3://raw/{nope}.csv").resolve(PARAMS)
+            template.resolve(PARAMS)
 
     def test_template_without_params_instance_raises(self) -> None:
+        template = PathTemplate("s3://raw/{run_date}.csv")
+
         with pytest.raises(ValueError, match="no params instance"):
-            PathTemplate("s3://raw/{run_date}.csv").resolve(None)
+            template.resolve(None)
 
 
 class TestPolarsFileTemplating:

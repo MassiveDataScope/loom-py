@@ -89,8 +89,11 @@ class TestSqlPredicateDialect:
         assert SqlPredicateDialect(sql_run_params).render(node) == expected
 
     def test_raises_on_unsupported_node(self, sql_run_params: SqlParams) -> None:
+        dialect = SqlPredicateDialect(sql_run_params)
+        node = object()
+
         with pytest.raises(TypeError, match="unsupported node type"):
-            SqlPredicateDialect(sql_run_params).render(object())  # type: ignore[arg-type]
+            dialect.render(node)  # type: ignore[arg-type]
 
 
 class _StaticStep(StepSQL[SqlParams, pl.LazyFrame]):
@@ -184,9 +187,10 @@ class TestStepSqlExecution:
     ) -> None:
         plan = ETLCompiler().compile_step(type("_Numeric", (_RouteStep,), body))
         reader = _ExecReader(object(), object())
+        executor = ETLExecutor(reader, _ExecWriter())
 
         with pytest.raises(InvalidType, match=r"_Numeric\.render_sql\(\) must return str"):
-            ETLExecutor(reader, _ExecWriter()).run_step(plan, sql_run_params)
+            executor.run_step(plan, sql_run_params)
 
         assert reader.captured_query is None
 
