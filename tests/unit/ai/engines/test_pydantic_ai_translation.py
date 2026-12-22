@@ -16,6 +16,7 @@ import pytest
 from pydantic_ai.messages import (
     FunctionToolCallEvent,
     FunctionToolResultEvent,
+    RetryPromptPart,
     ToolCallPart,
     ToolReturnPart,
 )
@@ -139,6 +140,13 @@ class TestNonSuccessOutcomes:
         translated = _translated_result(_outcome_event(outcome))
 
         assert CANARY not in translated.summary
+
+    def test_a_retry_sent_as_its_own_part_is_not_ok(self) -> None:
+        """Releases before 2.66 send a retry as a ``RetryPromptPart``."""
+        part = RetryPromptPart(content=PAYLOAD, tool_name="sql_reporting", tool_call_id="call-1")
+        translated = _translated_result(FunctionToolResultEvent(part=part))
+
+        assert (translated.ok, translated.summary) == (False, _OUTCOME_SUMMARIES["retried"])
 
 
 class TestRefusedResults:
