@@ -10,7 +10,7 @@ from typing import Any
 import msgspec
 import polars as pl
 
-from loom.core.errors import InvalidValue
+from loom.core.errors import InvalidType, InvalidValue
 from loom.core.model.convert import to_column_value, to_struct
 from loom.core.model.introspection import ModelKeys
 from loom.etl.engines.polars.dtype import frame_type_to_polars
@@ -153,18 +153,20 @@ class ModelRows:
     def instances_in(self, frame: pl.DataFrame) -> list[Any]:
         """The instances of the rows of *frame*, cast to the lake types of the model.
 
-        ModelTable is public and accepts annotated classes that are not msgspec
-        Structs; to_struct is only reached for Struct models, so that call
-        carries a ty ignore.
-
         Raises:
+            InvalidType: the model is not a msgspec Struct, so rows cannot decode into it.
             InvalidValue: *frame* lacks a column of the model.
         """
+        model = self.table.model
+        if not issubclass(model, msgspec.Struct):
+            raise InvalidType(
+                f"Rows decode only into msgspec Struct models; {model.__name__} is not one."
+            )
         present = set(frame.columns)
         absent = [name for name in self.table.column_names if name not in present]
         if absent:
             raise InvalidValue(
-                f"{self.table.model.__name__} rows need the columns {absent}, "
+                f"{model.__name__} rows need the columns {absent}, "
                 f"which the frame lacks; it has {frame.columns}."
             )
         cast = frame.select(
@@ -172,7 +174,7 @@ class ModelRows:
         )
         return [
             to_struct(
-                self.table.model,  # ty: ignore[invalid-argument-type]
+                model,
                 {
                     column.name: column.from_lake(value)
                     for column, value in zip(self._columns, row, strict=True)

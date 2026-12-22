@@ -9,9 +9,7 @@ from __future__ import annotations
 from loom.core.model.struct import LoomStruct
 
 
-class Response(  # type: ignore[misc]  # ty: ignore[invalid-frozen-dataclass-subclass]
-    LoomStruct, frozen=True, kw_only=True, rename="camel"
-):
+class Response(LoomStruct, frozen=True, kw_only=True, rename="camel"):  # type: ignore[misc]  # ty: ignore[invalid-frozen-dataclass-subclass]
     """Base for API response DTOs.
 
     Subclasses use Python ``snake_case`` attributes while JSON output uses

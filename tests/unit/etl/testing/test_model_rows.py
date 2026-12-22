@@ -6,12 +6,14 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 
+import polars as pl
 import pytest
 
 pytest.importorskip("deltalake")
 
-from loom.core.errors import InvalidUse, InvalidValue  # noqa: E402
+from loom.core.errors import InvalidType, InvalidUse, InvalidValue  # noqa: E402
 from loom.etl.testing import PolarsStepRunner  # noqa: E402
+from loom.etl.testing._model_rows import ModelRows  # noqa: E402
 from loom.etl.testing.spark import SparkStepRunner  # noqa: E402
 from loom.testing import make  # noqa: E402
 from tests.unit.etl.models import CamelEntity, Order  # noqa: E402
@@ -117,3 +119,16 @@ class TestAssertRows:
 
         with pytest.raises(InvalidUse, match="exactly one model"):
             result.assert_rows(order, total)
+
+
+class _PlainLedger:
+    __tablename__ = "acme.ledger"
+    amount: int
+
+
+class TestDecodeModel:
+    def test_rows_of_a_model_that_is_not_a_struct_are_refused(self) -> None:
+        rows = ModelRows(_PlainLedger)
+
+        with pytest.raises(InvalidType, match="_PlainLedger is not one"):
+            rows.instances_in(pl.DataFrame({"amount": [1]}))
