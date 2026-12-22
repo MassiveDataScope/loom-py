@@ -60,8 +60,9 @@ class TestInMemoryMutationCollection:
         collect_memory_mutations: CollectMutations,
     ) -> None:
         async with collect_memory_mutations() as scope:
+            child = asyncio.create_task(tickets.create({"number": 17}))
             with pytest.raises(ScopeOwnershipError, match="other than the one that owns it"):
-                await asyncio.create_task(tickets.create({"number": 17}))
+                await child
 
         assert (await tickets.get_by_id(17), scope.mutations) == (None, [])
 

@@ -345,9 +345,12 @@ class TestWriteCommand:
         ids=["text", "number", "null", "plain-object"],
     )
     async def test_untyped_input_is_not_a_command(self, value: Any) -> None:
+        repository = InMemoryRepository(Widget)
         with pytest.raises(InvalidUse, match="write commands must be named structs or mappings"):
-            await InMemoryRepository(Widget).create(value)
+            await repository.create(value)
 
     async def test_bulk_refuses_plain_objects(self) -> None:
+        repository = InMemoryRepository(Widget)
+        command = SimpleNamespace(name="bulk")
         with pytest.raises(InvalidUse, match="write commands must be named structs or mappings"):
-            await InMemoryRepository(Widget).create_many([SimpleNamespace(name="bulk")])
+            await repository.create_many([command])

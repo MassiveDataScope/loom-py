@@ -35,10 +35,11 @@ class TestDriverTimeouts:
         )
         manager = SessionManager.build(config, SERVER_PROFILE, database=DEFAULT_STORE)
         started = time.perf_counter()
+        statement = text("SELECT pg_sleep(:s)")
         try:
-            with pytest.raises(Exception) as raised:
-                async with manager.engine.connect() as connection:
-                    await connection.execute(text("SELECT pg_sleep(:s)"), {"s": _SLEEP_SECONDS})
+            async with manager.engine.connect() as connection:
+                with pytest.raises(Exception) as raised:
+                    await connection.execute(statement, {"s": _SLEEP_SECONDS})
         finally:
             await manager.close()
         elapsed = time.perf_counter() - started

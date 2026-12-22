@@ -394,10 +394,11 @@ class TestGuardReview:
         created_roles.update({f"{schema}_{s}" for s in ("ro", "rw", "ops")})
         needs_a_newer_guard = replace(GUARD_REVISIONS.as_of(2), minimum_compatible=3)
 
+        bootstrap = make(GuardBootstrap, config=_config(schema), revisions=needs_a_newer_guard)
+        database = DatabaseConfig(url=Dsn(database_uri))
+        passwords = {f"{schema}_ro": secrets.token_urlsafe(12)}
         with pytest.raises(ConfigError, match="guard.revision"):
-            await make(GuardBootstrap, config=_config(schema), revisions=needs_a_newer_guard).apply(
-                DatabaseConfig(url=Dsn(database_uri)), {f"{schema}_ro": secrets.token_urlsafe(12)}
-            )
+            await bootstrap.apply(database, passwords)
 
     async def test_n7_scram_iterations_reach_the_stored_verifier(
         self, database_uri: str, created_roles: set[str]

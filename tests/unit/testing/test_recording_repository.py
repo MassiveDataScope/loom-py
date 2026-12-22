@@ -145,8 +145,9 @@ class TestFailure:
         recorder = RecordingRepository(readings, fails_with=error)
 
         for _ in range(2):
+            reading = _NewReading(1)
             with pytest.raises(type(error)):
-                await recorder.create_many([_NewReading(1)])
+                await recorder.create_many([reading])
 
         assert [call.method for call in recorder.calls] == ["create_many", "create_many"]
 
@@ -156,8 +157,9 @@ class TestFailure:
     ) -> None:
         recorder = RecordingRepository(readings, fails_with=_StoreDown("unreachable"))
 
+        reading = _NewReading(1)
         with pytest.raises(_StoreDown):
-            await recorder.create(_NewReading(1))
+            await recorder.create(reading)
 
         assert await readings.get_by_id(1) is None
 

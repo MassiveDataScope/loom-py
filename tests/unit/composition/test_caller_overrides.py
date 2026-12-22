@@ -94,8 +94,10 @@ class TestCallerOverrides:
         project = fixture_project()
         adapter = FastAPIRuntime()
         module = make(_Binds, key=key)
+        loaded = Project.load(project, environment="test")
+        runtime = WithOverrides(adapter, module)
         with pytest.raises(ReservedBindingError) as caught:
-            Project.load(project, environment="test").compose(WithOverrides(adapter, module))
+            loaded.compose(runtime)
 
         self._assert_reserved(caught.value, key)
 

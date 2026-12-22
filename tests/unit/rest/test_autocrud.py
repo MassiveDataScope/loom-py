@@ -110,8 +110,9 @@ class TestCompositeKeyRoutes:
         assert {(route.method, route.path) for route in routes} == {("POST", "/"), ("GET", "/")}
 
     def test_requested_by_id_operation_is_refused(self) -> None:
+        crud = GeneratedCrud(CompositeKeyed)
         with pytest.raises(ValueError, match=r"\(account_id, id\)"):
-            GeneratedCrud(CompositeKeyed).routes(include=("list", "get"))
+            crud.routes(include=("list", "get"))
 
 
 class TestGeneratedUseCases:
@@ -246,8 +247,9 @@ class TestWriteInputs:
         async def rejected() -> None:
             raise InvalidValue("invalid quantity")
 
+        failure = rejected()
         with pytest.raises(BoundaryValidationError, match="invalid quantity"):
-            await GeneratedCrud._write_response(rejected())
+            await GeneratedCrud._write_response(failure)
 
     @pytest.mark.asyncio
     async def test_create_accepts_a_required_update_only_stamp(self) -> None:

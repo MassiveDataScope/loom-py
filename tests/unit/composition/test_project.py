@@ -181,11 +181,12 @@ class TestTransportFreeComposition:
     ) -> None:
         project = fixture_project(settings={"rollback_timeout": timeout})
         adapter = AcmeTransportFreeAdapter()
+        loaded = Project.load(project, environment="test")
 
         with pytest.raises(
             ConfigError, match="stores.settings.rollback_timeout must be a finite number above zero"
         ):
-            Project.load(project, environment="test").compose(adapter)
+            loaded.compose(adapter)
 
 
 class TestAuthzPolicy:

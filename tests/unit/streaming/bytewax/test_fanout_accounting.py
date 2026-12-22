@@ -1528,8 +1528,9 @@ class TestStorageCompletesAfterItsFlush:
                 return cast(int, None)
 
         sink, tracker = self._sink(_CountsLate(flush_at=10), 0, 1)
+        orders = self._orders(0, 1)
         with pytest.raises(InvalidType, match="must return an int count"):
-            sink.write_batch(self._orders(0, 1))
+            sink.write_batch(orders)
 
         sink.close()
 
@@ -1580,9 +1581,10 @@ class TestStorageCompletesAfterItsFlush:
                 return count
 
         sink, _ = self._sink(_Silent(), 0)
+        orders = self._orders(0)
 
         with pytest.raises(InvalidType, match="must return an int count"):
-            sink.write_batch(self._orders(0))
+            sink.write_batch(orders)
 
     @pytest.mark.parametrize("count", [-1, 2])
     def test_a_partition_that_reports_a_count_out_of_range_is_refused(self, count: int) -> None:
@@ -1595,6 +1597,7 @@ class TestStorageCompletesAfterItsFlush:
                 return count
 
         sink, _ = self._sink(_OutOfRange(), 0)
+        orders = self._orders(0)
 
         with pytest.raises(InvalidValue, match="between zero and the number of pending items"):
-            sink.write_batch(self._orders(0))
+            sink.write_batch(orders)

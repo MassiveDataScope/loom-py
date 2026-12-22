@@ -214,18 +214,20 @@ class TestAbandon:
     def test_a_dead_letter_queue_not_read_at_start_up_is_never_read_lazily(self) -> None:
         client = FakeSqs({_SOURCE: _POLICY})
 
+        queue = _queue(client)
+        record = SQSRecord("m1", "h1", "b")
         with pytest.raises(SQSQueueConfigError, match="'jobs'.*at start-up"):
-            _queue(client).abandon_batch([(SQSRecord("m1", "h1", "b"), "no")])
+            queue.abandon_batch([(record, "no")])
 
         assert client.metadata_calls == 0
 
     def test_a_discard_queue_has_no_dead_letter_queue_to_abandon_to(self) -> None:
         client = FakeSqs({_SOURCE: _POLICY})
 
+        queue = _queue(client, abandoned=AbandonedMessage.DISCARD)
+        record = SQSRecord("m1", "h1", "b")
         with pytest.raises(SQSQueueConfigError, match="abandoned: discard"):
-            _queue(client, abandoned=AbandonedMessage.DISCARD).abandon_batch(
-                [(SQSRecord("m1", "h1", "b"), "no")]
-            )
+            queue.abandon_batch([(record, "no")])
 
         assert client.metadata_calls == 0
 
@@ -261,10 +263,11 @@ class TestPostpone:
     def test_a_fifo_queue_refuses_a_postponement(self) -> None:
         client = FakeSqs()
 
+        queue = _queue(client, url=queue_url("jobs.fifo"))
+        record = SQSRecord("m1", "h1", "b")
+        delay = Countdown(1)
         with pytest.raises(SQSDispatchError, match="FIFO"):
-            _queue(client, url=queue_url("jobs.fifo")).postpone_batch(
-                [(SQSRecord("m1", "h1", "b"), Countdown(1))]
-            )
+            queue.postpone_batch([(record, delay)])
 
         assert client.batches == []
 

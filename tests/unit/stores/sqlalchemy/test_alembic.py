@@ -52,8 +52,9 @@ class TestMigrationDatabase:
     def test_a_url_it_cannot_use_names_the_option(
         self, store: StoreSchema, config: Callable[[], Config], refusal: str
     ) -> None:
+        alembic = config()
         with pytest.raises(ConfigError, match=refusal):
-            store.migration_database(config())
+            store.migration_database(alembic)
 
 
 class TestDatabaseAt:
