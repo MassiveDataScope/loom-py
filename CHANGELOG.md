@@ -20,6 +20,10 @@
   `CoreModel(struct_cls=...)` and `CoreRelationStep(related_struct=...)`. This changes types only:
   a loom model is a `Struct`, so code that runs keeps running. A caller that passes a value typed
   `type[object]` now gets a type-checker error; type it as the model class.
+- **Streaming:** `StreamFlow[InT, OutT]` is invariant in both payload types. This changes types
+  only. A type checker may now reject an assignment that relied on input contravariance or output
+  covariance; annotate the consumer with the flow's own payload types, or make it generic in them.
+  `Process` keeps its contravariant input and covariant output.
 - **HTTP:** every REST and auth name has one public import path, the module that defines it, and
   only that module lists it in `__all__`: `AuthenticationUnavailable` and `InvalidCredentials` from
   `loom.http.auth.errors` (no longer exported by `loom.http.auth.abc`); `JwtAlgorithm` and

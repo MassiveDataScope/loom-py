@@ -17,6 +17,7 @@ from loom.core.errors import InvalidUse
 from loom.core.model import LoomFrozenStruct, LoomStruct
 from loom.streaming.core._exceptions import MissingBridgeError
 from loom.streaming.nodes._with import (
+    ContextDependency,
     ContextSupplier,
     ResourceScope,
     With,
@@ -126,22 +127,31 @@ class SyncResourceLifecycle:
         if self._scope == ResourceScope.WORKER:
             self._exit_stack()
 
-    def _resolve_all_contexts(self) -> dict[str, AbstractContextManager[object]]:
-        """Merge direct contexts with freshly created factory contexts.
-
-        ContextSupplier can produce either protocol, and checking for the sync protocol
-        during resolution would move failures ahead of context entry.
-        """
-        resolved = dict(self._contexts)
+    def _resolve_all_contexts(self) -> dict[str, ContextDependency]:
+        """Return direct CMs merged with freshly-created factory CMs."""
+        resolved: dict[str, ContextDependency] = dict(self._contexts)
         for name, factory in self._context_suppliers.items():
-            resolved[name] = factory.create()  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
+            resolved[name] = factory.create()
         return resolved
+
+    @staticmethod
+    def _sync(cm: ContextDependency) -> AbstractContextManager[object]:
+        """The context manager *cm*, checked just before it is entered.
+
+        Raises:
+            TypeError: A context supplier made an async context manager for a sync node.
+        """
+        if not isinstance(cm, AbstractContextManager):
+            raise TypeError(
+                f"{type(cm).__name__!r} object does not support the context manager protocol"
+            )
+        return cm
 
     def _enter_with_stack(self) -> dict[str, object]:
         """Enter all CMs via ExitStack (worker scope — entered once)."""
         self._stack = ExitStack()
         contexts = self._resolve_all_contexts()
-        return {name: self._stack.enter_context(cm) for name, cm in contexts.items()}
+        return {name: self._stack.enter_context(self._sync(cm)) for name, cm in contexts.items()}
 
     def _exit_stack(self) -> None:
         if self._stack is not None:
@@ -153,8 +163,9 @@ class SyncResourceLifecycle:
         """Enter each CM directly (batch scope — fresh instance per batch)."""
         resources: dict[str, object] = {}
         entered: list[tuple[str, AbstractContextManager[object]]] = []
-        for name, cm in self._resolve_all_contexts().items():
+        for name, dependency in self._resolve_all_contexts().items():
             try:
+                cm = self._sync(dependency)
                 value = cm.__enter__()
             except Exception:
                 _exit_entered(entered)
@@ -234,16 +245,26 @@ class AsyncResourceLifecycle:
         if self._scope == ResourceScope.WORKER:
             self._exit_stack()
 
-    def _resolve_all_contexts(self) -> dict[str, AbstractAsyncContextManager[object]]:
-        """Merge direct contexts with freshly created factory contexts.
-
-        ContextSupplier can produce either protocol, and checking for the async protocol
-        during resolution would move failures ahead of context entry.
-        """
-        resolved = dict(self._contexts)
+    def _resolve_all_contexts(self) -> dict[str, ContextDependency]:
+        """Return direct CMs merged with freshly-created factory CMs."""
+        resolved: dict[str, ContextDependency] = dict(self._contexts)
         for name, factory in self._context_suppliers.items():
-            resolved[name] = factory.create()  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
+            resolved[name] = factory.create()
         return resolved
+
+    @staticmethod
+    def _async(cm: ContextDependency) -> AbstractAsyncContextManager[object]:
+        """The async context manager *cm*, checked just before it is entered.
+
+        Raises:
+            TypeError: A context supplier made a sync context manager for an async node.
+        """
+        if not isinstance(cm, AbstractAsyncContextManager):
+            raise TypeError(
+                f"{type(cm).__name__!r} object does not support the asynchronous "
+                "context manager protocol"
+            )
+        return cm
 
     def _enter_with_stack(self) -> dict[str, object]:
         """Enter all CMs via AsyncExitStack (worker scope — entered once)."""
@@ -254,7 +275,8 @@ class AsyncResourceLifecycle:
             if self._stack is None:
                 raise InvalidUse("AsyncExitStack was not initialized.")
             return {
-                name: await self._stack.enter_async_context(cm) for name, cm in contexts.items()
+                name: await self._stack.enter_async_context(self._async(cm))
+                for name, cm in contexts.items()
             }
 
         return self._bridge.run(_open_all())
@@ -273,8 +295,9 @@ class AsyncResourceLifecycle:
         async def _open_all() -> dict[str, object]:
             resources: dict[str, object] = {}
             entered: list[tuple[str, AbstractAsyncContextManager[object]]] = []
-            for name, cm in contexts.items():
+            for name, dependency in contexts.items():
                 try:
+                    cm = self._async(dependency)
                     value = await cm.__aenter__()
                 except Exception:
                     await _aexit_entered(entered)
