@@ -136,8 +136,11 @@ class TestOnlyACallableThatNamesItselfMayBeMarked:
         async def fetch(query: str) -> str:
             return query
 
+        refused = partial(fetch, "q")
+
         with pytest.raises(InvalidType, match="qualified name of its own"):
-            cache_call()(partial(fetch, "q"))
+            cache_call()(refused)
+        assert not hasattr(refused, "__cache_call__")
 
     def test_a_callable_instance_is_refused_naming_its_class(self) -> None:
         """An instance is not a coroutine function, even with an async ``__call__``."""

@@ -104,12 +104,11 @@ def cache_query(
             caches something other than its own entity.
 
     Returns:
-        The decorator that marks the method. Its assignment adds an attribute
-        the function does not declare, which no type can express, so that one
-        line is exempt from the attribute check.
+        The decorator that marks the method.
     """
 
     def decorator(func: F) -> F:
+        """Mark *func*; no type can express the attribute the assignment adds."""
         func.__cache_query__ = {"scope": scope, "ttl_key": ttl_key}  # type: ignore[attr-defined]  # ty: ignore[missing-attribute]
         return func
 
@@ -136,6 +135,49 @@ class _CallPolicy:
     ttl_key: str | None
     unless: Callable[[Any], bool] | None
     version: int
+
+    def attach(self, func: F) -> F:
+        """Write this policy on *func* and return the very same object.
+
+        The assignment adds an attribute the function does not declare, which
+        no type can express, so that one line is exempt from the attribute check.
+
+        Args:
+            func: Coroutine function to mark.
+
+        Returns:
+            *func* itself, carrying this policy.
+
+        Raises:
+            InvalidType: *func* is not a coroutine function, or it is one
+                :meth:`require_own_name` refuses. Nothing is written on it.
+        """
+        if not inspect.iscoroutinefunction(func):
+            name = getattr(func, "__qualname__", None) or qualified_name(func)
+            raise InvalidType(f"@cache_call requires a coroutine function; {name} is not one")
+        self.require_own_name(func)
+        func.__cache_call__ = self  # type: ignore[attr-defined]  # ty: ignore[missing-attribute]
+        return cast(F, func)
+
+    @staticmethod
+    def require_own_name(func: Callable[..., object]) -> None:
+        """Refuse a callable whose cache key would be another callable's.
+
+        The key is the module and the qualified name. Nothing a policy declares
+        changes which callable may carry one, so the rule reads no policy state.
+
+        Args:
+            func: Callable about to carry, or already carrying, a policy.
+
+        Raises:
+            InvalidType: *func* is a ``functools.partial`` or has no qualified
+                name of its own.
+        """
+        if isinstance(func, partial) or not isinstance(getattr(func, "__qualname__", None), str):
+            raise InvalidType(
+                "@cache_call requires a coroutine function with a qualified name of its own; "
+                f"{qualified_name(func)} names a partial or a callable instance"
+            )
 
 
 def cache_call(
@@ -171,27 +213,15 @@ def cache_call(
         version: Bump to invalidate every entry this function already wrote.
 
     Returns:
-        The decorator that marks the coroutine. Its assignment adds an
-        attribute the function does not declare, which no type can express, so
-        that one line is exempt from the attribute check.
+        The decorator that marks the coroutine.
 
     Raises:
-        InvalidType: The decorated object is not a coroutine function, or it is
-            one that :func:`declares_cache_call` refuses. A cached call is
-            awaited once and its single result is stored, which a plain
-            function, a generator and an async generator cannot honour.
+        InvalidType: The decorated object is not a coroutine function, is a
+            ``functools.partial``, or has no qualified name of its own. A
+            cached call is awaited once and its single result is stored, which
+            a plain function, a generator and an async generator cannot honour.
     """
-
-    def decorator(func: F) -> F:
-        if not inspect.iscoroutinefunction(func):
-            raise InvalidType(
-                f"@cache_call requires a coroutine function; {qualified_name(func)} is not one"
-            )
-        func.__cache_call__ = _CallPolicy(ttl_key, unless, version)  # type: ignore[attr-defined]  # ty: ignore[missing-attribute]
-        declares_cache_call(func)
-        return cast(F, func)
-
-    return decorator
+    return _CallPolicy(ttl_key, unless, version).attach
 
 
 def declares_cache_call(func: Callable[..., object]) -> TypeIs[_DeclaresCacheCall]:
@@ -201,19 +231,8 @@ def declares_cache_call(func: Callable[..., object]) -> TypeIs[_DeclaresCacheCal
         func: Any callable, marked or not.
 
     Returns:
-        Whether *func* carries a policy and a qualified name of its own.
-
-    Raises:
-        InvalidType: *func* carries a policy but is a ``functools.partial`` or
-            has no qualified name of its own. The cache key is the module and
-            the qualified name, so it would share the entries of the callable
-            that lent it the name.
+        Whether *func* carries a policy and a ``__qualname__`` of its own.
     """
-    if not isinstance(getattr(func, "__cache_call__", None), _CallPolicy):
-        return False
-    if isinstance(func, partial) or not isinstance(getattr(func, "__qualname__", None), str):
-        raise InvalidType(
-            "@cache_call requires a coroutine function with a qualified name of its own; "
-            f"{qualified_name(func)} names a partial or a callable instance"
-        )
-    return True
+    return isinstance(getattr(func, "__cache_call__", None), _CallPolicy) and isinstance(
+        getattr(func, "__qualname__", None), str
+    )

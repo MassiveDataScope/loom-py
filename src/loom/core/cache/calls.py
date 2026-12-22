@@ -446,7 +446,9 @@ class _ConfiguredCalls(CachedCalls):
         *func* comes back unchanged when it is already a wrapper, when it
         carries no policy, and when its return annotation yields no codec — the
         last case warns, because a deployment should learn that a marked
-        coroutine runs uncached. Marking the wrapper adds an attribute the
+        coroutine runs uncached. A partial of a wrapper that copied its
+        attributes is a wrapper too: it calls the cached one, which keys on
+        every argument. Marking the wrapper adds an attribute the
         function does not declare, which no type can express, so that one line
         is exempt from the attribute check.
 
@@ -462,6 +464,7 @@ class _ConfiguredCalls(CachedCalls):
         """
         if self._is_bound(func) or not declares_cache_call(func):
             return func
+        func.__cache_call__.require_own_name(func)
         codec = build_call_codec(func)
         if codec is None:
             self._warn_once(CacheEvent.CALL_NOT_CACHEABLE, func)
@@ -620,5 +623,6 @@ class _UnconfiguredCalls(CachedCalls):
             InvalidType: *func* carries a policy but no qualified name of its own.
         """
         if declares_cache_call(func):
+            func.__cache_call__.require_own_name(func)
             self._warn_once(CacheEvent.CALL_NOT_CONFIGURED, func)
         return func
