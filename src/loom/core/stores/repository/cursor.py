@@ -597,13 +597,16 @@ def _typed_as(values: tuple[object, ...], types: tuple[Any, ...]) -> tuple[objec
     string is never parsed into a datetime, date, time, UUID or decimal. An
     enum column's value comes back as the member, an ``int`` for a ``float``
     column as a ``float``.
+
+    A type built at runtime is used as a generic argument; valid at runtime,
+    not expressible statically, so that convert carries a ty ignore.
     """
     if len(values) != len(types) or None in types:
         return None
     try:
         typed: tuple[object, ...] = msgspec.convert(
             values,
-            tuple[types],  # type: ignore[valid-type]
+            tuple[types],  # type: ignore[valid-type]  # ty: ignore[invalid-type-form]
             builtin_types=_CARRIED_TYPES,
         )
     except msgspec.ValidationError:

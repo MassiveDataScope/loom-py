@@ -21,9 +21,14 @@ def instrumented_pool_class(base: type[Pool], sink: PoolMetricsSink, database: s
 
     ``Pool.connect`` is the public entry every checkout goes through; the
     measured duration includes the pre-ping when it is enabled.
+
+    The Pool base class is chosen at runtime, so the subclass carries a ty
+    ignore.
     """
 
-    class _InstrumentedPool(base):  # type: ignore[valid-type,misc]
+    class _InstrumentedPool(
+        base,  # type: ignore[valid-type,misc]  # ty: ignore[unsupported-base]
+    ):
         def connect(self) -> Any:
             started = time.perf_counter()
             try:

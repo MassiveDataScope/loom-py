@@ -10,7 +10,7 @@ from typing import Any
 import msgspec
 import polars as pl
 
-from loom.core.errors import InvalidValue
+from loom.core.errors import InvalidType, InvalidValue
 from loom.core.model.convert import to_column_value, to_struct
 from loom.core.model.introspection import ModelKeys
 from loom.etl.engines.polars.dtype import frame_type_to_polars
@@ -155,27 +155,31 @@ class ModelRows:
 
         Raises:
             InvalidValue: *frame* lacks a column of the model.
+            InvalidType: *frame* has rows and the model is not a msgspec Struct.
         """
+        model = self.table.model
         present = set(frame.columns)
         absent = [name for name in self.table.column_names if name not in present]
         if absent:
             raise InvalidValue(
-                f"{self.table.model.__name__} rows need the columns {absent}, "
+                f"{model.__name__} rows need the columns {absent}, "
                 f"which the frame lacks; it has {frame.columns}."
             )
         cast = frame.select(
             pl.col(column.name).cast(column.polars_dtype) for column in self._columns
         )
-        return [
-            to_struct(
-                self.table.model,
-                {
-                    column.name: column.from_lake(value)
-                    for column, value in zip(self._columns, row, strict=True)
-                },
-            )
-            for row in cast.iter_rows()
-        ]
+        instances: list[Any] = []
+        for row in cast.iter_rows():
+            values = {
+                column.name: column.from_lake(value)
+                for column, value in zip(self._columns, row, strict=True)
+            }
+            if not issubclass(model, msgspec.Struct):
+                raise InvalidType(
+                    f"Rows decode only into msgspec Struct models; {model.__name__} is not one."
+                )
+            instances.append(to_struct(model, values))
+        return instances
 
     def _require_distinct_keys(self, instances: list[Any]) -> None:
         key = ModelKeys.of(self.table.model).conflict

@@ -5,13 +5,17 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
+import msgspec
 import pytest
 
+pl = pytest.importorskip("polars")
 pytest.importorskip("deltalake")
 
-from loom.core.errors import InvalidUse, InvalidValue  # noqa: E402
+from loom.core.errors import InvalidType, InvalidUse, InvalidValue  # noqa: E402
 from loom.etl.testing import PolarsStepRunner  # noqa: E402
+from loom.etl.testing._model_rows import ModelRows  # noqa: E402
 from loom.etl.testing.spark import SparkStepRunner  # noqa: E402
 from loom.testing import make  # noqa: E402
 from tests.unit.etl.models import CamelEntity, Order  # noqa: E402
@@ -117,3 +121,32 @@ class TestAssertRows:
 
         with pytest.raises(InvalidUse, match="exactly one model"):
             result.assert_rows(order, total)
+
+
+class _PlainLedger:
+    __tablename__ = "acme.ledger"
+    amount: int
+
+
+class _PlainPayload:
+    __tablename__ = "acme.payloads"
+    payload: dict[str, Any]
+
+
+class TestDecodeModel:
+    def test_rows_of_a_model_that_is_not_a_struct_are_refused(self) -> None:
+        rows = ModelRows(_PlainLedger)
+
+        with pytest.raises(InvalidType, match="_PlainLedger is not one"):
+            rows.instances_in(pl.DataFrame({"amount": [1]}))
+
+    def test_an_empty_frame_of_a_model_that_is_not_a_struct_has_no_rows(self) -> None:
+        empty = pl.DataFrame({"amount": pl.Series([], dtype=pl.Int64)})
+
+        assert ModelRows(_PlainLedger).instances_in(empty) == []
+
+    def test_a_malformed_json_value_fails_before_the_model_check(self) -> None:
+        rows = ModelRows(_PlainPayload)
+
+        with pytest.raises(msgspec.DecodeError):
+            rows.instances_in(pl.DataFrame({"payload": ["{"]}))

@@ -22,7 +22,6 @@ ROOT = Path(__file__).parents[3]
 WORKFLOWS = ROOT / ".github" / "workflows"
 RELEASE_PLEASE = "googleapis/release-please-action"
 APP_TOKEN = "actions/create-github-app-token"
-DIAGNOSTIC = {"rule": "r", "startColumn": 1, "endColumn": 2, "lineCount": 1}
 RELEASE_CONFIG = json.loads((ROOT / "release-please-config.json").read_text(encoding="utf-8"))
 
 
@@ -431,74 +430,13 @@ class TestOneCiForEveryChange:
         assert not (WORKFLOWS / "ci-main.yml").exists()
         assert not (WORKFLOWS / "ty.yml").exists()
 
-    def test_ty_blocks_a_new_diagnostic_against_its_baseline(self) -> None:
-        baseline = _pyproject()["tool"]["ty"]["baseline"]
-        assert json.loads((ROOT / baseline).read_text(encoding="utf-8"))["files"]
+    def test_ty_runs_with_no_baseline(self) -> None:
+        step = _step("ci-pr.yml", "ty", "ty-check")
+        assert "baseline" not in _pyproject()["tool"].get("ty", {})
+        assert not (ROOT / "ty-baseline.json").exists()
+        assert step["run"] == "uv run --frozen --group mcp-tests --with ty==1.0.0 ty check src"
+        assert "continue-on-error" not in step and "if" not in step
         assert "continue-on-error" not in _job("ci-pr.yml", "ty")
-
-    @pytest.mark.parametrize(
-        ("base", "change", "passes"),
-        [
-            ({"a.py": [DIAGNOSTIC]}, {}, True),
-            ({"a.py": [DIAGNOSTIC]}, {"baseline": {}}, True),
-            (
-                {"a.py": [DIAGNOSTIC]},
-                {"rename": ("a.py", "b.py"), "baseline": {"b.py": [DIAGNOSTIC]}},
-                True,
-            ),
-            (
-                {"a.py": [DIAGNOSTIC]},
-                {"rename": ("a.py", "café.py"), "baseline": {"café.py": [DIAGNOSTIC]}},
-                True,
-            ),
-            (None, {"baseline": {"a.py": [DIAGNOSTIC, DIAGNOSTIC]}}, True),
-            ({"a.py": [DIAGNOSTIC]}, {"baseline": {"a.py": [DIAGNOSTIC, DIAGNOSTIC]}}, False),
-            ({"a.py": [DIAGNOSTIC]}, {"baseline": {"c.py": [DIAGNOSTIC]}}, False),
-            (
-                {"a.py": [DIAGNOSTIC]},
-                {"baseline": {"a.py": [{**DIAGNOSTIC, "startColumn": 5}]}},
-                False,
-            ),
-        ],
-        ids=[
-            "unchanged",
-            "fixed",
-            "file-renamed",
-            "file-renamed-non-ascii",
-            "first-baseline",
-            "grown",
-            "moved-to-another-file",
-            "swapped-in-the-same-file",
-        ],
-    )
-    def test_a_pull_request_never_records_a_new_ty_diagnostic(
-        self,
-        base: dict[str, Any] | None,
-        change: dict[str, Any],
-        passes: bool,
-        tmp_path: Path,
-    ) -> None:
-        repository = GitRepository.create(tmp_path / "repository")
-        sources = {"a.py": "x = 1\n" * 20, "c.py": "y = 2\n" * 20}
-        if base is not None:
-            sources["ty-baseline.json"] = json.dumps({"version": 0, "files": base})
-        repository.commit(files=sources)
-        if "rename" in change:
-            repository.git("mv", *change["rename"])
-        if "baseline" in change:
-            baseline = json.dumps({"version": 0, "files": change["baseline"]})
-            repository.commit(files={"ty-baseline.json": baseline})
-        else:
-            repository.commit()
-        passed, output = _run_step(
-            "ci-pr.yml",
-            "ty",
-            "baseline",
-            {"RUNNER_TEMP": str(tmp_path)},
-            tmp_path,
-            cwd=repository.path,
-        )
-        assert passed is passes, output
 
     def test_the_gate_needs_every_job_but_the_drift_canary(self) -> None:
         jobs = set(_workflow("ci-pr.yml")["jobs"]) - {"gate", "pydantic-ai-canary"}

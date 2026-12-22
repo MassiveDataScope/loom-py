@@ -287,6 +287,9 @@ class RestInterfaceConfig(msgspec.Struct, kw_only=True, forbid_unknown_fields=Tr
         a Python author would to enable auto-CRUD. Raises when ``auto`` CRUD is
         requested with no explicit routes and no ``model`` to derive them from —
         the one case configuration cannot express without it.
+
+        A type built at runtime is used as a generic argument; valid at runtime,
+        not expressible statically, so that parameterisation carries a ty ignore.
         """
         wants_generated_routes = self.auto and not self.routes
         if not self.model:
@@ -298,7 +301,9 @@ class RestInterfaceConfig(msgspec.Struct, kw_only=True, forbid_unknown_fields=Tr
                 )
             return RestInterface
         model_type = references.model(self.model)
-        return RestInterface[model_type]  # type: ignore[valid-type]
+        return RestInterface[
+            model_type  # type: ignore[valid-type]  # ty: ignore[invalid-type-form]
+        ]
 
 
 class DisableRouteConfig(msgspec.Struct, kw_only=True, forbid_unknown_fields=True):
