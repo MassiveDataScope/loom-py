@@ -342,5 +342,7 @@ class TestPerStoreWiring:
     def test_a_store_a_component_declares_is_checked_at_composition(
         self, audit_project: Project, component: type[object], error: type[Exception], match: str
     ) -> None:
+        runtime = _AuditRuntime(component)
+
         with pytest.raises(error, match=match):
-            audit_project.compose(_AuditRuntime(component))
+            audit_project.compose(runtime)

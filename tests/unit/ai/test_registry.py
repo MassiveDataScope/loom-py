@@ -131,21 +131,27 @@ class TestEngineDuplicate:
 class TestEngineApiMismatch:
     def test_fails_with_engine_api_mismatch_when_the_handshake_is_missing(self) -> None:
         """A loaded object without ``LOOM_AI_ENGINE_API`` cannot be an engine."""
+        entry = LoadedEntryPoint(_ENGINE_NAME, _GROUP, _ProviderWithoutHandshake())
+
         with pytest.raises(AgentCompilationError) as excinfo:
-            _resolve(LoadedEntryPoint(_ENGINE_NAME, _GROUP, _ProviderWithoutHandshake()))
+            _resolve(entry)
 
         assert AgentErrorCode.ENGINE_API_MISMATCH in _codes(excinfo.value)
 
     def test_fails_with_engine_api_mismatch_when_the_version_is_unsupported(self) -> None:
         """Only handshake version 2 is supported by this release."""
+        entry = LoadedEntryPoint(_ENGINE_NAME, _GROUP, _ProviderWithUnsupportedHandshake())
+
         with pytest.raises(AgentCompilationError) as excinfo:
-            _resolve(LoadedEntryPoint(_ENGINE_NAME, _GROUP, _ProviderWithUnsupportedHandshake()))
+            _resolve(entry)
 
         assert AgentErrorCode.ENGINE_API_MISMATCH in _codes(excinfo.value)
 
     def test_the_message_names_the_version_found_and_the_supported_ones(self) -> None:
+        entry = LoadedEntryPoint(_ENGINE_NAME, _GROUP, _ProviderWithUnsupportedHandshake())
+
         with pytest.raises(AgentCompilationError) as excinfo:
-            _resolve(LoadedEntryPoint(_ENGINE_NAME, _GROUP, _ProviderWithUnsupportedHandshake()))
+            _resolve(entry)
 
         assert str(excinfo.value) == (
             "Agent compilation failed with 1 error(s): engine 'pydantic-ai' speaks handshake "

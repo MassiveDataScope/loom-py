@@ -41,8 +41,10 @@ class TestAuthRejectionLogging:
         A refusal names what was attempted by its method and route template, never the
         raw path or the client.
         """
+        caller = caller_of(RefusingAuthenticator())
+
         with pytest.raises(Unauthenticated):
-            await caller_of(RefusingAuthenticator()).identity_for(_ROUTE, is_locked=True)
+            await caller.identity_for(_ROUTE, is_locked=True)
 
         assert auth_log.entries == [_REFUSAL]
 
@@ -52,8 +54,10 @@ class TestAuthRejectionLogging:
         """A log that holds the bearer token turns log access into API access."""
         token = (b"authorization", b"Bearer eyJhbGciOiJFZERTQSJ9.c3VwZXItc2VjcmV0.c2lnbmF0dXJl")
 
+        caller = caller_of(RefusingAuthenticator(), token)
+
         with pytest.raises(Unauthenticated):
-            await caller_of(RefusingAuthenticator(), token).identity_for(_ROUTE, is_locked=True)
+            await caller.identity_for(_ROUTE, is_locked=True)
 
         assert "c3VwZXItc2VjcmV0" not in auth_log.rendered_text
 

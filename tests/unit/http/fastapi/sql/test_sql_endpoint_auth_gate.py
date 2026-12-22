@@ -252,8 +252,11 @@ class TestUnboundMultiRoleRefusal:
             rest={"auth": roleless_mechanism.rest_auth},
             packages=packages,
         )
+        project = Project.load(path)
+        runtime = FastAPIRuntime()
+
         with pytest.raises(ConfigError) as refused:
-            Project.load(path).compose(FastAPIRuntime())
+            project.compose(runtime)
 
         assert str(refused.value) == _UNBOUND_REFUSAL.format(reason=roleless_mechanism.reason)
 

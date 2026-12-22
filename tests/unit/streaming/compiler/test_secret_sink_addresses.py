@@ -81,5 +81,7 @@ class TestSinkAddressHeldAsSecret:
             stores={"events": {"backend": "clickhouse", "url": "${secrets:db}"}},
         )
 
+        order_sink = order_sink_of(TableEngine.CLICKHOUSE)
+
         with pytest.raises(ConfigError, match="holds a database of another engine"):
-            sinks.clickhouse_of(order_sink_of(TableEngine.CLICKHOUSE))
+            sinks.clickhouse_of(order_sink)

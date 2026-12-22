@@ -86,8 +86,11 @@ class TestAfterSeal:
         def refuse(container: LoomContainer) -> None:
             raise failure
 
+        project = load_project()
+        runtime = HookRuntime(refuse)
+
         with pytest.raises(RuntimeError) as raised:
-            load_project().compose(HookRuntime(refuse))
+            project.compose(runtime)
 
         assert raised.value is failure
 
@@ -160,9 +163,10 @@ class TestRestAuthComposition:
         builds: list[str],
     ) -> None:
         project = load_project(rest=rest, sql=sql, sections=sections)
+        adapter = runtime()
 
         with pytest.raises(ConfigError, match=message):
-            project.compose(runtime())
+            project.compose(adapter)
 
         assert store_builds == builds
 

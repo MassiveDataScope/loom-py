@@ -230,13 +230,15 @@ class TestInstalledEntryPoints:
         self, fixture_project: ProjectFactory, installed: InstalledEntryPoints
     ) -> None:
         config = fixture_project(sections={"billing": {"gateway": "sandbox"}})
+        runtime = AcmeTransportFreeAdapter()
+        entries = installed.with_entries(BILLING)
 
         with pytest.raises(DeployCheckError) as caught:
             create_app(
                 config,
-                runtime=AcmeTransportFreeAdapter(),
+                runtime=runtime,
                 environment="production",
-                installed=installed.with_entries(BILLING),
+                installed=entries,
             )
 
         assert [result.id for result in caught.value.results] == [
@@ -248,11 +250,12 @@ class TestInstalledEntryPoints:
         self, fixture_project: ProjectFactory
     ) -> None:
         config = fixture_project(sections={"billing": {"gateway": "sandbox"}})
+        runtime = AcmeTransportFreeAdapter()
 
         with pytest.raises(DeployCheckError) as caught:
             create_app(
                 config,
-                runtime=AcmeTransportFreeAdapter(),
+                runtime=runtime,
                 environment="production",
                 installed=ONLY_BILLING,
             )
@@ -262,10 +265,12 @@ class TestInstalledEntryPoints:
     def test_the_default_read_sees_a_check_set_the_code_path_registers(
         self, billing_in_the_code_path: str
     ) -> None:
+        runtime = AcmeTransportFreeAdapter()
+
         with pytest.raises(DeployCheckError) as caught:
             create_app(
                 billing_in_the_code_path,
-                runtime=AcmeTransportFreeAdapter(),
+                runtime=runtime,
                 environment="production",
             )
 
@@ -307,8 +312,10 @@ class TestInstalledEntryPoints:
     def test_the_schema_tools_resolve_store_plugins_from_the_given_entry_points(
         self, fixture_project: ProjectFactory
     ) -> None:
+        config = fixture_project()
+
         with pytest.raises(ConfigError, match="Unknown store plugin 'sqlalchemy'"):
-            StoreSchema.from_config(fixture_project(), installed=NO_PLUGIN)
+            StoreSchema.from_config(config, installed=NO_PLUGIN)
 
     def test_the_schema_tools_scan_the_groups_of_the_given_entry_points(
         self, fixture_project: ProjectFactory, installed: InstalledEntryPoints
@@ -317,11 +324,12 @@ class TestInstalledEntryPoints:
             sections={"app": {"name": "acme", "entry_points": ["acme.models"]}}
         )
         absent = EntryPoint("absent", "acme_absent_models", "acme.models")
+        entries = installed.with_entries(absent)
 
         with pytest.raises(
             ConfigError, match="Cannot import discovered module 'acme_absent_models'"
         ):
-            StoreSchema.from_config(config, installed=installed.with_entries(absent))
+            StoreSchema.from_config(config, installed=entries)
 
 
 class TestLoadSource:

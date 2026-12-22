@@ -165,10 +165,12 @@ class TestMounting:
         app = FastAPI()
 
         async with host:
+            exposure = AgentExposure(
+                host, config, ResolvedAuth.unauthenticated(), prefix=AGENTS_PREFIX
+            )
+
             with pytest.raises(ConfigError):
-                AgentExposure(
-                    host, config, ResolvedAuth.unauthenticated(), prefix=AGENTS_PREFIX
-                ).mount_on(app)
+                exposure.mount_on(app)
 
     @pytest.mark.parametrize(
         ("allow_anonymous", "conversational"),
@@ -587,8 +589,8 @@ class TestHookOverHttp:
             deps=conversation_deps,
             plans=(scripted_plan(AGENT, on_output=RECORD_TURN_HOOK, policies=UNHURRIED_POLICIES),),
         ) as served:
-            with pytest.raises(ClientDisconnect):
-                async with asyncio.timeout(30):
+            async with asyncio.timeout(30):
+                with pytest.raises(ClientDisconnect):
                     await client.post(served.app, f"{AGENTS_PREFIX}/{AGENT}/stream")
 
         assert conversation_deps.uow.log == ["begin", "commit"]

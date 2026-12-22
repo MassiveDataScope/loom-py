@@ -123,9 +123,10 @@ class TestForIssuer:
         previous = {
             KID: JwtPublicKey(alg=JwtAlgorithm.EDDSA, pem=Secret(KeyMaterial.ed25519().public_pem))
         }
+        issuer = issuer_config(ed25519.private_pem)
 
         with pytest.raises(ConfigError, match="reuses the issuer kid"):
-            JwtAuthConfig.for_issuer(issuer_config(ed25519.private_pem), previous_keys=previous)
+            JwtAuthConfig.for_issuer(issuer, previous_keys=previous)
 
     def test_a_symmetric_issuer_shares_its_secret(
         self, issuer_config: IssuerConfig, jwt_auth: JwtTestAuth
@@ -144,11 +145,10 @@ class TestForIssuer:
                 alg=JwtAlgorithm.EDDSA, pem=Secret(KeyMaterial.ed25519().public_pem)
             )
         }
+        issuer = issuer_config(jwt_auth.secret, JwtAlgorithm.HS256)
 
         with pytest.raises(ConfigError, match="asymmetric issuer only"):
-            JwtAuthConfig.for_issuer(
-                issuer_config(jwt_auth.secret, JwtAlgorithm.HS256), previous_keys=previous
-            )
+            JwtAuthConfig.for_issuer(issuer, previous_keys=previous)
 
 
 class TestJwtIssuer:
