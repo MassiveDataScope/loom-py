@@ -4,11 +4,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+from uuid import uuid4
 
 import polars as pl
 import pyarrow as pa
 import pytest
 
+from loom.core.errors import InvalidType
 from loom.etl.declarative.expr import col
 from loom.etl.declarative.source import FromClickHouse
 from loom.etl.engines.polars.sources._clickhouse import ClickHouseSourceReader
@@ -46,6 +49,22 @@ class TestClickHouseReaderArrowPath:
         assert client.queries == [
             ("SELECT * FROM `events` WHERE (`display name` = {p0:String})", {"p0": value})
         ]
+
+    def test_binds_an_integral_decimal_exactly(self) -> None:
+        client = _FakeArrowClient(pa.table({"id": [1]}))
+        spec = FromClickHouse("e").where(col("id") == Decimal("9007199254740993"))._to_spec("e")
+
+        ClickHouseSourceReader(client=client).read(spec, None)
+
+        assert client.queries == [
+            ("SELECT * FROM `e` WHERE (`id` = {p0:Int64})", {"p0": 9007199254740993})
+        ]
+
+    def test_refuses_a_value_with_no_clickhouse_type(self) -> None:
+        spec = FromClickHouse("e").where(col("id") == uuid4())._to_spec("e")
+
+        with pytest.raises(InvalidType, match="UUID"):
+            ClickHouseSourceReader(client=_FakeArrowClient(pa.table({}))).read(spec, None)
 
     def test_builds_query_and_applies_schema(self) -> None:
         table = pa.table({"id": ["1"], "amount": [1]})

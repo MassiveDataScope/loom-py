@@ -92,6 +92,8 @@ class ClickHousePredicateDialect(SqlPredicateDialect):
             return "String", str(value)
         if isinstance(value, bool):
             return "Bool", int(value)
+        if isinstance(value, Decimal) and value == value.to_integral_value():
+            value = int(value)
         if isinstance(value, int):
             if -(2**63) <= value < 2**63:
                 return "Int64", int(value)
