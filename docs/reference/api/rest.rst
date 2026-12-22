@@ -1,7 +1,7 @@
 REST API
 ========
 
-Every name is imported from the module that owns it. The packages
+Every name on this page is imported from the module that defines it. The packages
 ``loom.rest``, ``loom.http``, ``loom.http.auth`` and ``loom.http.fastapi``
 export nothing themselves. Import ``PaginationMode`` from
 :mod:`loom.core.stores.repository`.

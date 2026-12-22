@@ -93,9 +93,13 @@ class _ModuleExports:
         message = f"{self.path}: __all__ must appear only as one top-level literal assignment"
         assert len(bindings) == 1, message
         declaration = bindings[0]
-        assert isinstance(declaration, ast.Assign) and any(
-            isinstance(target, ast.Name) and target.id == "__all__"
-            for target in declaration.targets
+        assert declaration in self._top_level and (
+            isinstance(declaration, ast.AnnAssign)
+            or (
+                isinstance(declaration, ast.Assign)
+                and len(declaration.targets) == 1
+                and isinstance(declaration.targets[0], ast.Name)
+            )
         ), message
         assert isinstance(declaration.value, (ast.List, ast.Tuple)), message
 
@@ -113,7 +117,7 @@ class _ModuleExports:
         match bindings[0]:
             case ast.ClassDef() | ast.FunctionDef() | ast.AsyncFunctionDef():
                 return True
-            case ast.Assign(value=value) | ast.AnnAssign(value=value):
+            case ast.Assign(targets=[ast.Name()], value=value) | ast.AnnAssign(value=value):
                 while isinstance(value, ast.Attribute):
                     value = value.value
                 return not isinstance(value, ast.Name) or not any(
