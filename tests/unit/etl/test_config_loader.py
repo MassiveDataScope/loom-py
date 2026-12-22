@@ -231,9 +231,10 @@ class TestLoadYamlMappingForm:
             "local.yaml",
         )
         monkeypatch.setenv("LOOM_ENV", "local")
+        path = str(files.root)
 
         with pytest.raises(ConfigError, match="local.yaml"):
-            ETLConfig.from_yaml(str(files.root)).parse_sections()
+            ETLConfig.from_yaml(path)
 
 
 class TestConfigDir:

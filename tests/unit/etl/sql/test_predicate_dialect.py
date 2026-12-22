@@ -88,8 +88,11 @@ class TestPredicateDialect:
     def test_render_unsupported_node_raises(
         self, predicate_run_params: RunDateCountriesFrozenParams
     ) -> None:
+        dialect = _TraceDialect(predicate_run_params)
+        node = object()
+
         with pytest.raises(TypeError, match=r"^predicate: unsupported node type <class 'object'>$"):
-            _TraceDialect(predicate_run_params).render(object())  # type: ignore[arg-type]
+            dialect.render(node)  # type: ignore[arg-type]
 
 
 class TestColumnOpValue:

@@ -59,8 +59,9 @@ class TestOptionalMongoProvider:
         )
 
         provider = PolarsETLEngine()
+        backends = provider.for_run(config)
 
         with pytest.raises(MissingExtraError, match="needs the 'mongo' extra") as raised:
-            provider.for_run(config).io()
+            backends.io()
 
         assert raised.value.extra == "mongo"

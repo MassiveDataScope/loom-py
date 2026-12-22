@@ -81,14 +81,18 @@ class TestColumns:
 
     @pytest.mark.parametrize("names", [("pk", ""), ("   ",)], ids=["empty", "blank"])
     def test_columns_rejects_blank_names(self, names: tuple[str, ...]) -> None:
+        source = FromDynamoDB("orders")
+
         with pytest.raises(
             InvalidValue, match=r"FromDynamoDB\.columns\(\) names must be non-empty"
         ):
-            FromDynamoDB("orders").columns(*names)
+            source.columns(*names)
 
     def test_columns_requires_at_least_one_name(self) -> None:
+        source = FromDynamoDB("orders")
+
         with pytest.raises(InvalidValue, match="requires at least one column name"):
-            FromDynamoDB("orders").columns()
+            source.columns()
 
     def test_columns_is_immutable(self) -> None:
         base = FromDynamoDB("orders")

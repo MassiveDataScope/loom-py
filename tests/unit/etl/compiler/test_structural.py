@@ -73,8 +73,10 @@ class _MissingFrameStep(ETLStep[RunDateETLParams]):
 
 class TestMissingSourceParam:
     def test_missing_frame_raises(self) -> None:
+        signature = _SIGNATURE(_MissingFrameStep, source_aliases=frozenset({"orders"}))
+
         with pytest.raises(ETLCompilationError, match="orders") as exc_info:
-            _SIGNATURE(_MissingFrameStep, source_aliases=frozenset({"orders"})).check()
+            signature.check()
 
         assert exc_info.value.code is ETLErrorCode.MISSING_SOURCE_PARAMS
 
@@ -88,8 +90,10 @@ class _ExtraFrameStep(ETLStep[RunDateETLParams]):
 
 class TestExtraSourceParam:
     def test_extra_frame_raises(self) -> None:
+        signature = _SIGNATURE(_ExtraFrameStep)
+
         with pytest.raises(ETLCompilationError, match="ghost") as exc_info:
-            _SIGNATURE(_ExtraFrameStep).check()
+            signature.check()
 
         assert exc_info.value.code is ETLErrorCode.EXTRA_SOURCE_PARAMS
 
@@ -103,7 +107,9 @@ class _WrongParamNameStep(ETLStep[RunDateETLParams]):
 
 class TestWrongParamsName:
     def test_wrong_params_name_raises(self) -> None:
+        signature = _SIGNATURE(_WrongParamNameStep)
+
         with pytest.raises(ETLCompilationError, match="named 'params'") as exc_info:
-            _SIGNATURE(_WrongParamNameStep).check()
+            signature.check()
 
         assert exc_info.value.code is ETLErrorCode.INVALID_PARAMS_NAME

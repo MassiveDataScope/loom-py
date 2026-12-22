@@ -28,8 +28,10 @@ class TestFileRoutes:
     def test_alias_without_file_routes_names_the_declaration(
         self, spec: FileSourceSpec | FileSpec, declaration: str
     ) -> None:
+        routes = FileRoutes(None)
+
         with pytest.raises(ConfigError, match=rf"{declaration}\(\) requires storage\.files"):
-            FileRoutes(None).uri(spec, PARAMS)
+            routes.uri(spec, PARAMS)
 
     def test_an_alias_is_looked_up_and_its_uri_template_resolved(self) -> None:
         locator = MappingFileLocator({"exports": FileLocation("s3://raw/{run_date:%Y}.csv")})

@@ -55,6 +55,7 @@ class TestTempRoot:
     )
     def test_an_attempt_id_that_could_reach_other_runs_is_refused(self, attempt_id: str) -> None:
         attempt = RunAttempt(run_id="run-1", attempt_id=attempt_id)
+        root = TempRoot("s3://bucket/tmp")
 
         with pytest.raises(InvalidValue, match="temp folder"):
-            TempRoot("s3://bucket/tmp").folder(TempScope.ATTEMPT, attempt)
+            root.folder(TempScope.ATTEMPT, attempt)

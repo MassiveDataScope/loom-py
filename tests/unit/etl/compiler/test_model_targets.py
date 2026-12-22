@@ -283,8 +283,11 @@ class TestModelDeclaration:
         assert refused.value.code is ETLErrorCode.UPSERT_NO_KEYS
 
     def test_a_source_declared_with_a_model_refuses_another_schema(self) -> None:
+        source = FromTable(Order)
+        schema = (ColumnSchema("id", LoomDtype.INT64),)
+
         with pytest.raises(InvalidUse, match=r"FromTable\(Order\).*drop it"):
-            FromTable(Order).with_schema((ColumnSchema("id", LoomDtype.INT64),))
+            source.with_schema(schema)
 
 
 class TestModelSourceCompilation:

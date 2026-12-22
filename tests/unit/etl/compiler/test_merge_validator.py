@@ -96,7 +96,9 @@ class TestValidateMergeSpec:
     def test_a_spec_breaking_a_merge_rule_is_refused(
         self, spec: TargetSpec, code: ETLErrorCode, match: str
     ) -> None:
+        context = _CONTEXT(target_binding=TargetBinding(spec=spec))
+
         with pytest.raises(ETLCompilationError, match=match) as refused:
-            _CONTEXT(target_binding=TargetBinding(spec=spec)).check_merge_spec()
+            context.check_merge_spec()
 
         assert refused.value.code is code

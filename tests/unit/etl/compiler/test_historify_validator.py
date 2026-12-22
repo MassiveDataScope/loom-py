@@ -115,8 +115,10 @@ class TestHistorifyRulesEmptyKeys:
             effective_date=p.run_date,
             mode=HistorifyInputMode.SNAPSHOT,
         )
+        context = _CONTEXT(source_bindings=(), target_binding=_target(spec))
+
         with pytest.raises(ETLCompilationError) as exc_info:
-            _CONTEXT(source_bindings=(), target_binding=_target(spec)).check_historify()
+            context.check_historify()
         assert exc_info.value.code is ETLErrorCode.HISTORIFY_KEYS_EMPTY
         assert exc_info.value.field == "keys"
 
@@ -130,8 +132,10 @@ class TestHistorifyRulesTrackOverlap:
             effective_date=p.run_date,
             mode=HistorifyInputMode.SNAPSHOT,
         )
+        context = _CONTEXT(source_bindings=(), target_binding=_target(spec))
+
         with pytest.raises(ETLCompilationError) as exc_info:
-            _CONTEXT(source_bindings=(), target_binding=_target(spec)).check_historify()
+            context.check_historify()
         assert exc_info.value.code is ETLErrorCode.HISTORIFY_KEYS_TRACK_OVERLAP
         assert exc_info.value.field == "track"
         assert "team_id" in str(exc_info.value)
@@ -140,8 +144,10 @@ class TestHistorifyRulesTrackOverlap:
 class TestHistorifyRulesEffectiveDateInTrack:
     def test_raises_when_effective_date_col_in_track(self) -> None:
         spec = _history_spec(effective_date="event_date", track=("event_date", "plan"))
+        context = _CONTEXT(source_bindings=(), target_binding=_target(spec))
+
         with pytest.raises(ETLCompilationError) as exc_info:
-            _CONTEXT(source_bindings=(), target_binding=_target(spec)).check_historify()
+            context.check_historify()
         assert exc_info.value.code is ETLErrorCode.HISTORIFY_EFFECTIVE_DATE_IN_TRACK
         assert exc_info.value.field == "effective_date"
 
@@ -164,8 +170,10 @@ class TestHistorifyRulesBoundaryColsDisjoint:
             effective_date=p.run_date,
             mode=HistorifyInputMode.SNAPSHOT,
         )
+        context = _CONTEXT(source_bindings=(), target_binding=_target(spec))
+
         with pytest.raises(ETLCompilationError) as exc_info:
-            _CONTEXT(source_bindings=(), target_binding=_target(spec)).check_historify()
+            context.check_historify()
         assert exc_info.value.code is ETLErrorCode.HISTORIFY_BOUNDARY_IN_KEYS
         assert exc_info.value.field == "valid_from"
 
@@ -177,8 +185,10 @@ class TestHistorifyRulesBoundaryColsDisjoint:
             effective_date=p.run_date,
             mode=HistorifyInputMode.SNAPSHOT,
         )
+        context = _CONTEXT(source_bindings=(), target_binding=_target(spec))
+
         with pytest.raises(ETLCompilationError) as exc_info:
-            _CONTEXT(source_bindings=(), target_binding=_target(spec)).check_historify()
+            context.check_historify()
         assert exc_info.value.code is ETLErrorCode.HISTORIFY_BOUNDARY_IN_TRACK
         assert exc_info.value.field == "track"
 
@@ -190,8 +200,10 @@ class TestHistorifyRulesBoundaryColsDisjoint:
             mode=HistorifyInputMode.SNAPSHOT,
             valid_from="period_start",
         )
+        context = _CONTEXT(source_bindings=(), target_binding=_target(spec))
+
         with pytest.raises(ETLCompilationError) as exc_info:
-            _CONTEXT(source_bindings=(), target_binding=_target(spec)).check_historify()
+            context.check_historify()
         assert exc_info.value.code is ETLErrorCode.HISTORIFY_BOUNDARY_IN_KEYS
         assert exc_info.value.field == "valid_from"
 
@@ -203,8 +215,10 @@ class TestHistorifyRulesLogModeParamExpr:
             mode=HistorifyInputMode.LOG,
             track=("plan",),
         )
+        context = _CONTEXT(source_bindings=(), target_binding=_target(spec))
+
         with pytest.raises(ETLCompilationError) as exc_info:
-            _CONTEXT(source_bindings=(), target_binding=_target(spec)).check_historify()
+            context.check_historify()
         assert exc_info.value.code is ETLErrorCode.HISTORIFY_LOG_EFFECTIVE_DATE_NOT_COLUMN
         assert exc_info.value.field == "effective_date"
 
@@ -237,16 +251,20 @@ class TestHistorifyRulesDeleteMarker:
 
     def test_snapshot_mode_marker_raises(self) -> None:
         spec = self._spec(HistorifyInputMode.SNAPSHOT, "is_deleted")
+        context = _CONTEXT(source_bindings=(), target_binding=_target(spec))
+
         with pytest.raises(ETLCompilationError) as exc_info:
-            _CONTEXT(source_bindings=(), target_binding=_target(spec)).check_historify()
+            context.check_historify()
         assert exc_info.value.code is ETLErrorCode.HISTORIFY_DELETE_MARKER_REQUIRES_LOG
         assert exc_info.value.field == "delete_marker"
 
     @pytest.mark.parametrize("marker", ["id", "status", "event_date", "valid_to", "season"])
     def test_marker_colliding_with_declared_column_raises(self, marker: str) -> None:
         spec = self._spec(HistorifyInputMode.LOG, marker)
+        context = _CONTEXT(source_bindings=(), target_binding=_target(spec))
+
         with pytest.raises(ETLCompilationError) as exc_info:
-            _CONTEXT(source_bindings=(), target_binding=_target(spec)).check_historify()
+            context.check_historify()
         assert exc_info.value.code is ETLErrorCode.HISTORIFY_DELETE_MARKER_DECLARED_COLUMN
         assert exc_info.value.field == "delete_marker"
 
@@ -306,8 +324,10 @@ class TestCheckParamExprsOnHistorify:
         spec = _history_spec(effective_date=p.snapshot_date)
         sources = _no_sources()
         target = _target(spec)
+        context = _CONTEXT(source_bindings=sources, target_binding=target)  # type: ignore[arg-type]
+
         with pytest.raises(ETLCompilationError) as exc_info:
-            _CONTEXT(source_bindings=sources, target_binding=target).check_param_exprs()  # type: ignore[arg-type]
+            context.check_param_exprs()
         assert exc_info.value.code == ETLErrorCode.UNKNOWN_PARAM_FIELD
         assert exc_info.value.field == "snapshot_date"
 

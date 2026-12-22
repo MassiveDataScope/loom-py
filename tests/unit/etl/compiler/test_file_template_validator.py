@@ -44,16 +44,19 @@ class TestLiteralFilePathTemplates:
     def test_unknown_field_in_source_path_raises(self) -> None:
         sources = (_file_source("s3://raw/{nope}.csv"),)
         target = _table_target()
+        context = _CONTEXT(source_bindings=sources, target_binding=target)
 
         with pytest.raises(ETLCompilationError) as excinfo:
-            _CONTEXT(source_bindings=sources, target_binding=target).check_file_path_templates()
+            context.check_file_path_templates()
         assert excinfo.value.code is ETLErrorCode.UNKNOWN_TEMPLATE_FIELD
         assert excinfo.value.field == "nope"
 
     def test_unknown_field_in_target_path_raises(self) -> None:
         target = TargetBinding(spec=FileSpec(path="s3://out/{nope}.csv", format=Format.CSV))
+        context = _CONTEXT(source_bindings=(), target_binding=target)
+
         with pytest.raises(ETLCompilationError) as excinfo:
-            _CONTEXT(source_bindings=(), target_binding=target).check_file_path_templates()
+            context.check_file_path_templates()
         assert excinfo.value.code is ETLErrorCode.UNKNOWN_TEMPLATE_FIELD
 
     def test_known_field_in_target_path_passes(self) -> None:
@@ -89,10 +92,11 @@ class TestPropertyFilePathTemplates:
     def test_unknown_field_still_raises_with_property_params(self) -> None:
         sources = (_file_source("s3://raw/{nope}.csv"),)
         target = _table_target()
+        context = _CONTEXT(
+            params_type=PartitionDayParams, source_bindings=sources, target_binding=target
+        )
 
         with pytest.raises(ETLCompilationError) as excinfo:
-            _CONTEXT(
-                params_type=PartitionDayParams, source_bindings=sources, target_binding=target
-            ).check_file_path_templates()
+            context.check_file_path_templates()
         assert excinfo.value.code is ETLErrorCode.UNKNOWN_TEMPLATE_FIELD
         assert excinfo.value.field == "nope"

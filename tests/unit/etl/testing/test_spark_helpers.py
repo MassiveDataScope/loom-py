@@ -174,8 +174,10 @@ class TestSparkStepRunner:
     def test_a_step_that_writes_nothing_is_refused(
         self, runner: spark_testing.SparkStepRunner
     ) -> None:
+        params = _Params()
+
         with pytest.raises(InternalError, match="Step produced no output"):
-            runner.run(_SilentStep, _Params())
+            runner.run(_SilentStep, params)
 
     def test_with_config_injects_fake_values(self, runner: spark_testing.SparkStepRunner) -> None:
         runner.with_config({"billing": {"api_token": "fake"}})
