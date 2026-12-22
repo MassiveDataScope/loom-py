@@ -23,8 +23,7 @@ from clickhouse_connect.driver import httpclient
 from loom.core.config.errors import ConfigError
 from loom.stores.clickhouse import ClickHouseConnectionRegistry
 from loom.stores.clickhouse._client import (
-    enable_repeated_query_params,
-    supports_repeated_query_params,
+    RepeatedQueryParams,
 )
 from tests.helpers.sql import (
     RecordingClientFactory,
@@ -85,13 +84,13 @@ class TestClickHouseTransport:
     @pytest.mark.usefixtures("patched_encoder")
     def test_enabling_the_workaround_is_idempotent(self) -> None:
         """Startup may run it twice (two multi-role connections) without stacking."""
-        enable_repeated_query_params()
+        RepeatedQueryParams.enable()
         assert httpclient.urlencode({"role": (ROLE_A, ROLE_B)}) == "role=role_a&role=role_b"
 
     @pytest.mark.usefixtures("patched_encoder")
     def test_capability_probe_reports_repeated_parameter_support(self) -> None:
         """The probe answers on the encoder the driver will actually use."""
-        assert supports_repeated_query_params() is True
+        assert RepeatedQueryParams.supported() is True
 
     def test_capability_probe_is_false_when_the_driver_drops_the_seam(
         self,
@@ -99,7 +98,7 @@ class TestClickHouseTransport:
     ) -> None:
         """A driver that stops exposing the encoder must not report support."""
         monkeypatch.delattr(httpclient, URLENCODE)
-        assert supports_repeated_query_params() is False
+        assert RepeatedQueryParams.supported() is False
 
     async def test_startup_fails_closed_when_the_driver_drops_the_seam(
         self, monkeypatch: pytest.MonkeyPatch, multi_role_registry: ClickHouseConnectionRegistry
@@ -116,7 +115,7 @@ class TestClickHouseTransport:
         """The registry is the only place that mutates the driver, and only when needed."""
         monkeypatch.setattr(httpclient, URLENCODE, urlencode)
         async with multi_role_registry:
-            assert supports_repeated_query_params() is True
+            assert RepeatedQueryParams.supported() is True
 
     async def test_single_role_connections_do_not_enable_the_workaround(
         self, monkeypatch: pytest.MonkeyPatch, clickhouse_registry: ClickHouseRegistryFactory

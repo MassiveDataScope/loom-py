@@ -33,10 +33,9 @@ from loom.stores.clickhouse._client import (
     AsyncClickHouseClient,
     ClickHouseClientFactory,
     DatabaseError,
+    RepeatedQueryParams,
     create_driver_client,
-    enable_repeated_query_params,
     sanitize_backend_error,
-    supports_repeated_query_params,
 )
 from loom.stores.clickhouse.executor import ClickHouseSqlExecutor
 
@@ -273,8 +272,8 @@ class _ConnectionRoleCheck:
         """
         if len(self._connection.allowed_roles) <= 1:
             return
-        enable_repeated_query_params()
-        if supports_repeated_query_params():
+        RepeatedQueryParams.enable()
+        if RepeatedQueryParams.supported():
             return
         raise ConfigError(
             f"SQL connection {self._name!r}: 'allowed_roles' declares "

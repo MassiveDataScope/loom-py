@@ -349,14 +349,6 @@
         "lineCount": 1
       }
     ],
-    "src/loom/stores/clickhouse/_client.py": [
-      {
-        "rule": "invalid-assignment",
-        "startColumn": 4,
-        "endColumn": 24,
-        "lineCount": 1
-      }
-    ],
     "src/loom/stores/sqlalchemy/_pool_metrics.py": [
       {
         "rule": "unsupported-base",
