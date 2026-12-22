@@ -13,7 +13,7 @@ name: a cached call is awaited once and its single result is stored, which a
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Iterator
-from functools import partial
+from functools import partial, update_wrapper
 from typing import Any
 
 import pytest
@@ -93,12 +93,14 @@ class TestACoroutineIsMarkedAndReturnedUnchanged:
 class TestOnlyACoroutineFunctionMayBeMarked:
     """A synchronous, generator or async-generator function is refused by name."""
 
-    def test_a_partial_is_refused_at_decoration(self) -> None:
+    @pytest.mark.parametrize("named", [False, True])
+    def test_a_partial_is_refused_at_decoration(self, named: bool) -> None:
         async def read(region: str) -> str:
             return region
 
+        bound = update_wrapper(partial(read, "east"), read) if named else partial(read, "east")
         with pytest.raises(InvalidType, match="pass bound values as call arguments"):
-            cache_call()(partial(read, "east"))
+            cache_call()(bound)
 
     def test_a_plain_function_is_refused_naming_it(self) -> None:
         """A ``def`` cannot be awaited, so the decorator raises at import time."""

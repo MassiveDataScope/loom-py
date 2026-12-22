@@ -101,10 +101,8 @@ class TestStability:
 
     def test_a_partial_check_keeps_the_fingerprint_of_its_function(self) -> None:
         plan = msgspec.structs.replace(_BASE, output_check=partial(reject_nothing))
-
-        assert (
-            plan.fingerprint == "058f14f7db2d84dc356bc8d8aea176a3a74060f63975c23aa81faca2d67f6095"
-        )
+        digest = "058f14f7db2d84dc356bc8d8aea176a3a74060f63975c23aa81faca2d67f6095"
+        assert plan.fingerprint == digest
 
     def test_option_order_does_not_change_it(self) -> None:
         first = _target(options={"max_tokens": 3000, "temperature": 0})
