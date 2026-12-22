@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Iterator
 from functools import partial, update_wrapper
+from operator import itemgetter
 from typing import Any
 
 import pytest
@@ -93,12 +94,12 @@ class TestACoroutineIsMarkedAndReturnedUnchanged:
 class TestOnlyACoroutineFunctionMayBeMarked:
     """A synchronous, generator or async-generator function is refused by name."""
 
-    @pytest.mark.parametrize("named", [False, True])
-    def test_a_partial_is_refused_at_decoration(self, named: bool) -> None:
-        async def read(region: str) -> str:
-            return region
-
-        bound = update_wrapper(partial(read, "east"), read) if named else partial(read, "east")
+    @pytest.mark.parametrize(
+        "bound",
+        [partial(pow, 2), update_wrapper(partial(pow, 2), pow), itemgetter(0)],
+        ids=["partial", "named-partial", "instance"],
+    )
+    def test_a_callable_without_its_own_name_is_refused(self, bound: Any) -> None:
         with pytest.raises(InvalidType, match="pass bound values as call arguments"):
             cache_call()(bound)
 

@@ -1,4 +1,3 @@
-import types
 from collections.abc import Callable
 from functools import partial
 from operator import itemgetter
@@ -25,7 +24,7 @@ class TestQualifiedName:
         ],
     )
     def test_it_is_the_module_and_the_qualname(
-        self, obj: type | types.GenericAlias | Callable[..., object], expected: str
+        self, obj: Callable[..., object], expected: str
     ) -> None:
         assert qualified_name(obj) == expected
 

@@ -70,12 +70,12 @@ def transactional(
         PostCommitError: If a hook failed after the commit.
     """
 
+    def method_name() -> str:
+        own_name = getattr(method, "__name__", None)
+        return own_name if isinstance(own_name, str) else qualified_name(method).rsplit(".", 1)[-1]
+
     @wraps(method)
     async def wrapper(self: Any, *args: Any, **kwargs: Any) -> T:
-        own_name = getattr(method, "__name__", None)
-        method_name = (
-            own_name if isinstance(own_name, str) else qualified_name(method).rsplit(".", 1)[-1]
-        )
         _reject_repository_owner(self)
         manager = _require_session_manager(self)
         scope = InvocationScope.find_current()
@@ -85,7 +85,7 @@ def transactional(
                 SqlalchemyEvent.TRANSACTION_SESSION_REUSED,
                 extra={
                     SqlalchemyKey.OWNER: self.__class__.__name__,
-                    SqlalchemyKey.METHOD: method_name,
+                    SqlalchemyKey.METHOD: method_name(),
                 },
             )
             return await method(self, *args, **kwargs)
@@ -108,7 +108,7 @@ def transactional(
                 SqlalchemyEvent.TRANSACTION_ROLLED_BACK,
                 extra={
                     SqlalchemyKey.OWNER: self.__class__.__name__,
-                    SqlalchemyKey.METHOD: method_name,
+                    SqlalchemyKey.METHOD: method_name(),
                 },
             )
             raise
@@ -116,7 +116,7 @@ def transactional(
             SqlalchemyEvent.TRANSACTION_COMMITTED,
             extra={
                 SqlalchemyKey.OWNER: self.__class__.__name__,
-                SqlalchemyKey.METHOD: method_name,
+                SqlalchemyKey.METHOD: method_name(),
                 SqlalchemyKey.MUTATION_COUNT: len(pending),
             },
         )

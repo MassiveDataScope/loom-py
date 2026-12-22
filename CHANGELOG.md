@@ -5,9 +5,9 @@
 ## 💥 Breaking
 
 - **Core:** `@cache_call` on a `functools.partial`, or on a callable without a qualified name of its own,
-  raises `InvalidType` when it is applied. Before, an unnamed partial failed with `AttributeError` on
-  the first call, a partial given a name by `update_wrapper` was cached without its bound values in
-  the key, and an unnamed callable instance failed with `AttributeError` when applied. Decorate the coroutine function and pass the bound values as call arguments.
+  raises `InvalidType` when it is applied. Before, an unnamed partial failed with `AttributeError`
+  when the call was wrapped, a partial given a name by `update_wrapper` could be cached without its
+  bound values in the key, and an unnamed callable instance failed with `AttributeError`. Decorate the coroutine function and pass the bound values as call arguments.
 - **HTTP:** every REST and auth name has one public import path, the module that defines it, and
   only that module lists it in `__all__`: `AuthenticationUnavailable` and `InvalidCredentials` from
   `loom.http.auth.errors` (no longer exported by `loom.http.auth.abc`); `JwtAlgorithm` and
