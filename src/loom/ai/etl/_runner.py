@@ -83,7 +83,7 @@ class PolarsAgentRunner:
 
     def version(self, name: str) -> str:
         """Return the fingerprint of agent *name*'s latest compiled plan."""
-        return _only_plan(self._plans(name), name).fingerprint
+        return self._only_plan(self._plans(name)).fingerprint
 
     def map(
         self,
@@ -123,17 +123,17 @@ class PolarsAgentRunner:
         if not prompts:
             return no_answers(rows, columns)
         host = self._host(name)
-        plan = _only_plan(host.plans, name)
+        plan = self._only_plan(host.plans)
         self._compiled[name] = host.plans
         batch = Batch(
             host=host,
             name=name,
             limit=self._config.max_concurrent_runs,
             ledger=SpendLedger(max_usd),
-            reservation=_reservation(plan, max_usd),
+            reservation=self._reservation(plan, max_usd),
             to_builtins=loom_type(output_type).to_builtins,
         )
-        outcomes = _run_blocking(partial(batch.answer_all, prompts))
+        outcomes = self._run_blocking(partial(batch.answer_all, prompts))
         return answers_frame(rows, outcomes, columns, plan.fingerprint)
 
     def _host(self, name: str) -> AgentHost:
@@ -150,33 +150,44 @@ class PolarsAgentRunner:
             plans = self._compiled[name] = self._host(name).plans
         return plans
 
+    @staticmethod
+    def _only_plan(plans: tuple[AgentPlan, ...]) -> AgentPlan:
+        """Return the first plan.
 
-def _only_plan(plans: tuple[AgentPlan, ...], name: str) -> AgentPlan:
-    if not plans:
-        raise UnknownKey("no agent artifact declares the agent asked for")
-    return plans[0]
+        Raises:
+            UnknownKey: When there is no plan.
+        """
+        if not plans:
+            raise UnknownKey("no agent artifact declares the agent asked for")
+        return plans[0]
 
+    @staticmethod
+    def _reservation(plan: AgentPlan, max_usd: Decimal | None) -> Decimal:
+        """Return the amount to reserve per run, ``policies.max_usd``.
 
-def _reservation(plan: AgentPlan, max_usd: Decimal | None) -> Decimal:
-    """Reserve ``policies.max_usd`` per run.
+        A run exceeds it by at most the cost of its last response, when all
+        responses are priced.
 
-    A run exceeds it by at most the cost of its last response, when all
-    responses are priced.
-    """
-    if plan.policies.max_usd is not None:
-        return plan.policies.max_usd
-    if max_usd is not None:
-        raise InvalidValue(
-            f"agent {plan.name!r} has a step budget but no 'policies.max_usd' to reserve per run"
-        )
-    return Decimal(0)
+        Raises:
+            InvalidValue: When the step has a budget but the agent declares
+                no ``policies.max_usd``.
+        """
+        if plan.policies.max_usd is not None:
+            return plan.policies.max_usd
+        if max_usd is not None:
+            raise InvalidValue(
+                f"agent {plan.name!r} has a step budget but no 'policies.max_usd' "
+                "to reserve per run"
+            )
+        return Decimal(0)
 
-
-def _run_blocking(work: Callable[[], Coroutine[Any, Any, ResultT]]) -> ResultT:
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        return asyncio.run(work())
-    context = contextvars.copy_context()
-    with ThreadPoolExecutor(max_workers=1) as thread:
-        return thread.submit(context.run, lambda: asyncio.run(work())).result()
+    @staticmethod
+    def _run_blocking(work: Callable[[], Coroutine[Any, Any, ResultT]]) -> ResultT:
+        """Run *work* on its own event loop, on a new thread if the caller already runs one."""
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return asyncio.run(work())
+        context = contextvars.copy_context()
+        with ThreadPoolExecutor(max_workers=1) as thread:
+            return thread.submit(context.run, lambda: asyncio.run(work())).result()

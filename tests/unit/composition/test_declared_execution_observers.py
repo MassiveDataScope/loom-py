@@ -128,7 +128,7 @@ class TestAbandonedJob:
             encoding="utf-8",
         )
         sys.modules.pop(module, None)
-        monkeypatch.setattr(sys, "path", sys.path.copy())
+        monkeypatch.setattr(sys, "path", list(sys.path))
 
         project = Project.load(str(tmp_path / "base.yaml"), environment="test")
         await _run_give_up_job(project, JobsAdapter(GiveUpJob))

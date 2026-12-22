@@ -31,7 +31,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mappin
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from http import HTTPStatus
-from typing import Any, ClassVar, Protocol, TypeVar
+from typing import Any, ClassVar, Final, Protocol, TypeVar
 
 import msgspec
 
@@ -54,6 +54,7 @@ MALFORMED_BODY_ERRORS: tuple[type[Exception], ...] = (
 """Decoder errors that mean the body is not well-formed JSON."""
 _HTTP_SCOPE = "http"
 _REQUEST_MESSAGE = "http.request"
+_RESPONSE_START_MESSAGE: Final = "http.response.start"
 _CONTENT_LENGTH = "content-length"
 _RAW_CONTENT_LENGTH = _CONTENT_LENGTH.encode("ascii")
 _CLOSE_CONNECTION = (("connection", "close"),)
@@ -207,7 +208,9 @@ class HttpErrorResponse:
                 for name, value in self.headers
             ),
         ]
-        await send({"type": "http.response.start", "status": self.status.value, "headers": headers})
+        await send(
+            {"type": _RESPONSE_START_MESSAGE, "status": self.status.value, "headers": headers}
+        )
         await send({"type": "http.response.body", "body": body})
 
 
@@ -362,7 +365,7 @@ class _CappedRequest:
         if not self._exceeded:
             await self._send(message)
             return
-        if message["type"] == "http.response.start":
+        if message["type"] == _RESPONSE_START_MESSAGE:
             await self.answer_if_unanswered()
 
     async def answer_if_unanswered(self) -> None:
@@ -420,7 +423,7 @@ class TraceIdMiddleware:
 
         async def send_with_trace(message: dict[str, Any]) -> None:
             nonlocal header_injected
-            if message["type"] == "http.response.start" and not header_injected:
+            if message["type"] == _RESPONSE_START_MESSAGE and not header_injected:
                 header_injected = True
                 headers: list[tuple[bytes, bytes]] = list(message.get("headers", []))
                 headers.append((self._header_bytes, tid.encode()))

@@ -27,6 +27,8 @@ from loom.core.errors.codes import CompileIssue, IssueCode, Template
 from loom.etl.declarative.source._from_config import type_label
 
 _ALIAS: Final = "{alias}"
+_NAME: Final = "{name}"
+_FIELD: Final = "{field}"
 _ALIAS_REASON: Final = Template("{component}.{alias}: {reason}", field=_ALIAS)
 """Issue of a step attribute (a ``FromConfig`` key or a ``WithAgent``) with its reason."""
 
@@ -147,7 +149,7 @@ class ETLErrorCode(IssueCode):
         Template(
             "{component}: IntoTemp({name!r}) already written by a prior step. Use is_fan_in=True "
             "on all writers to enable fan-in, or choose a unique name for each intermediate.",
-            field="{name}",
+            field=_NAME,
         ),
     )
     INVALID_TEMP_FAN_IN_MIX = (
@@ -155,7 +157,7 @@ class ETLErrorCode(IssueCode):
         Template(
             "{component}: IntoTemp({name!r}) mixes is_fan_in=True and is_fan_in=False. All writers "
             "for the same intermediate must use the same mode.",
-            field="{name}",
+            field=_NAME,
         ),
     )
     INVALID_TEMP_SCOPE_MIX = (
@@ -163,7 +165,7 @@ class ETLErrorCode(IssueCode):
         Template(
             "{component}: IntoTemp({name!r}) mixes the scopes {first} and {second}. All writers "
             "for the same intermediate must use the same scope.",
-            field="{name}",
+            field=_NAME,
         ),
     )
     DUPLICATE_FAN_IN_WRITER = (
@@ -172,7 +174,7 @@ class ETLErrorCode(IssueCode):
             "{component}: another step with this name already writes IntoTemp({name!r}). Each "
             "fan-in writer keeps its part under its step name; give the steps names that differ "
             "in more than upper case.",
-            field="{name}",
+            field=_NAME,
         ),
     )
     UNKNOWN_PARAM_FIELD = (
@@ -295,7 +297,7 @@ class ETLErrorCode(IssueCode):
         "MODEL_COLUMN_TYPE_REFUSED",
         Template(
             "{component}: model {model} (table {table!r}) cannot be a lake table. {reason}",
-            field="{field}",
+            field=_FIELD,
         ),
     )
     JSON_LEAF_UNSUPPORTED = (
@@ -313,7 +315,7 @@ class ETLErrorCode(IssueCode):
         Template(
             "{component}: {role} names column {field!r}, which model {model} does not "
             "declare for table {table!r}. Use one of {known}, or add the field to {model}.",
-            field="{field}",
+            field=_FIELD,
         ),
     )
     MODEL_KEY_NOT_IN_FRAME = (
@@ -322,7 +324,7 @@ class ETLErrorCode(IssueCode):
             "{component}: model {model} (table {table!r}) {reason}, so its key cannot come "
             "from the frame and no default keys exist. Pass keys=(...) naming columns the "
             "frame carries; surrogate keys supplied by the frame are not supported yet.",
-            field="{field}",
+            field=_FIELD,
         ),
     )
     MODEL_SCHEMA_MODE_UNSUPPORTED = (
@@ -331,7 +333,7 @@ class ETLErrorCode(IssueCode):
             "{component}: model {model} (table {table!r}) is written with schema mode "
             "{mode}, but a model target only allows STRICT. Use schema_mode=SchemaMode.STRICT; "
             "EVOLVE and OVERWRITE are not supported on a model target yet.",
-            field="{field}",
+            field=_FIELD,
         ),
     )
     MODEL_BOUNDARY_NOT_TEMPORAL = (
@@ -339,7 +341,7 @@ class ETLErrorCode(IssueCode):
         Template(
             "{component}: model {model} (table {table!r}) declares valid_from column "
             "{field!r} with a type that holds no dates. Declare it as a date or a datetime.",
-            field="{field}",
+            field=_FIELD,
         ),
     )
     MODEL_DATE_TYPE_MISMATCH = (
@@ -348,7 +350,7 @@ class ETLErrorCode(IssueCode):
             "{component}: IntoHistory date_type={declared!r} contradicts model {model} "
             "(table {table!r}), whose {column!r} column holds {actual!r} values. Drop "
             "date_type= to follow the model, or change the column type.",
-            field="{field}",
+            field=_FIELD,
         ),
     )
 

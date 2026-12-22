@@ -10,7 +10,7 @@ import uuid
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
-from typing import TYPE_CHECKING, Annotated, Any, TypeVar
+from typing import TYPE_CHECKING, Annotated, Any, Final, TypeVar
 
 import msgspec
 
@@ -40,6 +40,7 @@ ABANDONMENT_REASON_ATTRIBUTE = "loom.abandonment_reason"
 REASON_MAX_CHARS = 256
 """The longest abandonment reason kept; a longer one is cut."""
 
+_QUEUES_KEY: Final = "sqs.queues"
 _URL_REGION = re.compile(r"https?://sqs\.([a-z0-9-]+)\.")
 
 
@@ -119,10 +120,10 @@ class QueueConfig(QueueAttributes, frozen=True, kw_only=True, forbid_unknown_fie
                 URL, a value is invalid, or a queue's dead-letter attributes
                 cannot hold.
         """
-        written = ctx.raw("sqs.queues", {})
-        cls.check_written_shape(written, "sqs.queues")
+        written = ctx.raw(_QUEUES_KEY, {})
+        cls.check_written_shape(written, _QUEUES_KEY)
         queues = convert_section(
-            written, "sqs.queues", dict[str, QueueConfig], environment=ctx.environment
+            written, _QUEUES_KEY, dict[str, QueueConfig], environment=ctx.environment
         )
         defaults = convert_section(
             ctx.raw("sqs.queue_defaults", {}),

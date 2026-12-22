@@ -123,8 +123,8 @@ class LineageRecord:
 class PipelineRunRecord(LineageRecord):
     """Snapshot of a completed pipeline run."""
 
-    table = RecordField.PIPELINE_RUNS
-    schema = (
+    table: ClassVar[str] = RecordField.PIPELINE_RUNS
+    schema: ClassVar[tuple[ColumnSchema, ...]] = (
         *_RUN_COLUMNS,
         ColumnSchema("pipeline", LoomDtype.UTF8, nullable=False),
     )
@@ -136,8 +136,8 @@ class PipelineRunRecord(LineageRecord):
 class ProcessRunRecord(LineageRecord):
     """Snapshot of a completed process run."""
 
-    table = RecordField.PROCESS_RUNS
-    schema = (
+    table: ClassVar[str] = RecordField.PROCESS_RUNS
+    schema: ClassVar[tuple[ColumnSchema, ...]] = (
         *_RUN_COLUMNS,
         ColumnSchema("process_run_id", LoomDtype.UTF8, nullable=False),
         ColumnSchema("process", LoomDtype.UTF8, nullable=False),
@@ -151,8 +151,8 @@ class ProcessRunRecord(LineageRecord):
 class StepRunRecord(LineageRecord):
     """Snapshot of a completed step run."""
 
-    table = RecordField.STEP_RUNS
-    schema = (
+    table: ClassVar[str] = RecordField.STEP_RUNS
+    schema: ClassVar[tuple[ColumnSchema, ...]] = (
         *_RUN_COLUMNS,
         ColumnSchema("step_run_id", LoomDtype.UTF8, nullable=False),
         ColumnSchema("step", LoomDtype.UTF8, nullable=False),

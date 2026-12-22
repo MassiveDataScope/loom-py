@@ -218,7 +218,7 @@ class HttpErrorMapper:
         status = self._status_for(error)
         message = self.public_message(status, error.message, reveal=error.public_message is True)
         code = error.code
-        typed = self._typed_fields(error)
+        typed = self._typed_detail(error)
         public = self._public_detail(error, typed_keys=typed.keys())
         fields = tuple({**typed, **public}.items())
         return HttpErrorResponse(status, code, message, self._headers(error, status), fields)
@@ -241,7 +241,7 @@ class HttpErrorMapper:
         raise _Misdeclared("http_status is not a registered 4xx or 5xx status")
 
     @classmethod
-    def _typed_fields(cls, error: CodedError) -> dict[str, Any]:
+    def _typed_detail(cls, error: CodedError) -> dict[str, Any]:
         """Return the detail fields of every typed error *error* is, in table order.
 
         An error class may combine several of these types, and then carries

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from enum import StrEnum
+from typing import Final
 
 import msgspec
 
@@ -12,6 +13,7 @@ from loom.core.model import LoomFrozenStruct
 from loom.core.model.redaction import Dsn, RedactedMap
 
 _V1_LOGS_SUFFIX = "/v1/logs"
+_HTTP_PROTOBUF: Final = "http/protobuf"
 
 DEFAULT_SERVICE_NAME = "loom"
 """The Resource's ``service.name`` when neither the configuration nor the application names one."""
@@ -73,7 +75,7 @@ class OtelConfig(LoomFrozenStruct, frozen=True, forbid_unknown_fields=True):
     service_name: str | None = None
     tracer_name: str = "loom"
     tracer_version: str = ""
-    protocol: str = "http/protobuf"
+    protocol: str = _HTTP_PROTOBUF
     endpoint: Dsn | None = None
     insecure: bool = False
     headers: RedactedMap = msgspec.field(default_factory=RedactedMap.empty)
@@ -93,7 +95,7 @@ class OtelConfig(LoomFrozenStruct, frozen=True, forbid_unknown_fields=True):
     @property
     def span_protocol(self) -> str:
         """Use gRPC when configured and HTTP/protobuf otherwise."""
-        return "grpc" if self.protocol == "grpc" else "http/protobuf"
+        return "grpc" if self.protocol == "grpc" else _HTTP_PROTOBUF
 
     def log_endpoint(self, variables: Mapping[str, str]) -> str | None:
         """Read the logs endpoint override or derive it from the generic OTLP endpoint."""
@@ -126,7 +128,7 @@ class OtelConfig(LoomFrozenStruct, frozen=True, forbid_unknown_fields=True):
             ConfigError: If the sampler name is unknown, the sampled ratio is
                 outside ``[0.0, 1.0]``, or the link bound is not positive.
         """
-        if self.protocol not in {"http/protobuf", "grpc"}:
+        if self.protocol not in {_HTTP_PROTOBUF, "grpc"}:
             raise ConfigError(
                 "observability.otel_config.protocol must be either 'http/protobuf' or 'grpc'."
             )
