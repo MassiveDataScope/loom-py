@@ -22,16 +22,16 @@ if TYPE_CHECKING:
     from loom.core.checks import CheckRun
     from loom.core.config.context import ConfigContext
 
-UNDECLARED_SECRET_CHECK: Final = "loom.secrets.E002"
+UNDECLARED_SECRET_CHECK: Final = "loom.secrets.E002"  # noqa: S105
 """Id of the check refusing a ``${secrets:<name>}`` that ``secrets`` does not declare."""
 
-UNKNOWN_SERVICE_SECRET_CHECK: Final = "loom.secrets.E003"
+UNKNOWN_SERVICE_SECRET_CHECK: Final = "loom.secrets.E003"  # noqa: S105
 """Id of the check refusing a service that lists a secret ``secrets`` does not declare."""
 
 DEPLOYED_VALUE_CHECK: Final = "loom.secrets.E004"
 """Id of the check refusing a secret written as a ``value`` in a deployed environment."""
 
-UNREAD_SECRET_CHECK: Final = "loom.secrets.W001"
+UNREAD_SECRET_CHECK: Final = "loom.secrets.W001"  # noqa: S105
 """Id of the check warning about a secret that no service opens."""
 
 

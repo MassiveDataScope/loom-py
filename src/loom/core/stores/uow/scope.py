@@ -39,6 +39,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Self, cast
 
 from loom.core.errors import (
     ForeignSessionError,
+    InternalError,
     NestedIdentityMismatch,
     ScopeOwnershipError,
     UndeclaredStoreWrite,
@@ -745,7 +746,8 @@ class _Transaction:
 
     async def _end(self, error: BaseException | None) -> BaseException | None:
         scope, opened = cast("InvocationScope", self._scope), self._opened
-        assert opened is not None
+        if opened is None:
+            raise InternalError("A scope ends only after it was opened.")
         try:
             try:
                 outcome = await self._finish(scope, error)

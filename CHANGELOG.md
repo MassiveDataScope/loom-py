@@ -4,9 +4,12 @@
 
 ## 💥 Breaking
 
-- **ETL:** a ClickHouse source predicate whose value is not a string, number, boolean, date,
-  datetime or `None` (a `UUID`, for example) raises `InvalidType` before the query runs. Before,
-  its text was written into the SQL bare, which did not parse as the intended value.
+- **Prefect:** `SlackNotifier` refuses to post to a webhook URL that does not use https, raising
+  `InvalidValue` from `notify`. The URL is checked each time it is read, so a `DsnRef` whose secret
+  changes is checked too. Before, `urllib` opened any scheme, `file:` included.
+- **Core:** internal invariants that were `assert x is not None` (unit of work, ClickHouse source
+  reader, Lambda handler, `@transactional` and others) now raise `InternalError` instead of
+  `AssertionError`, and still fire under `python -O`. Valid input never reaches them.
 - **AI:** an output check that is a `functools.partial`, or a callable without a qualified name of
   its own, is refused with `InvalidType` when the plan fingerprint is computed. Before, an unnamed
   one raised `AttributeError` and a partial named by `update_wrapper` shared its function's
@@ -2606,7 +2609,6 @@
 
 - **ETL:** ClickHouse source reads bind predicate values as server-side parameters and quote
   predicate column identifiers. Strings containing backslashes and quotes are passed as data.
-
 - **Streaming:** a `ContextSupplier` that returns the wrong kind of context manager for its node
   (an async one under `With`, a sync one under `WithAsync`) in batch scope is refused with
   `TypeError` when a batch opens, after the contexts already entered are exited. Before, it raised

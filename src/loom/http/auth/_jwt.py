@@ -31,7 +31,7 @@ MECHANISM_NAME = "jwt"
 """Label recorded on every identity this mechanism issues."""
 
 _SUBJECT_CLAIM = "sub"
-INVALID_TOKEN_CHALLENGE: Final = 'Bearer error="invalid_token"'
+INVALID_TOKEN_CHALLENGE: Final = 'Bearer error="invalid_token"'  # noqa: S105
 
 
 class JwtAuthenticator:

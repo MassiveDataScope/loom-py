@@ -8,6 +8,7 @@ from typing import Any
 
 from loom.core.config import ConfigContext, ConfigError, ConfigSection
 from loom.core.engine.signature import ExecuteSignature
+from loom.core.errors import InternalError
 from loom.core.job.config import JobSettings
 from loom.core.job.job import Job
 from loom.core.use_case.markers import marks_input
@@ -81,7 +82,8 @@ class TriggerJobs:
         return tuple(sorted(queues))
 
     def _reading_from(self, ctx: ConfigContext, trigger: JobsTrigger) -> TriggerJobs:
-        assert trigger.queue is not None
+        if trigger.queue is None:
+            raise InternalError("A jobs trigger read from a queue declares that queue.")
         queues = JobSettings.written_input_queues(ctx, self.by_name.values())
         return TriggerJobs.from_jobs(
             job for job, queue in queues.items() if queue == trigger.queue.name

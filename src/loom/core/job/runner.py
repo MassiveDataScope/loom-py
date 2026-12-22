@@ -117,7 +117,7 @@ class JobRunner:
         rng: random.Random | None = None,
     ) -> None:
         self._invocation = invocation
-        self._rng = random.Random() if rng is None else rng
+        self._rng = random.Random() if rng is None else rng  # noqa: S311
         self._redelivery = redelivery
         self._execution_observer: ExecutionObserver = (
             NullExecutionObserver() if execution_observer is None else execution_observer

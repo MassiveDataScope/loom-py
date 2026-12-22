@@ -78,7 +78,7 @@ _NO_CALLER_MESSAGE = (
     "(ANONYMOUS to run without a caller)."
 )
 _MISUSED_TOKEN_MESSAGE = (
-    "Execution misuse: an execution must be closed once, in reverse order of entering; "
+    "Execution misuse: an execution must be closed once, in reverse order of entering; "  # noqa: S105
     "the execution context was closed."
 )
 _LEFT_OPEN_MESSAGE = (

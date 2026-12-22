@@ -6,7 +6,7 @@ import logging
 from collections.abc import Iterable
 from typing import Any
 
-from loom.core.errors import InvalidType
+from loom.core.errors import InternalError, InvalidType
 from loom.core.model.enums import StoreFill
 from loom.core.model.introspection import ModelKeys
 from loom.core.schema import SchemaMode
@@ -32,7 +32,8 @@ class ModelCheck:
     """
 
     def __init__(self, step_type: type[Any], spec: ModelBoundSpec) -> None:
-        assert spec.model is not None
+        if spec.model is None:
+            raise InternalError("A model-bound spec declares its model.")
         self._step_type = step_type
         self._spec = spec
         self._model = spec.model

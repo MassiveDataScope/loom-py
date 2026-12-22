@@ -39,7 +39,7 @@ class JwtTestAuth:
     @property
     def secret(self) -> str:
         """The 32-byte key, hex-encoded: ``config.secret`` is the one copy."""
-        assert self.config.secret is not None  # noqa: S101
+        assert self.config.secret is not None
         return self.config.secret.reveal()
 
     def token(self, subject: str, *, ttl_seconds: int = 300, **claims: Any) -> str:

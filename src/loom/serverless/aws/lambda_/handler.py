@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any, Final, Protocol
 from loom.composition import CompositionErrorCode, CompositionStateError, Recipe
 from loom.core.checks import CheckScope
 from loom.core.config import ConfigError
-from loom.core.errors import MalformedJobMessage
+from loom.core.errors import InternalError, MalformedJobMessage
 from loom.core.identity import ON_BEHALF_OF_ATTRIBUTE, Identity
 from loom.core.identity.wire import Delegation
 from loom.core.job.envelope import JobEnvelope
@@ -156,7 +156,8 @@ class LambdaRuntime:
         if trigger is None or isinstance(trigger, HttpTrigger):
             recipe, self._bind = self._compose_http(project, name)
         else:
-            assert name is not None
+            if name is None:
+                raise InternalError("A served jobs trigger has a name.")
             recipe, self._bind = self._compose_jobs(project, name, trigger)
         if name is None:
             return recipe
@@ -221,7 +222,8 @@ class LambdaRuntime:
         )
         jobs = TriggerJobs.from_jobs(consumed)
         if not isinstance(trigger, EventTrigger):
-            assert trigger.queue is not None
+            if trigger.queue is None:
+                raise InternalError("A jobs trigger that is not an event trigger reads a queue.")
             return recipe, functools.partial(self._bind_jobs, jobs.by_name, trigger.queue.name)
         job_type = jobs.job_of(name, trigger)
         if trigger.is_queued:
@@ -253,7 +255,8 @@ class LambdaRuntime:
         application: Application,
     ) -> LambdaHandler:
         """The SQS batch handler of a queued event trigger: a final failure is abandoned."""
-        assert trigger.queue is not None
+        if trigger.queue is None:
+            raise InternalError("A queued event trigger reads a queue.")
         consumer = QueueConsumer.from_application(application, trigger.queue.name, [job_type])
         reader = _EventReader(name, trigger)
         source = QueueSource(

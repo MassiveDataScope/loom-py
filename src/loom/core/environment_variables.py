@@ -52,7 +52,7 @@ VERIFY_URL_VARIABLE: Final = "LOOM_VERIFY_URL"
 MIGRATOR_URL_VARIABLE: Final = "LOOM_MIGRATOR_URL"
 """Database URL ``loom schema audit drop-expired`` drops a partition with."""
 
-DB_PASSWORD_PREFIX: Final = "LOOM_DB_PASSWORD_"
+DB_PASSWORD_PREFIX: Final = "LOOM_DB_PASSWORD_"  # noqa: S105
 """Prefix of the variables holding a database login's password, by upper-case login."""
 
 HOST_SELECTORS: Final = frozenset(

@@ -14,6 +14,7 @@ from typing import (
 )
 
 from loom.core.errors import (
+    InternalError,
     InvalidType,
     PostCommitError,
     StoresNotCommittedError,
@@ -93,7 +94,8 @@ def transactional(
         try:
             async with SQLAlchemyUnitOfWork(manager):
                 scope = InvocationScope.find_current()
-                assert scope is not None and scope.post_commit is not None
+                if scope is None or scope.post_commit is None:
+                    raise InternalError("A unit of work opens a scope with a post-commit queue.")
                 scope.mutations = []
                 result = await method(self, *args, **kwargs)
                 pending = tuple(scope.mutations)

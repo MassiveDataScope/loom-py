@@ -16,7 +16,7 @@ from loom.core.model.redaction import mask_dsn
 if TYPE_CHECKING:
     from loom.core.config.context import ConfigContext
 
-EMBEDDED_PASSWORD_CHECK: Final = "loom.config.W001"
+EMBEDDED_PASSWORD_CHECK: Final = "loom.config.W001"  # noqa: S105
 """Id of the check warning about a password embedded in a configuration URL."""
 
 INSECURE_EXPORTER_CHECK: Final = "loom.config.W002"

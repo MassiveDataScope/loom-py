@@ -41,6 +41,13 @@ from tests.unit.http.doubles import ROLES_CLAIM
 _HS256_KEY = "k" * 32
 
 
+class _RefusingJwt:
+    """A pyjwt double whose signing fails the way a malformed key does."""
+
+    def encode(self, *_: object, **__: object) -> str:
+        raise ValueError("key bytes")
+
+
 class TestForIssuer:
     def test_derives_the_public_key_and_shares_every_matching_value(
         self, issuer_config: IssuerConfig, ed25519: KeyMaterial
@@ -430,6 +437,15 @@ class TestJwtIssuerConfig:
         """A malformed PEM fails at construction, not at the first login, with nothing chained."""
         with pytest.raises(ConfigError, match="not an unencrypted PEM private key") as refused:
             issuer_config(BROKEN_PEM)
+
+        assert (refused.value.__cause__, refused.value.__context__) == (None, None)
+
+    def test_a_key_that_cannot_sign_keeps_no_signer_error(
+        self, issuer_config: IssuerConfig, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(pyjwt, "encode", _RefusingJwt().encode)
+        with pytest.raises(ConfigError, match="cannot sign") as refused:
+            JwtIssuer(issuer_config(_HS256_KEY, JwtAlgorithm.HS256))
 
         assert (refused.value.__cause__, refused.value.__context__) == (None, None)
 

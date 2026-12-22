@@ -57,7 +57,7 @@ class ErrorCode(StrEnum):
     UNDECLARED_STORE_WRITE = "undeclared_store_write"
     UNCOMPOSED_STORE = "uncomposed_store"
     STORE_NOT_OPENED = "store_not_opened"
-    SECRET_NOT_GRANTED = "secret_not_granted"
+    SECRET_NOT_GRANTED = "secret_not_granted"  # noqa: S105
     NESTED_IDENTITY_MISMATCH = "nested_identity_mismatch"
     NESTED_ELEVATION = "nested_elevation"
     MALFORMED_JOB_MESSAGE = "malformed_job_message"

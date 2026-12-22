@@ -21,6 +21,7 @@ from loom.core.config.keys import INTERPOLATION
 from loom.core.config.resolver import fetched_name
 from loom.core.config.secret_reads import SecretOrigin
 from loom.core.config.secrets import SecretSource, ServiceSecrets
+from loom.core.errors import InternalError
 from loom.core.model import LoomFrozenStruct
 from loom.core.stores.catalog import (
     BACKEND_KEY,
@@ -267,7 +268,8 @@ class _ManifestBuilder:
         ``raw_message_delivery: false``, which its subscription must keep.
         """
         queue = trigger.queue
-        assert queue is not None
+        if queue is None:
+            raise InternalError("A queued trigger reads a queue.")
         event: dict[str, Any] = {"queue": queue.name}
         event.update({key: getattr(queue, key) for key in _MAPPING_KEYS})
         event["report_batch_item_failures"] = True
