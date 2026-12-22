@@ -42,4 +42,5 @@ class TestBytewaxImportGuard:
         message = result.stdout
         assert "'streaming' extra" in message
         assert "Python < 3.13" in message
+        assert '">=3.12,<3.13"' in message
         assert f"Python {sys.version_info.major}.{sys.version_info.minor}." in message
