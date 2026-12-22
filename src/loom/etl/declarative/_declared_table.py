@@ -43,11 +43,11 @@ class DeclaredTable:
         Raises:
             InvalidType: A model declares no ``__tablename__``.
         """
-        if isinstance(declaration, type):
-            return cls(TableRef(ModelDeclaration(declaration).table_name), declaration)
         if isinstance(declaration, TableRef):
             return cls(declaration)
-        return cls(TableRef(declaration))
+        if isinstance(declaration, (str, LogicalRef)):
+            return cls(TableRef(declaration))
+        return cls(TableRef(ModelDeclaration(declaration).table_name), declaration)
 
 
 @dataclass(frozen=True)

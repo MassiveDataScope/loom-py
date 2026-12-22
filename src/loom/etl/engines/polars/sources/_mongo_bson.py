@@ -28,9 +28,11 @@ from __future__ import annotations
 import logging
 import math
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, SupportsFloat, SupportsIndex, SupportsInt
+
+from typing_extensions import Buffer
 
 from loom.core.errors import InvalidType, InvalidValue
 from loom.etl.engines.polars.sources._serialization import _serialization_stats
@@ -77,12 +79,16 @@ def normalize_bson_doc(
 def _normalize_bson_type(value: object, depth: int, extjson: bool) -> object:
     """Handle unknown bson-origin types — dict-like via .items(), scalars to None."""
     type_name = type(value).__name__
-    if callable(getattr(value, "items", None)):
+    items = getattr(value, "items", None)
+    if callable(items):
         if type_name not in _warned_bson_types:
             _warned_bson_types.add(type_name)
             _log.warning(ETLEvent.BSON_MAPPING_UNKNOWN, extra={ETLKey.VALUE_TYPE: type_name})
         try:
-            return {str(k): _normalize(v, depth + 1, extjson) for k, v in value.items()}  # type: ignore[attr-defined]
+            pairs = items()
+            if not isinstance(pairs, Iterable):
+                raise InvalidType(f"{type_name}.items() returned no iterable of pairs.")
+            return {str(k): _normalize(v, depth + 1, extjson) for k, v in pairs}
         except (TypeError, AttributeError, ValueError) as exc:
             _log.warning(
                 ETLEvent.BSON_MAPPING_FAILED,
@@ -142,19 +148,19 @@ def _extjson_str(v: object) -> object:
 
 
 def _extjson_int(v: object) -> object:
-    if isinstance(v, bool):
+    if isinstance(v, bool) or not isinstance(v, (str, Buffer, SupportsInt, SupportsIndex)):
         return _EXTJSON_MISS
     try:
-        return int(v)  # type: ignore[call-overload]
+        return int(v)
     except (TypeError, ValueError, OverflowError):
         return _EXTJSON_MISS
 
 
 def _extjson_float(v: object) -> object:
-    if isinstance(v, bool):
+    if isinstance(v, bool) or not isinstance(v, (str, Buffer, SupportsFloat, SupportsIndex)):
         return _EXTJSON_MISS
     try:
-        parsed = float(v)  # type: ignore[arg-type]
+        parsed = float(v)
     except (TypeError, ValueError, OverflowError):
         return _EXTJSON_MISS
     return parsed if math.isfinite(parsed) else _EXTJSON_MISS
