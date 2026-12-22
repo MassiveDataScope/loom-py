@@ -11,7 +11,7 @@ from uvicorn import Config
 from uvicorn.protocols.http.h11_impl import H11Protocol
 from uvicorn.server import ServerState
 
-from loom.http.fastapi.sse import EventStreamResponse
+from loom.http.fastapi._sse import EventStreamResponse
 from loom.testing import make
 from tests.helpers.asgi import StalledClient, StreamingClient, http_scope
 from tests.unit.http.fastapi.doubles import BrokenPipeClient, HeldFrames

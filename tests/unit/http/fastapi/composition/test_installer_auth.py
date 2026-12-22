@@ -18,8 +18,8 @@ from loom.core.di.container import LoomContainer
 from loom.core.resources import Resource
 from loom.http.auth.abc import Authenticator
 from loom.http.auth.config import RestAuthConfig
+from loom.http.fastapi._auth.wiring import ResolvedAuth
 from loom.http.fastapi.app import create_app
-from loom.http.fastapi.auth.wiring import ResolvedAuth
 from loom.http.fastapi.runtime import FastAPIRuntime, RestDeclaration
 from loom.serverless.aws.lambda_ import LambdaRuntime
 from loom.serverless.aws.lambda_.triggers.http import LambdaHTTPHandler

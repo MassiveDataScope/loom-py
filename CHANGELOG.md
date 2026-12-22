@@ -683,9 +683,8 @@
   `ScopeProtectionRewriter(schema)` from `loom.stores.sqlalchemy.migrations`.
   Pass the instance as Alembic's `process_revision_directives` callback.
 - **core:** internal helpers leave the package exports: `loom.core.config` (`merge_resolvers`, `with_default_resolvers`, `default_resolvers`, `expand_config_glob`, `is_cloud_uri`, `parse_failure_detail`), `loom.core.logger` (`current_log_fields`), `loom.core.stores.repository` (`get_repository_registration`, `require_cursor_sort`), and `loom.core.environment` exports only `Environment`. The reference now states which names are public, and marks `loom.streaming` provisional.
-- **AI HTTP:** `loom.http.fastapi.agents.response` and
-  `loom.http.fastapi.agents.streaming` are internal adapter modules and have been
-  removed from the public reference.
+- **AI HTTP:** the agent response and streaming modules are internal adapter
+  modules and have been removed from the public reference.
 
 - **core:** `create_kernel(...)` is now `Kernel.create(...)` with the same keyword
   arguments. Calling it on a subclass builds an instance of that subclass. The
@@ -1238,11 +1237,10 @@
   when several installed check sets or composition checks share it.
 - **http:** the agent and A2A streams are served by `sse-starlette`, a new
   dependency of the `rest` extra, through
-  `loom.http.fastapi.sse.EventStreamResponse`. loom no longer keeps its own
+  an internal `EventStreamResponse`. loom no longer keeps its own
   connection, heartbeat or disconnect machinery: `with_heartbeats`,
   `HEARTBEAT_MS` and `HEARTBEAT_FRAME` are removed from
-  `loom.http.fastapi.agents.transport`, `HEARTBEAT_FRAME` from
-  `loom.http.fastapi.agents.streaming`, and `stream_sse(events)` no longer
+  the agent transport, `HEARTBEAT_FRAME` from the agent stream encoder, and `stream_sse(events)` no longer
   takes `heartbeat_ms`.
   - The frames are the same bytes. The comment frame `: ping` is now sent every
     15 s from the start of the stream, whether or not frames flow; before, the
@@ -1267,7 +1265,7 @@
   to keep the pings.
 - **http:** `mount_sql_endpoints(app, service=, config=, authenticator=, observability=)`
   is replaced by `SqlExposure(config, auth).mount_on(app, service, observability)`
-  (`loom.http.fastapi.sql.exposure`), where `auth` is the application's
+  (internal to `loom.http.fastapi`), where `auth` is the application's
   `ResolvedAuth`.
   - Building `SqlExposure` refuses endpoints the authentication cannot guard, so a
     hand-built one is checked like `create_app`'s: an identity-bound endpoint
@@ -1335,7 +1333,7 @@
     `result.with_builtin_output(output_type)`, `with_projected_output(...)` is
     `host.projected_events(name, events)`, and `result_payload(result)` is
     `result.wire_payload`.
-  - `loom.ai.transport` moved to `loom.http.fastapi.agents.transport`, with
+  - `loom.ai.transport` moved into the internal agent transport of `loom.http.fastapi`, with
     `require_caller`; `AgentHost.run_and_annotate` is `projected_run`, which
     also projects the output.
   - `require_authenticator` and `require_jwt_audience` are one
@@ -1511,31 +1509,18 @@
   values and config keys are unchanged. `loom.rest.fastapi` and `loom.ai.fastapi`
   are gone, `loom.ai.fastapi` re-exports included.
   **Migration:** change the import paths:
-  - `loom.rest.fastapi.auto` → `loom.http.fastapi.app` (`create_app`,
-    `describe_fastapi_app`);
-  - `loom.rest.fastapi.app.CompiledApi` → `loom.http.fastapi.runtime.CompiledApi`;
-  - `loom.rest.fastapi.runtime` → `loom.http.fastapi.runtime`;
-  - `loom.rest.fastapi.response` → `loom.http.fastapi.response`;
-  - `loom.rest.fastapi._errors` → `loom.http.fastapi.error_handlers`;
-  - `loom.rest.fastapi.health` → `loom.http.fastapi.health`;
-  - `loom.rest.fastapi._auto_auth` → `loom.http.fastapi.auth.wiring`;
-  - `loom.rest.fastapi._exclusions` → `loom.http.fastapi.auth.exclusions`;
-  - `loom.rest.fastapi.router` → `loom.http.fastapi.rest.router`;
-  - `loom.rest.fastapi.openapi` → `loom.http.fastapi.rest.openapi`;
-  - `loom.rest.fastapi.sql` → `loom.http.fastapi.sql.endpoints`;
-  - `loom.rest.fastapi._auto_sql` → `loom.http.fastapi.sql.exposure`;
-  - `loom.rest.fastapi._auto_ai` → `loom.http.fastapi.agents.publication`;
-  - `loom.ai.fastapi.{endpoints,response,streaming}` →
-    `loom.http.fastapi.agents.{endpoints,response,streaming}`; the names
-    `loom.ai.fastapi` re-exported (`mount_agent_endpoints`, `AgentJSONResponse`,
-    `encode_sse_event`, `stream_sse`) are imported from those modules, and
-    `HEARTBEAT_FRAME` from `loom.ai.transport`, which defines it;
-  - `loom.ai.a2a.server` → `loom.http.fastapi.a2a.server`;
-  - `loom.ai.a2a._binding`, `._handlers`, `._rpc` →
-    `loom.http.fastapi.a2a.binding`, `.handlers`, `.rpc`.
+  - `loom.rest.fastapi.auto` → `loom.http.fastapi.app` (`create_app`);
+    `describe_fastapi_app` is no longer public and has no replacement;
+  - `loom.rest.fastapi.runtime` → `loom.http.fastapi.runtime` (`FastAPIRuntime`).
+  The rest of the adapter is internal to `loom.http.fastapi`, with no public
+  path: the JSON and event-stream responses, the error handlers, the health
+  endpoint, the authentication wiring, the REST router and its OpenAPI, the SQL
+  endpoints, the agent endpoints and stream, and the A2A server
+  (`loom.ai.fastapi` and `loom.ai.a2a.server` included). Declare agents in
+  `loom.ai.config` and serve them with `create_app`.
   `loom.ai.a2a.card` and `loom.ai.a2a.events` stay. The loggers of the moved
   modules take their new module names, e.g. `loom.http.fastapi.runtime` instead
-  of `loom.rest.fastapi.runtime` and `loom.http.fastapi.agents.streaming`
+  of `loom.rest.fastapi.runtime` and `loom.http.fastapi._agents.streaming`
   instead of `loom.ai.fastapi.streaming`; a per-logger level set under an old
   name no longer matches.
 - **http:** Authentication, the HTTP error mapper, CORS, the trace id middleware
@@ -1556,6 +1541,18 @@
   - `loom.ai._transport` → `loom.ai.transport`.
   The loggers of the moved modules take their new module names, e.g.
   `loom.http.auth._jwt` instead of `loom.rest.auth.jwt`.
+- **http:** `loom.http.fastapi.error_handlers`, `.health`, `.response` and
+  `.sse`, and the packages `loom.http.fastapi.rest`, `.sql`, `.auth`, `.agents`
+  and `.a2a`, are internal and take a leading underscore (`_error_handlers`,
+  `_rest`, ...), with no alias. Only `loom.http.fastapi.app` (`create_app`) and
+  `loom.http.fastapi.runtime` (`FastAPIRuntime`) are public. Their loggers take
+  the new module names, e.g. `loom.http.fastapi._agents.streaming`. Where a
+  generated request body shares its OpenAPI component name with another
+  model, the component name carries the module path, which now reads
+  `loom.http.fastapi._rest.openapi.<Name>Request` instead of
+  `loom.http.fastapi.rest.openapi.<Name>Request`.
+  **Migration:** serve the application with `create_app` or `FastAPIRuntime`;
+  update stored OpenAPI references to the new component names.
 - **http:** `loom.http.asgi`, `loom.http.cors`, `loom.http.json` and
   `loom.http.auth.jwt` are internal and become `loom.http._asgi`,
   `loom.http._cors`, `loom.http._json` and `loom.http.auth._jwt`, with no
@@ -2124,7 +2121,7 @@
   - `range_partitions(...)` → `PartitionRange.from_date_range(...)`. `partition_name(...)` → `PartitionRange.name_for(...)`. Pass a `PartitionInterval` to `name_for`. Direct strings raise `AttributeError`. Parse interval text at the caller with `PartitionInterval.parse(text)`.
   - `audited_table(model, ...)` → `AuditedTable.from_model(model, ...)`.
   - `is_audited(model)` → `ModelDeclaration(model).is_audited`.
-- **rest:** `loom.rest` imports no web framework and no extra, so `import loom.rest`, `loom.rest.errors` and every `loom.celery` module load with FastAPI and Starlette absent. `HttpErrorMapper.to_http(error)` is `HttpErrorMapper.response_for(error)`, which returns the framework-neutral `HttpErrorResponse` instead of an `HTTPException`; the reply gains `fields`, the typed and public detail fields as ordered `(key, value)` pairs, a shallow snapshot of field bindings taken when the error is mapped, and one `detail()` builds every error detail; `HttpErrorResponse` raises `ValueError` on construction when a field uses a reserved detail key. The mapper logs a conflicting `public_detail()` declaration and returns a fixed 500. `HttpErrorMapper.http_exception_of(response)` is `response.to_exception(HTTPException)`, the only conversion to `HTTPException`. Removed with no alias or replacement: `loom.rest.dispatcher` with `RestUseCaseDispatcher` and its `error_mapper=` hook (a custom mapper is no longer pluggable; the generated routes are the REST entry point), and `loom.core.transport` with `UseCaseDispatcher` and `ExecutionRequest`. `loom.rest.parser` with `PydanticCommandParser` is removed; `Command.from_payload(payload)` turns a payload into a command. `loom.rest.constants.PROFILE_DEFAULT` is removed. `loom.rest.fastapi.response.created_response(created)` is `MsgspecJSONResponse.from_created(created)`. The private `loom.rest.fastapi._errors.internal_error_response()` is now the public `MsgspecJSONResponse.internal_error()`. Public detail fields are materialized before the mapper computes headers. The status, headers, detail key order and key objects, causes and wire bytes of every error are unchanged; the one disclosed difference is trace timing: the active trace id is now read when the detail is built, after `public_detail()` runs, so an application `public_detail()` that changes the trace id is seen in the reply (it was read before). The `app.rest` deploy checks (`loom check --deploy`) no longer need FastAPI installed: a declared `app.rest` is checked instead of failing on a missing `loom-kernel[rest]`.
+- **rest:** `loom.rest` imports no web framework and no extra, so `import loom.rest`, `loom.rest.errors` and every `loom.celery` module load with FastAPI and Starlette absent. `HttpErrorMapper.to_http(error)` is `HttpErrorMapper.response_for(error)`, which returns the framework-neutral `HttpErrorResponse` instead of an `HTTPException`; the reply gains `fields`, the typed and public detail fields as ordered `(key, value)` pairs, a shallow snapshot of field bindings taken when the error is mapped, and one `detail()` builds every error detail; `HttpErrorResponse` raises `ValueError` on construction when a field uses a reserved detail key. The mapper logs a conflicting `public_detail()` declaration and returns a fixed 500. `HttpErrorMapper.http_exception_of(response)` is `response.to_exception(HTTPException)`, the only conversion to `HTTPException`. Removed with no alias or replacement: `loom.rest.dispatcher` with `RestUseCaseDispatcher` and its `error_mapper=` hook (a custom mapper is no longer pluggable; the generated routes are the REST entry point), and `loom.core.transport` with `UseCaseDispatcher` and `ExecutionRequest`. `loom.rest.parser` with `PydanticCommandParser` is removed; `Command.from_payload(payload)` turns a payload into a command. `loom.rest.constants.PROFILE_DEFAULT` is removed. `loom.rest.fastapi.response.created_response(created)` is removed with no public replacement; the JSON response is internal to `loom.http.fastapi`. Public detail fields are materialized before the mapper computes headers. The status, headers, detail key order and key objects, causes and wire bytes of every error are unchanged; the one disclosed difference is trace timing: the active trace id is now read when the detail is built, after `public_detail()` runs, so an application `public_detail()` that changes the trace id is seen in the reply (it was read before). The `app.rest` deploy checks (`loom check --deploy`) no longer need FastAPI installed: a declared `app.rest` is checked instead of failing on a missing `loom-kernel[rest]`.
 
 - **model:** Read `ModelDeclaration` metadata as properties by dropping the call parentheses.
   The examples below show the property names and replacements for the removed
@@ -2411,9 +2408,9 @@
   parameter (`class Health(RestInterface)`) is not a template. Before, the
   specialisation found no model, and a template that wrote no route was itself
   refused at start-up.
-- **http:** `loom.http.fastapi.agents.endpoints` publishes `AgentRunRequest`, the
-  `/run` and `/stream` body, and `RUN_ERROR_STATUS`, the total table of the HTTP
-  status each run-error code answers with. The statuses are unchanged; the
+- **http:** the agent endpoints read one body, `AgentRunRequest`, for `/run` and
+  `/stream`, and one total table, `RUN_ERROR_STATUS`, gives the HTTP status each
+  run-error code answers with. The statuses are unchanged; the
   deliberate `500`s are now listed in it.
 - **etl:** `ETLRunner` loads the ETL engine once per runner from the root's
   `installed` entry points and uses it for backends, lineage, and client commands.
@@ -2555,17 +2552,18 @@
   leaves before reading it.
 
 - **http:** The names that cross modules in `loom.http.fastapi` and
-  `loom.http.auth` are public and say what they hold. Behaviour and config keys
+  `loom.http.auth` drop their leading underscore and say what they hold; those
+  in the internal modules of `loom.http.fastapi` stay internal. Behaviour and config keys
   are unchanged; the Prometheus scrape path still comes from
   `observability.prometheus.config.path`.
-  - `_AuthWiring` → `ResolvedAuth` (`loom.http.fastapi.auth.wiring`);
+  - `_AuthWiring` → `ResolvedAuth` (`loom.http.fastapi._auth.wiring`);
   - `_RestConfig` → `RestConfig` and `_RestMetrics` → `PrometheusMetrics`
     (`loom.http.fastapi.runtime`), with `PrometheusMetrics.path` →
     `scrape_path`, `build_execution_observer` → `execution_observer` and
     `build_pool_metrics` → `pool_metrics`;
   - `_RestAuthConfig` → `RestAuthConfig` (`loom.http.auth.config`);
   - `_ResolvedRoute` → `RouteBinding` and `_RouteHandler` → `RouteHandler`
-    (`loom.http.fastapi.rest.router`);
+    (`loom.http.fastapi._rest.router`);
   - `RestConfig.documentation_paths` → `default_auth_exclusions`.
 
 - **REST:** Route compilation resolves pagination, profiles, roles, and query

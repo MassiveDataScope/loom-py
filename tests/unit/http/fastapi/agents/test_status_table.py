@@ -5,7 +5,7 @@ from __future__ import annotations
 from types import MappingProxyType
 
 from loom.ai.errors import AgentRunErrorCode
-from loom.http.fastapi.agents.endpoints import RUN_ERROR_STATUS
+from loom.http.fastapi._agents.endpoints import RUN_ERROR_STATUS
 
 _PUBLISHED_STATUS = MappingProxyType(
     {

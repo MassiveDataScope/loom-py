@@ -10,7 +10,7 @@ Two properties are deliberate and load-bearing:
   type's name at run time, would be reflection on the most frequent event of
   the whole pillar.
 * Encoding is all this module owns. The connection, its pings and its end on
-  disconnect belong to :class:`~loom.http.fastapi.sse.EventStreamResponse`.
+  disconnect belong to :class:`~loom.http.fastapi._sse.EventStreamResponse`.
 """
 
 from __future__ import annotations
@@ -23,9 +23,7 @@ from loom.ai.abc import TERMINAL_EVENTS, AgentEvent, ErrorEvent
 from loom.ai.event import AiEvent
 from loom.http._json import ENCODER
 
-__all__ = ["encode_sse_event", "stream_sse"]
-
-_logger = logging.getLogger("loom.http.fastapi.agents.streaming")
+_logger = logging.getLogger("loom.http.fastapi._agents.streaming")
 
 _EVENT_PREFIX: Final[bytes] = b"event: "
 _DATA_PREFIX: Final[bytes] = b"\ndata: "

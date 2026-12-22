@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from loom.http.fastapi.agents.response import AgentJSONResponse
+from loom.http.fastapi._agents.response import AgentJSONResponse
 from tests.unit.http.fastapi.agents.doubles import TextOnlyValue
 
 

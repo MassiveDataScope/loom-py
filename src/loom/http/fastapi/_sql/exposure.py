@@ -9,8 +9,8 @@ from fastapi import FastAPI
 from loom.core.observability.observability import Observability
 from loom.core.stores.sql import SqlConfig
 from loom.core.stores.sql.service import SqlQueryService
-from loom.http.fastapi.auth.wiring import ResolvedAuth
-from loom.http.fastapi.sql.endpoints import SqlEndpoint
+from loom.http.fastapi._auth.wiring import ResolvedAuth
+from loom.http.fastapi._sql.endpoints import SqlEndpoint
 
 
 @dataclass(frozen=True, slots=True)

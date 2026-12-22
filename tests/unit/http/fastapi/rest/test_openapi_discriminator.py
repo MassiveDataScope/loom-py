@@ -140,7 +140,7 @@ class TestRequestSchema:
         document = openapi_document(FooCommands)
 
         assert document.request_schema("/foo/") == {
-            "$ref": f"{COMPONENT_REF}loom.http.fastapi.rest.openapi.FooRequest"
+            "$ref": f"{COMPONENT_REF}loom.http.fastapi._rest.openapi.FooRequest"
         }
 
     def test_publishing_leaves_the_command_class_unchanged(

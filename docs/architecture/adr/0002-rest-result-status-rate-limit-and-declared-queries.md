@@ -645,5 +645,5 @@ the cursor binding and the error documentation.
 Estimated effort: `Created` 0.5 day; `RateLimited` 0.5 day; `Query()` with
 `from_query`, compiler checks and OpenAPI 2 days; tests included.
 
-> Renamed in 12.0.0: LoomRestAdapter → RestUseCaseDispatcher, _RouteRuntime → RouteBinding, module rest/fastapi/router_runtime.py → http/fastapi/rest/router.py.
+> Renamed in 12.0.0: LoomRestAdapter → RestUseCaseDispatcher, _RouteRuntime → RouteBinding, module rest/fastapi/router_runtime.py → http/fastapi/rest/router.py. Later in 12.0.0 the http/fastapi internals take a leading underscore: rest/, sql/, agents/, error_handlers.py and health.py → _rest/, _sql/, _agents/, _error_handlers.py and _health.py.
 > Removed later: `RestUseCaseDispatcher` and its `error_mapper=` hook, with `loom.core.transport`; the generated routes are the REST entry point. `HttpErrorMapper.to_http` is `response_for`, which returns a framework-neutral `HttpErrorResponse`.

@@ -1,6 +1,6 @@
 """The router hands the verified caller to the executor, one per request.
 
-``loom.http.fastapi.rest.router`` is the single place in the REST layer that reads the
+``loom.http.fastapi._rest.router`` is the single place in the REST layer that reads the
 ambient identity; from there the caller travels as an explicit argument.  These
 tests pin that hand-off and, above all, that two concurrent requests never see
 each other's caller.

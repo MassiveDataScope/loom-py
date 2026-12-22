@@ -720,7 +720,7 @@ What the hotfix did where this ADR left a choice, and what it found:
 4. **The ETL historify checks sharing `INVALID_TARGET_TYPE`.** Decided: each
    gets its own code in the 2.x hotfix.
 
-> Renamed in 12.0.0: modules rest/fastapi/router_runtime.py → http/fastapi/rest/router.py, ai/runtime/ → ai/execution/, etl/backends/ → etl/engines/.
+> Renamed in 12.0.0: modules rest/fastapi/router_runtime.py → http/fastapi/rest/router.py, ai/runtime/ → ai/execution/, etl/backends/ → etl/engines/. Later in 12.0.0 the http/fastapi internals take a leading underscore: rest/, sql/, agents/, error_handlers.py and health.py → _rest/, _sql/, _agents/, _error_handlers.py and _health.py.
 
 
 ## Amendment (spec 022): the marker base

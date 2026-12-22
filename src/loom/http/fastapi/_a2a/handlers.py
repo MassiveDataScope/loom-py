@@ -26,10 +26,10 @@ from loom.core.observability.event import Scope
 from loom.core.observability.observability import Observability
 from loom.core.tracing import get_trace_id
 from loom.http._json import ENCODER
-from loom.http.fastapi.a2a.binding import PublishedAgent
-from loom.http.fastapi.a2a.rpc import RpcEnvelope, RpcFault
-from loom.http.fastapi.agents.response import AgentJSONResponse
-from loom.http.fastapi.sse import EventStreamResponse
+from loom.http.fastapi._a2a.binding import PublishedAgent
+from loom.http.fastapi._a2a.rpc import RpcEnvelope, RpcFault
+from loom.http.fastapi._agents.response import AgentJSONResponse
+from loom.http.fastapi._sse import EventStreamResponse
 
 _logger = logging.getLogger(__name__)
 

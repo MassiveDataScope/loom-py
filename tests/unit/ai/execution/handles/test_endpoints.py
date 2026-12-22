@@ -13,8 +13,8 @@ _ENDPOINTS = tuple(
     sorted(
         path
         for folder in (
-            SRC / "http" / "fastapi" / "agents",
-            SRC / "http" / "fastapi" / "a2a",
+            SRC / "http" / "fastapi" / "_agents",
+            SRC / "http" / "fastapi" / "_a2a",
             SRC / "ai" / "a2a",
         )
         for path in folder.glob("*.py")

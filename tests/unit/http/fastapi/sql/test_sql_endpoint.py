@@ -183,7 +183,7 @@ class TestSqlEndpointErrorBodies:
 
         response = post_sql(client)
 
-        entries = CapturedLog(caplog, "loom.http.fastapi.sql.endpoints").entries
+        entries = CapturedLog(caplog, "loom.http.fastapi._sql.endpoints").entries
         assert (response.status_code, response.json(), entries[1:]) == (
             500,
             {

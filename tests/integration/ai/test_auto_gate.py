@@ -2,7 +2,7 @@
 
 Drives :func:`loom.http.fastapi.app.create_app` over a temporary project whose
 ``ai:`` section exposes one agent, mirroring
-``tests/unit/http/fastapi/sql/test_sql_endpoint_auth_gate.py``. The engine entry point is
+``tests/unit/http/fastapi/_sql/test_sql_endpoint_auth_gate.py``. The engine entry point is
 faked in-process: no provider SDK, no network, no credential.
 
 An agent in ``ai.a2a.expose`` is announced to the internet with a card naming

@@ -1,6 +1,6 @@
 """HTTP surface of the agent host: ``/run``, ``/stream`` and ``/health``.
 
-Mirrors :meth:`loom.http.fastapi.sql.exposure.SqlExposure.mount_on`. Mounting is a double
+Mirrors :meth:`loom.http.fastapi._sql.exposure.SqlExposure.mount_on`. Mounting is a double
 opt-in — an agent needs ``enabled`` **and** a named ``auth`` in ``ai.endpoints``
 — every mount is announced with a WARNING carrying its security state, and an
 agent that opts in without a usable authenticator aborts start-up instead of
@@ -16,7 +16,7 @@ Two request-path rules:
 * The body is capped **while it is read**. The declared ``Content-Length`` is a
   fast path for honest clients, never the cap.
 
-The caller check comes from :mod:`loom.http.fastapi.agents.transport` and the cap from
+The caller check comes from :mod:`loom.http.fastapi._agents.transport` and the cap from
 :class:`~loom.http._asgi.RequestBodyLimit`, both shared with the A2A surface:
 they are properties of an agent transport, not of this wire protocol.
 """
@@ -56,15 +56,15 @@ from loom.core.observability.observability import Observability
 from loom.core.tracing import get_trace_id
 from loom.http._asgi import RequestBodyLimit
 from loom.http.errors import INTERNAL_ERROR_MESSAGE, HttpErrorMapper
-from loom.http.fastapi.agents.response import AgentJSONResponse, error_response
-from loom.http.fastapi.agents.streaming import encode_sse_event, stream_sse
-from loom.http.fastapi.agents.transport import (
+from loom.http.fastapi._agents.response import AgentJSONResponse, error_response
+from loom.http.fastapi._agents.streaming import encode_sse_event, stream_sse
+from loom.http.fastapi._agents.transport import (
     BODY_OVERHEAD_BYTES,
     TransportError,
     require_caller,
 )
-from loom.http.fastapi.auth.wiring import ResolvedAuth
-from loom.http.fastapi.sse import EventStreamResponse
+from loom.http.fastapi._auth.wiring import ResolvedAuth
+from loom.http.fastapi._sse import EventStreamResponse
 
 _logger = logging.getLogger(__name__)
 

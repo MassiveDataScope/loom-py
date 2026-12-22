@@ -12,8 +12,8 @@ import msgspec
 import pytest
 
 from loom.ai.abc import StateShape
-from loom.http.fastapi.agents.endpoints import AgentRunRequest
-from loom.http.fastapi.agents.transport import TransportError
+from loom.http.fastapi._agents.endpoints import AgentRunRequest
+from loom.http.fastapi._agents.transport import TransportError
 from loom.testing import make
 from tests.helpers.agents import OPEN_STATE_SHAPE, SCHEMA_STATE_SHAPE
 

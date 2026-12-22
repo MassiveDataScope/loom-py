@@ -1,6 +1,6 @@
 """Single-pass JSON response for the agent endpoints.
 
-:class:`~loom.http.fastapi.response.MsgspecJSONResponse` raises on any type
+:class:`~loom.http.fastapi._response.MsgspecJSONResponse` raises on any type
 ``msgspec`` cannot encode natively, and an agent's answer is decoded from the
 model's output into whatever shape the artifact declared — including backend
 types that arrive through a capability. A bodyless 500 at the last moment of a
@@ -13,7 +13,7 @@ from __future__ import annotations
 from starlette.responses import Response
 
 from loom.http._json import ENCODER
-from loom.http.fastapi.response import MsgspecJSONResponse
+from loom.http.fastapi._response import MsgspecJSONResponse
 
 
 class AgentJSONResponse(MsgspecJSONResponse):

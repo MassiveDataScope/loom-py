@@ -6,7 +6,7 @@ import pkgutil
 
 import pytest
 
-from loom.http.fastapi.response import MsgspecJSONResponse
+from loom.http.fastapi._response import MsgspecJSONResponse
 
 
 class TestRemovedSurface:
@@ -17,8 +17,8 @@ class TestRemovedSurface:
             "loom.core.transport",
             "loom.http.errors:HttpErrorMapper.to_http",
             "loom.http.errors:HttpErrorMapper.http_exception_of",
-            "loom.http.fastapi.error_handlers:internal_error_response",
-            "loom.http.fastapi.response:created_response",
+            "loom.http.fastapi._error_handlers:internal_error_response",
+            "loom.http.fastapi._response:created_response",
             "loom.rest:PydanticCommandParser",
             "loom.rest.parser",
             "loom.rest._constants:PROFILE_DEFAULT",

@@ -14,7 +14,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from loom.http.fastapi import health as health_module
+from loom.http.fastapi import _health as health_module
 from loom.http.fastapi.app import create_app
 from loom.rest._selection import InterfaceCompilationError
 from tests.helpers.auth_installer import CUSTOM_AUTH, AuthInstaller

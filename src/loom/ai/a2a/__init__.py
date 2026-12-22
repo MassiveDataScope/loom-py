@@ -4,7 +4,7 @@ Holds the card projection and the event projection, both derived from the
 compiled :class:`~loom.ai.compiler.AgentPlan` alone. Neither imports an
 A2A SDK nor a web framework, so importing this package on a base installation
 succeeds and the redaction guarantee is unit-testable. The inbound entry is
-:mod:`loom.http.fastapi.a2a.server`, behind the ``ai-a2a`` extra; it is not
+:mod:`loom.http.fastapi`, behind the ``ai-a2a`` extra; it is not
 re-exported here.
 """
 

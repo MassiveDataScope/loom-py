@@ -47,5 +47,3 @@ Interoperability
    :toctree: generated
 
    loom.ai.a2a
-   loom.http.fastapi.agents.endpoints
-   loom.http.fastapi.a2a.server

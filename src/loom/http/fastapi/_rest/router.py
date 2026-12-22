@@ -20,7 +20,7 @@ compiled route.  Each handler:
    :class:`~loom.core.use_case.factory.UseCaseFactory`, only once the request
    parameters are valid.
 6. Drives execution through :class:`~loom.core.engine.executor.UseCaseExecutor`.
-7. Returns a :class:`~loom.http.fastapi.response.MsgspecJSONResponse`: a
+7. Returns a :class:`~loom.http.fastapi._response.MsgspecJSONResponse`: a
    :class:`~loom.core.use_case.Created` result answers ``201`` with its
    ``value``, any other result the route's ``status_code``.
 
@@ -73,8 +73,8 @@ from loom.http._asgi import MALFORMED_BODY_ERRORS, BodyTooLarge, HttpErrorRespon
 from loom.http.auth.middleware import RequestCaller
 from loom.http.errors import HttpErrorMapper
 from loom.http.event import HttpEvent
-from loom.http.fastapi.response import MsgspecJSONResponse
-from loom.http.fastapi.rest.openapi import QUERY_SPEC_PARAMETER_NAMES, RouteOpenAPI
+from loom.http.fastapi._response import MsgspecJSONResponse
+from loom.http.fastapi._rest.openapi import QUERY_SPEC_PARAMETER_NAMES, RouteOpenAPI
 from loom.rest._compiler import CompiledRoute
 from loom.rest._constants import QueryParam
 

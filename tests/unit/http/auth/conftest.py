@@ -19,8 +19,8 @@ from loom.http.auth.errors import AuthenticationUnavailable, InvalidCredentials
 from loom.http.auth.issuer import JwtIssuer
 from loom.http.auth.keys import JwtAlgorithm, JwtPublicKey, Key
 from loom.http.auth.middleware import AuthenticationMiddleware, RequestCaller
-from loom.http.fastapi.auth.wiring import ResolvedAuth
-from loom.http.fastapi.error_handlers import register_error_handlers
+from loom.http.fastapi._auth.wiring import ResolvedAuth
+from loom.http.fastapi._error_handlers import register_error_handlers
 from loom.testing import make
 from loom.testing.jwt_auth import TEST_AUDIENCE, TEST_ISSUER, JwtTestAuth
 from tests.helpers.asgi import http_scope

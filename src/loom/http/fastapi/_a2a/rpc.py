@@ -28,7 +28,7 @@ from starlette.responses import Response
 from loom.ai.errors import AgentRunErrorCode
 from loom.core.model import LoomFrozenStruct
 from loom.http.errors import INTERNAL_ERROR_MESSAGE
-from loom.http.fastapi.agents.response import AgentJSONResponse
+from loom.http.fastapi._agents.response import AgentJSONResponse
 
 _JSONRPC_VERSION: Final = "2.0"
 

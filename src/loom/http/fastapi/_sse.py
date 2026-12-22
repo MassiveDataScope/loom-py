@@ -22,8 +22,6 @@ from sse_starlette.sse import SendTimeoutError
 from starlette.requests import ClientDisconnect
 from starlette.types import Message, Receive, Scope, Send
 
-__all__ = ["EventStreamResponse"]
-
 _SEND_TIMEOUT_SECONDS = 5.0
 
 

@@ -5,7 +5,7 @@ project. ``create_app`` must not open any network connection: the ClickHouse
 registry is only entered during the app lifespan, which these tests never start.
 
 :class:`TestSqlExposureRefusals` builds and mounts a
-:class:`~loom.http.fastapi.sql.exposure.SqlExposure` directly: the same
+:class:`~loom.http.fastapi._sql.exposure.SqlExposure` directly: the same
 invariants must hold for a hand-written composition root, where no YAML gate
 ever runs.
 """
@@ -24,10 +24,10 @@ from loom.core.di.container import LoomContainer
 from loom.core.stores.sql.config import SqlConfig, SqlConnectionConfig
 from loom.http.auth.abc import Authenticator
 from loom.http.auth.middleware import AuthenticationMiddleware
+from loom.http.fastapi._auth.wiring import ResolvedAuth
+from loom.http.fastapi._sql.exposure import SqlExposure
 from loom.http.fastapi.app import create_app
-from loom.http.fastapi.auth.wiring import ResolvedAuth
 from loom.http.fastapi.runtime import FastAPIRuntime, RestDeclaration
-from loom.http.fastapi.sql.exposure import SqlExposure
 from loom.serverless.aws.lambda_.interfaces import HttpService
 from loom.testing import make
 from tests.helpers.auth_installer import AuthInstaller
