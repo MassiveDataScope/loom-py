@@ -31,7 +31,7 @@ from loom.core.stores.catalog import (
     StoreSpec,
 )
 from loom.jobs.aws.queue import QueueConfig
-from loom.rest.selection import UncomposableDeclaration
+from loom.rest._selection import UncomposableDeclaration
 from loom.serverless.aws.lambda_.interfaces import HttpService
 from loom.serverless.aws.lambda_.services import (
     DEFAULT_MAXIMUM_EVENT_AGE_S,
@@ -219,7 +219,7 @@ class _ManifestBuilder:
         queues: Mapping[str, QueueConfig],
         jobs: ServiceJobs,
     ) -> None:
-        from loom.rest.discovery import RestRoutes
+        from loom.rest._discovery import RestRoutes
 
         self._project = project
         self._declared = declared

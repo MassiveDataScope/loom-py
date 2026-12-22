@@ -1,6 +1,6 @@
 """RestInterface compiler.
 
-Compiles the routes a :class:`~loom.rest.selection.RouteSelection` serves into
+Compiles the routes a :class:`~loom.rest._selection.RouteSelection` serves into
 :class:`CompiledRoute` records at startup.  The selection already refused what
 needs no plan (prefix, empty or duplicate declarations, collisions, disable
 targets).  No reflection or validation occurs after compilation.
@@ -46,16 +46,16 @@ from loom.core.stores.repository import PaginationMode
 from loom.core.stores.repository.cursor import cursor_carries
 from loom.core.stores.repository.query import CursorResult, PageResult, QuerySpec
 from loom.core.use_case.field_ref import FieldRef
-from loom.rest.constants import LIMIT_DEFAULT, QueryParam
-from loom.rest.event import RestEvent
-from loom.rest.model import ALL, DeclaredFields, RestApiDefaults, RestInterface, RestRoute
-from loom.rest.selection import (
+from loom.rest._constants import LIMIT_DEFAULT, QueryParam
+from loom.rest._selection import (
     InterfaceCompilationError,
     KeyedRoute,
     PathParameter,
     RouteKey,
     RouteSelection,
 )
+from loom.rest.event import RestEvent
+from loom.rest.model import ALL, DeclaredFields, RestApiDefaults, RestInterface, RestRoute
 
 _logger = logging.getLogger(__name__)
 

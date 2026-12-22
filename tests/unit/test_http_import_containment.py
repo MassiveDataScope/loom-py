@@ -59,7 +59,7 @@ class TestHttpImportContainment:
             (["loom.http.fastapi.agents.transport"], "fastapi"),
             (["loom.rest"], "fastapi,starlette,pydantic"),
             (_CELERY_MODULES, "fastapi,starlette,pydantic"),
-            (["loom.rest.discovery"], "fastapi,starlette,pydantic,loom.rest.compiler"),
+            (["loom.rest._discovery"], "fastapi,starlette,pydantic,loom.rest._compiler"),
         ],
         ids=["http", "ai-transport", "rest", "celery", "rest-discovery"],
     )

@@ -2,7 +2,7 @@
 
 Every test drives :func:`loom.http.fastapi.app.create_app` end to end: real
 discovery, a real :class:`~loom.core.engine.compiler.UseCaseCompiler`, a real
-:class:`~loom.rest.compiler.RestInterfaceCompiler`, a real ``FastAPI`` app
+:class:`~loom.rest._compiler.RestInterfaceCompiler`, a real ``FastAPI`` app
 over an in-memory SQLite database. There is no edge to fake here the way the
 AI pillar fakes the model and the network — route mounting and CRUD
 generation are exactly what this suite exists to prove.

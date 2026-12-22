@@ -14,9 +14,9 @@ from loom.core.identity import Identity
 from loom.core.stores.repository.registration import classify_key
 from loom.core.use_case.factory import UseCaseFactory, main_repository
 from loom.http.fastapi.runtime import CompiledApi
-from loom.rest.compiler import CompiledRoute, RestInterfaceCompiler
+from loom.rest._compiler import CompiledRoute, RestInterfaceCompiler
+from loom.rest._selection import RouteSelection, RouteSources
 from loom.rest.model import RestApiDefaults, RestInterface
-from loom.rest.selection import RouteSelection, RouteSources
 from loom.testing import make
 from tests.helpers.asgi import FixedIdentityMiddleware
 

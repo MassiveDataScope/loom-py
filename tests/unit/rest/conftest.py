@@ -26,9 +26,9 @@ from loom.core.stores.repository.capabilities import (
 )
 from loom.core.stores.repository.registry import repository_for
 from loom.http.fastapi.app import create_app
+from loom.rest._compiler import RestInterfaceCompiler
+from loom.rest._config import RestRouteConfig
 from loom.rest.autocrud import GeneratedCrud
-from loom.rest.compiler import RestInterfaceCompiler
-from loom.rest.config import RestRouteConfig
 from loom.rest.model import RestInterface
 from loom.testing import make
 from tests.helpers.compiled_routes import (

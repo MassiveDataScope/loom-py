@@ -347,7 +347,7 @@
         "lineCount": 1
       }
     ],
-    "src/loom/rest/config.py": [
+    "src/loom/rest/_config.py": [
       {
         "rule": "invalid-type-form",
         "startColumn": 29,

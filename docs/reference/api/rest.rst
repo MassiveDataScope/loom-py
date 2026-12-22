@@ -8,7 +8,6 @@ REST declarations
    :toctree: generated
 
    loom.rest.model
-   loom.rest.compiler
    loom.rest.autocrud
 
 FastAPI adapter

@@ -28,7 +28,7 @@ from loom.core.model import msgspec_type
 from loom.core.model._json_schema import DEFS, definition, is_scalar
 from loom.core.model.inference import Annotation
 from loom.core.use_case.use_case import UseCase
-from loom.rest.constants import QueryParam
+from loom.rest._constants import QueryParam
 from loom.rest.model import RestInterface, RestRoute
 
 _MAX_LISTED_CANDIDATES = 20
@@ -443,7 +443,7 @@ class RouteSources:
         python: Declarations of ``RestInterface`` subclasses written in code.
             Selected first, deterministically.
         config: Declarations of interfaces built from ``app.rest.interfaces``
-            (see :mod:`loom.rest.config`). Selected after *python*.
+            (see :mod:`loom.rest._config`). Selected after *python*.
     """
 
     python: tuple[DeclaredInterface, ...] = ()
@@ -559,15 +559,3 @@ class RouteSources:
         omitted = len(candidates) - len(shown)
         suffix = f", and {omitted} more" if omitted else ""
         return f"eligible routes are: {rendered}{suffix}."
-
-
-__all__ = [
-    "DeclaredInterface",
-    "InterfaceCompilationError",
-    "KeyedRoute",
-    "RouteKey",
-    "RouteSelection",
-    "RouteSources",
-    "ServedInterface",
-    "UncomposableDeclaration",
-]

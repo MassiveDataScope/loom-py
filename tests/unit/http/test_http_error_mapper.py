@@ -380,7 +380,7 @@ class TestDeclaredPublicErrorBody:
 
         assert {type(key) for key in detail} == {ErrorField}
 
-    @pytest.mark.parametrize("module", ["loom.http.errors", "loom.rest.constants"])
+    @pytest.mark.parametrize("module", ["loom.http.errors", "loom.rest._constants"])
     def test_error_field_is_gone_from_its_former_homes(self, module: str) -> None:
         """``ErrorField`` lives in ``loom.http.asgi`` alone; no REST module re-exports it."""
         assert not hasattr(importlib.import_module(module), "ErrorField")

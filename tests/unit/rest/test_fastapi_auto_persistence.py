@@ -21,7 +21,7 @@ from loom.core.stores.event import StoresKey
 from loom.core.stores.profile import SERVER_PROFILE
 from loom.http.fastapi.app import create_app
 from loom.http.fastapi.runtime import FastAPIRuntime
-from loom.rest.discovery import RestRoutes
+from loom.rest._discovery import RestRoutes
 from loom.stores.dynamodb.uow import DynamoDBUnitOfWorkFactory
 from loom.stores.mongo.uow import MongoUnitOfWorkFactory
 from loom.stores.sqlalchemy.event import SqlalchemyEvent

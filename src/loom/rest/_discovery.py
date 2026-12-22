@@ -14,14 +14,14 @@ from loom.core.config.loader import convert_section
 from loom.core.discovery.base import AppComponents
 from loom.core.errors import InvalidUse
 from loom.core.symbols import qualified_name
-from loom.rest.config import (
+from loom.rest._config import (
     DisableRouteConfig,
     RestInterfaceConfig,
     validate_disable_routes_config,
     validate_interfaces_config,
 )
+from loom.rest._selection import RouteSelection, RouteSources
 from loom.rest.model import RestInterface
-from loom.rest.selection import RouteSelection, RouteSources
 
 if TYPE_CHECKING:
     from loom.core.checks import CheckRun
@@ -74,7 +74,7 @@ class RestRoutes:
         Raises:
             RestInterfaceConfigError: A YAML interface is malformed.
             InterfaceCompilationError: As
-                :meth:`~loom.rest.selection.DeclaredInterface.from_interface`.
+                :meth:`~loom.rest._selection.DeclaredInterface.from_interface`.
             InvalidValue: An interface's ``include`` names a ``/{id}``
                 operation over a composite primary key.
             InvalidUse: An interface generates CRUD over a model discovery
@@ -125,7 +125,7 @@ class RestRoutes:
         Raises:
             RestInterfaceConfigError: A disabled route is malformed.
             InterfaceCompilationError: As
-                :meth:`~loom.rest.selection.RouteSources.select_routes`.
+                :meth:`~loom.rest._selection.RouteSources.select_routes`.
         """
         served = None
         if select_interfaces is not None:

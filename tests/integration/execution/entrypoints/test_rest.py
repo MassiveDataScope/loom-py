@@ -23,8 +23,8 @@ from loom.core.observability.observability import Observability
 from loom.core.use_case.factory import UseCaseFactory
 from loom.http.auth.middleware import AuthenticationMiddleware
 from loom.http.fastapi.rest.router import FastAPIRouter
-from loom.rest.compiler import RestInterfaceCompiler
-from loom.rest.selection import RouteSources
+from loom.rest._compiler import RestInterfaceCompiler
+from loom.rest._selection import RouteSources
 
 from .doubles import ALICE, CALLERS, AcmeAuthenticator, AcmeRoutes, as_caller
 

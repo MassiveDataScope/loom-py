@@ -1,4 +1,4 @@
-"""Unit tests for loom.rest.config — app.rest.interfaces conversion."""
+"""Unit tests for loom.rest._config — app.rest.interfaces conversion."""
 
 from __future__ import annotations
 
@@ -13,16 +13,16 @@ from loom.core.config import ConfigContext
 from loom.core.errors import InvalidValue
 from loom.core.model import BaseModel, LoomStruct
 from loom.core.use_case.use_case import UseCase
-from loom.rest.config import (
+from loom.rest._config import (
     RestInterfaceConfig,
     RestInterfaceConfigError,
     RestRouteConfig,
     validate_disable_routes_config,
     validate_interfaces_config,
 )
-from loom.rest.discovery import RestRoutes
+from loom.rest._discovery import RestRoutes
+from loom.rest._selection import InterfaceCompilationError, RouteSources
 from loom.rest.model import ALL, RestInterface, RestRoute
-from loom.rest.selection import InterfaceCompilationError, RouteSources
 from loom.testing import make
 from tests.helpers.composition import composition_project
 from tests.unit.core._doubles import RecordEvent
@@ -491,7 +491,7 @@ class TestGeneratedClassesReportTheirOwnModule:
 
         interface = cfg.build_interface("pings")
 
-        assert interface.__module__ == "loom.rest.config"
+        assert interface.__module__ == "loom.rest._config"
 
     def test_qualname_matches_the_class_name(self, ping_route_config: RestRouteConfig) -> None:
         cfg = make(
@@ -579,7 +579,7 @@ class TestFieldDefaultsMatchThePythonRoute:
 
     def test_interface_config_declares_the_same_fields_as_the_python_interface(self) -> None:
         # 'model' is the one key with no Python equivalent — see the module
-        # docstring of loom.rest.config for why.
+        # docstring of loom.rest._config for why.
         config_fields = {
             f.name for f in msgspec.structs.fields(RestInterfaceConfig) if f.name != "model"
         }

@@ -44,8 +44,8 @@ from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.core.stores import SERVER_PROFILE
 from loom.core.use_case.use_case import UseCase
 from loom.http.fastapi.runtime import CompiledApi
+from loom.rest._selection import RouteSelection, RouteSources
 from loom.rest.model import RestApiDefaults, RestInterface
-from loom.rest.selection import RouteSelection, RouteSources
 from loom.testing.golden import _ErrorProxy
 from loom.testing.overrides import Override
 
@@ -321,8 +321,7 @@ class HttpTestHarness:
             interfaces: Python-declared ``RestInterface`` subclasses whose
                 routes should be exposed.
             config_interfaces: ``RestInterface`` subclasses built from
-                ``app.rest.interfaces`` (see
-                :meth:`~loom.rest.config.RestInterfaceConfig.build_interface`),
+                ``app.rest.interfaces``,
                 exercised the same way a Python-declared interface is.
             disable_routes: ``(method, full_path)`` pairs to drop from the
                 routes declared by *interfaces*.

@@ -40,15 +40,6 @@ from loom.core.use_case.constants import CrudOp
 from loom.core.use_case.use_case import UseCase
 from loom.rest.model import ALL, DeclaredFields, RestInterface, RestRoute
 
-__all__ = [
-    "DisableRouteConfig",
-    "RestInterfaceConfig",
-    "RestInterfaceConfigError",
-    "RestRouteConfig",
-    "validate_disable_routes_config",
-    "validate_interfaces_config",
-]
-
 _VALID_CRUD_OPS = frozenset(CrudOp)
 
 
@@ -245,7 +236,7 @@ class RestInterfaceConfig(msgspec.Struct, kw_only=True, forbid_unknown_fields=Tr
             "__qualname__": class_name,
             "__doc__": (
                 f"RestInterface generated from app.rest.interfaces.{interface_name}. "
-                "See loom.rest.config.RestInterfaceConfig.build_interface."
+                "See loom.rest._config.RestInterfaceConfig.build_interface."
             ),
         }
         base = self._interface_base(references)
@@ -377,7 +368,7 @@ def validate_interfaces_config(raw: Mapping[str, Any]) -> None:
 
     Each entry is read as ``Any``, not ``Mapping[str, Any]``: the caller
     decodes the section that way on purpose (see
-    :meth:`~loom.rest.discovery.RestRoutes._interface_config`) so a malformed
+    :meth:`~loom.rest._discovery.RestRoutes._interface_config`) so a malformed
     entry — a string where a mapping belongs — reaches the type guard below
     instead of failing earlier inside ``msgspec`` with a diagnostic that
     does not name the interface.

@@ -205,7 +205,7 @@ class LambdaRuntime:
     def _compose_jobs(
         self, project: Project, name: str, trigger: JobsTrigger | EventTrigger
     ) -> tuple[Recipe, _Bind]:
-        from loom.rest.discovery import RestRoutes
+        from loom.rest._discovery import RestRoutes
 
         components = RestRoutes(project).components
         consumed = components.consumed_jobs(self._jobs)
