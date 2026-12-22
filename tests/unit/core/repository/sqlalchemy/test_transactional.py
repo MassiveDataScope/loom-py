@@ -55,8 +55,7 @@ class TestTransactionalDecorator:
     async def test_a_partial_is_logged_by_its_function_name(
         self, mock_session_manager: Any, caplog: pytest.LogCaptureFixture
     ) -> None:
-        async def run(owner: _NestedService) -> None:
-            pass
+        async def run(owner: _NestedService) -> None: ...
 
         caplog.set_level(logging.INFO)
         await transactional(partial(run))(_NestedService(mock_session_manager))

@@ -313,10 +313,7 @@ class _CallSpec:
                 guard, an argument that refers to itself included.
             TypeError: The arguments do not fit the signature; the body would
                 raise the same error.
-            InvalidType: The callable cannot be identified by its name and
-                explicit arguments.
         """
-        name = self.policy.key_name(self.func)
         bound = self.signature.bind(*args, **kwargs)
         bound.apply_defaults()
         try:
@@ -326,7 +323,7 @@ class _CallSpec:
         try:
             return call_key(
                 module=self.func.__module__,
-                qualname=name,
+                qualname=self.func.__qualname__,
                 version=self.policy.version,
                 arguments=arguments,
             )

@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from decimal import Decimal
 from functools import partial
+from operator import itemgetter
 from typing import Any
 
 import msgspec
@@ -24,6 +25,7 @@ from loom.ai.compiler import (
 from loom.ai.declarative import PolicySpec
 from loom.ai.inference import InferenceTarget
 from loom.ai.pricing import ModelPrice
+from loom.core.errors import InvalidType
 from loom.core.model.redaction import Dsn
 from loom.core.stores.sql.config import SqlConnectionConfig
 from tests.helpers.pydantic_ai_engine import compiled_output, make_plan
@@ -99,10 +101,10 @@ class TestStability:
             _BASE.fingerprint == "dd47e083e4eb352c9b90d261e5af7408d3b4c163cef71bdda16eef917029ac90"
         )
 
-    def test_a_partial_check_keeps_the_fingerprint_of_its_function(self) -> None:
-        twin = msgspec.structs.replace(_BASE, output_check=partial(reject_nothing))
-        digest = "058f14f7db2d84dc356bc8d8aea176a3a74060f63975c23aa81faca2d67f6095"
-        assert twin.fingerprint == digest
+    @pytest.mark.parametrize("check", [partial(reject_nothing), itemgetter(0)])
+    def test_a_check_without_an_import_path_is_refused(self, check: Any) -> None:
+        with pytest.raises(InvalidType, match="by its import path"):
+            _ = msgspec.structs.replace(_BASE, output_check=check).fingerprint
 
     def test_option_order_does_not_change_it(self) -> None:
         first = _target(options={"max_tokens": 3000, "temperature": 0})

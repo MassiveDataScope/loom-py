@@ -3,7 +3,6 @@ from __future__ import annotations
 import inspect
 from collections.abc import Callable
 from dataclasses import dataclass
-from functools import partial
 from typing import Any, TypeVar, cast
 
 from loom.core.errors import InvalidType
@@ -96,22 +95,6 @@ class _CallPolicy:
     unless: Callable[[Any], bool] | None
     version: int
 
-    @staticmethod
-    def key_name(func: Callable[..., object]) -> str:
-        """Return the callable's qualified name for use in its cache key.
-
-        Raises:
-            InvalidType: A partial hides bound arguments, or a callable has
-                no qualified name of its own to distinguish it.
-        """
-        name = getattr(func, "__qualname__", None)
-        if isinstance(func, partial) or not isinstance(name, str):
-            raise InvalidType(
-                "@cache_call requires a named coroutine with explicit arguments; "
-                "use a coroutine function and pass bound values as call arguments"
-            )
-        return name
-
 
 def cache_call(
     *,
@@ -149,14 +132,16 @@ def cache_call(
         The decorator that marks the coroutine.
 
     Raises:
-        InvalidType: The decorated object is not a coroutine function, is a
-            partial, or has no qualified name of its own.
+        InvalidType: The decorated object is not a coroutine function. A cached
+            call is awaited once and its single result is stored, which a
+            plain function, a generator and an async generator cannot honour.
     """
 
     def decorator(func: F) -> F:
-        name = _CallPolicy.key_name(func)
         if not inspect.iscoroutinefunction(func):
-            raise InvalidType(f"@cache_call requires a coroutine function; {name} is not one")
+            raise InvalidType(
+                f"@cache_call requires a coroutine function; {func.__qualname__} is not one"
+            )
         func.__cache_call__ = _CallPolicy(ttl_key, unless, version)  # type: ignore[attr-defined]
         return cast(F, func)
 

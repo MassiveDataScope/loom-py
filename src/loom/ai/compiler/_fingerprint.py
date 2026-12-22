@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Mapping
+from functools import partial
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final
 
 import msgspec
 
 from loom.ai.abc import OutputCheck
+from loom.core.errors import InvalidType
 from loom.core.symbols import qualified_name
 
 if TYPE_CHECKING:
@@ -54,6 +56,11 @@ def _as_dict(value: object) -> dict[object, object]:
 def _reference(check: OutputCheck | None) -> str | None:
     if check is None:
         return None
+    if isinstance(check, partial) or not isinstance(getattr(check, "__qualname__", None), str):
+        raise InvalidType(
+            "an output check enters the plan fingerprint by its import path; "
+            "declare it as a module-level function, not a partial or a callable instance"
+        )
     return qualified_name(check, separator=":")
 
 
