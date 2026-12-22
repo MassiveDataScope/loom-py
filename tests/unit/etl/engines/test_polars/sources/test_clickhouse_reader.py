@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from enum import Enum
 from uuid import uuid4
 
 import polars as pl
@@ -21,6 +22,10 @@ from tests.helpers.loggers import CapturedLog
 
 _ARROW_SUFFIX = ".arrow"
 _TEMP_MARKER = "loom-clickhouse-"
+
+
+class _Color(str, Enum):  # noqa: UP042
+    RED = "red"
 
 
 @dataclass(frozen=True)
@@ -59,6 +64,14 @@ class TestClickHouseReaderArrowPath:
         assert client.queries == [
             ("SELECT * FROM `e` WHERE (`id` = {p0:Int64})", {"p0": 9007199254740993})
         ]
+
+    def test_binds_a_str_enum_by_its_value(self) -> None:
+        client = _FakeArrowClient(pa.table({"id": [1]}))
+        spec = FromClickHouse("e").where(col("c") == _Color.RED)._to_spec("e")
+
+        ClickHouseSourceReader(client=client).read(spec, None)
+
+        assert client.queries[0][1] == {"p0": "red"}
 
     def test_refuses_a_value_with_no_clickhouse_type(self) -> None:
         spec = FromClickHouse("e").where(col("id") == uuid4())._to_spec("e")

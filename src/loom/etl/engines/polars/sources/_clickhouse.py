@@ -89,10 +89,10 @@ class ClickHousePredicateDialect(SqlPredicateDialect):
         if isinstance(value, date):
             return "Date", value
         if isinstance(value, str):
-            return "String", str(value)
+            return "String", str.__str__(value)
         if isinstance(value, bool):
             return "Bool", int(value)
-        if isinstance(value, Decimal) and value == value.to_integral_value():
+        if isinstance(value, Decimal) and value.is_finite() and value == value.to_integral_value():
             value = int(value)
         if isinstance(value, int):
             if -(2**63) <= value < 2**63:
