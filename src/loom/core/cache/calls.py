@@ -77,6 +77,11 @@ class CachedCalls(ABC):
         """Return the cached form of *func*, or *func* itself."""
         ...
 
+    @staticmethod
+    def _is_bound(func: object) -> TypeIs[_BoundCall]:
+        """Return whether *func* is a wrapper a configured binder built."""
+        return bool(getattr(func, "__cache_call_wrapped__", False))
+
     def wrap_methods(self, obj: object) -> list[AsyncCallable]:
         """Wrap each public coroutine method of *obj* in declaration order.
 
@@ -480,11 +485,6 @@ class _ConfiguredCalls(CachedCalls):
         return wrapper
 
     @staticmethod
-    def _is_bound(func: object) -> TypeIs[_BoundCall]:
-        """Return whether *func* is a wrapper a configured binder built."""
-        return bool(getattr(func, "__cache_call_wrapped__", False))
-
-    @staticmethod
     def _log_abandoned_call(key: str, error: BaseException) -> None:
         """Report a detached load that failed with no caller left to receive it.
 
@@ -622,7 +622,7 @@ class _UnconfiguredCalls(CachedCalls):
         Raises:
             InvalidType: *func* carries a policy but no qualified name of its own.
         """
-        if declares_cache_call(func):
+        if not self._is_bound(func) and declares_cache_call(func):
             func.__cache_call__.require_own_name(func)
             self._warn_once(CacheEvent.CALL_NOT_CONFIGURED, func)
         return func

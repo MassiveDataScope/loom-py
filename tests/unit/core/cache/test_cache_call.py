@@ -191,6 +191,22 @@ class TestAPartialThatCopiedTheMarkerIsRefusedWhenWrapped:
         with pytest.raises(InvalidType, match="qualified name of its own"):
             calls.wrap(copied)
 
+    @pytest.mark.parametrize("configured", [True, False], ids=["configured", "unconfigured"])
+    def test_a_partial_of_a_built_wrapper_is_returned_unchanged(
+        self, configured: bool, configured_calls: ConfiguredCallsFactory
+    ) -> None:
+        """It calls the cached wrapper, which keys on every argument."""
+
+        @cache_call()
+        async def fetch(query: str) -> AcmeCallDoc:
+            return make(AcmeCallDoc, title=query)
+
+        built = configured_calls(CountingCacheStore()).wrap(fetch)
+        copied = functools.update_wrapper(functools.partial(built, "q"), built)
+        calls = configured_calls(CountingCacheStore()) if configured else _UnconfiguredCalls()
+
+        assert calls.wrap(copied) is copied
+
 
 class TestTheKeyIsTheArguments:
     """AC2: equal arguments, however they were written, share one entry."""
