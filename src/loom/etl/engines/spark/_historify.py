@@ -29,7 +29,11 @@ def _next_period(col: Column, spec: HistorifySpec) -> Column:
 
 
 class SparkHistorifyOps:
-    """Spark implementation of HistorifyOps."""
+    """Spark implementation of HistorifyOps.
+
+    ty cannot see the signatures pyspark's decorators wrap, so calls into them
+    carry a ty ignore.
+    """
 
     def columns(self, frame: DataFrame) -> list[str]:
         return list(frame.columns)
@@ -42,10 +46,10 @@ class SparkHistorifyOps:
         return _history_boundary_dtype_sql(spec)
 
     def filter_null(self, frame: DataFrame, col: str) -> DataFrame:
-        return frame.filter(F.col(col).isNull())
+        return frame.filter(F.col(col).isNull())  # ty: ignore[missing-argument]
 
     def filter_not_null(self, frame: DataFrame, col: str) -> DataFrame:
-        return frame.filter(F.col(col).isNotNull())
+        return frame.filter(F.col(col).isNotNull())  # ty: ignore[missing-argument]
 
     def filter_eq(self, frame: DataFrame, col: str, value: Any, dtype: Any) -> DataFrame:
         expr = F.lit(value).cast(dtype) if dtype is not None else F.lit(value)
@@ -63,9 +67,9 @@ class SparkHistorifyOps:
 
     @staticmethod
     def _null_safe_condition(left: DataFrame, right: DataFrame, on: list[str]) -> Any:
-        condition = left[on[0]].eqNullSafe(right[on[0]])
+        condition = left[on[0]].eqNullSafe(right[on[0]])  # ty: ignore[missing-argument]
         for col in on[1:]:
-            condition = condition & left[col].eqNullSafe(right[col])
+            condition = condition & left[col].eqNullSafe(right[col])  # ty: ignore[missing-argument]
         return condition
 
     def union(self, frames: list[DataFrame]) -> DataFrame:
@@ -116,9 +120,13 @@ class SparkHistorifyOps:
         for old, new in key_rename.items():
             overwrite_vals = overwrite_vals.withColumnRenamed(old, new)
 
-        condition = F.col(join_key[0]).eqNullSafe(F.col(key_rename[join_key[0]]))
+        condition = F.col(join_key[0]).eqNullSafe(  # ty: ignore[missing-argument]
+            F.col(key_rename[join_key[0]])
+        )
         for k in join_key[1:]:
-            condition = condition & F.col(k).eqNullSafe(F.col(key_rename[k]))
+            condition = condition & F.col(k).eqNullSafe(  # ty: ignore[missing-argument]
+                F.col(key_rename[k])
+            )
 
         joined = unchanged.drop(*overwrite).join(overwrite_vals, condition, how="left")
         return joined.drop(*key_rename.values())
@@ -181,9 +189,10 @@ class SparkHistorifyOps:
         else:
             valid_to_expr = next_date - F.expr("INTERVAL 1 MICROSECOND")
 
-        clamped_valid_to = F.when(next_date.isNull(), F.lit(None)).otherwise(
-            F.greatest(F.col(eff_col), valid_to_expr)
-        )
+        clamped_valid_to = F.when(
+            next_date.isNull(),  # ty: ignore[missing-argument]
+            F.lit(None),
+        ).otherwise(F.greatest(F.col(eff_col), valid_to_expr))
 
         return (
             collapsed.withColumn(spec.valid_from, F.col(eff_col).cast(boundary_dtype))
@@ -194,14 +203,16 @@ class SparkHistorifyOps:
     def closure_events(self, history: DataFrame, spec: HistorifySpec) -> DataFrame:
         entity_key = list(spec.keys)
         window = Window.partitionBy(entity_key).orderBy(
-            F.col(spec.valid_from), F.col(spec.valid_to).asc_nulls_last()
+            F.col(spec.valid_from),
+            F.col(spec.valid_to).asc_nulls_last(),  # ty: ignore[missing-argument]
         )
         closed_at = _next_period(F.col(spec.valid_to), spec)
         next_from = F.col("__next_from__")
         return (
             history.withColumn("__next_from__", F.lead(spec.valid_from).over(window))
             .filter(
-                F.col(spec.valid_to).isNotNull() & (next_from.isNull() | (next_from > closed_at))
+                F.col(spec.valid_to).isNotNull()  # ty: ignore[missing-argument]
+                & (next_from.isNull() | (next_from > closed_at))  # ty: ignore[missing-argument]
             )
             .select(
                 *entity_key,
@@ -231,7 +242,9 @@ class SparkHistorifyOps:
         order_w = Window.partitionBy(entity_key).orderBy(eff_col)
         prev_struct = F.lag(track_struct).over(order_w)
         is_new_run = F.when(
-            prev_struct.isNull() | ~track_struct.eqNullSafe(prev_struct), F.lit(1)
+            prev_struct.isNull()  # ty: ignore[missing-argument]
+            | ~track_struct.eqNullSafe(prev_struct),  # ty: ignore[missing-argument]
+            F.lit(1),
         ).otherwise(F.lit(0))
 
         run_sum_w = order_w.rowsBetween(Window.unboundedPreceding, Window.currentRow)

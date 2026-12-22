@@ -33,10 +33,9 @@ permissions:
 
 jobs:
   # ty does not honour mypy/pyright suppressions, so it surfaces issues an
-  # inline `# type: ignore` may mask. The diagnostics it reported when it joined
-  # the gate are its baseline ([tool.ty] in pyproject.toml); a new one fails.
-  # --with ty resolves imports against the locked environment, as the baseline
-  # was recorded: `ty check src --update-baseline` in that environment.
+  # inline `# type: ignore` may mask. It runs with no baseline: every diagnostic
+  # is fixed, or silenced on its line with `# ty: ignore[rule]` and a reason.
+  # --with ty resolves imports against the locked environment.
   ty:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -54,34 +53,7 @@ jobs:
           python-version: "3.12"
           enable-cache: true
 
-      # A pull request may shrink the baseline, never grow it: recording a new
-      # diagnostic in it would pass the check below. The commit a pull request or
-      # the merge queue tests has the base branch as its first parent.
-      # Entries are compared per file, with the files the change renamed read
-      # under their new path.
-      - name: The baseline does not grow
-        id: baseline
-        if: ${{ github.event_name != 'push' }}
-        run: |
-          set -euo pipefail
-          if ! git cat-file -e HEAD^1:ty-baseline.json 2>/dev/null; then
-            echo "the base branch has no baseline yet: this change records the first one"
-            exit 0
-          fi
-          git show HEAD^1:ty-baseline.json > "$RUNNER_TEMP/base-baseline.json"
-          renamed="$(git diff -z --name-status -M --diff-filter=R HEAD^1 HEAD | jq -Rs 'split("\u0000") | [range(0; (length - 1) / 3 | floor) as $i | {(.[3 * $i + 1]): .[3 * $i + 2]}] | add // {}')"
-          added="$(jq -rn --slurpfile base "$RUNNER_TEMP/base-baseline.json" --slurpfile candidate ty-baseline.json --argjson renamed "$renamed" '
-            def counts($moved): [.files | to_entries[] | ($moved[.key] // .key) as $file | .value[] | [$file, .rule, .startColumn, .endColumn, .lineCount] | tojson] | group_by(.) | map({key: .[0], value: length}) | from_entries;
-            ($base[0] | counts($renamed)) as $before
-            | $candidate[0] | counts({}) | to_entries[]
-            | select(.value > ($before[.key] // 0)) | .key')"
-          if [ -n "$added" ]; then
-            echo "::error file=ty-baseline.json::the baseline records diagnostics the base branch does not have; fix them instead of recording them:"
-            echo "$added"
-            exit 1
-          fi
-
-      - name: No new ty diagnostics
+      - name: No ty diagnostics
         run: uv run --frozen --group mcp-tests --with ty==1.0.0 ty check src
 
       # The accepted wrong-direction imports may shrink, never grow. In a merge

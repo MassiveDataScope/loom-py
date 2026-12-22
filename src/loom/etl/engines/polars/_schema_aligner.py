@@ -16,7 +16,11 @@ PolarsFrameT = TypeVar("PolarsFrameT", pl.LazyFrame, pl.DataFrame)
 
 
 class PolarsSchemaAligner(Generic[PolarsFrameT]):
-    """Aligns a lazy or an eager frame; the aligner is the frame type it was built for."""
+    """Aligns a lazy or an eager frame; the aligner is the frame type it was built for.
+
+    Polars methods return DataFrame|LazyFrame in stubs; ty cannot tie them back
+    to the frame TypeVar, so those returns carry a ty ignore.
+    """
 
     def column_types(self, frame: PolarsFrameT) -> dict[str, Any]:
         return dict(frame.collect_schema())
@@ -49,10 +53,12 @@ class PolarsSchemaAligner(Generic[PolarsFrameT]):
         return name, pl.lit(None).cast(dtype)
 
     def apply_casts(self, frame: PolarsFrameT, casts: list[tuple[str, pl.Expr]]) -> PolarsFrameT:
-        return frame.with_columns([expr.alias(name) for name, expr in casts])
+        return frame.with_columns(  # ty: ignore[invalid-explicit-return]
+            [expr.alias(name) for name, expr in casts]
+        )
 
     def select_columns(self, frame: PolarsFrameT, names: list[str]) -> PolarsFrameT:
-        return frame.select(names)
+        return frame.select(names)  # ty: ignore[invalid-explicit-return]
 
 
 class PolarsModelSchemaAligner(PolarsSchemaAligner[PolarsFrameT]):

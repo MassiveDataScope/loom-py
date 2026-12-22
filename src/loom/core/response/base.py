@@ -9,9 +9,14 @@ from __future__ import annotations
 from loom.core.model.struct import LoomStruct
 
 
-class Response(LoomStruct, frozen=True, kw_only=True, rename="camel"):  # type: ignore[misc]
+class Response(  # type: ignore[misc]  # ty: ignore[invalid-frozen-dataclass-subclass]
+    LoomStruct, frozen=True, kw_only=True, rename="camel"
+):
     """Base for API response DTOs.
 
     Subclasses use Python ``snake_case`` attributes while JSON output uses
     ``camelCase`` by default.
+
+    msgspec Structs are not dataclasses; ty applies dataclass frozen rules to
+    them, so this subclass carries a ty ignore.
     """

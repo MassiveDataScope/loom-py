@@ -200,6 +200,9 @@ class PolarsHistorifyOps:
         valid_from anchors to the first event of the run (``eff_col`` min),
         ``overwrite`` columns refresh to the last observed value, and every other
         payload column freezes at its transition-time (first) value.
+
+        Polars methods return DataFrame|LazyFrame in stubs; ty cannot tie them
+        back to the frame TypeVar, so that return carries a ty ignore.
         """
         if spec.track is None:
             return frame
@@ -225,7 +228,9 @@ class PolarsHistorifyOps:
             *(pl.col(c).first().alias(c) for c in frozen_cols),
         ]
         return (
-            runs.group_by([*entity_key, "__run_id__"], maintain_order=True)
+            runs.group_by(  # ty: ignore[invalid-explicit-return]
+                [*entity_key, "__run_id__"], maintain_order=True
+            )
             .agg(aggs)
             .drop("__run_id__")
         )

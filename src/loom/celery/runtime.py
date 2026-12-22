@@ -26,6 +26,9 @@ running unscoped.
 
 Fork safety follows from :meth:`~loom.composition.Application.check`: it
 leaves no connection open, so nothing the parent touched crosses the fork.
+
+billiard re-exports ``get_all_start_methods`` and ``set_start_method`` at
+runtime; its stubs do not declare them, so those imports carry a ty ignore.
 """
 
 from __future__ import annotations
@@ -38,7 +41,10 @@ from dataclasses import dataclass
 from functools import partial
 from typing import TYPE_CHECKING, Any, Protocol
 
-from billiard import get_all_start_methods, set_start_method  # type: ignore[import-untyped]
+from billiard import (  # type: ignore[import-untyped]
+    get_all_start_methods,  # ty: ignore[missing-module-member]
+    set_start_method,  # ty: ignore[missing-module-member]
+)
 from celery import Celery  # type: ignore[import-untyped]
 from celery.concurrency import get_implementation  # type: ignore[import-untyped]
 from celery.concurrency.prefork import TaskPool as PreforkPool  # type: ignore[import-untyped]

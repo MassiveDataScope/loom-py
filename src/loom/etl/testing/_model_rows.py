@@ -153,6 +153,10 @@ class ModelRows:
     def instances_in(self, frame: pl.DataFrame) -> list[Any]:
         """The instances of the rows of *frame*, cast to the lake types of the model.
 
+        ModelTable is public and accepts annotated classes that are not msgspec
+        Structs; to_struct is only reached for Struct models, so that call
+        carries a ty ignore.
+
         Raises:
             InvalidValue: *frame* lacks a column of the model.
         """
@@ -168,7 +172,7 @@ class ModelRows:
         )
         return [
             to_struct(
-                self.table.model,
+                self.table.model,  # ty: ignore[invalid-argument-type]
                 {
                     column.name: column.from_lake(value)
                     for column, value in zip(self._columns, row, strict=True)

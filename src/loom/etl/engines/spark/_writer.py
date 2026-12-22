@@ -88,8 +88,12 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalTable]):
         return [row.asDict() for row in frame.select(*columns).distinct().collect()]
 
     def _equals_null_safe(self, column: str, value: Any) -> Column:
-        """*column* equal to *value*, null equal to null."""
-        return F.col(column).eqNullSafe(value)
+        """*column* equal to *value*, null equal to null.
+
+        ty cannot see the signatures pyspark's decorators wrap, so calls into
+        them carry a ty ignore.
+        """
+        return F.col(column).eqNullSafe(value)  # ty: ignore[missing-argument]
 
     def _physical_table(self, ref: TableRef) -> SparkPhysicalTable:
         """The physical Delta table of *ref*, by catalog name or by path."""
