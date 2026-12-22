@@ -10,11 +10,10 @@ DSN or stack trace).
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
-from functools import partial
 from typing import Any, Protocol, cast
-from urllib.parse import urlencode
+from urllib.parse import quote_plus, urlencode
 
 _INSTALL_HINT = (
     "The ClickHouse SQL backend requires 'clickhouse-connect'. "
@@ -39,10 +38,9 @@ __all__ = [
     "ClickHouseQueryResult",
     "DatabaseError",
     "OperationalError",
+    "RepeatedQueryParams",
     "create_driver_client",
-    "enable_repeated_query_params",
     "sanitize_backend_error",
-    "supports_repeated_query_params",
 ]
 
 _CODE_RE = re.compile(r"Code:\s*(\d+)")
@@ -52,36 +50,69 @@ _MULTI_ROLE_PROBE_ENCODED = "role=loom_probe_a&role=loom_probe_b"
 _URLENCODE_ATTR = "urlencode"
 
 
-def enable_repeated_query_params() -> None:
-    """Make the driver emit one HTTP parameter per sequence-valued setting.
+class RepeatedQueryParams:
+    """Owner of the one change loom makes to the ClickHouse driver.
 
-    Idempotent and explicit: rebinds the ``urlencode`` the driver looks up when
-    building a request URL, so a tuple of roles travels as ``role=a&role=b``
-    instead of its ``repr``.  Does nothing when the driver no longer exposes
-    that symbol — callers must then check
-    :func:`supports_repeated_query_params` and fail closed.
+    The driver encodes a sequence-valued setting as its ``repr``, so a tuple of
+    roles cannot travel as ``role=a&role=b``.  :meth:`enable` rebinds the
+    ``urlencode`` the driver looks up to :meth:`encode`, which repeats the
+    parameter for each item and leaves scalar values exactly as before.
+    :meth:`supported` checks the result, so a driver release that drops the
+    symbol is detected and callers fail closed.
     """
-    if getattr(httpclient, _URLENCODE_ATTR, None) is None:
-        return
-    httpclient.urlencode = partial(urlencode, doseq=True)
 
+    @staticmethod
+    def encode(
+        query: Any,
+        doseq: bool = True,
+        safe: str | bytes = "",
+        encoding: str | None = None,
+        errors: str | None = None,
+        quote_via: Callable[..., str] = quote_plus,
+    ) -> str:
+        """Encode query parameters, one per item of a sequence value.
 
-def supports_repeated_query_params() -> bool:
-    """Report whether the driver emits one HTTP parameter per sequence value.
+        Mirrors :func:`urllib.parse.urlencode`, whose arguments it forwards,
+        with ``doseq`` on by default.
 
-    Checks that the driver still exposes the encoder seam *and* that it now
-    produces repeated parameters, so a future driver version that drops the
-    symbol is detected instead of silently sending an invalid single role.
+        Args:
+            query: Parameters to encode.
+            doseq: Whether a sequence value becomes repeated parameters.
+            safe: Characters left unquoted.
+            encoding: Text encoding of non-ASCII values.
+            errors: Encoding error handler.
+            quote_via: Quoting function applied to each key and value.
 
-    Returns:
-        ``True`` when a sequence-valued setting is serialized as repeated
-        parameters, which is what multi-role queries require.
-    """
-    encoder = getattr(httpclient, _URLENCODE_ATTR, None)
-    if encoder is None:
-        return False
-    encoded: str = encoder(_MULTI_ROLE_PROBE)
-    return encoded == _MULTI_ROLE_PROBE_ENCODED
+        Returns:
+            The encoded query string.
+        """
+        return urlencode(query, doseq, safe, encoding, errors, quote_via)
+
+    @classmethod
+    def enable(cls) -> None:
+        """Make the driver use :meth:`encode`; does nothing if it lost the symbol.
+
+        The assignment replaces a third-party module function on purpose, and
+        ty types a module function as that exact function, so it is ignored for
+        ``invalid-assignment`` only; :meth:`encode` keeps the same signature.
+        """
+        if getattr(httpclient, _URLENCODE_ATTR, None) is None:
+            return
+        httpclient.urlencode = cls.encode  # ty: ignore[invalid-assignment]
+
+    @staticmethod
+    def supported() -> bool:
+        """Report whether the driver emits one HTTP parameter per sequence value.
+
+        Returns:
+            ``True`` when a sequence-valued setting is serialized as repeated
+            parameters, which is what multi-role queries require.
+        """
+        encoder = getattr(httpclient, _URLENCODE_ATTR, None)
+        if encoder is None:
+            return False
+        encoded: str = encoder(_MULTI_ROLE_PROBE)
+        return encoded == _MULTI_ROLE_PROBE_ENCODED
 
 
 class ClickHouseColumnType(Protocol):

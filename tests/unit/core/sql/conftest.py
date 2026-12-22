@@ -13,7 +13,7 @@ from loom.core.stores.sql.caller_bound import CallerBoundSql
 from loom.core.stores.sql.config import SqlConnectionConfig
 from loom.core.stores.sql.service import SqlQueryService
 from loom.stores.clickhouse import ClickHouseConnectionRegistry, ClickHouseSqlExecutor
-from loom.stores.clickhouse._client import enable_repeated_query_params
+from loom.stores.clickhouse._client import RepeatedQueryParams
 from tests.helpers.extras import CLICKHOUSE_ISLAND
 from tests.helpers.sql import (
     FakeClickHouseClient,
@@ -101,7 +101,7 @@ def multi_role_registry(
 def patched_encoder(monkeypatch: pytest.MonkeyPatch) -> None:
     """Enable the workaround for one test; ``monkeypatch`` restores the driver afterwards."""
     monkeypatch.setattr(httpclient, URLENCODE, getattr(httpclient, URLENCODE))
-    enable_repeated_query_params()
+    RepeatedQueryParams.enable()
 
 
 @pytest.fixture
