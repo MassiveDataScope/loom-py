@@ -537,11 +537,11 @@ class ClickHouseSinkConfig:
 
 def _validate_ipc_compression(value: object) -> Literal["uncompressed", "lz4", "zstd"]:
     compression = str(value or "uncompressed").strip().lower()
-    if compression not in {"uncompressed", "lz4", "zstd"}:
+    if compression not in ("uncompressed", "lz4", "zstd"):
         raise InvalidValue(
             "Invalid IPC compression. Must be one of: ['lz4', 'uncompressed', 'zstd']"
         )
-    return cast(Literal["uncompressed", "lz4", "zstd"], compression)
+    return compression
 
 
 def _row_size_bytes(row: Mapping[str, Any]) -> int:
