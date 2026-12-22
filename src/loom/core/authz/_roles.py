@@ -110,6 +110,55 @@ class CompositionRules:
         if self.ceiling is None:
             raise ValueError("ceiling is required: pass the creator's permissions, never None.")
 
+    def check_extensions(self, spec: RoleSpec, base_roles: Mapping[str, object]) -> None:
+        """Reject a custom role that extends a base role against these rules.
+
+        Args:
+            spec: The custom role as declared.
+            base_roles: Base role names; extensions of other names are not checked.
+
+        Raises:
+            ValueError: When *spec* extends a base role and base roles may not
+                be extended, or that base role is not extensible.
+        """
+        for extended in spec.extends:
+            if extended not in base_roles:
+                continue
+            if not self.may_extend_base:
+                raise ValueError("A custom role may not extend base roles.")
+            if extended in self.non_extensible:
+                raise ValueError("A base role that is not extensible cannot be extended.")
+
+    def custom_role(
+        self,
+        name: str,
+        permissions: frozenset[Permission],
+        namespace: str,
+        base_roles: Mapping[str, object],
+    ) -> Role:
+        """Build the custom role *name* under these rules.
+
+        Args:
+            name: Custom role name, without prefix or namespace.
+            permissions: Every permission the role holds, already flattened.
+            namespace: Where the custom role belongs.
+            base_roles: Base role names the custom role may not take.
+
+        Returns:
+            The role, named ``f"{custom_prefix}{namespace}/{name}"``.
+
+        Raises:
+            ValueError: When *permissions* exceed the ceiling, or the resulting
+                name is that of a base role or contains whitespace.
+        """
+        above = sorted(permission.name for permission in permissions - self.ceiling)
+        if above:
+            raise ValueError("A custom role may not hold permissions above the ceiling.")
+        effective = f"{self.custom_prefix}{namespace}/{name}"
+        if effective in base_roles:
+            raise ValueError("A custom role may not take the name of a base role.")
+        return Role(effective, permissions)
+
 
 class _Flattener:
     """Resolve ``extends`` into flat permission sets, detecting cycles and unknown names."""
@@ -158,34 +207,6 @@ class _Flattener:
         if permission not in self._declared:
             raise ValueError("A role uses an undeclared permission.")
         return self._declared[permission]
-
-
-def _check_extensions(
-    spec: RoleSpec, base_roles: Mapping[str, object], rules: CompositionRules
-) -> None:
-    for extended in spec.extends:
-        if extended not in base_roles:
-            continue
-        if not rules.may_extend_base:
-            raise ValueError("A custom role may not extend base roles.")
-        if extended in rules.non_extensible:
-            raise ValueError("A base role that is not extensible cannot be extended.")
-
-
-def _custom_role(
-    name: str,
-    permissions: frozenset[Permission],
-    rules: CompositionRules,
-    namespace: str,
-    base_roles: Mapping[str, object],
-) -> Role:
-    above = sorted(permission.name for permission in permissions - rules.ceiling)
-    if above:
-        raise ValueError("A custom role may not hold permissions above the ceiling.")
-    effective = f"{rules.custom_prefix}{namespace}/{name}"
-    if effective in base_roles:
-        raise ValueError("A custom role may not take the name of a base role.")
-    return Role(effective, permissions)
 
 
 def _require_segment(kind: str, value: str) -> None:
@@ -289,10 +310,10 @@ class RoleCatalog:
         declared = {permission.name: permission for permission in base.permissions}
         for name, spec in custom.items():
             _require_segment("custom role name", name)
-            _check_extensions(spec, base_roles, rules)
+            rules.check_extensions(spec, base_roles)
         flattened = _Flattener(custom, declared, base_roles).flatten()
         customs = [
-            _custom_role(name, flattened[name], rules, namespace, base_roles) for name in custom
+            rules.custom_role(name, flattened[name], namespace, base_roles) for name in custom
         ]
         return cls(base.permissions, [*base.roles, *customs])
 
