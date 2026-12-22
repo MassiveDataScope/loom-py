@@ -69,15 +69,19 @@ class TestElevationFrame:
         async with ElevationFrame.open(owns_transaction=True):
             frame = ElevationFrame.current()
 
+        allowed = self._allowed()
+
         with pytest.raises(InvalidUse, match="execution frame"):
-            await frame.elevate(UNCONFIGURED_SCOPE, self._allowed(), at=BOUNDARY)
+            await frame.elevate(UNCONFIGURED_SCOPE, allowed, at=BOUNDARY)
 
     async def test_a_parent_frame_refuses_elevation_while_a_child_is_current(self) -> None:
         async with ElevationFrame.open(owns_transaction=True):
             parent = ElevationFrame.current()
             async with ElevationFrame.open(owns_transaction=False):
+                allowed = self._allowed()
+
                 with pytest.raises(InvalidUse, match="execution frame"):
-                    await parent.elevate(UNCONFIGURED_SCOPE, self._allowed(), at=BOUNDARY)
+                    await parent.elevate(UNCONFIGURED_SCOPE, allowed, at=BOUNDARY)
 
     async def test_read_only_refusal_precedes_policy_lookup(self) -> None:
         async with ElevationFrame.open(owns_transaction=True, read_only=True):
@@ -346,20 +350,18 @@ class TestElevationPolicy:
     async def test_elevate_refuses_a_scope_the_policy_did_not_map(
         self, policy_with_admin: EditorPolicy
     ) -> None:
+        scope = make(ElevableScope, scope="holder", policy=policy_with_admin)
         async with ElevationFrame.open(owns_transaction=True, sink=make(FakeSink)):
             with pytest.raises(ConfigError, match="holder"):
-                await make(ElevableScope, scope="holder", policy=policy_with_admin).elevate(
-                    self._admin_decision, at=BOUNDARY, catalog=CATALOG
-                )
+                await scope.elevate(self._admin_decision, at=BOUNDARY, catalog=CATALOG)
 
     async def test_elevate_requires_the_mapped_permission_on_the_grant_role(
         self, policy_with_admin: EditorPolicy
     ) -> None:
+        scope = make(ElevableScope, scope="editor", policy=policy_with_admin)
         async with ElevationFrame.open(owns_transaction=True, sink=make(FakeSink)):
             with pytest.raises(PermissionError, match="editor"):
-                await make(ElevableScope, scope="editor", policy=policy_with_admin).elevate(
-                    self._editor_decision, at=BOUNDARY
-                )
+                await scope.elevate(self._editor_decision, at=BOUNDARY)
 
     async def test_the_grant_role_with_the_mapped_permission_can_elevate(
         self, policy_with_admin: EditorPolicy
@@ -389,8 +391,7 @@ class TestElevationPolicy:
         self, policy_with_admin: EditorPolicy
     ) -> None:
         narrower = RoleCatalog((WRITE, MANAGE), (make(Role, name="admin", permissions=(WRITE,)),))
+        scope = make(ElevableScope, scope="editor", policy=policy_with_admin)
         async with ElevationFrame.open(owns_transaction=True, sink=make(FakeSink)):
             with pytest.raises(PermissionError):
-                await make(ElevableScope, scope="editor", policy=policy_with_admin).elevate(
-                    self._admin_decision, at=BOUNDARY, catalog=narrower
-                )
+                await scope.elevate(self._admin_decision, at=BOUNDARY, catalog=narrower)

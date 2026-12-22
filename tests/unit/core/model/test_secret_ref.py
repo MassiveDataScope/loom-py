@@ -57,8 +57,10 @@ class TestSecretRefIdentity:
         assert opener.opened == []
 
     def test_an_address_held_in_a_reference_is_not_pickled(self, opener: RecordingOpener) -> None:
+        address = SecretRef("db_url").bound(opener).as_dsn()
+
         with pytest.raises(TypeError, match="secret 'db_url'"):
-            pickle.dumps(SecretRef("db_url").bound(opener).as_dsn())
+            pickle.dumps(address)
 
 
 class TestSecretRefDisplay:
@@ -87,8 +89,10 @@ class TestSecretRefReveal:
         assert opener.opened == ["api_key"]
 
     def test_an_unbound_reference_reveals_nothing(self) -> None:
+        reference = SecretRef("api_key")
+
         with pytest.raises(SecretNotGranted, match="'api_key'"):
-            SecretRef("api_key").reveal()
+            reference.reveal()
 
     def test_an_address_reads_its_parts_from_the_secret(self, opener: RecordingOpener) -> None:
         address = SecretRef("db_url").bound(opener).as_dsn()

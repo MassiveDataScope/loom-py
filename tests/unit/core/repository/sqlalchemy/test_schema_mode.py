@@ -281,11 +281,13 @@ class TestApplicationStartup:
         application, _, counts = observed_application_at(Plain, SQLITE_STORE)
         refusal = "later resource refused startup"
         application.resources += (refusing_resource("later", refusal),)
+        entered = False
 
         with pytest.raises(ConfigError, match=refusal):
             async with application.running():
-                pytest.fail("entered the application")
+                entered = True
 
+        assert entered is False
         assert counts == {"connect": 1, "close": 1}
 
     async def test_running_keeps_memory_tables_until_exit(

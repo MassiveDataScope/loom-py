@@ -127,8 +127,10 @@ class TestKernelContainer:
 
     def test_install_can_retry_after_a_compilation_failure(self) -> None:
         container = KernelRecipe.container()
+        recipe = make(KernelRecipe, use_cases=[AcmeUncompilable])
+
         with pytest.raises(CompilationError, match="AcmeUncompilable.execute"):
-            make(KernelRecipe, use_cases=[AcmeUncompilable]).install(container)
+            recipe.install(container)
 
         kernel = make(KernelRecipe, use_cases=[AcmePing]).install(container)
 

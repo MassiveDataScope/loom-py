@@ -152,8 +152,11 @@ class TestRuleDsl:
         violation = RuleViolationError("contact", "Contact rejected")
         rule = Rule.check(F(AcmeRuledUser).email, via=lambda _email: violation)
 
+        command = AcmeRuledUser(email="a@b.com", name="Alice")
+        fields = frozenset({"email", "name"})
+
         with pytest.raises(RuleViolationError) as exc_info:
-            rule(AcmeRuledUser(email="a@b.com", name="Alice"), frozenset({"email", "name"}))
+            rule(command, fields)
 
         assert exc_info.value is violation
 

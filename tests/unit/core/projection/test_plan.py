@@ -119,8 +119,10 @@ class TestProjectionPlan:
                 "base": make(Projection, loader=_Backend()),
             }
         )
+        rows = [make(_Row, id=1)]
+
         with pytest.raises(InternalError, match="Projection 'base' requires backend context"):
-            await plan.execute([make(_Row, id=1)], id_attr="id", backend_context=None)
+            await plan.execute(rows, id_attr="id", backend_context=None)
 
     @pytest.mark.parametrize("row_type", [_Row, _StructRow], ids=["dataclass", "struct"])
     async def test_hybrid_loader_prefers_memory(

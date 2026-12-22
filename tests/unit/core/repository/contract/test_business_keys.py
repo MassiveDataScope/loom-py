@@ -420,14 +420,13 @@ class TestContractIgnoreBusinessKey:
         async with open_repository(AcmeContractSlot) as slots:
             await slots.create(make(CreateSlot, id="first", portal="north", slot=1))
 
+            commands = [
+                make(CreateSlot, id="second", portal="north", slot=2),
+                make(CreateSlot, id="first", portal="north", slot=3),
+            ]
+
             with pytest.raises(Conflict):
-                await slots.create_many(
-                    [
-                        make(CreateSlot, id="second", portal="north", slot=2),
-                        make(CreateSlot, id="first", portal="north", slot=3),
-                    ],
-                    on_conflict=OnConflict.IGNORE_BUSINESS_KEY,
-                )
+                await slots.create_many(commands, on_conflict=OnConflict.IGNORE_BUSINESS_KEY)
 
             assert await slots.get_by_id("second") is None
 
@@ -438,13 +437,12 @@ class TestContractIgnoreBusinessKey:
         case.require_unique_business_keys()
 
         async with open_repository(AcmeContractLine) as lines:
+            commands = [make(CreateLine, order_id=1, line_no=1, quantity=2)]
+
             with pytest.raises(
                 UnsupportedQuery, match=r"AcmeContractLine: .*IGNORE_BUSINESS_KEY.*__business_key__"
             ):
-                await lines.create_many(
-                    [make(CreateLine, order_id=1, line_no=1, quantity=2)],
-                    on_conflict=OnConflict.IGNORE_BUSINESS_KEY,
-                )
+                await lines.create_many(commands, on_conflict=OnConflict.IGNORE_BUSINESS_KEY)
 
             assert await lines.get_by_id((1, 1)) is None
 

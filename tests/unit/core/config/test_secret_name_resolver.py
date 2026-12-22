@@ -41,8 +41,10 @@ class TestSecretNameResolver:
         assert config.section("t", Secret[str]).reveal() == "v"
 
     def test_a_resolver_named_secrets_is_refused(self, secrets_yaml: str) -> None:
+        resolver = StubResolver("secrets", "vault")
+
         with pytest.raises(ConfigError, match="a resolver may not be named 'secrets'"):
-            load_config(secrets_yaml, resolvers=[StubResolver("secrets", "vault")])
+            load_config(secrets_yaml, resolvers=[resolver])
 
     def test_a_resolver_of_another_name_is_registered(self, plain_yaml: str) -> None:
         config = load_config(plain_yaml, resolvers=[StubResolver("vault", "v")])

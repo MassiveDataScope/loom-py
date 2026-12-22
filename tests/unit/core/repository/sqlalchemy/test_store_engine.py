@@ -95,10 +95,10 @@ class TestStoreEngineCreate:
         ids=["connect-args", "echo", "hide-parameters"],
     )
     def test_a_keyword_the_section_decides_is_refused(self, keyword: str, value: object) -> None:
+        engine = make(StoreEngine, database=make(DatabaseConfig, url=Dsn(_POSTGRES)))
+
         with pytest.raises(TypeError, match=keyword):
-            make(StoreEngine, database=make(DatabaseConfig, url=Dsn(_POSTGRES))).create(
-                poolclass=NullPool, **{keyword: value}
-            )
+            engine.create(poolclass=NullPool, **{keyword: value})
 
     @pytest.mark.parametrize(
         "keywords",
@@ -109,8 +109,10 @@ class TestStoreEngineCreate:
         ids=["isolation-level", "execution-isolation"],
     )
     def test_an_isolation_keyword_is_refused(self, keywords: dict[str, Any]) -> None:
+        engine = make(StoreEngine, database=make(DatabaseConfig))
+
         with pytest.raises(TypeError, match="isolation_level is the store section's"):
-            make(StoreEngine, database=make(DatabaseConfig)).create(**keywords)
+            engine.create(**keywords)
 
     async def test_execution_options_of_none_are_accepted(self) -> None:
         engine = make(StoreEngine, database=make(DatabaseConfig)).create(execution_options=None)

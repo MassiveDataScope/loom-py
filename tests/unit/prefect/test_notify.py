@@ -110,8 +110,10 @@ class TestSlackNotifier:
     ) -> None:
         http = MagicMock()
         notifier = SlackNotifier(webhook_url=webhook_url, http_post=http)
+        event = notification_event(state="Failed")
+
         with pytest.raises(InvalidValue, match="https"):
-            notifier.notify(notification_event(state="Failed"))
+            notifier.notify(event)
         http.assert_not_called()
 
 

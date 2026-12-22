@@ -102,8 +102,10 @@ class TestExecutorUnitOfWork:
         self, executor: UseCaseExecutor, uow_factory: RecordingUnitOfWorkFactory
     ) -> None:
         """FR-001: the failure reaches ``__aexit__``; the adapter decides the rollback."""
+        failing = _FailingUC()
+
         with pytest.raises(RuntimeError, match="intentional") as info:
-            await executor.execute(_FailingUC())
+            await executor.execute(failing)
 
         (uow,) = uow_factory.created
         assert ([(exc_type, exc_val) for exc_type, exc_val, _ in uow.exits], uow.calls) == (
@@ -135,8 +137,10 @@ class TestNestedExecutionUnitOfWork:
     async def test_no_scope_is_published_after_failed_execution(
         self, executor: UseCaseExecutor
     ) -> None:
+        failing = _FailingUC()
+
         with pytest.raises(RuntimeError):
-            await executor.execute(_FailingUC())
+            await executor.execute(failing)
 
         assert InvocationScope.find_current() is None
 

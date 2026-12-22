@@ -590,11 +590,10 @@ class TestRetiredKeysCannotReturn:
 
     def test_every_retired_section_is_named_at_once(self, yaml_tree: YamlTree) -> None:
         document = {"app": {"name": "x"}, "database": {"url": "sqlite://"}, "lambda": {"a": 1}}
+        path = yaml_tree.document(document)
 
         with pytest.raises(ConfigError, match=r"database was removed.*; lambda was removed"):
-            ConfigContext.for_application(
-                yaml_tree.document(document), environment=Environment.LOCAL
-            )
+            ConfigContext.for_application(path, environment=Environment.LOCAL)
 
     def test_an_override_cannot_bring_a_retired_key_back(
         self, yaml_tree: YamlTree, monkeypatch: pytest.MonkeyPatch
@@ -628,8 +627,7 @@ class TestOverrideErrorPrecedence:
         monkeypatch.setenv(first, "[")
         monkeypatch.setenv(second, "jobs")
         kind, message = error
+        path = yaml_tree.path("base.yaml")
 
         with pytest.raises(kind, match=message):
-            ConfigContext.for_application(
-                yaml_tree.path("base.yaml"), environment=Environment.PRODUCTION
-            )
+            ConfigContext.for_application(path, environment=Environment.PRODUCTION)

@@ -117,16 +117,6 @@ class TestCheckPrecedence:
                 id="checks-section",
             ),
             pytest.param(
-                {"app": {**_UNSCANNABLE, "version": 5}, "checks": {"silence": []}},
-                r"failed validation as 'AppConfig'.*\$\.version",
-                id="app-section-before-checks-section",
-            ),
-            pytest.param(
-                {"app": {**_UNSCANNABLE, "version": 5}, "stores": 5},
-                "stores must map each store name to its section",
-                id="stores-section-before-app-section",
-            ),
-            pytest.param(
                 {},
                 "Cannot import discovered module 'acme_unscannable_pkg'",
                 id="finding-then-scan",
@@ -141,9 +131,37 @@ class TestCheckPrecedence:
         match: str,
     ) -> None:
         config = write_config({"app": _UNSCANNABLE, **sections})
+        project = Project.as_written(config, environment="test", installed=installed)
 
         with pytest.raises(ConfigError, match=match):
-            Project.as_written(config, environment="test", installed=installed).check()
+            project.check()
+
+    @pytest.mark.parametrize(
+        ("sections", "match"),
+        [
+            pytest.param(
+                {"app": {**_UNSCANNABLE, "version": 5}, "checks": {"silence": []}},
+                r"failed validation as 'AppConfig'.*\$\.version",
+                id="app-section-before-checks-section",
+            ),
+            pytest.param(
+                {"app": {**_UNSCANNABLE, "version": 5}, "stores": 5},
+                "stores must map each store name to its section",
+                id="stores-section-before-app-section",
+            ),
+        ],
+    )
+    def test_as_written_reports_the_section_refused_before_check(
+        self,
+        write_config: WriteConfig,
+        installed: InstalledEntryPoints,
+        sections: Mapping[str, object],
+        match: str,
+    ) -> None:
+        config = write_config({"app": _UNSCANNABLE, **sections})
+
+        with pytest.raises(ConfigError, match=match):
+            Project.as_written(config, environment="test", installed=installed)
 
     def test_a_store_plugin_without_its_driver_is_reported_before_the_app_section(
         self, write_config: WriteConfig, without_drivers: InstalledEntryPoints

@@ -227,8 +227,10 @@ class TestPackageScan:
             }
         )
 
+        scanner = build_scanner("acme_compiled_broken")
+
         with pytest.raises(ConfigError, match="acme_compiled_broken.nested.broken") as error:
-            build_scanner("acme_compiled_broken").discover()
+            scanner.discover()
 
         assert isinstance(error.value.__cause__, RuntimeError)
 

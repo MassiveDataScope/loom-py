@@ -117,9 +117,10 @@ class TestGrant:
         self, catalog_of: CatalogOf
     ) -> None:
         catalog = catalog_of(_PAYMENT_KEY)
+        grant = SecretGrant(frozenset({"payment_api_key", "mail_token"}))
 
         with pytest.raises(ConfigError, match="secrets declares no secret 'mail_token'"):
-            catalog.require_declared(SecretGrant(frozenset({"payment_api_key", "mail_token"})))
+            catalog.require_declared(grant)
 
 
 class TestServiceSecrets:
