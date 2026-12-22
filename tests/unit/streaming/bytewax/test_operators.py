@@ -95,6 +95,21 @@ class TestSyncResourceLifecycle:
         assert first.entered == 1
         assert first.exited == 1
 
+    def test_open_batch_refuses_an_async_supplied_context_and_rolls_back(self) -> None:
+        first = _FakeSyncCM()
+        node: With[AcmeOperatorPayload, AcmeOperatorPayload] = With(
+            process=Process(IntoTopic("out", payload=AcmeOperatorPayload)),
+            scope=ResourceScope.BATCH,
+            first=first,
+            second=ContextSupplier(_FakeAsyncCM),
+        )
+        lifecycle = lifecycle_for(node)
+
+        with pytest.raises(TypeError, match="context manager protocol"):
+            lifecycle.open_batch()
+
+        assert first.exited == 1
+
     def test_context_supplier_creates_fresh_context_per_batch(self) -> None:
         created: list[_FakeSyncCM] = []
 

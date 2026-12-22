@@ -2601,6 +2601,10 @@
 
 ## 🐛 Fixes
 
+- **Streaming:** a `ContextSupplier` that returns the wrong kind of context manager for its node
+  (an async one under `With`, a sync one under `WithAsync`) is refused with `TypeError` when a
+  batch opens, after the contexts already entered are exited. Before, it raised `AttributeError`.
+
 - **Core, AI, stores:** a `functools.partial` or a callable instance no longer raises `AttributeError` where loom reads a name. `qualified_name` names a partial without a qualified name of its own by the function it wraps and any other callable without one by its class, and takes a keyword-only `separator`. `@transactional` logs the callable's `__name__`, or the last part of that qualified name. The AI plan fingerprint refuses an output check that is a partial, or a callable without a qualified name of its own, with `InvalidType`, since two such checks would share one fingerprint; declare the check as a module-level function. Names and fingerprints of functions, methods, classes and generic aliases are unchanged.
 
 - **Core (security):** a payload sets only a command's input fields. A key that names an `Internal` or `Computed` field, by its Python or its wire name, is treated like an unknown key: ignored, or refused with `422 boundary_validation` and the violation ``(key, "Object contains unknown field `key`")`` when the command sets `forbid_unknown_fields=True`. It is never in `fields_set`. Before, any caller of `from_payload` (REST, AI tool calls, Lambda, jobs, Celery) could set such a field, for example a `tenant_id` that `execute` trusts. A job or invoker payload that carries an internal value now loses it; a `Compute` step sets it. AI output hooks and conversation loaders are no longer fed internal or calculated names, and `UseCaseTest.with_command` sends only input fields. An internal or calculated field with a `default_factory` keeps its factory value instead of becoming `None`.
