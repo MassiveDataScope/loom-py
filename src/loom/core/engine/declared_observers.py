@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import cast
 
 from loom.core.config import ConfigContext
 from loom.core.config.errors import ConfigError
@@ -27,16 +28,12 @@ def resolve_execution_observer_class(ref: str) -> type[ExecutionObserver]:
         raise ConfigError(
             f"{EXECUTION_OBSERVERS_KEY} entry {ref!r} cannot be imported: {exc}"
         ) from exc
-    if (
-        not isinstance(symbol, type)
-        or not callable(getattr(symbol, "on_event", None))
-        or not issubclass(symbol, ExecutionObserver)
-    ):
+    if not isinstance(symbol, type) or not callable(getattr(symbol, "on_event", None)):
         raise ConfigError(
             f"{EXECUTION_OBSERVERS_KEY} entry {ref!r} is not an execution observer: "
             "it must be a class with an on_event(event) method"
         )
-    return symbol
+    return cast(type[ExecutionObserver], symbol)
 
 
 def check_written_execution_observers(ctx: ConfigContext) -> None:

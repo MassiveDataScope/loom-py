@@ -2,13 +2,12 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Sequence
-from typing import Protocol, runtime_checkable
+from typing import Protocol
 
 from loom.core.engine.events import ExecutionEvent
 from loom.core.log_names import LogEvent, LogField
 
 
-@runtime_checkable
 class ExecutionObserver(Protocol):
     """Port for observing runtime and compile-time events.
 
