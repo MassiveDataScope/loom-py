@@ -92,6 +92,12 @@ class _ModuleExports:
 
         message = f"{self.path}: __all__ must appear only as one top-level literal assignment"
         assert len(bindings) == 1, message
+        mentions = [
+            node
+            for node in ast.walk(self.module)
+            if isinstance(node, ast.Name) and node.id == "__all__"
+        ]
+        assert len(mentions) == 1, message
         declaration = bindings[0]
         assert declaration in self._top_level and (
             isinstance(declaration, ast.AnnAssign)
