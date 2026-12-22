@@ -443,7 +443,7 @@ class TestJwtIssuerConfig:
     def test_a_key_that_cannot_sign_keeps_no_signer_error(
         self, issuer_config: IssuerConfig, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr("loom.http.auth.issuer.load_pyjwt", _RefusingJwt)
+        monkeypatch.setattr(pyjwt, "encode", _RefusingJwt().encode)
         with pytest.raises(ConfigError, match="cannot sign") as refused:
             JwtIssuer(issuer_config(_HS256_KEY, JwtAlgorithm.HS256))
 
