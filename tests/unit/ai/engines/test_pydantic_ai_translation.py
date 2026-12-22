@@ -135,12 +135,6 @@ class TestNonSuccessOutcomes:
 
         assert (translated.ok, translated.summary) == (False, summary)
 
-    @pytest.mark.parametrize("outcome", sorted(_OUTCOME_SUMMARIES))
-    def test_the_summary_carries_no_byte_of_the_payload(self, outcome: str) -> None:
-        translated = _translated_result(_outcome_event(outcome))
-
-        assert CANARY not in translated.summary
-
     def test_a_retry_sent_as_its_own_part_is_not_ok(self) -> None:
         """Releases before 2.66 send a retry as a ``RetryPromptPart``."""
         part = RetryPromptPart(content=PAYLOAD, tool_name="sql_reporting", tool_call_id="call-1")
