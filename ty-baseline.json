@@ -9,20 +9,6 @@
         "lineCount": 1
       }
     ],
-    "src/loom/ai/engines/pydantic_ai/_events.py": [
-      {
-        "rule": "deprecated",
-        "startColumn": 4,
-        "endColumn": 19,
-        "lineCount": 1
-      },
-      {
-        "rule": "deprecated",
-        "startColumn": 24,
-        "endColumn": 39,
-        "lineCount": 1
-      }
-    ],
     "src/loom/ai/execution/_lifecycle.py": [
       {
         "rule": "invalid-assignment",
