@@ -348,14 +348,16 @@ class TestEnforceDeployChecks:
         config = _config()
         registry = _registry()
 
+        run = make(
+            CheckRun,
+            config=config,
+            installed=installed,
+            environment=environment,
+            application=registry,
+        )
+
         with pytest.raises(DeployCheckError) as caught:
-            make(
-                CheckRun,
-                config=config,
-                installed=installed,
-                environment=environment,
-                application=registry,
-            ).enforce()
+            run.enforce()
 
         message = str(caught.value)
         assert [r.id for r in caught.value.results] == [_ERROR_ID]
@@ -509,12 +511,11 @@ class TestPreparedSets:
         application.register_run_check("acme.W001")(check_calls.check("application"))
         entry = LoadedEntryPoint("orders", DEPLOY_CHECKS_GROUP, orders)
 
+        config = _config(orders={})
+        installed = make(InstalledEntryPoints, entries=[entry])
+
         with pytest.raises(ConfigError, match=str(_ORDERS_UNREADABLE)):
-            deploy_report(
-                _config(orders={}),
-                installed=make(InstalledEntryPoints, entries=[entry]),
-                application=application,
-            )
+            deploy_report(config, installed=installed, application=application)
 
         assert check_calls.calls == ["prepare"]
 

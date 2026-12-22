@@ -43,5 +43,7 @@ class TestMemoryLoaders:
     )
     def test_missing_relation_names_relation_and_entity(self, relation: str, entity: str) -> None:
         loader = make(CountLoader, model=SimpleNamespace).build_memory_loader(relation)
+        missing = type(entity, (), {})()
+
         with pytest.raises(InvalidType, match=f"relation '{relation}' on {entity}"):
-            loader.load_from_object(type(entity, (), {})())
+            loader.load_from_object(missing)

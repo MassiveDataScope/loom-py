@@ -444,8 +444,10 @@ class TestJwtIssuerConfig:
         self, issuer_config: IssuerConfig, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(pyjwt, "encode", _RefusingJwt().encode)
+        config = issuer_config(_HS256_KEY, JwtAlgorithm.HS256)
+
         with pytest.raises(ConfigError, match="cannot sign") as refused:
-            JwtIssuer(issuer_config(_HS256_KEY, JwtAlgorithm.HS256))
+            JwtIssuer(config)
 
         assert (refused.value.__cause__, refused.value.__context__) == (None, None)
 

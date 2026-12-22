@@ -119,9 +119,10 @@ class TestDecide:
 
     def test_undeclared_permission_is_a_programming_error(self) -> None:
         grants = [ROOT_ADMIN]
+        subject = SubjectGrants(CATALOG, grants)
 
         with pytest.raises(UnknownPermissionError, match="billing.pay"):
-            SubjectGrants(CATALOG, grants).decide(UNDECLARED, T)
+            subject.decide(UNDECLARED, T)
 
     def test_accepts_a_one_shot_iterable(self) -> None:
         assert SubjectGrants(CATALOG, iter([VIEWER_ON_T])).decide(READ, R)
@@ -162,18 +163,20 @@ class TestDecideWithExpiry:
     def test_grants_without_expiry_never_need_now(self) -> None:
         assert SubjectGrants(CATALOG, [VIEWER_ON_T]).decide(READ, T)
 
-    def test_construction_rejects_expiry_without_now(self) -> None:
-        grants = [
-            VIEWER_ON_T,
-            make(Grant, subject="ada", role="operator", scope=U, expires_at=NOW),
-        ]
-
+    @pytest.mark.parametrize(
+        "grants",
+        [
+            [VIEWER_ON_T, make(Grant, subject="ada", role="operator", scope=U, expires_at=NOW)],
+            [make(Grant, role="admin", scope=T, expires_at=NOW)],
+        ],
+        ids=["beside_a_lasting_grant", "alone"],
+    )
+    def test_construction_rejects_expiry_without_now(self, grants: list[Grant]) -> None:
         with pytest.raises(ValueError, match="now"):
             SubjectGrants(CATALOG, grants)
 
-    def test_naive_now_is_rejected_even_without_expiry(self) -> None:
-        grants = [VIEWER_ON_T]
-
+    @pytest.mark.parametrize("grants", [[VIEWER_ON_T], []], ids=["lasting_grant", "no_grants"])
+    def test_naive_now_is_rejected_even_without_expiry(self, grants: list[Grant]) -> None:
         with pytest.raises(ValueError, match="timezone-aware"):
             SubjectGrants(CATALOG, grants, now=NAIVE)
 
@@ -217,8 +220,10 @@ class TestScopesWith:
         assert SubjectGrants(CATALOG, [VIEWER_ON_T]).scopes_with(MANAGE) == frozenset()
 
     def test_undeclared_permission_is_a_programming_error(self) -> None:
+        subject = SubjectGrants(CATALOG, [])
+
         with pytest.raises(UnknownPermissionError):
-            SubjectGrants(CATALOG, []).scopes_with(UNDECLARED)
+            subject.scopes_with(UNDECLARED)
 
     def test_ignores_expired_grants(self) -> None:
         grants = [
@@ -229,16 +234,6 @@ class TestScopesWith:
 
         assert SubjectGrants(CATALOG, grants, now=NOW).scopes_with(READ) == frozenset({T, U})
         assert SubjectGrants(CATALOG, grants, now=NOW - TICK).scopes_with(READ) == frozenset({ROOT})
-
-    def test_expiry_without_now_fails_closed(self) -> None:
-        grants = [make(Grant, role="operator", scope=T, expires_at=NOW)]
-
-        with pytest.raises(ValueError, match="now"):
-            SubjectGrants(CATALOG, grants).scopes_with(READ)
-
-    def test_naive_now_is_rejected(self) -> None:
-        with pytest.raises(ValueError, match="timezone-aware"):
-            SubjectGrants(CATALOG, [], now=NAIVE).scopes_with(READ)
 
 
 class TestCanGrant:
@@ -274,9 +269,10 @@ class TestCanGrant:
 
     def test_unknown_role_is_a_programming_error(self) -> None:
         grants = [ROOT_ADMIN]
+        subject = SubjectGrants(CATALOG, grants)
 
         with pytest.raises(UnknownRoleError, match="ghost"):
-            SubjectGrants(CATALOG, grants).can_grant("ghost", T, delegate=MANAGE)
+            subject.can_grant("ghost", T, delegate=MANAGE)
 
     def test_expired_delegate_grant_grants_nothing(self) -> None:
         grants = [
@@ -291,18 +287,6 @@ class TestCanGrant:
         grants = [make(Grant, role="admin", scope=T, expires_at=NOW + TICK)]
 
         assert SubjectGrants(CATALOG, grants, now=NOW).can_grant("operator", R, delegate=MANAGE)
-
-    def test_expiring_delegate_grant_without_now_fails_closed(self) -> None:
-        grants = [make(Grant, role="admin", scope=T, expires_at=NOW)]
-
-        with pytest.raises(ValueError, match="now"):
-            SubjectGrants(CATALOG, grants).can_grant("viewer", T, delegate=MANAGE)
-
-    def test_naive_now_is_rejected(self) -> None:
-        grants = [ADMIN_ON_T]
-
-        with pytest.raises(ValueError, match="timezone-aware"):
-            SubjectGrants(CATALOG, grants, now=NAIVE).can_grant("viewer", T, delegate=MANAGE)
 
 
 class TestCanRevoke:
@@ -343,22 +327,6 @@ class TestCanRevoke:
         assert SubjectGrants(CATALOG, granter).can_revoke(target, delegate=MANAGE)
         assert SubjectGrants(CATALOG, granter, now=NOW).can_revoke(target, delegate=MANAGE)
         assert not SubjectGrants(CATALOG, [MEMBER_MANAGER_ON_T]).can_revoke(target, delegate=MANAGE)
-
-    def test_expiring_delegate_grant_without_now_fails_closed(self) -> None:
-        target = make(Grant, subject="bob", role="viewer", scope=T)
-
-        grants = [make(Grant, role="admin", scope=T, expires_at=NOW)]
-
-        with pytest.raises(ValueError, match="now"):
-            SubjectGrants(CATALOG, grants).can_revoke(target, delegate=MANAGE)
-
-    def test_naive_now_is_rejected(self) -> None:
-        target = make(Grant, subject="bob", role="viewer", scope=T)
-
-        grants = [ADMIN_ON_T]
-
-        with pytest.raises(ValueError, match="timezone-aware"):
-            SubjectGrants(CATALOG, grants, now=NAIVE).can_revoke(target, delegate=MANAGE)
 
 
 class TestOutcomes:

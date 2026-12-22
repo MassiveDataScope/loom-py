@@ -108,8 +108,10 @@ class TestRetiredConnectionKeys:
 
         message = _names("stores.warehouse", retired, replacement)
         spec = catalog_of(ctx).specs[StoreKey("warehouse")]
+        sink = ClickHouseSinkStore(spec)
+
         with pytest.raises(ConfigError, match=message):
-            ClickHouseSinkStore(spec).connection()
+            sink.connection()
 
     @pytest.mark.parametrize(("retired", "value", "replacement"), _MONGO_RETIRED)
     @pytest.mark.parametrize("path", ["mongo.source", "mongo.sources.orders"])

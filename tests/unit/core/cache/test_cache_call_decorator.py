@@ -137,9 +137,10 @@ class TestOnlyACallableThatNamesItselfMayBeMarked:
             return query
 
         refused = partial(fetch, "q")
+        mark = cache_call()
 
         with pytest.raises(InvalidType, match="qualified name of its own"):
-            cache_call()(refused)
+            mark(refused)
         assert not hasattr(refused, "__cache_call__")
 
     def test_a_callable_instance_is_refused_naming_its_class(self) -> None:
@@ -149,5 +150,8 @@ class TestOnlyACallableThatNamesItselfMayBeMarked:
             async def __call__(self) -> str:
                 return "x"
 
+        fetch = Fetch()
+        mark = cache_call()
+
         with pytest.raises(InvalidType, match="Fetch"):
-            cache_call()(Fetch())
+            mark(fetch)

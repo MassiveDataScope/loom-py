@@ -175,11 +175,11 @@ class TestBootstrapConfig:
 
     async def test_an_invalid_config_is_refused_before_connecting(self) -> None:
         config = _config(schema="my-schema")
+        bootstrap = make(GuardBootstrap, config=config)
+        database = make(DatabaseConfig, url=Dsn("postgresql+asyncpg://nobody@127.0.0.1:1/none"))
 
         with pytest.raises(ConfigError, match=r"stores\.default\.schema:.*identifier"):
-            await make(GuardBootstrap, config=config).apply(
-                make(DatabaseConfig, url=Dsn("postgresql+asyncpg://nobody@127.0.0.1:1/none")), {}
-            )
+            await bootstrap.apply(database, {})
 
     def test_the_scram_verifier_has_the_postgres_shape_and_hides_the_password(self) -> None:
         verifier = scram_sha256_verifier("s3cret", salt=SALT, iterations=4096)

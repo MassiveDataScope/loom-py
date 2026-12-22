@@ -38,8 +38,10 @@ class TestFetchByPathRefused:
             r"\$\{secrets:<name>\}"
         )
 
+        path = shop_file(key, text)
+
         with pytest.raises(ConfigError, match=expected):
-            load_config(shop_file(key, text))
+            load_config(path)
 
     @_PLACES
     def test_a_value_fetching_by_a_path_calls_no_aws_resolver(
@@ -123,8 +125,10 @@ class TestSecretInIncludesRefused:
             "includes": ["${oc.select:shared_path}"],
         }
 
+        path = yaml_tree.document(document)
+
         with pytest.raises(ConfigError, match="copies a key or calls a resolver"):
-            load_config(yaml_tree.document(document))
+            load_config(path)
 
         assert secret_island.built == []
 
@@ -135,9 +139,10 @@ class TestSecretInIncludesRefused:
         self, yaml_tree: YamlTree, entry: object, kind: str
     ) -> None:
         document = {**SHOP_SECRETS, "includes": [entry]}
+        path = yaml_tree.document(document)
 
         with pytest.raises(ConfigError, match=rf"includes\.0 is a {kind}, not a path"):
-            load_config(yaml_tree.document(document))
+            load_config(path)
 
     def test_an_include_reading_a_variable_still_loads(
         self, shop_file: ShopFile, monkeypatch: pytest.MonkeyPatch
@@ -154,9 +159,10 @@ class TestKeyedCollectionReadAsWritten:
         self, yaml_tree: YamlTree, secret_island: FakeAwsIsland
     ) -> None:
         document = {**SHOP_SECRETS, "tables": "${secrets:payment_api_key}"}
+        path = yaml_tree.document(document)
 
         with pytest.raises(ConfigError, match="tables is a placeholder"):
-            load_config(yaml_tree.document(document), keyed_collections=("tables",))
+            load_config(path, keyed_collections=("tables",))
 
         assert secret_island.built == []
 
@@ -187,8 +193,10 @@ class TestNameOrPath:
     def test_a_secret_inside_a_longer_text_is_refused_at_load(
         self, shop_file: ShopFile, secret_island: FakeAwsIsland, text: str
     ) -> None:
+        path = shop_file("mail.token", text)
+
         with pytest.raises(ConfigError, match=r"mail\.token writes \$\{secrets:payment_api_key\}"):
-            load_config(shop_file("mail.token", text))
+            load_config(path)
         assert secret_island.built == []
 
     @pytest.mark.parametrize(
@@ -206,8 +214,10 @@ class TestNameOrPath:
         ids=["path", "relative-path", "json-tail", "hyphen", "digit", "nested", "two", "empty"],
     )
     def test_anything_but_a_name_is_read_as_a_loom_11_path(self, text: str) -> None:
+        reads = SecretReads({"key": text})
+
         with pytest.raises(ConfigError, match=r"declare secrets\.<name>: \{secretsmanager"):
-            SecretReads({"key": text}).require_by_name()
+            reads.require_by_name()
 
     def test_a_name_secrets_does_not_declare_fails_when_read(self, shop_file: ShopFile) -> None:
         config = ConfigContext.from_yaml(

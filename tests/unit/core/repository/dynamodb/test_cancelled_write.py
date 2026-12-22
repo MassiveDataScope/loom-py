@@ -103,6 +103,7 @@ class TestDynamoDBCancelledWrite:
         _, repository = gated_write
         coordinator, peer = cancellation_coordinator
         business_error = ValueError("order declined")
+        command = make(ProductCreate, id=1)
 
         with pytest.raises(ValueError, match=str(business_error)):
             async with (
@@ -112,7 +113,7 @@ class TestDynamoDBCancelledWrite:
                 scope.participant_for(AUDIT, peer.owner, write=True)
                 peer.write("draft")
                 with pytest.raises(asyncio.CancelledError) as cancelled:
-                    await repository.create(make(ProductCreate, id=1))
+                    await repository.create(command)
                 raise business_error
 
         assert scope.outcome is not None

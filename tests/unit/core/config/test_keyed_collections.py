@@ -91,9 +91,10 @@ class TestKeyedDuplicateKeys:
         yaml_tree(
             {"a.yaml": _MAPPING_A, "b.yaml": nested, "c.yaml": _MAPPING_A_DUP, "root.yaml": root}
         )
+        path = yaml_tree.path("root.yaml")
 
         with pytest.raises(ConfigError) as error:
-            load(yaml_tree.path("root.yaml"), keyed_collections=KEYED)
+            load(path, keyed_collections=KEYED)
 
         assert str(error.value) == (
             f"things.items['alpha'] is declared in {yaml_tree.path('a.yaml')!r} "
@@ -109,9 +110,10 @@ class TestKeyedListsVersusMappings:
         self, yaml_tree: YamlTree, layers: tuple[str, ...]
     ) -> None:
         yaml_tree({"a.yaml": _LIST_A, "b.yaml": _MAPPING_B, "root.yaml": _PAIR_INCLUDE})
+        paths = [yaml_tree.path(name) for name in layers]
 
         with pytest.raises(ConfigError) as error:
-            load_config(*(yaml_tree.path(name) for name in layers), keyed_collections=KEYED)
+            load_config(*paths, keyed_collections=KEYED)
 
         assert str(error.value) == (
             f"things.items is a list in {yaml_tree.path('a.yaml')!r} and a mapping in "
@@ -176,9 +178,10 @@ class TestDiamondKeyedIncludes:
         self, yaml_tree: YamlTree, diamond_files: dict[str, str]
     ) -> None:
         yaml_tree({**diamond_files, "tables/extra.yaml": _MAPPING_A_DUP})
+        path = yaml_tree.path("root.yaml")
 
         with pytest.raises(ConfigError) as error:
-            load_config(yaml_tree.path("root.yaml"), keyed_collections=KEYED)
+            load_config(path, keyed_collections=KEYED)
 
         assert str(error.value) == (
             f"things.items['alpha'] is declared in {yaml_tree.path('common.yaml')!r} "
@@ -194,9 +197,10 @@ class TestDiamondKeyedIncludes:
                 "b.yaml": "includes: [a.yaml]\n" + _MAPPING_B,
             },
         )
+        path = yaml_tree.path("a.yaml")
 
         with pytest.raises(ConfigError) as error:
-            load_config(yaml_tree.path("a.yaml"), keyed_collections=KEYED)
+            load_config(path, keyed_collections=KEYED)
 
         assert str(error.value) == (
             f"Circular include detected: {yaml_tree.path('a.yaml')!r} is already being loaded. "

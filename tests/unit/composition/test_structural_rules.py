@@ -48,7 +48,7 @@ class TestSameRulesAtStartUpAndInLoomCheck:
         with pytest.raises(ConfigError, match=message) as at_start_up:
             _ = Project.load(config, environment="test").catalog
         with pytest.raises(ConfigError, match=message) as in_check:
-            Project.as_written(config, environment="test").check(excluded=_NO_REST)
+            Project.as_written(config, environment="test")
 
         assert str(at_start_up.value) == str(in_check.value)
 
@@ -92,9 +92,7 @@ class TestPluginsLoadedPerStore:
         without_it = installed.with_entries(WITHOUT_ITS_DRIVER[backend])
 
         with pytest.raises(ConfigError, match=f"store plugin '{backend}' needs 'acme_driver'"):
-            Project.as_written(config, environment="test", installed=without_it).check(
-                excluded=_NO_REST
-            )
+            Project.as_written(config, environment="test", installed=without_it)
 
     def test_check_loads_no_plugin_for_a_connection_only_store(
         self, config: str, installed: InstalledEntryPoints

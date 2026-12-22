@@ -143,8 +143,10 @@ class TestInstallerSectionValidation:
 
         with pytest.raises(ConfigError) as at_startup:
             _bucket(config)
+        project = Project.as_written(config, environment="test")
+
         with pytest.raises(ConfigError) as in_check:
-            Project.as_written(config, environment="test").check(excluded=("app.rest",))
+            project.check(excluded=("app.rest",))
 
         assert str(in_check.value) == str(at_startup.value)
         assert "AcmeStoresInstaller" in str(in_check.value)
@@ -365,9 +367,10 @@ class TestJobShutdownCheck:
         self, project_config: Callable[[str, str], str], shutdown: str
     ) -> None:
         config = project_config(_PLAIN, f"jobs:\n  shutdown:\n    {shutdown}\n")
+        project = Project.as_written(config, environment="test")
 
         with pytest.raises(ConfigError, match="jobs.shutdown"):
-            Project.as_written(config, environment="test").check(excluded=("app.rest",))
+            project.check(excluded=("app.rest",))
 
     def test_check_leaves_a_placeholder_to_start_up(
         self, project_config: Callable[[str, str], str]
@@ -416,6 +419,7 @@ class TestInstallerInheritsAwsSection:
             _SESSIONS,
             "aws:\n  max_attempts: 0\nacme:\n  sessions:\n    table: sessions\n    dynamodb: {}\n",
         )
+        project = Project.as_written(config, environment="test")
 
         with pytest.raises(ConfigError, match=r"AcmeSessionsInstaller.*max_attempts"):
-            Project.as_written(config, environment="test").check(excluded=("app.rest",))
+            project.check(excluded=("app.rest",))
