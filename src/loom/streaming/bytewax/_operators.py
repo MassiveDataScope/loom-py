@@ -127,10 +127,14 @@ class SyncResourceLifecycle:
             self._exit_stack()
 
     def _resolve_all_contexts(self) -> dict[str, AbstractContextManager[object]]:
-        """Return direct CMs merged with freshly-created factory CMs."""
+        """Merge direct contexts with freshly created factory contexts.
+
+        ContextSupplier can produce either protocol, and checking for the sync protocol
+        during resolution would move failures ahead of context entry.
+        """
         resolved = dict(self._contexts)
         for name, factory in self._context_suppliers.items():
-            resolved[name] = factory.create()  # type: ignore[assignment]
+            resolved[name] = factory.create()  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
         return resolved
 
     def _enter_with_stack(self) -> dict[str, object]:
@@ -231,10 +235,14 @@ class AsyncResourceLifecycle:
             self._exit_stack()
 
     def _resolve_all_contexts(self) -> dict[str, AbstractAsyncContextManager[object]]:
-        """Return direct CMs merged with freshly-created factory CMs."""
+        """Merge direct contexts with freshly created factory contexts.
+
+        ContextSupplier can produce either protocol, and checking for the async protocol
+        during resolution would move failures ahead of context entry.
+        """
         resolved = dict(self._contexts)
         for name, factory in self._context_suppliers.items():
-            resolved[name] = factory.create()  # type: ignore[assignment]
+            resolved[name] = factory.create()  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
         return resolved
 
     def _enter_with_stack(self) -> dict[str, object]:
