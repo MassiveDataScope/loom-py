@@ -40,35 +40,134 @@ class TestPublicExports:
         assert environment.__all__ == ["Environment"]
 
 
+class _ModuleExports:
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.module = ast.parse((_LOOM_SOURCE / path).read_bytes(), filename=path.as_posix())
+        self._top_level = set(self.module.body)
+        self._bindings: dict[str, list[ast.AST]] = {}
+
+        assignments: dict[ast.Name, ast.Assign | ast.AnnAssign] = {}
+        for statement in self.module.body:
+            match statement:
+                case ast.Assign(targets=targets):
+                    for target in targets:
+                        assignments.update((name, statement) for name in self._target_names(target))
+                case ast.AnnAssign(target=target) if statement.value is not None:
+                    assignments.update((name, statement) for name in self._target_names(target))
+
+        comprehension_targets: set[ast.Name] = set()
+        for node in self._module_nodes(self.module):
+            match node:
+                case ast.comprehension(target=target):
+                    comprehension_targets.update(self._target_names(target))
+                case ast.alias(name="*"):
+                    pytest.fail(f"{path}:{node.lineno}: wildcard import at module scope")
+                case ast.alias(name=name, asname=alias):
+                    self._bind(alias or name.split(".", 1)[0], node)
+                case ast.Name(id="__all__"):
+                    self._bind(node.id, assignments.get(node, node))
+                case ast.Name(ctx=ast.Store() | ast.Del()) if node not in comprehension_targets:
+                    self._bind(node.id, assignments.get(node, node))
+                case (
+                    ast.ClassDef(name=name)
+                    | ast.FunctionDef(name=name)
+                    | ast.AsyncFunctionDef(name=name)
+                    | ast.ExceptHandler(name=str() as name)
+                    | ast.MatchAs(name=str() as name)
+                    | ast.MatchStar(name=str() as name)
+                    | ast.MatchMapping(rest=str() as name)
+                ):
+                    self._bind(name, node)
+                case ast.Global(names=names) if "__all__" in names:
+                    self._bind("__all__", node)
+
+    def export_names(self) -> set[str]:
+        bindings = self._bindings.get("__all__", [])
+        if not bindings:
+            assert any(part.startswith("_") for part in self.path.parts), (
+                f"{self.path}: missing __all__"
+            )
+            return set()
+
+        message = f"{self.path}: __all__ must appear only as one top-level literal assignment"
+        assert len(bindings) == 1, message
+        declaration = bindings[0]
+        assert isinstance(declaration, ast.Assign) and any(
+            isinstance(target, ast.Name) and target.id == "__all__"
+            for target in declaration.targets
+        ), message
+        assert isinstance(declaration.value, (ast.List, ast.Tuple)), message
+
+        names: set[str] = set()
+        for item in declaration.value.elts:
+            assert isinstance(item, ast.Constant) and isinstance(item.value, str), message
+            names.add(item.value)
+        return names
+
+    def owns(self, name: str) -> bool:
+        bindings = self._bindings.get(name, [])
+        if len(bindings) != 1 or bindings[0] not in self._top_level:
+            return False
+
+        match bindings[0]:
+            case ast.ClassDef() | ast.FunctionDef() | ast.AsyncFunctionDef():
+                return True
+            case ast.Assign(value=value) | ast.AnnAssign(value=value):
+                while isinstance(value, ast.Attribute):
+                    value = value.value
+                return not isinstance(value, ast.Name) or not any(
+                    isinstance(binding, ast.alias) for binding in self._bindings.get(value.id, [])
+                )
+            case _:
+                return False
+
+    def _bind(self, name: str, node: ast.AST) -> None:
+        self._bindings.setdefault(name, []).append(node)
+
+    def _module_nodes(self, node: ast.AST) -> Iterator[ast.AST]:
+        yield node
+        for field, value in ast.iter_fields(node):
+            if field == "body" and isinstance(
+                node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+            ):
+                continue
+            if isinstance(value, ast.AST):
+                yield from self._module_nodes(value)
+            elif isinstance(value, list):
+                for child in value:
+                    if isinstance(child, ast.AST):
+                        yield from self._module_nodes(child)
+
+    def _target_names(self, target: ast.expr) -> Iterator[ast.Name]:
+        match target:
+            case ast.Name():
+                yield target
+            case ast.Tuple(elts=elements) | ast.List(elts=elements):
+                for element in elements:
+                    yield from self._target_names(element)
+            case ast.Starred(value=value):
+                yield from self._target_names(value)
+
+
 class TestRestHttpPublicExports:
     @pytest.mark.parametrize("path", _REST_HTTP_MODULES, ids=Path.as_posix)
     def test_export_declarations_are_literal(self, path: Path) -> None:
-        module = self._parse(path)
-        declarations = self._export_declarations(module)
-        if all(not part.startswith("_") for part in path.parts):
-            assert declarations, f"{path}: missing __all__"
-        assert all(
-            isinstance(value, (ast.List, ast.Tuple))
-            and all(
-                isinstance(item, ast.Constant) and isinstance(item.value, str)
-                for item in value.elts
-            )
-            for value in declarations
-        ), f"{path}: __all__ must be a list or tuple of string literals"
+        _ModuleExports(path).export_names()
 
     @pytest.mark.parametrize("path", _REST_HTTP_MODULES, ids=Path.as_posix)
     def test_exports_are_defined_in_their_module(self, path: Path) -> None:
-        module = self._parse(path)
-        nonlocal_exports = self._export_names(module) - self._local_names(module)
+        module = _ModuleExports(path)
+        nonlocal_exports = sorted(name for name in module.export_names() if not module.owns(name))
 
         assert not nonlocal_exports, (
-            f"{path}: __all__ names without local definitions: {sorted(nonlocal_exports)}"
+            f"{path}: __all__ names without one top-level local definition: {nonlocal_exports}"
         )
 
     def test_each_export_belongs_to_one_file(self) -> None:
         export_files: dict[str, list[str]] = {}
         for path in _REST_HTTP_MODULES:
-            for name in self._export_names(self._parse(path)):
+            for name in _ModuleExports(path).export_names():
                 export_files.setdefault(name, []).append(path.as_posix())
         duplicates = {
             name: export_files[name] for name in sorted(export_files) if len(export_files[name]) > 1
@@ -79,70 +178,9 @@ class TestRestHttpPublicExports:
     @pytest.mark.parametrize("package", ["rest", "http", "http/auth", "http/fastapi"], ids=str)
     def test_package_initializer_has_only_a_docstring(self, package: str) -> None:
         path = Path(package) / "__init__.py"
-        module = self._parse(path)
+        module = _ModuleExports(path).module
         statements = [(type(statement).__name__, statement.lineno) for statement in module.body]
 
         assert ast.get_docstring(module) is not None and len(module.body) == 1, (
             f"{path}: expected only a module docstring, found statements (type, line) {statements}"
         )
-
-    def _parse(self, path: Path) -> ast.Module:
-        return ast.parse((_LOOM_SOURCE / path).read_bytes(), filename=path.as_posix())
-
-    def _export_declarations(self, module: ast.Module) -> list[ast.expr | None]:
-        declarations: list[ast.expr | None] = []
-        for statement in module.body:
-            match statement:
-                case ast.Assign(targets=targets, value=value):
-                    if any(
-                        isinstance(target, ast.Name) and target.id == "__all__"
-                        for target in targets
-                    ):
-                        declarations.append(value)
-                    elif "__all__" in self._assignment_names(statement):
-                        declarations.append(None)
-                case ast.AnnAssign(target=ast.Name(id="__all__"), value=value):
-                    declarations.append(value)
-                case ast.AugAssign(target=ast.Name(id="__all__")):
-                    declarations.append(None)
-        return declarations
-
-    def _export_names(self, module: ast.Module) -> set[str]:
-        return {
-            item.value
-            for value in self._export_declarations(module)
-            if isinstance(value, (ast.List, ast.Tuple))
-            for item in value.elts
-            if isinstance(item, ast.Constant) and isinstance(item.value, str)
-        }
-
-    def _local_names(self, module: ast.Module) -> set[str]:
-        names: set[str] = set()
-        for statement in module.body:
-            match statement:
-                case (
-                    ast.ClassDef(name=name)
-                    | ast.FunctionDef(name=name)
-                    | ast.AsyncFunctionDef(name=name)
-                ):
-                    names.add(name)
-                case ast.Assign() | ast.AnnAssign() if statement.value is not None:
-                    names.update(self._assignment_names(statement))
-                case ast.Import() | ast.ImportFrom():
-                    names.difference_update(
-                        alias.asname or alias.name.split(".", 1)[0] for alias in statement.names
-                    )
-        return names
-
-    def _assignment_names(self, statement: ast.Assign | ast.AnnAssign) -> Iterator[str]:
-        targets = (
-            list(statement.targets) if isinstance(statement, ast.Assign) else [statement.target]
-        )
-        while targets:
-            match targets.pop():
-                case ast.Name(id=name):
-                    yield name
-                case ast.Tuple(elts=elements) | ast.List(elts=elements):
-                    targets.extend(elements)
-                case ast.Starred(value=target):
-                    targets.append(target)

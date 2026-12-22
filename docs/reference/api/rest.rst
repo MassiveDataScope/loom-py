@@ -3,7 +3,7 @@ REST API
 
 Every name is imported from the module that owns it. The packages
 ``loom.rest``, ``loom.http``, ``loom.http.auth`` and ``loom.http.fastapi``
-export nothing themselves. ``PaginationMode`` is owned by
+export nothing themselves. Import ``PaginationMode`` from
 :mod:`loom.core.stores.repository`.
 
 REST declarations
