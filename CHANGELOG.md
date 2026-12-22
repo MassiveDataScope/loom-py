@@ -4,9 +4,9 @@
 
 ## 💥 Breaking
 
-- **ETL:** a ClickHouse source predicate whose value is not a string, number, boolean, date,
-  datetime or `None` (a `UUID`, for example) raises `InvalidType` before the query runs. Before,
-  its text was written into the SQL bare, which did not parse as the intended value.
+- **Core:** internal invariants that were `assert x is not None` (unit of work, ClickHouse
+  store, Lambda handler, `@transactional` and others) now raise `InternalError` instead of
+  `AssertionError`, and still fire under `python -O`. Valid input never reaches them.
 - **AI:** an output check that is a `functools.partial`, or a callable without a qualified name of
   its own, is refused with `InvalidType` when the plan fingerprint is computed. Before, an unnamed
   one raised `AttributeError` and a partial named by `update_wrapper` shared its function's

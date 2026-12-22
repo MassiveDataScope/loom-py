@@ -100,7 +100,11 @@ class TestSlackNotifier:
         )
         notifier.notify(notification_event(state="Failed"))  # must not raise
 
-    @pytest.mark.parametrize("webhook_url", ["http://hooks.slack.com/X", Dsn("file:///etc/passwd")])
+    @pytest.mark.parametrize(
+        "webhook_url",
+        ["http://hooks.slack.com/X", Dsn("file:///etc/passwd")],
+        ids=["http-str", "file-dsn"],
+    )
     def test_refuses_to_post_to_a_webhook_url_without_https(
         self, webhook_url: Dsn | str, notification_event
     ) -> None:

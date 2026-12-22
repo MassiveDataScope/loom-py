@@ -82,10 +82,14 @@ class JwtIssuer:
         """
         try:
             self._jwt.encode({"probe": 0}, self._key.reveal(), algorithm=self._config.algorithm)
-        except Exception as exc:  # noqa: BLE001
+        except Exception:  # noqa: BLE001
+            signs = False
+        else:
+            signs = True
+        if not signs:
             raise ConfigError(
                 f"The JWT issuer signing key cannot sign with {self._config.algorithm}."
-            ) from exc
+            )
 
     def issue(self, identity: Identity, *, ttl: timedelta | None = None) -> IssuedToken:
         """Mint a token for *identity*.
