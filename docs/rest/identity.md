@@ -371,7 +371,10 @@ issuer = JwtIssuerConfig(
     typ="at+jwt",
 )
 auth = JwtAuthConfig.for_issuer(
-    issuer, previous_keys={"2026-08": JwtPublicKey(alg=JwtAlgorithm.EDDSA, pem=Secret(previous_public_pem))}
+    issuer,
+    previous_keys={
+        "2026-08": JwtPublicKey(alg=JwtAlgorithm.EDDSA, pem=Secret(previous_public_pem))
+    },
 )
 ```
 
