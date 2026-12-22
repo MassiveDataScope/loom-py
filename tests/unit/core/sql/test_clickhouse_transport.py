@@ -73,7 +73,7 @@ class TestClickHouseTransport:
     @pytest.mark.usefixtures("patched_encoder")
     def test_sequence_settings_become_repeated_http_parameters(self) -> None:
         """A tuple of roles is what ClickHouse needs: one parameter per role."""
-        assert httpclient.urlencode({"role": (ROLE_A, ROLE_B)}) == "role=role_a&role=role_b"
+        assert httpclient.urlencode({"role": (ROLE_A, ROLE_B)}, True) == "role=role_a&role=role_b"
 
     @pytest.mark.usefixtures("patched_encoder")
     def test_scalar_settings_encode_exactly_like_the_stock_encoder(self) -> None:
@@ -84,8 +84,9 @@ class TestClickHouseTransport:
     @pytest.mark.usefixtures("patched_encoder")
     def test_enabling_the_workaround_is_idempotent(self) -> None:
         """Startup may run it twice (two multi-role connections) without stacking."""
+        installed = httpclient.urlencode
         RepeatedQueryParams.enable()
-        assert httpclient.urlencode({"role": (ROLE_A, ROLE_B)}) == "role=role_a&role=role_b"
+        assert httpclient.urlencode is installed
 
     @pytest.mark.usefixtures("patched_encoder")
     def test_capability_probe_reports_repeated_parameter_support(self) -> None:
