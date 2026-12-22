@@ -1,6 +1,6 @@
 """Name application code and resolve it back, offline.
 
-``qualified_name`` names a class or function as ``module.QualName``;
+``qualified_name`` names a class or callable as ``module.QualName``;
 ``import_symbol`` resolves a ``module:symbol`` reference. Neutral on purpose:
 both are conventions every declarative surface of the framework shares, so they
 belong where any pillar can reach them without depending on another one.
@@ -8,24 +8,38 @@ belong where any pillar can reach them without depending on another one.
 
 from __future__ import annotations
 
-import types
 from collections.abc import Callable
+from functools import partial
 from importlib import import_module
+from types import GenericAlias
 
 from loom.core.errors import InvalidValue
 
+__all__ = ["import_symbol", "qualified_name"]
 
-def qualified_name(obj: type | types.GenericAlias | Callable[..., object]) -> str:
-    """Return the ``module.QualName`` that names a class, function or generic alias.
+
+def qualified_name(
+    obj: type | GenericAlias | Callable[..., object], *, separator: str = "."
+) -> str:
+    """Return the module and qualified name of the definition that names *obj*.
+
+    Objects with a qualified name name themselves; a generic alias such as
+    ``list[int]`` exposes its origin's name. A partial without one is named by
+    its wrapped callable, and any other callable without one by its class.
 
     Args:
-        obj: A class or function. A generic alias such as ``list[int]`` is
-            named by its origin, ``builtins.list``.
+        obj: A class, generic alias or callable.
+        separator: Text between the module and the qualified name.
 
     Returns:
-        The dotted name, identical for the same definition on every run.
+        The name, identical for the same definition on every run.
     """
-    return f"{obj.__module__}.{obj.__qualname__}"
+    name = getattr(obj, "__qualname__", None)
+    if isinstance(name, str):
+        return f"{obj.__module__}{separator}{name}"
+    if isinstance(obj, partial):
+        return qualified_name(obj.func, separator=separator)
+    return qualified_name(type(obj), separator=separator)
 
 
 def import_symbol(ref: str) -> object:

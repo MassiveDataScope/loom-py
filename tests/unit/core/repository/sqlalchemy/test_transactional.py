@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from functools import partial
 from typing import Any
 
 import pytest
@@ -8,6 +9,7 @@ from sqlalchemy import DateTime  # noqa: F401
 from loom.core.stores.repository import CursorCodec
 from loom.core.stores.repository.mutation import MutationEvent
 from loom.core.stores.uow.scope import InvocationScope
+from loom.stores.sqlalchemy.event import SqlalchemyKey
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.transactional import transactional
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWork
@@ -49,6 +51,15 @@ class _NestedService:
 
 
 class TestTransactionalDecorator:
+    async def test_a_partial_is_logged_by_its_function_name(
+        self, mock_session_manager: Any, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        async def run(owner: _NestedService) -> None: ...
+
+        caplog.set_level("INFO")
+        await transactional(partial(run))(_NestedService(mock_session_manager))
+        assert vars(caplog.records[-1])[SqlalchemyKey.METHOD] == "run"
+
     async def test_transaction_commit_and_post_commit_hook(
         self,
         mock_session_manager: Any,

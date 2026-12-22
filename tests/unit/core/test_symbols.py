@@ -1,4 +1,6 @@
-import types
+from collections.abc import Callable
+from functools import partial
+from operator import itemgetter
 
 import pytest
 
@@ -17,10 +19,12 @@ class TestQualifiedName:
             pytest.param(Outer.Inner, f"{__name__}.Outer.Inner", id="nested-class"),
             pytest.param(qualified_name, "loom.core.symbols.qualified_name", id="function"),
             pytest.param(list[int], "builtins.list", id="generic-alias"),
+            pytest.param(partial(pow, 2), "builtins.pow", id="partial"),
+            pytest.param(itemgetter(0), "operator.itemgetter", id="callable-instance"),
         ],
     )
     def test_it_is_the_module_and_the_qualname(
-        self, obj: type | types.GenericAlias, expected: str
+        self, obj: Callable[..., object], expected: str
     ) -> None:
         assert qualified_name(obj) == expected
 
