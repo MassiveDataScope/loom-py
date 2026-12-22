@@ -2602,8 +2602,9 @@
 ## 🐛 Fixes
 
 - **Streaming:** a `ContextSupplier` that returns the wrong kind of context manager for its node
-  (an async one under `With`, a sync one under `WithAsync`) is refused with `TypeError` when a
-  batch opens, after the contexts already entered are exited. Before, it raised `AttributeError`.
+  (an async one under `With`, a sync one under `WithAsync`) in batch scope is refused with
+  `TypeError` when a batch opens, after the contexts already entered are exited. Before, it raised
+  `AttributeError`.
 
 - **Core, AI, stores:** a `functools.partial` or a callable instance no longer raises `AttributeError` where loom reads a name. `qualified_name` names a partial without a qualified name of its own by the function it wraps and any other callable without one by its class, and takes a keyword-only `separator`. `@transactional` logs the callable's `__name__`, or the last part of that qualified name. The AI plan fingerprint refuses an output check that is a partial, or a callable without a qualified name of its own, with `InvalidType`, since two such checks would share one fingerprint; declare the check as a module-level function. Names and fingerprints of functions, methods, classes and generic aliases are unchanged.
 
