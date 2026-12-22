@@ -2613,6 +2613,8 @@
 
 ## 🐛 Fixes
 
+- **ETL:** reading rows of a `ModelTable` whose model is not a msgspec Struct raises `InvalidType`
+  naming the model. Before, decoding raised a bare `TypeError`.
 - **ETL:** ClickHouse source reads bind predicate values as server-side parameters and quote
   predicate column identifiers. Strings containing backslashes and quotes are passed as data.
 - **Streaming:** a `ContextSupplier` that returns the wrong kind of context manager for its node

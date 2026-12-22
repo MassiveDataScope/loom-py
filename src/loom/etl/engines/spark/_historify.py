@@ -31,8 +31,9 @@ def _next_period(col: Column, spec: HistorifySpec) -> Column:
 class SparkHistorifyOps:
     """Spark implementation of HistorifyOps.
 
-    ty cannot see the signatures pyspark's decorators wrap, so calls into them
-    carry a ty ignore.
+    pyspark builds Column methods such as ``eqNullSafe`` and ``isNull`` with factories
+    whose first parameter is the column; ty does not bind it on instance access, so
+    those calls carry a ty ignore.
     """
 
     def columns(self, frame: DataFrame) -> list[str]:

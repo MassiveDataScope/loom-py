@@ -431,10 +431,11 @@ class TestOneCiForEveryChange:
         assert not (WORKFLOWS / "ty.yml").exists()
 
     def test_ty_runs_with_no_baseline(self) -> None:
-        steps = [step.get("run", "") for step in _job("ci-pr.yml", "ty")["steps"]]
+        step = _step("ci-pr.yml", "ty", "ty-check")
         assert "baseline" not in _pyproject()["tool"].get("ty", {})
         assert not (ROOT / "ty-baseline.json").exists()
-        assert any(run.endswith("ty check src") for run in steps)
+        assert step["run"] == "uv run --frozen --group mcp-tests --with ty==1.0.0 ty check src"
+        assert "continue-on-error" not in step and "if" not in step
         assert "continue-on-error" not in _job("ci-pr.yml", "ty")
 
     def test_the_gate_needs_every_job_but_the_drift_canary(self) -> None:

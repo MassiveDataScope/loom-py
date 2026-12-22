@@ -90,8 +90,8 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalTable]):
     def _equals_null_safe(self, column: str, value: Any) -> Column:
         """*column* equal to *value*, null equal to null.
 
-        ty cannot see the signatures pyspark's decorators wrap, so calls into
-        them carry a ty ignore.
+        pyspark builds ``eqNullSafe`` with a factory whose first parameter is the
+        column; ty does not bind it on instance access, so the call carries a ty ignore.
         """
         return F.col(column).eqNullSafe(value)  # ty: ignore[missing-argument]
 

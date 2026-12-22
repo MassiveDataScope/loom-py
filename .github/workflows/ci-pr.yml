@@ -54,6 +54,7 @@ jobs:
           enable-cache: true
 
       - name: No ty diagnostics
+        id: ty-check
         run: uv run --frozen --group mcp-tests --with ty==1.0.0 ty check src
 
       # The accepted wrong-direction imports may shrink, never grow. In a merge
