@@ -47,14 +47,6 @@
         "lineCount": 1
       }
     ],
-    "src/loom/core/engine/declared_observers.py": [
-      {
-        "rule": "invalid-explicit-return",
-        "startColumn": 11,
-        "endColumn": 17,
-        "lineCount": 1
-      }
-    ],
     "src/loom/core/response/base.py": [
       {
         "rule": "invalid-frozen-dataclass-subclass",
@@ -68,14 +60,6 @@
         "rule": "invalid-type-form",
         "startColumn": 18,
         "endColumn": 23,
-        "lineCount": 1
-      }
-    ],
-    "src/loom/core/stores/repository/query.py": [
-      {
-        "rule": "invalid-generic-class",
-        "startColumn": 15,
-        "endColumn": 32,
         "lineCount": 1
       }
     ],
@@ -305,14 +289,6 @@
       {
         "rule": "unsupported-base",
         "startColumn": 28,
-        "endColumn": 32,
-        "lineCount": 1
-      }
-    ],
-    "src/loom/stores/sqlalchemy/core_model.py": [
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 16,
         "endColumn": 32,
         "lineCount": 1
       }

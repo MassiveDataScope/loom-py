@@ -14,6 +14,12 @@
   and it ran uncached with a warning, a callable instance raised `AttributeError` instead of
   `InvalidType`, and a partial named by `update_wrapper` was wrapped and shared the cache entries
   of its function. Declare the cached call as a coroutine function.
+- **Stores:** the SQLAlchemy compilation takes model classes typed `type[msgspec.Struct]` instead
+  of `type`: `compile_model` and `compile_all` in `loom.stores.sqlalchemy.schema` and the
+  `SqlCompilation` methods behind them, the `SqlCompilation` fields `compiled` and `models`,
+  `CoreModel(struct_cls=...)` and `CoreRelationStep(related_struct=...)`. This changes types only:
+  a loom model is a `Struct`, so code that runs keeps running. A caller that passes a value typed
+  `type[object]` now gets a type-checker error; type it as the model class.
 - **HTTP:** every REST and auth name has one public import path, the module that defines it, and
   only that module lists it in `__all__`: `AuthenticationUnavailable` and `InvalidCredentials` from
   `loom.http.auth.errors` (no longer exported by `loom.http.auth.abc`); `JwtAlgorithm` and

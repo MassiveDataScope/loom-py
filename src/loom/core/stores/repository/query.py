@@ -259,7 +259,7 @@ class PageResult(LoomFrozenStruct, Generic[OutputT], frozen=True, kw_only=True, 
     @classmethod
     def from_page(
         cls,
-        items: Sequence[OutputT],
+        items: Sequence[OutputT],  # ty: ignore[invalid-generic-class]
         total_count: int,
         page_params: PageParams,
     ) -> Self:
@@ -267,6 +267,9 @@ class PageResult(LoomFrozenStruct, Generic[OutputT], frozen=True, kw_only=True, 
 
         ``has_next`` is true when ``page_params.offset`` plus ``len(items)``
         is still below ``total_count``.
+
+        The factory uses the page's covariant item type as input to preserve
+        both item checking and the concrete subclass returned as ``Self``.
         """
         return cls(
             items=tuple(items),

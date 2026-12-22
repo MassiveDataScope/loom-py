@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+import msgspec
 from sqlalchemy import and_
 from sqlalchemy.orm import foreign, relationship
 
@@ -35,7 +36,7 @@ class ForeignKeyReference:
 
 @dataclass(frozen=True, slots=True)
 class _RelationJoin:
-    target: type
+    target: type[msgspec.Struct]
     columns: tuple[tuple[Column[Any], Column[Any]], ...]
     secondary_model: type | None = None
     secondary_columns: tuple[tuple[Column[Any], Column[Any]], ...] = ()
@@ -84,7 +85,7 @@ class RelationResolver:
     def _field(self) -> str:
         return f"{self.owner.__name__}.{self.name}"
 
-    def _persistible_target(self) -> type | None:
+    def _persistible_target(self) -> type[msgspec.Struct] | None:
         model = Annotation(self.hint).model_type()
         if model is None:
             return None
@@ -96,7 +97,7 @@ class RelationResolver:
             )
         return declaration.persistible_model
 
-    def _direct_join(self, model: type | None) -> _RelationJoin:
+    def _direct_join(self, model: type[msgspec.Struct] | None) -> _RelationJoin:
         target = self._annotated_target(model) if model is not None else self._foreign_key_target()
         self.compilation.require_same_store(self.owner, target, self.name)
         table = self.compilation.model_tables[target]
@@ -130,7 +131,7 @@ class RelationResolver:
                 )
         return ()
 
-    def _annotated_target(self, model: type) -> type:
+    def _annotated_target(self, model: type[msgspec.Struct]) -> type[msgspec.Struct]:
         reference = self._foreign_key
         table = self.compilation.model_tables.get(model)
         target = f"{self._field} targets {model.__name__}"
@@ -148,7 +149,7 @@ class RelationResolver:
             )
         return model
 
-    def _foreign_key_target(self) -> type:
+    def _foreign_key_target(self) -> type[msgspec.Struct]:
         reference = self._foreign_key
         if not reference.qualified:
             raise InvalidType(
@@ -163,7 +164,7 @@ class RelationResolver:
             )
         return target
 
-    def _through_secondary(self, model: type | None) -> _RelationJoin:
+    def _through_secondary(self, model: type[msgspec.Struct] | None) -> _RelationJoin:
         association = self._secondary_model()
         self.compilation.require_same_store(self.owner, association, self.name)
         secondary = self.compilation.model_tables[association]
@@ -213,7 +214,9 @@ class RelationResolver:
             )
         return links[0]
 
-    def _compiled_secondary_target(self, secondary: Table, reference: ForeignKeyReference) -> type:
+    def _compiled_secondary_target(
+        self, secondary: Table, reference: ForeignKeyReference
+    ) -> type[msgspec.Struct]:
         target = self.compilation.models.get(reference.table)
         if target is None:
             raise InvalidType(

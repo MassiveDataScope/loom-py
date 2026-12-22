@@ -9,6 +9,7 @@ from inspect import getattr_static
 from itertools import chain
 from typing import Any, Final, cast
 
+import msgspec
 from sqlalchemy import (
     JSON,
     REAL,
@@ -117,9 +118,9 @@ class SqlCompilation:
     """Own the compiled mappings and read plans for one SQLAlchemy metadata."""
 
     metadata: MetaData
-    compiled: dict[type, Any] = field(default_factory=dict)
+    compiled: dict[type[msgspec.Struct], Any] = field(default_factory=dict)
     model_tables: dict[type, Table] = field(default_factory=dict)
-    models: dict[str, type] = field(default_factory=dict)
+    models: dict[str, type[msgspec.Struct]] = field(default_factory=dict)
     core: dict[type, CoreModel] = field(default_factory=dict)
     scoped: ScopedTables = field(default_factory=ScopedTables)
     audited: dict[tuple[str | None, str], AuditedTable] = field(default_factory=dict)
@@ -194,7 +195,7 @@ class SqlCompilation:
                 dict(naming_convention) if naming_convention else DEFAULT_NAMING_CONVENTION
             )
 
-    def compile_model(self, struct_cls: type) -> Any:
+    def compile_model(self, struct_cls: type[msgspec.Struct]) -> Any:
         """Map a Loom model's columns as a SQLAlchemy declarative class.
 
         Use :meth:`compile_all` to compile relationships. When it adds relationships
@@ -207,7 +208,9 @@ class SqlCompilation:
                 candidate._map_models({struct_cls: {}})
         return self.compiled[struct_cls]
 
-    def _register_table(self, struct_cls: type, models_by_table: Mapping[str, type]) -> None:
+    def _register_table(
+        self, struct_cls: type[msgspec.Struct], models_by_table: Mapping[str, type]
+    ) -> None:
         if struct_cls in self.model_tables:
             return
 
@@ -245,7 +248,7 @@ class SqlCompilation:
         self.models[table.fullname] = struct_cls
         self._register_protection(struct_cls, table, scopes, partition)
 
-    def compile_all(self, *classes: type, store: StoreKey | None = None) -> None:
+    def compile_all(self, *classes: type[msgspec.Struct], store: StoreKey | None = None) -> None:
         """Compile a batch of models, relationships and Core plans in one metadata.
 
         Discover same-store dependencies from relation annotations and projection
@@ -305,9 +308,9 @@ class SqlCompilation:
 
     @staticmethod
     def _compile_order(
-        models: list[type],
-        deps: dict[type, frozenset[type]],
-    ) -> list[type]:
+        models: list[type[msgspec.Struct]],
+        deps: dict[type[msgspec.Struct], frozenset[type[msgspec.Struct]]],
+    ) -> list[type[msgspec.Struct]]:
         """Kahn's algorithm: return *models* with dependency leaves first.
 
         Ties are released in the input order of *models*.  If a cycle is detected
@@ -317,16 +320,16 @@ class SqlCompilation:
         models are registered.
         """
         model_set = set(models)
-        in_degree: dict[type, int] = dict.fromkeys(models, 0)
-        dependents: dict[type, list[type]] = {m: [] for m in models}
+        in_degree: dict[type[msgspec.Struct], int] = dict.fromkeys(models, 0)
+        dependents: dict[type[msgspec.Struct], list[type[msgspec.Struct]]] = {m: [] for m in models}
         for m in models:
             for dep in deps.get(m, frozenset()):
                 if dep in model_set:
                     in_degree[m] += 1
                     dependents[dep].append(m)
 
-        queue: deque[type] = deque(m for m in models if in_degree[m] == 0)
-        result: list[type] = []
+        queue: deque[type[msgspec.Struct]] = deque(m for m in models if in_degree[m] == 0)
+        result: list[type[msgspec.Struct]] = []
         while queue:
             node = queue.popleft()
             result.append(node)
@@ -338,12 +341,14 @@ class SqlCompilation:
         result.extend(m for m in models if m not in processed)
         return result
 
-    def _staged_models(self) -> dict[type, None]:
+    def _staged_models(self) -> dict[type[msgspec.Struct], None]:
         """Columns-only mappings awaiting a Core plan, in publication order."""
         return {cls: None for cls in self.compiled if cls not in self.core}
 
-    def _plan_models(self, models: dict[type, None]) -> dict[type, dict[str, CoreRelationStep]]:
-        steps: dict[type, dict[str, CoreRelationStep]] = {}
+    def _plan_models(
+        self, models: dict[type[msgspec.Struct], None]
+    ) -> dict[type[msgspec.Struct], dict[str, CoreRelationStep]]:
+        steps: dict[type[msgspec.Struct], dict[str, CoreRelationStep]] = {}
         for cls in models:
             hints = AnnotatedClass(cls).type_hints()
             steps[cls] = {
@@ -352,7 +357,7 @@ class SqlCompilation:
             }
         return steps
 
-    def _map_models(self, steps: dict[type, dict[str, CoreRelationStep]]) -> None:
+    def _map_models(self, steps: dict[type[msgspec.Struct], dict[str, CoreRelationStep]]) -> None:
         if not steps:
             return
         registry = sa_registry(metadata=self.metadata)
@@ -370,10 +375,12 @@ class SqlCompilation:
             self._attach_relations(cls, relations)
         registry.configure(cascade=True)
 
-    def _compile_dependencies(self, roots: tuple[type, ...]) -> dict[type, dict[str, type]]:
+    def _compile_dependencies(
+        self, roots: tuple[type[msgspec.Struct], ...]
+    ) -> dict[type[msgspec.Struct], dict[str, type[msgspec.Struct]]]:
         """Find named relation and projection edges in discovery order."""
-        all_deps: dict[type, dict[str, type]] = {}
-        queue: deque[type] = deque(roots)
+        all_deps: dict[type[msgspec.Struct], dict[str, type[msgspec.Struct]]] = {}
+        queue: deque[type[msgspec.Struct]] = deque(roots)
 
         while queue:
             cls = queue.popleft()
@@ -385,23 +392,23 @@ class SqlCompilation:
 
         return all_deps
 
-    def _collect_direct_deps(self, struct_cls: type) -> dict[str, type]:
+    def _collect_direct_deps(self, struct_cls: type) -> dict[str, type[msgspec.Struct]]:
         hints = AnnotatedClass(struct_cls).type_hints()
         declaration = ModelDeclaration(struct_cls)
         dependencies = {
-            name: model
+            name: persisted
             for name in declaration.relations
             if (model := Annotation(hints.get(name)).model_type()) is not None
-            and ModelDeclaration(model).persistible_model is not None
+            and (persisted := ModelDeclaration(model).persistible_model) is not None
         }
         return dependencies | self._projection_dependencies(struct_cls)
 
-    def _projection_dependencies(self, owner: type) -> dict[str, type]:
+    def _projection_dependencies(self, owner: type) -> dict[str, type[msgspec.Struct]]:
         return {
-            name: target
+            name: persisted
             for name, projection in ModelDeclaration(owner).projections.items()
             if (target := self._resolve_loader_model(projection.loader)) is not None
-            and ModelDeclaration(target).persistible_model is not None
+            and (persisted := ModelDeclaration(target).persistible_model) is not None
         }
 
     def require_same_store(self, owner: type, target: type, name: str) -> None:
@@ -426,7 +433,9 @@ class SqlCompilation:
         table, _, column = foreign_key.rpartition(".")
         return ForeignKeyReference(self.table_fullname(table), column)
 
-    def _attach_relations(self, struct_cls: type, steps: dict[str, CoreRelationStep]) -> None:
+    def _attach_relations(
+        self, struct_cls: type[msgspec.Struct], steps: dict[str, CoreRelationStep]
+    ) -> None:
         mapper = self.compiled[struct_cls].__mapper__
         relations = ModelDeclaration(struct_cls).relations
         for name, step in steps.items():
@@ -487,7 +496,7 @@ class SqlCompilation:
         )
 
     def _compile_core_model(
-        self, struct_cls: type, relation_steps: dict[str, CoreRelationStep]
+        self, struct_cls: type[msgspec.Struct], relation_steps: dict[str, CoreRelationStep]
     ) -> None:
         table = self.model_tables[struct_cls]
         declaration = ModelDeclaration(struct_cls)
@@ -830,7 +839,7 @@ def audited_tables(metadata: MetaData | None = None) -> AuditedTables:
     return dict(_compilation_for(metadata).audited)
 
 
-def compile_model(struct_cls: type, *, metadata: MetaData | None = None) -> Any:
+def compile_model(struct_cls: type[msgspec.Struct], *, metadata: MetaData | None = None) -> Any:
     """Map a Loom model's columns as a SQLAlchemy declarative class.
 
     Use :func:`compile_all` to compile relationships. When it adds relationships
@@ -857,7 +866,7 @@ def _check_constraint(rule: str, expression: str) -> CheckConstraint:
 
 
 def compile_all(
-    *classes: type, metadata: MetaData | None = None, store: StoreKey | None = None
+    *classes: type[msgspec.Struct], metadata: MetaData | None = None, store: StoreKey | None = None
 ) -> None:
     """Run :meth:`SqlCompilation.compile_all` on *metadata*, the shared one by default."""
     _compilation_for(metadata).compile_all(*classes, store=store)
