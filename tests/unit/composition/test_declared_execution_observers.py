@@ -134,6 +134,7 @@ class TestAbandonedJob:
         await _run_give_up_job(project, JobsAdapter(GiveUpJob))
 
         assert JobOutcomeRecorder.abandonments() == [AbandonReason.JOB_ASKED]
+        assert str(code.resolve()) in sys.path
         sys.modules.pop(module, None)
 
     def test_an_entry_that_does_not_build_refuses_composition_naming_it(

@@ -189,10 +189,9 @@ class TestRestHttpPublicExports:
         path = Path(package) / "__init__.py"
         module = _ModuleExports(path).module
         statements = [(type(statement).__name__, statement.lineno) for statement in module.body]
+        message = (
+            f"{path}: expected only a module docstring, found statements (type, line) {statements}"
+        )
 
-        assert ast.get_docstring(module) is not None, (
-            f"{path}: expected only a module docstring, found statements (type, line) {statements}"
-        )
-        assert len(module.body) == 1, (
-            f"{path}: expected only a module docstring, found statements (type, line) {statements}"
-        )
+        assert ast.get_docstring(module) is not None, message
+        assert len(module.body) == 1, message
