@@ -2601,6 +2601,10 @@
 
 ## 🐛 Fixes
 
+- **ETL:** ClickHouse source reads bind predicate values as server-side parameters and quote
+  predicate column identifiers. Strings containing backslashes and quotes are passed as data.
+  Unsupported predicate value types raise `InvalidType` before query execution.
+
 - **Streaming:** a `ContextSupplier` that returns the wrong kind of context manager for its node
   (an async one under `With`, a sync one under `WithAsync`) in batch scope is refused with
   `TypeError` when a batch opens, after the contexts already entered are exited. Before, it raised

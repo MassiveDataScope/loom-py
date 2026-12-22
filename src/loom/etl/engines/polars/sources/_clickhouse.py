@@ -7,9 +7,11 @@ import tempfile
 import time
 from collections.abc import Callable
 from datetime import UTC, date, datetime
+from decimal import Decimal
 from typing import Any
 
 import polars as pl
+from typing_extensions import override
 
 from loom.core.errors import InternalError, InvalidType, InvalidValue
 from loom.core.log_names import LogField
@@ -21,6 +23,7 @@ except ImportError:
     _pa = None  # type: ignore[assignment]
 
 from loom.core.connections import ClickHouseConnection
+from loom.etl.declarative.expr._predicate_dialect import ComparisonKind
 from loom.etl.declarative.expr._sql_dialect import SqlPredicateDialect
 from loom.etl.declarative.source._specs import ClickHouseSourceSpec
 from loom.etl.engines.polars._clickhouse_connection import ClickHouseAccess
@@ -32,17 +35,72 @@ _log = logging.getLogger(__name__)
 
 
 class ClickHousePredicateDialect(SqlPredicateDialect):
-    """Render SQL predicates with ClickHouse date and datetime literals."""
+    """Render predicates and collect the server-side bindings for one query."""
 
-    @classmethod
-    def literal(cls, value: object) -> str:
+    def __init__(self, params: object) -> None:
+        super().__init__(params)
+        self.parameters: dict[str, object] = {}
+
+    @override
+    def comparison(self, kind: ComparisonKind, column: str, value: object) -> str:
+        return f"{column} {self._OPERATORS[kind]} {self._bind(value)}"
+
+    @override
+    def in_(self, column: str, values: tuple[object, ...]) -> str:
+        return f"{column} IN ({', '.join(self._bind(value) for value in values)})"
+
+    @staticmethod
+    @override
+    def _column(term: object) -> str:
+        return ClickHousePredicateDialect.quote_identifier(SqlPredicateDialect._column(term))
+
+    @staticmethod
+    def quote_identifier(name: str) -> str:
+        """Quote a dotted ClickHouse identifier with backticks.
+
+        Args:
+            name: Table or column name, dotted for a qualified one.
+
+        Returns:
+            Each part in backticks, with backslashes and backticks escaped.
+
+        Raises:
+            InvalidValue: If *name* has no part.
+        """
+        parts = [part.replace("\\", "\\\\").replace("`", "``") for part in name.split(".") if part]
+        if not parts:
+            raise InvalidValue("ClickHouse identifiers must not be empty.")
+        return ".".join(f"`{part}`" for part in parts)
+
+    def _bind(self, value: object) -> str:
+        if value is None:
+            return "NULL"
+        name = f"p{len(self.parameters)}"
+        sql_type, parameter = self._typed_parameter(value)
+        self.parameters[name] = parameter
+        return f"{{{name}:{sql_type}}}"
+
+    @staticmethod
+    def _typed_parameter(value: object) -> tuple[str, object]:
+        """Choose a ClickHouse type and preserve the existing temporal cutoffs."""
         if isinstance(value, datetime):
             value_utc = value.astimezone(UTC) if value.tzinfo else value.replace(tzinfo=UTC)
-            timestamp = value_utc.strftime("%Y-%m-%d %H:%M:%S")
-            return f"toDateTime64('{timestamp}', 3, 'UTC')"
+            return "DateTime64(3, 'UTC')", value_utc.strftime("%Y-%m-%d %H:%M:%S.000")
         if isinstance(value, date):
-            return f"toDate('{value.isoformat()}')"
-        return super().literal(value)
+            return "Date", value
+        if isinstance(value, str):
+            return "String", str(value)
+        if isinstance(value, bool):
+            return "Bool", int(value)
+        if isinstance(value, int):
+            if -(2**63) <= value < 2**63:
+                return "Int64", int(value)
+            if 0 <= value < 2**64:
+                return "UInt64", int(value)
+            return "Float64", int(value)
+        if isinstance(value, (float, Decimal)):
+            return "Float64", value
+        raise InvalidType(f"Unsupported ClickHouse predicate value type: {type(value).__name__}.")
 
 
 class ClickHouseSourceReader(SourceReader, ClientCommandExecutor):
@@ -91,10 +149,10 @@ class ClickHouseSourceReader(SourceReader, ClientCommandExecutor):
             Lazy Polars frame with the query result.
         """
         client = self._access.open()
-        query = self._build_query(spec, params_instance)
+        query, parameters = self._build_query(spec, params_instance)
         self._log_query_start(spec)
         started = time.perf_counter()
-        frame, rows = self._query_to_frame(client, query)
+        frame, rows = self._query_to_frame(client, query, parameters)
         _log.info(
             ETLEvent.SOURCE_READ_COMPLETED,
             extra={
@@ -128,10 +186,10 @@ class ClickHouseSourceReader(SourceReader, ClientCommandExecutor):
                 ``query_arrow_stream()``.
         """
         client = self._access.open()
-        query = self._build_query(spec, params_instance)
+        query, parameters = self._build_query(spec, params_instance)
         self._log_query_start(spec)
         started = time.perf_counter()
-        frame, rows, batches = self._stream_query_to_frame(client, query)
+        frame, rows, batches = self._stream_query_to_frame(client, query, parameters)
         _log.info(
             ETLEvent.SOURCE_READ_COMPLETED,
             extra={
@@ -159,44 +217,46 @@ class ClickHouseSourceReader(SourceReader, ClientCommandExecutor):
         """
         fn(self._access.open())
 
-    def _build_query(self, spec: ClickHouseSourceSpec, params_instance: Any) -> str:
+    def _build_query(
+        self, spec: ClickHouseSourceSpec, params_instance: object
+    ) -> tuple[str, dict[str, object]]:
+        dialect = ClickHousePredicateDialect(params_instance)
         columns = (
-            ", ".join(self._quote_identifier(col) for col in spec.columns) if spec.columns else "*"
+            ", ".join(dialect.quote_identifier(col) for col in spec.columns)
+            if spec.columns
+            else "*"
         )
         distinct = "DISTINCT " if spec.distinct else ""
-        query = f"SELECT {distinct}{columns} FROM {self._quote_identifier(spec.table_ref.ref)}"
+        query = f"SELECT {distinct}{columns} FROM {dialect.quote_identifier(spec.table_ref.ref)}"
 
-        dialect = ClickHousePredicateDialect(params_instance)
         predicates = tuple(dialect.render(pred) for pred in spec.predicates)
         if predicates:
             query += " WHERE " + " AND ".join(f"({pred})" for pred in predicates)
-        return query
+        return query, dialect.parameters
 
     @staticmethod
-    def _quote_identifier(name: str) -> str:
-        parts = [part for part in name.split(".") if part]
-        if not parts:
-            raise InvalidValue("ClickHouse identifiers must not be empty.")
-        return ".".join(f"`{part.replace('`', '``')}`" for part in parts)
-
-    @staticmethod
-    def _query_to_frame(client: Any, query: str) -> tuple[pl.LazyFrame, int]:
+    def _query_to_frame(
+        client: Any, query: str, parameters: dict[str, object]
+    ) -> tuple[pl.LazyFrame, int]:
+        options = {"parameters": parameters} if parameters else {}
         if hasattr(client, "query_arrow"):
-            result = pl.from_arrow(client.query_arrow(query))
+            result = pl.from_arrow(client.query_arrow(query, **options))
             if not isinstance(result, pl.DataFrame):
                 raise InternalError(
                     "Expected a PyArrow Table from query_arrow(), not a scalar array."
                 )
             return result.lazy(), result.height
         if hasattr(client, "query_df"):
-            df = pl.from_pandas(client.query_df(query))
+            df = pl.from_pandas(client.query_df(query, **options))
             return df.lazy(), df.height
         raise InvalidType(
             "ClickHouse client must expose query_arrow() or query_df() to read sources."
         )
 
     @staticmethod
-    def _stream_query_to_frame(client: Any, query: str) -> tuple[pl.LazyFrame, int, int]:
+    def _stream_query_to_frame(
+        client: Any, query: str, parameters: dict[str, object]
+    ) -> tuple[pl.LazyFrame, int, int]:
         if not hasattr(client, "query_arrow_stream"):
             raise InvalidType(
                 "ClickHouse client must expose query_arrow_stream() to read in streaming mode."
@@ -206,12 +266,13 @@ class ClickHouseSourceReader(SourceReader, ClientCommandExecutor):
                 "read_streaming requires 'pyarrow'. "
                 "Install it with: pip install 'loom-py[clickhouse]'"
             )
-        with client.query_arrow_stream(query) as stream:
+        options = {"parameters": parameters} if parameters else {}
+        with client.query_arrow_stream(query, **options) as stream:
             iterator = iter(stream)
             try:
                 first_chunk = next(iterator)
             except StopIteration:
-                frame, rows = ClickHouseSourceReader._query_to_frame(client, query)
+                frame, rows = ClickHouseSourceReader._query_to_frame(client, query, parameters)
                 return frame, rows, 0
             tmp = tempfile.NamedTemporaryFile(  # noqa: SIM115
                 prefix="loom-clickhouse-", suffix=".arrow", delete=False

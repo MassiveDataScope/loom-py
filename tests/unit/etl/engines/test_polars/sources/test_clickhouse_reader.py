@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime, timedelta, timezone
 
 import polars as pl
 import pyarrow as pa
@@ -28,14 +28,25 @@ class _Params:
 class _FakeArrowClient:
     def __init__(self, table: pa.Table) -> None:
         self.table = table
-        self.queries: list[str] = []
+        self.queries: list[tuple[str, dict[str, object] | None]] = []
 
-    def query_arrow(self, query: str) -> pa.Table:
-        self.queries.append(query)
+    def query_arrow(self, query: str, *, parameters: dict[str, object] | None = None) -> pa.Table:
+        self.queries.append((query, parameters))
         return self.table
 
 
 class TestClickHouseReaderArrowPath:
+    def test_binds_string_with_backslash_and_quote(self) -> None:
+        client = _FakeArrowClient(pa.table({"display name": ["example"]}))
+        value = "backslash\\'quote"
+        spec = FromClickHouse("events").where(col("display name") == value)._to_spec("events")
+
+        ClickHouseSourceReader(client=client).read(spec, None)
+
+        assert client.queries == [
+            ("SELECT * FROM `events` WHERE (`display name` = {p0:String})", {"p0": value})
+        ]
+
     def test_builds_query_and_applies_schema(self) -> None:
         table = pa.table({"id": ["1"], "amount": [1]})
         client = _FakeArrowClient(table)
@@ -58,7 +69,11 @@ class TestClickHouseReaderArrowPath:
         result = reader.read(spec, object()).collect()
 
         assert client.queries == [
-            "SELECT DISTINCT `id`, `amount` FROM `analytics`.`cdc_events` WHERE (year = 2024)"
+            (
+                "SELECT DISTINCT `id`, `amount` FROM `analytics`.`cdc_events`"
+                " WHERE (`year` = {p0:Int64})",
+                {"p0": 2024},
+            )
         ]
         assert result.schema == {"id": pl.Int64, "amount": pl.Float64}
         assert result["id"].to_list() == [1]
@@ -83,7 +98,7 @@ class TestClickHouseReaderArrowPath:
 
         assert result.schema == {"id": pl.Int64}
 
-    def test_quotes_datetime_predicates_in_query(self) -> None:
+    def test_binds_datetime_predicates_at_the_utc_cutoff(self) -> None:
         table = pa.table({"id": ["1"]})
         client = _FakeArrowClient(table)
         reader = ClickHouseSourceReader(client=client)
@@ -92,7 +107,12 @@ class TestClickHouseReaderArrowPath:
             FromClickHouse("analytics.cdc_events")
             .where(
                 col("source_time")
-                >= make(_Params, updated_at_from=datetime(2026, 5, 25, tzinfo=UTC)).updated_at_from
+                >= make(
+                    _Params,
+                    updated_at_from=datetime(
+                        2026, 5, 25, 2, microsecond=123456, tzinfo=timezone(timedelta(hours=2))
+                    ),
+                ).updated_at_from
             )
             .unbounded()
             ._to_spec("events")
@@ -101,8 +121,11 @@ class TestClickHouseReaderArrowPath:
         reader.read(spec, object()).collect()
 
         assert client.queries == [
-            "SELECT * FROM `analytics`.`cdc_events`"
-            " WHERE (source_time >= toDateTime64('2026-05-25 00:00:00', 3, 'UTC'))"
+            (
+                "SELECT * FROM `analytics`.`cdc_events`"
+                " WHERE (`source_time` >= {p0:DateTime64(3, 'UTC')})",
+                {"p0": "2026-05-25 00:00:00.000"},
+            )
         ]
 
     def test_renders_none_as_null_in_predicate(self) -> None:
@@ -112,7 +135,7 @@ class TestClickHouseReaderArrowPath:
 
         reader.read(spec, object())
 
-        assert client.queries == ["SELECT * FROM `events` WHERE (deleted_at IN (NULL))"]
+        assert client.queries == [("SELECT * FROM `events` WHERE (`deleted_at` IN (NULL))", None)]
 
     def test_the_query_record_carries_no_predicate_value(
         self, caplog: pytest.LogCaptureFixture
@@ -131,7 +154,7 @@ class TestClickHouseReaderArrowPath:
 
         result = ClickHouseSourceReader(client=client).read(spec, None).collect()
 
-        assert "SELECT * FROM" in client.queries[0]
+        assert "SELECT * FROM" in client.queries[0][0]
         assert result.columns == ["x", "y"]
 
     def test_no_schema_returns_frame_as_is(self) -> None:
