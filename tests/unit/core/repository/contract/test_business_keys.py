@@ -55,8 +55,11 @@ class TestContractDerivedKey:
         empty = make(CreateListing, portal="north", external_id="", id=None)
 
         async with open_repository(AcmeContractListing) as listings:
+            command = [empty] if many else empty
+            create = listings.create_many if many else listings.create
+
             with pytest.raises(InvalidValue, match="'external_id' has no value"):
-                await (listings.create_many([empty]) if many else listings.create(empty))
+                await create(command)
 
     async def test_create_fills_the_id_the_business_key_derives(
         self, case: BackendCase, open_repository: OpenRepository
@@ -272,11 +275,10 @@ class TestContractUniqueBusinessKey:
         async with open_repository(AcmeContractSlot) as slots:
             await slots.create(make(CreateSlot, id="first", portal="north", slot=1))
 
+            second = make(CreateSlot, id="second", portal="north", slot=1)
+
             with pytest.raises(Conflict):
-                await slots.create_many(
-                    [make(CreateSlot, id="second", portal="north", slot=1)],
-                    on_conflict=OnConflict.IGNORE,
-                )
+                await slots.create_many([second], on_conflict=OnConflict.IGNORE)
 
     async def test_G2b_ignore_skips_a_primary_key_even_with_a_business_key(
         self, case: BackendCase, open_repository: OpenRepository

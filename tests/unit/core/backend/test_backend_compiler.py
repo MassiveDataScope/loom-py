@@ -615,8 +615,9 @@ class TestRelationCompilation:
     def test_refuses_an_invalid_many_to_many_link(
         self, parent_for: _doubles.ParentFactory, link: type, match: str
     ) -> None:
+        parent = parent_for.many_to_many()
         with pytest.raises(InvalidType, match=match):
-            compile_all(link, _doubles.OtherChild, parent_for.many_to_many())
+            compile_all(link, _doubles.OtherChild, parent)
 
     def test_many_to_many_names_an_uncompiled_target(
         self, parent_for: _doubles.ParentFactory
@@ -692,8 +693,9 @@ class TestRelationCompilation:
     def test_many_to_many_needs_its_association_model(
         self, parent_for: _doubles.ParentFactory, secondary: str | None, match: str
     ) -> None:
+        parent = parent_for.many_to_many(secondary=secondary)
         with pytest.raises(InvalidType, match=match):
-            compile_all(parent_for.many_to_many(secondary=secondary))
+            compile_all(parent)
 
     def test_many_to_many_resolves_its_link_in_the_default_schema(
         self, parent_for: _doubles.ParentFactory
@@ -1321,8 +1323,9 @@ class TestRepositoryRelationValues:
         sql_repository_for: Callable[[type[BaseModel]], SQLAlchemyRepository[Any, int]],
         write: Callable[..., Any],
     ) -> None:
+        repository = sql_repository_for(_doubles.Request)
         with pytest.raises(InvalidUse, match=r"Request\.approver.*set `approver_id`"):
-            await write(sql_repository_for(_doubles.Request), {"approver": {"id": 5}})
+            await write(repository, {"approver": {"id": 5}})
 
     @_relation_operations
     async def test_memory_refuses_relations_even_for_missing_rows(
@@ -1363,9 +1366,10 @@ class TestRepositoryRelationValues:
     ) -> None:
         customer = cast(Any, get_compiled(_doubles.Customer))(id=5)
         patch = make(_doubles.RequestUpdate, approver=customer)
+        repository = sql_repository_for(_doubles.Request)
 
         with pytest.raises(InvalidUse, match=r"Request\.approver.*set `approver_id`"):
-            await sql_repository_for(_doubles.Request).update(1, patch)
+            await repository.update(1, patch)
 
     @pytest.mark.usefixtures("assignment_rows")
     @_relation_operations
@@ -1375,9 +1379,10 @@ class TestRepositoryRelationValues:
         write: Callable[..., Any],
     ) -> None:
         command = make(_doubles.ArrayCommand, code=31)
+        repository = sql_repository_for(_doubles.Assignment)
 
         with pytest.raises(InvalidUse, match="array-like structs cannot be write commands"):
-            await write(sql_repository_for(_doubles.Assignment), command)
+            await write(repository, command)
 
     @pytest.mark.usefixtures("request_rows")
     @pytest.mark.parametrize("operation", ["create", "create_many", "update"])

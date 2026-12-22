@@ -73,12 +73,14 @@ class TestWrittenCheck:
         check_written_execution_observers(_written(["${env:OBSERVER}"]))
 
     def test_a_list_of_the_wrong_type_is_refused(self) -> None:
+        written = _written({"acme": 1})
         with pytest.raises(ConfigError, match="execution_observers"):
-            check_written_execution_observers(_written({"acme": 1}))
+            check_written_execution_observers(written)
 
     def test_the_first_bad_entry_is_named(self) -> None:
+        written = _written([RECORDING, "tests.no_such_module:X"])
         with pytest.raises(ConfigError, match="tests.no_such_module"):
-            check_written_execution_observers(_written([RECORDING, "tests.no_such_module:X"]))
+            check_written_execution_observers(written)
 
 
 class TestFanOut:

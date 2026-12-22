@@ -124,9 +124,10 @@ class TestWorkerDiscoveryErrors:
         write_package("acme_failing", files)
         config = write_config("[acme_failing]", _STORES + _CELERY + _LAMBDA)
         project = Project.load(config, environment="test")
+        built = adapter()
 
         with pytest.raises(ConfigError, match="acme_failing.broken") as error:
-            project.compose(adapter())
+            project.compose(built)
 
         assert isinstance(error.value.__cause__, cause)
 
@@ -134,9 +135,11 @@ class TestWorkerDiscoveryErrors:
         self, write_config: Callable[[str, str], str]
     ) -> None:
         config = write_config("[acme_unknown]", _CELERY)
+        project = Project.load(config, environment="test")
+        runtime = CeleryRuntime()
 
         with pytest.raises(ConfigError, match="acme_unknown") as error:
-            Project.load(config, environment="test").compose(CeleryRuntime())
+            project.compose(runtime)
 
         assert isinstance(error.value.__cause__, ImportError)
 
@@ -158,12 +161,13 @@ class TestWorkerDiscoveryErrors:
         sections: str,
     ) -> None:
         project = Project.load(write_config("[]", sections), environment="test")
+        built = runtime()
 
         with pytest.raises(
             UndiscoveredJob,
             match=r"jobs= names _AcmeExplicitJob, which app\.packages does not discover",
         ):
-            project.compose(runtime())
+            project.compose(built)
 
     def test_explicit_jobs_keep_the_discovered_ones_executable(
         self,

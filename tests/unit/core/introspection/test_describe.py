@@ -108,8 +108,9 @@ class TestInvalidContributors:
             subject=(),
         )
 
+        introspection = make(AppIntrospection, contributors=(ref,))
         with pytest.raises(IntrospectionError, match=message):
-            make(AppIntrospection, contributors=(ref,)).describe()
+            introspection.describe()
 
     def test_an_attribute_error_while_the_module_imports_is_reported_as_unresolved(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -122,8 +123,9 @@ class TestInvalidContributors:
             ContributorRef, section="agents", contributor="broken_contributor:describe", subject=()
         )
 
+        introspection = make(AppIntrospection, contributors=(ref,))
         with pytest.raises(IntrospectionError, match="cannot be resolved") as raised:
-            make(AppIntrospection, contributors=(ref,)).describe()
+            introspection.describe()
 
         assert isinstance(raised.value.__cause__, AttributeError)
 

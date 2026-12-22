@@ -127,14 +127,17 @@ class TestPackageScan:
     ) -> None:
         write_package("acme_broken", {"broken.py": "raise RuntimeError('boom')\n"})
 
+        scanner = build_scanner("acme_broken")
         with pytest.raises(ConfigError, match="acme_broken.broken") as error:
-            build_scanner("acme_broken").discover()
+            scanner.discover()
 
         assert isinstance(error.value.__cause__, RuntimeError)
 
     def test_a_missing_package_is_named(self, build_scanner: ScannerFactory) -> None:
+        scanner = build_scanner("acme_missing")
+
         with pytest.raises(ConfigError, match="acme_missing"):
-            build_scanner("acme_missing").discover()
+            scanner.discover()
 
     def test_a_module_entry_is_scanned_alone_and_a_package_entry_walked(
         self, write_package: PackageWriter, build_scanner: ScannerFactory
@@ -182,8 +185,10 @@ class TestPackageScan:
     ) -> None:
         write_package("acme_gap", {"loose/models.py": _MODEL.format(name="Loose", table="loose")})
 
+        scanner = build_scanner("acme_gap")
+
         with pytest.raises(ConfigError, match=r"acme_gap/loose.*__init__\.py"):
-            build_scanner("acme_gap").discover()
+            scanner.discover()
 
     def test_a_directory_with_no_modules_and_no_init_is_ignored(
         self, write_package: PackageWriter, build_scanner: ScannerFactory

@@ -362,16 +362,13 @@ class TestStoredValues:
         self, open_repository: Any, write_command: Any, invalid: dict[str, Any], refusal: str
     ) -> None:
         async with open_repository(OffsetRecord) as repository:
+            command = {
+                "id": 1,
+                "closed_at": datetime(2026, 1, 3, 12, tzinfo=UTC),
+                "opens_at": time(8),
+            }
             with pytest.raises(InvalidValue) as error:
-                await write_command(
-                    repository,
-                    {
-                        "id": 1,
-                        "closed_at": datetime(2026, 1, 3, 12, tzinfo=UTC),
-                        "opens_at": time(8),
-                    },
-                    invalid,
-                )
+                await write_command(repository, command, invalid)
         assert str(error.value) == f"OffsetRecord.{refusal}"
 
 
@@ -636,11 +633,13 @@ class TestGeneratedIdentity:
     ) -> None:
         if case.supports_object_id:
             pytest.skip("the store can bind an ObjectId policy")
+        opened = False
         with pytest.raises(
             InvalidUse, match="ObjectIdRecord.id: the store cannot execute object_id"
         ):
             async with open_repository(ObjectIdRecord):
-                pytest.fail("the repository accepted OBJECT_ID")
+                opened = True
+        assert not opened
 
     @pytest.mark.parametrize(
         "command", [{"label": "new"}, {"label": "new", "id": None}], ids=["omitted", "null"]
@@ -653,6 +652,8 @@ class TestGeneratedIdentity:
                 created = await repository.create(command)
                 assert (await stored_row(repository, created.id))["label"] == "new"
         else:
+            opened = False
             with pytest.raises(InvalidUse, match="cannot execute generated_id"):
                 async with open_repository(GeneratedRecord):
-                    pytest.fail("store accepted a sequence declaration")
+                    opened = True
+            assert not opened

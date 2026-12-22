@@ -58,8 +58,9 @@ class TestCheck:
     ) -> None:
         config = alembic_config(str(tmp_path / "missing"), UNREACHABLE_URL)
 
+        store = replace(build_store(), bootstrap=None)
         with pytest.raises(ConfigError) as refused:
-            replace(build_store(), bootstrap=None).check(config)
+            store.check(config)
 
         assert (str(refused.value), dict(config.attributes)) == (
             "migrations need scoped or audited tables; stores.default declares none",

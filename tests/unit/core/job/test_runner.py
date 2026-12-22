@@ -142,8 +142,10 @@ class TestJobRunnerOutcome:
         assert isinstance(outcome.error, TimeoutError)
 
     async def test_a_cancellation_is_not_an_outcome(self) -> None:
+        runner = _runner(_raising(asyncio.CancelledError()))
+        delivery = _DATA.delivery()
         with pytest.raises(asyncio.CancelledError):
-            await _runner(_raising(asyncio.CancelledError())).run(_DATA.delivery())
+            await runner.run(delivery)
 
 
 class TestJobRunnerDelivery:

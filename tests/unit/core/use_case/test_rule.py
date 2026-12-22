@@ -138,8 +138,10 @@ class TestRuleDsl:
     def test_check_reads_a_dict_field_by_key(self) -> None:
         rule = Rule.check(F(AcmeRuledMeta).meta.level, via=lambda level: f"level {level}")
 
+        command = AcmeRuledMeta(meta={"level": "high"})
+        fields = frozenset({"meta"})
         with pytest.raises(RuleViolationError, match="level high"):
-            rule(AcmeRuledMeta(meta={"level": "high"}), frozenset({"meta"}))
+            rule(command, fields)
 
     def test_check_passes_when_evaluator_returns_none(self) -> None:
         rule = Rule.check(F(AcmeRuledUser).email, via=email_format_error_or_none)
@@ -161,8 +163,10 @@ class TestRuleDsl:
     ) -> None:
         rule = Rule.check(F(AcmeRuledUser).email, via=cast(Any, lambda _email: outcome))
 
+        command = AcmeRuledUser(email="a@b.com", name="Alice")
+        fields = frozenset({"email", "name"})
         with pytest.raises(TypeError, match=r"returned .*or None"):
-            rule(AcmeRuledUser(email="a@b.com", name="Alice"), frozenset({"email", "name"}))
+            rule(command, fields)
 
     def test_check_rejects_message_keyword(self) -> None:
         check = cast(Any, Rule.check)

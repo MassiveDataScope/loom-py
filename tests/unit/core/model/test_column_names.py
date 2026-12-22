@@ -50,12 +50,14 @@ class TestColumnNames:
         assert dir(Order.c) == ["customer_id", "id", "placed_on"]
 
     def test_a_field_named_c_is_refused_naming_the_model(self) -> None:
+        id_field = ColumnField(Integer, primary_key=True)
+        shadowed = ColumnField(Integer)
         with pytest.raises(InvalidType, match="Shadowed.c cannot be a field"):
 
             class Shadowed(BaseModel):
                 __tablename__ = "shadowed"
-                id: int = ColumnField(Integer, primary_key=True)
-                c: int = ColumnField(Integer)
+                id: int = id_field
+                c: int = shadowed
 
     def test_the_namespace_is_read_only(self) -> None:
         with pytest.raises(AttributeError, match="read-only"):

@@ -53,8 +53,9 @@ class TestDeclaredKeys:
             holder: int = ScopedField(Integer, primary_key=True, scope="holder")
             reference: str = ColumnField(Text)
 
+        row_scope = make(RowScope, model=Loose)
         with pytest.raises(ValueError, match=r"C5.*Loose.*reference"):
-            make(RowScope, model=Loose).columns()
+            row_scope.columns()
 
     def test_a_declared_unique_naming_an_unknown_column_is_rejected(self) -> None:
         class Typo(BaseModel, RowScoped):
@@ -63,8 +64,9 @@ class TestDeclaredKeys:
             holder: int = ScopedField(Integer, primary_key=True, scope="holder")
             reference: str = ColumnField(Text)
 
+        constraints = make(ModelConstraints, model=Typo)
         with pytest.raises(ValueError, match=r"Typo.*refrence"):
-            make(ModelConstraints, model=Typo).unique()
+            constraints.unique()
 
     def test_global_table_privileges_are_keyed_by_group(self) -> None:
         assert make(ModelDeclaration, model=Catalog).privileges == {
@@ -135,8 +137,9 @@ class TestDeclaredChecks:
             __checks__ = {rule: "id > 0"}
             id: int = ColumnField(Integer, primary_key=True)
 
+        constraints = make(ModelConstraints, model=Odd)
         with pytest.raises(ValueError, match=r"Odd: __checks__ rule"):
-            make(ModelConstraints, model=Odd).checks()
+            constraints.checks()
 
     @pytest.mark.parametrize(
         ("expression", "error"), [("", InvalidValue), ("   ", InvalidValue), (42, InvalidType)]
@@ -149,8 +152,9 @@ class TestDeclaredChecks:
             __checks__ = {"positive": expression}
             id: int = ColumnField(Integer, primary_key=True)
 
+        constraints = make(ModelConstraints, model=Blank)
         with pytest.raises(error, match=r"Blank: __checks__ rule 'positive'"):
-            make(ModelConstraints, model=Blank).checks()
+            constraints.checks()
 
     @pytest.mark.parametrize("declared", [[("positive", "id > 0")], "id > 0", ("id > 0",)])
     def test_checks_that_are_not_a_mapping_are_rejected(self, declared: object) -> None:
@@ -159,8 +163,9 @@ class TestDeclaredChecks:
             __checks__ = declared
             id: int = ColumnField(Integer, primary_key=True)
 
+        constraints = make(ModelConstraints, model=Listed)
         with pytest.raises(InvalidType, match=r"Listed: __checks__ must be a mapping"):
-            make(ModelConstraints, model=Listed).checks()
+            constraints.checks()
 
     def test_a_check_rule_that_is_not_a_string_is_rejected(self) -> None:
         class Numbered(BaseModel):
@@ -168,8 +173,9 @@ class TestDeclaredChecks:
             __checks__ = {1: "id > 0"}
             id: int = ColumnField(Integer, primary_key=True)
 
+        constraints = make(ModelConstraints, model=Numbered)
         with pytest.raises(InvalidType, match=r"Numbered: __checks__ rule 1 must be a string"):
-            make(ModelConstraints, model=Numbered).checks()
+            constraints.checks()
 
 
 class TestDeclaredPartialIndexes:
@@ -234,10 +240,11 @@ class TestDeclaredPartialIndexes:
             roster: int = ColumnField(Integer)
             is_owner: bool = ColumnField(Boolean)
 
+        row_scope = make(RowScope, model=LooseOwner)
         with pytest.raises(
             ValueError, match=r"C5: LooseOwner partial unique owner \(roster\) lacks the boundary"
         ):
-            make(RowScope, model=LooseOwner).columns()
+            row_scope.columns()
 
     def test_a_partial_unique_with_the_boundary_passes_c5(self) -> None:
         assert [scope.column for scope in make(RowScope, model=AcmeDeclaredSeat).columns()] == [
