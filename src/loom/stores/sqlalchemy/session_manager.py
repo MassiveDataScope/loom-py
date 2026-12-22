@@ -402,10 +402,9 @@ class SessionManager:
         queued = issubclass(pool_class, QueuePool)
         if not queued:
             _log.debug(SqlalchemyEvent.POOL_SIZING_OMITTED)
-        if pool_metrics is not None and queued:
-            manager_kwargs["poolclass"] = instrumented_pool_class(
-                pool_class, pool_metrics, database
-            )
+        sink = pool_metrics if queued else None
+        if sink is not None:
+            manager_kwargs["poolclass"] = instrumented_pool_class(pool_class, sink, database)
         manager = cls(
             config,
             pool_pre_ping=pool.pre_ping,
@@ -416,8 +415,8 @@ class SessionManager:
             store=database,
             **manager_kwargs,
         )
-        if pool_metrics is not None and queued:
-            pool_metrics.register_engine(manager.engine.sync_engine, database)
+        if sink is not None:
+            sink.register_engine(manager.engine.sync_engine, database)
         return manager
 
 
