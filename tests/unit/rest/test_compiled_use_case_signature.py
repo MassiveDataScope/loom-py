@@ -15,7 +15,7 @@ from loom.core.model.struct import StrictStruct
 from loom.core.stores.repository.query import PageResult, QuerySpec
 from loom.core.use_case import Created, Query
 from loom.core.use_case.use_case import UseCase
-from loom.rest.selection import InterfaceCompilationError
+from loom.rest._selection import InterfaceCompilationError
 from loom.testing import make
 from tests.unit.rest.doubles import CompileRoute
 

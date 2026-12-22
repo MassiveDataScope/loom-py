@@ -1,7 +1,7 @@
 """Router runtime — binds CompiledRoute records to a FastAPI application.
 
 Builds one handler at startup per
-:class:`~loom.rest.compiler.CompiledRoute`.  Each handler:
+compiled route.  Each handler:
 
 1. In an application that authenticates, a route not declared ``public``
    first verifies its caller
@@ -75,8 +75,8 @@ from loom.http.errors import HttpErrorMapper
 from loom.http.event import HttpEvent
 from loom.http.fastapi.response import MsgspecJSONResponse
 from loom.http.fastapi.rest.openapi import QUERY_SPEC_PARAMETER_NAMES, RouteOpenAPI
-from loom.rest.compiler import CompiledRoute
-from loom.rest.constants import QueryParam
+from loom.rest._compiler import CompiledRoute
+from loom.rest._constants import QueryParam
 
 _logger = logging.getLogger(__name__)
 _error_mapper = HttpErrorMapper()

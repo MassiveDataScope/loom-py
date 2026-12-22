@@ -21,10 +21,10 @@ from loom.core.stores.repository.query import CursorResult, PageResult, QuerySpe
 from loom.core.use_case import Created, Query
 from loom.core.use_case.field_ref import F
 from loom.core.use_case.use_case import UseCase
-from loom.rest.compiler import RestInterfaceCompiler
+from loom.rest._compiler import RestInterfaceCompiler
+from loom.rest._selection import InterfaceCompilationError, RouteSources
 from loom.rest.event import RestEvent
 from loom.rest.model import ALL, RestApiDefaults, RestInterface, RestRoute
-from loom.rest.selection import InterfaceCompilationError, RouteSources
 from loom.testing import make
 from tests.helpers.compiled_routes import CompileColumns, SelectRoutes
 from tests.unit.rest.doubles import (
@@ -854,7 +854,7 @@ class TestDeclaredColumns:
     def test_filterable_all_opens_hidden_columns_and_warns(
         self, compile_books: CompileBooks, caplog: pytest.LogCaptureFixture
     ) -> None:
-        with caplog.at_level(logging.WARNING, logger="loom.rest.compiler"):
+        with caplog.at_level(logging.WARNING, logger="loom.rest._compiler"):
             (route,) = compile_books(dataclasses.replace(_CARD_LIST, filterable=ALL))
 
         assert "pages" in dict(route.filter_fields)
@@ -871,7 +871,7 @@ class TestDeclaredColumns:
     def test_sortable_all_opens_hidden_columns_and_warns(
         self, compile_books: CompileBooks, caplog: pytest.LogCaptureFixture
     ) -> None:
-        with caplog.at_level(logging.WARNING, logger="loom.rest.compiler"):
+        with caplog.at_level(logging.WARNING, logger="loom.rest._compiler"):
             (route,) = compile_books(dataclasses.replace(_CARD_LIST, sortable=ALL))
 
         assert "pages" in route.sort_fields
@@ -881,7 +881,7 @@ class TestDeclaredColumns:
     def test_all_resolves_the_root_scalar_columns_and_warns_naming_the_route(
         self, compile_books: CompileBooks, caplog: pytest.LogCaptureFixture
     ) -> None:
-        with caplog.at_level(logging.WARNING, logger="loom.rest.compiler"):
+        with caplog.at_level(logging.WARNING, logger="loom.rest._compiler"):
             (route,) = compile_books(_BOOK_LIST, filterable=ALL)
 
         assert dict(route.filter_fields) == {"id": int, "title": str, "pages": int, "shelf_id": int}
@@ -933,7 +933,7 @@ class TestCursorCapableRoutes:
     def test_sortable_all_opens_a_hidden_primary_key_and_warns(
         self, compile_books: CompileBooks, caplog: pytest.LogCaptureFixture
     ) -> None:
-        with caplog.at_level(logging.WARNING, logger="loom.rest.compiler"):
+        with caplog.at_level(logging.WARNING, logger="loom.rest._compiler"):
             (route,) = compile_books(dataclasses.replace(_TITLE_LIST, sortable=ALL))
 
         assert "id" in route.sort_fields

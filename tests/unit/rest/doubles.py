@@ -27,9 +27,9 @@ from loom.core.stores.profile import StorePluginContext
 from loom.core.stores.repository import PaginationMode
 from loom.core.use_case.use_case import UseCase
 from loom.http.fastapi.runtime import FastAPIRuntime
-from loom.rest.compiler import CompiledRoute, RestInterfaceCompiler
-from loom.rest.config import RestInterfaceConfig
-from loom.rest.discovery import RestRoutes
+from loom.rest._compiler import CompiledRoute, RestInterfaceCompiler
+from loom.rest._config import RestInterfaceConfig
+from loom.rest._discovery import RestRoutes
 from loom.rest.model import DeclaredFields, RestInterface, RestRoute
 from loom.testing import make
 from tests.helpers.compiled_routes import CompileColumns, MountedApp

@@ -13,9 +13,9 @@ from loom.core.identity import Identity
 from loom.core.model import BaseModel, ColumnField
 from loom.core.use_case.markers import Agent, Caller, Input, Mcp
 from loom.core.use_case.use_case import UseCase
-from loom.rest.compiler import RestInterfaceCompiler
+from loom.rest._compiler import RestInterfaceCompiler
+from loom.rest._selection import InterfaceCompilationError, RouteSources
 from loom.rest.model import RestInterface, RestRoute
-from loom.rest.selection import InterfaceCompilationError, RouteSources
 from loom.testing import make
 from tests.unit.rest.doubles import (
     CompositeKeyed,

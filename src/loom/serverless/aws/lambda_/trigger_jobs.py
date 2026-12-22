@@ -11,7 +11,7 @@ from loom.core.engine.signature import ExecuteSignature
 from loom.core.job.config import JobSettings
 from loom.core.job.job import Job
 from loom.core.use_case.markers import marks_input
-from loom.rest.selection import UncomposableDeclaration
+from loom.rest._selection import UncomposableDeclaration
 from loom.serverless.aws.lambda_.services import (
     EventTrigger,
     HttpTrigger,

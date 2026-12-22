@@ -59,11 +59,11 @@ from loom.http.fastapi.health import HEALTH_PATH, HealthEndpoint
 from loom.http.fastapi.rest.router import FastAPIRouter
 from loom.http.fastapi.sql.exposure import SqlExposure
 from loom.http.middleware import RequestMiddleware
-from loom.rest import discovery
+from loom.rest import _discovery
+from loom.rest._compiler import CompiledRoute, RestInterfaceCompiler
+from loom.rest._selection import InterfaceCompilationError, RouteSelection
 from loom.rest.checks import CHECKS
-from loom.rest.compiler import CompiledRoute, RestInterfaceCompiler
 from loom.rest.model import RestApiDefaults
-from loom.rest.selection import InterfaceCompilationError, RouteSelection
 
 if TYPE_CHECKING:
     from prometheus_client import CollectorRegistry
@@ -82,7 +82,7 @@ _AGENTS_CONTRIBUTOR = "loom.ai.describe:describe_agents"
 _REST_SECTION = "app.rest"
 
 
-class RestConfig(discovery.RawRestRouteConfig, kw_only=True, forbid_unknown_fields=True):
+class RestConfig(_discovery.RawRestRouteConfig, kw_only=True, forbid_unknown_fields=True):
     """The ``app.rest`` section of one HTTP application.
 
     ``docs_public`` and ``health_public`` say whether the documentation and
@@ -452,7 +452,7 @@ class RestDeclaration:
         *,
         metrics_registry: CollectorRegistry | None = None,
         auth_section: str | None = None,
-        select_interfaces: discovery.InterfaceSelector | None = None,
+        select_interfaces: _discovery.InterfaceSelector | None = None,
     ) -> tuple[Recipe, RestDeclaration]:
         """Validate ``app.rest``, read every declared route and select the served ones.
 
@@ -487,7 +487,7 @@ class RestDeclaration:
             rest_cfg.auth if auth_section is None else ctx.section(auth_section, RestAuthConfig)
         )
         sql_config = project.sql_config
-        routes = discovery.RestRoutes(project)
+        routes = _discovery.RestRoutes(project)
         declared = cls(
             name=project.app.name,
             rest=rest_cfg,

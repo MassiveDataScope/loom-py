@@ -1558,11 +1558,22 @@
   `loom.http.auth.jwt` instead of `loom.rest.auth.jwt`.
 - **rest:** `loom.rest`, `loom.rest.auth` and `loom.rest.fastapi` no longer
   re-export names; each package holds only its docstring, so
-  `import loom.rest.discovery` loads no web framework and no route compiler.
+  `import loom.rest.model` loads no web framework and no route compiler.
   **Migration:** import each name from the module that defines it, e.g.
   `from loom.rest.model import RestInterface`,
   `from loom.http.auth.abc import Authenticator`,
-  `from loom.rest.fastapi.auto import create_app`.
+  `from loom.http.fastapi.app import create_app`.
+- **rest:** `loom.rest.compiler`, `loom.rest.config`, `loom.rest.constants`,
+  `loom.rest.discovery` and `loom.rest.selection` are internal and become
+  `loom.rest._compiler`, `loom.rest._config`, `loom.rest._constants`,
+  `loom.rest._discovery` and `loom.rest._selection`, with no alias. The names
+  they define (`RestInterfaceCompiler`, `CompiledRoute`, `RestRoutes`,
+  `InterfaceSelector`, `RouteKey`, `RouteSources`, `RouteSelection`,
+  `InterfaceCompilationError`, `UncomposableDeclaration`,
+  `RestInterfaceConfigError`, `QueryParam`) are not public API.
+  **Migration:** declare interfaces with `loom.rest.model` and
+  `loom.rest.autocrud`, and serve them with
+  `loom.http.fastapi.app.create_app`.
 - `single_store` and `loom.core.stores.uow.alone` are removed. Enter the unit of
   work by hand (`async with uow:`), or run a block as an invocation with
   `InvocationScope.transaction(coordinator, frame)`, the same one the executor
@@ -1575,8 +1586,7 @@
   read-only decorated method now raises `UndeclaredStoreWrite`, as during the use case. Outside that
   method its dispatch still goes out detached.
 - `invocation(coordinator, read_only=...)` is now `InvocationScope.open(coordinator, read_only=...)`.
-- **REST:** Import `RestRoutes` and `InterfaceSelector` from `loom.rest.discovery`.
-  HTTP deployment manifests can build their route keys without FastAPI.
+- **REST:** HTTP deployment manifests can build their route keys without FastAPI.
   Use `HttpService.from_config` to read an HTTP service's configuration.
 - **Generated CRUD:** Strict startup refuses an operation its model's own
   repository cannot serve and names the missing contract, in every composition.
@@ -1610,8 +1620,6 @@
 - **REST:** `RestInterfaceCompiler.compile` and `compile_sources` are replaced by
   `RouteSources.from_interfaces(...).select_routes()` and `compile_selection`.
   `RestRoutes(project)` takes no selector; call `select_routes(selector)`.
-  Import `RouteKey`, `RouteSources`, `RouteSelection` and
-  `InterfaceCompilationError` from `loom.rest.selection`.
   `CompiledApi.from_kernel` takes a `RouteSelection`; its diagnostic is now
   `REST routes must be a RouteSelection instance, got <type>. Pass RouteSources.from_interfaces(python=[...]).select_routes().`
 - **Celery:** `CeleryRuntime(interfaces=)` and `bootstrap_worker(interfaces=)`
@@ -2372,7 +2380,6 @@
 - **rest:** `RestRoutes.selection()` selects the served routes without refusing an application
   that discovers nothing; `RouteSelection.public_writes` lists the public routes that change
   state; `RestRoutes.named_interface()` resolves the interface an http function names.
-  `UncomposableDeclaration` moves to `loom.rest.selection`.
 
 - **http:** `loom.http.fastapi.app.create_app` takes `installed=`, the entry points
   plugins and discovery resolve from, as `loom.composition.create_app` does.

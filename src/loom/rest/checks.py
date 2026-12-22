@@ -54,12 +54,12 @@ from loom.core.config import ConfigError
 from loom.core.config.keys import FASTAPI_ENTRY, INTERPOLATION, ConfigSection
 from loom.http.auth.config import RestAuthConfig
 from loom.http.middleware import MIDDLEWARE_KEY, RequestMiddleware
-from loom.rest.discovery import RestRoutes
-from loom.rest.selection import RouteSelection, UncomposableDeclaration
+from loom.rest._discovery import RestRoutes
+from loom.rest._selection import RouteSelection, UncomposableDeclaration
 
 if TYPE_CHECKING:
     from loom.core.config.context import ConfigContext
-    from loom.rest.discovery import InterfaceSelector
+    from loom.rest._discovery import InterfaceSelector
     from loom.rest.model import RestInterface
 
 __all__ = ["CHECKS"]

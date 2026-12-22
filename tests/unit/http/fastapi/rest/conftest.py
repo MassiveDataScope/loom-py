@@ -34,7 +34,7 @@ from loom.http.auth.jwt import JwtAuthenticator
 from loom.http.fastapi.error_handlers import register_error_handlers
 from loom.http.fastapi.rest.router import FastAPIRouter
 from loom.http.fastapi.runtime import FastAPIRuntime
-from loom.rest.compiler import RestInterfaceCompiler
+from loom.rest._compiler import RestInterfaceCompiler
 from loom.rest.model import RestApiDefaults, RestInterface, RestRoute
 from loom.testing import LambdaTestClient, make
 from loom.testing.jwt_auth import TEST_AUDIENCE

@@ -21,10 +21,10 @@ from loom.core.model import BaseModel, ColumnField
 from loom.core.use_case.markers import Caller
 from loom.core.use_case.outcome import Created
 from loom.core.use_case.use_case import UseCase
+from loom.rest._config import RestInterfaceConfigError
+from loom.rest._selection import UncomposableDeclaration
 from loom.rest.checks import PUBLIC_WRITE_CHECK
-from loom.rest.config import RestInterfaceConfigError
 from loom.rest.model import RestInterface, RestRoute
-from loom.rest.selection import UncomposableDeclaration
 from loom.serverless.aws.lambda_ import LambdaRuntime
 from loom.testing import make
 from tests.helpers.composition import AMBIGUOUS_INTERFACE, NO_DOCS, UNKNOWN_INTERFACE

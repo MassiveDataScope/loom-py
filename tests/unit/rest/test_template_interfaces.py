@@ -8,8 +8,8 @@ import pytest
 
 from loom.core.errors import InvalidUse
 from loom.core.model import BaseModel, ColumnField
+from loom.rest._selection import InterfaceCompilationError, RouteSources
 from loom.rest.model import RestInterface, RestRoute
-from loom.rest.selection import InterfaceCompilationError, RouteSources
 from loom.testing import make
 from tests.unit.rest.doubles import GetUserUseCase, ReadScannedRoutes
 

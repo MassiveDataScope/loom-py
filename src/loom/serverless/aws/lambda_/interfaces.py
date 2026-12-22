@@ -11,7 +11,7 @@ from loom.core.config import ConfigContext, ConfigError, ConfigSection
 from loom.core.config.loader import convert_section
 from loom.core.errors import InvalidType, InvalidValue
 from loom.core.model.redaction import RedactedMap
-from loom.rest.discovery import RestRoutes
+from loom.rest._discovery import RestRoutes
 from loom.serverless.aws.lambda_.services import (
     HttpTrigger,
     Service,
@@ -20,7 +20,7 @@ from loom.serverless.aws.lambda_.services import (
 )
 
 if TYPE_CHECKING:
-    from loom.rest.discovery import InterfaceSelector
+    from loom.rest._discovery import InterfaceSelector
     from loom.rest.model import RestInterface
 
 

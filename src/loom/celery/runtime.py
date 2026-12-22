@@ -72,7 +72,7 @@ from loom.core.log_names import LogField
 from loom.core.logger import LogRuntime
 from loom.core.runner import shutdown_runner
 from loom.core.stores import WORKER_PROFILE
-from loom.rest.discovery import RestRoutes
+from loom.rest._discovery import RestRoutes
 
 if TYPE_CHECKING:
     from loom.core.engine.execution_observer import ExecutionObserver

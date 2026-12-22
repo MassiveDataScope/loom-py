@@ -35,8 +35,8 @@ from loom.core.stores.repository.query import (
 )
 from loom.core.use_case.markers import Input
 from loom.core.use_case.use_case import UseCase
+from loom.rest._selection import DeclaredInterface, InterfaceCompilationError
 from loom.rest.model import ALL, RestInterface, RestRoute
-from loom.rest.selection import DeclaredInterface, InterfaceCompilationError
 from loom.stores.sqlalchemy.query_compiler import QuerySpecCompiler
 from loom.stores.sqlalchemy.schema import compile_all, get_compiled
 from loom.testing import HttpTestHarness, make

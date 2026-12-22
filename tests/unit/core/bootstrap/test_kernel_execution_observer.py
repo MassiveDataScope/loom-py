@@ -62,7 +62,7 @@ class TestHttpRuntimeWiresExecutionObserver:
         self, observer_interface: type[RestInterface[Any]]
     ) -> None:
         from loom.http.fastapi.runtime import CompiledApi
-        from loom.rest.selection import RouteSources
+        from loom.rest._selection import RouteSources
 
         kernel = Kernel.create(config=object(), use_cases=[_SimpleUseCase])
         shared_executor = kernel.container.resolve(UseCaseExecutor)

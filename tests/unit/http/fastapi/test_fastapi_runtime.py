@@ -15,8 +15,8 @@ from loom.core.stores.repository.query import PaginationMode
 from loom.core.use_case.use_case import UseCase
 from loom.http.fastapi.app import create_app
 from loom.http.fastapi.runtime import CompiledApi, FastAPIRuntime
+from loom.rest._selection import InterfaceCompilationError, RouteSelection
 from loom.rest.model import RestApiDefaults, RestInterface, RestRoute
-from loom.rest.selection import InterfaceCompilationError, RouteSelection
 from loom.testing import HttpTestHarness, Override, make
 from tests.helpers.compiled_routes import SelectRoutes
 from tests.helpers.composition import ProjectFactory

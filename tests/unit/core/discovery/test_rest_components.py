@@ -6,7 +6,7 @@ import pytest
 
 from loom.composition import Project
 from loom.core.use_case.use_case import UseCase
-from loom.rest.discovery import RestRoutes
+from loom.rest._discovery import RestRoutes
 
 
 class RouteOnly(UseCase[object, str]):
