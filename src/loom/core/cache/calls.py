@@ -26,14 +26,15 @@ import random
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
-from typing import Any, cast
+from typing import Any, Protocol, cast
 
 import msgspec
+from typing_extensions import TypeIs
 
 from loom.core.cache._single_flight import SingleFlight
 from loom.core.cache.abc.config import CacheConfig
 from loom.core.cache.abc.store import CacheStore
-from loom.core.cache.decorators import _CallPolicy, declares_cache_call
+from loom.core.cache.decorators import _CallPolicy, _DeclaresCacheCall, declares_cache_call
 from loom.core.cache.event import CacheEvent, CacheKey
 from loom.core.cache.keys import call_key
 from loom.core.cache.result_codec import ResultCodec, build_call_codec
@@ -49,6 +50,12 @@ _UNDECODABLE = object()
 
 class _Unrenderable(Exception):
     """An argument has no canonical rendering, so the call gets no key."""
+
+
+class _BoundCall(_DeclaresCacheCall, Protocol):
+    """A wrapper a configured binder built around a declared coroutine."""
+
+    __cache_call_wrapped__: bool
 
 
 class CachedCalls(ABC):
@@ -69,6 +76,11 @@ class CachedCalls(ABC):
     def wrap(self, func: AsyncCallable) -> AsyncCallable:
         """Return the cached form of *func*, or *func* itself."""
         ...
+
+    @staticmethod
+    def _is_bound(func: object) -> TypeIs[_BoundCall]:
+        """Return whether *func* is a wrapper a configured binder built."""
+        return bool(getattr(func, "__cache_call_wrapped__", False))
 
     def wrap_methods(self, obj: object) -> list[AsyncCallable]:
         """Wrap each public coroutine method of *obj* in declaration order.
@@ -291,7 +303,7 @@ class _CallSpec:
         signature: Its signature, computed once.
     """
 
-    func: AsyncCallable
+    func: _DeclaresCacheCall
     policy: _CallPolicy
     codec: ResultCodec
     signature: inspect.Signature
@@ -439,30 +451,36 @@ class _ConfiguredCalls(CachedCalls):
         *func* comes back unchanged when it is already a wrapper, when it
         carries no policy, and when its return annotation yields no codec — the
         last case warns, because a deployment should learn that a marked
-        coroutine runs uncached.
+        coroutine runs uncached. A partial of a wrapper that copied its
+        attributes is a wrapper too: it calls the cached one, which keys on
+        every argument. Marking the wrapper adds an attribute the
+        function does not declare, which no type can express, so that one line
+        is exempt from the attribute check.
 
         Args:
             func: Coroutine, marked or not.
 
         Returns:
             The wrapper, or *func* itself.
+
+        Raises:
+            InvalidType: *func* carries a policy but no qualified name of its
+                own, such as a partial that copied the marker of its function.
         """
-        if getattr(func, "__cache_call_wrapped__", False):
+        if self._is_bound(func) or not declares_cache_call(func):
             return func
-        policy = declares_cache_call(func)
-        if policy is None:
-            return func
+        func.__cache_call__.require_own_name(func)
         codec = build_call_codec(func)
         if codec is None:
             self._warn_once(CacheEvent.CALL_NOT_CACHEABLE, func)
             return func
-        spec = _CallSpec(func, policy, codec, inspect.signature(func))
+        spec = _CallSpec(func, func.__cache_call__, codec, inspect.signature(func))
 
         @functools.wraps(func)
         async def wrapper(*args: Any, **kwargs: Any) -> Any:
             return await self._call(spec, args, kwargs)
 
-        wrapper.__cache_call_wrapped__ = True  # type: ignore[attr-defined]
+        wrapper.__cache_call_wrapped__ = True  # type: ignore[attr-defined]  # ty: ignore[missing-attribute]
         wrapper.__annotations__ = resolve_type_hints(func, include_extras=True)
         return wrapper
 
@@ -600,7 +618,11 @@ class _UnconfiguredCalls(CachedCalls):
 
         Returns:
             *func* itself.
+
+        Raises:
+            InvalidType: *func* carries a policy but no qualified name of its own.
         """
-        if declares_cache_call(func) is not None:
+        if not self._is_bound(func) and declares_cache_call(func):
+            func.__cache_call__.require_own_name(func)
             self._warn_once(CacheEvent.CALL_NOT_CONFIGURED, func)
         return func

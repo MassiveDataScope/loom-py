@@ -1,23 +1,58 @@
 from __future__ import annotations
 
 import inspect
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any, TypeVar, cast
+from functools import partial
+from typing import Any, Protocol, TypeVar, cast
+
+from typing_extensions import TypeIs
 
 from loom.core.errors import InvalidType
+from loom.core.symbols import qualified_name
 
 T = TypeVar("T", bound=type[object])
 F = TypeVar("F", bound=Callable[..., object])
 
 
+class _DeclaresCachePolicy(Protocol):
+    """A repository class marked with :func:`cached`."""
+
+    __cache_policy__: bool
+
+
+class _DeclaresCacheQuery(Protocol):
+    """A coroutine method marked with :func:`cache_query`."""
+
+    __cache_query__: dict[str, object]
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Awaitable[Any]:
+        """Run the read."""
+        ...
+
+
+class _DeclaresCacheCall(Protocol):
+    """A coroutine function marked with :func:`cache_call` that names itself."""
+
+    __qualname__: str
+    __cache_call__: _CallPolicy
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Awaitable[Any]:
+        """Run the call."""
+        ...
+
+
 def cached(cls: T) -> T:
-    """Declarative marker for repositories that support cache wrapping."""
-    cls.__cache_policy__ = True  # type: ignore[attr-defined]
+    """Declarative marker for repositories that support cache wrapping.
+
+    The assignment adds an attribute the class does not declare, which no type
+    can express, so that one line is exempt from the attribute check.
+    """
+    cls.__cache_policy__ = True  # type: ignore[attr-defined]  # ty: ignore[missing-attribute]
     return cls
 
 
-def declares_cache_policy(cls: type) -> bool:
+def declares_cache_policy(cls: object) -> TypeIs[_DeclaresCachePolicy]:
     """Return whether *cls* was marked with :func:`cached`."""
     return bool(getattr(cls, "__cache_policy__", False))
 
@@ -73,10 +108,23 @@ def cache_query(
     """
 
     def decorator(func: F) -> F:
-        func.__cache_query__ = {"scope": scope, "ttl_key": ttl_key}  # type: ignore[attr-defined]
+        """Mark *func*; no type can express the attribute the assignment adds."""
+        func.__cache_query__ = {"scope": scope, "ttl_key": ttl_key}  # type: ignore[attr-defined]  # ty: ignore[missing-attribute]
         return func
 
     return decorator
+
+
+def _declares_cache_query(attr: object) -> TypeIs[_DeclaresCacheQuery]:
+    """Return whether *attr* is a coroutine function marked with :func:`cache_query`.
+
+    A value that is not callable is answered first, so its marker is never read.
+    """
+    return (
+        callable(attr)
+        and getattr(attr, "__cache_query__", None) is not None
+        and inspect.iscoroutinefunction(attr)
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,6 +142,49 @@ class _CallPolicy:
     ttl_key: str | None
     unless: Callable[[Any], bool] | None
     version: int
+
+    def attach(self, func: F) -> F:
+        """Write this policy on *func* and return the very same object.
+
+        The assignment adds an attribute the function does not declare, which
+        no type can express, so that one line is exempt from the attribute check.
+
+        Args:
+            func: Coroutine function to mark.
+
+        Returns:
+            *func* itself, carrying this policy.
+
+        Raises:
+            InvalidType: *func* is not a coroutine function, or it is one
+                :meth:`require_own_name` refuses. Nothing is written on it.
+        """
+        if not inspect.iscoroutinefunction(func):
+            name = getattr(func, "__qualname__", None) or qualified_name(func)
+            raise InvalidType(f"@cache_call requires a coroutine function; {name} is not one")
+        self.require_own_name(func)
+        func.__cache_call__ = self  # type: ignore[attr-defined]  # ty: ignore[missing-attribute]
+        return cast(F, func)
+
+    @staticmethod
+    def require_own_name(func: Callable[..., object]) -> None:
+        """Refuse a callable whose cache key would be another callable's.
+
+        The key is the module and the qualified name. Nothing a policy declares
+        changes which callable may carry one, so the rule reads no policy state.
+
+        Args:
+            func: Callable about to carry, or already carrying, a policy.
+
+        Raises:
+            InvalidType: *func* is a ``functools.partial`` or has no qualified
+                name of its own.
+        """
+        if isinstance(func, partial) or not isinstance(getattr(func, "__qualname__", None), str):
+            raise InvalidType(
+                "@cache_call requires a coroutine function with a qualified name of its own; "
+                f"{qualified_name(func)} names a partial or a callable instance"
+            )
 
 
 def cache_call(
@@ -132,30 +223,22 @@ def cache_call(
         The decorator that marks the coroutine.
 
     Raises:
-        InvalidType: The decorated object is not a coroutine function. A cached
-            call is awaited once and its single result is stored, which a
-            plain function, a generator and an async generator cannot honour.
+        InvalidType: The decorated object is not a coroutine function, is a
+            ``functools.partial``, or has no qualified name of its own. A
+            cached call is awaited once and its single result is stored, which
+            a plain function, a generator and an async generator cannot honour.
     """
-
-    def decorator(func: F) -> F:
-        if not inspect.iscoroutinefunction(func):
-            raise InvalidType(
-                f"@cache_call requires a coroutine function; {func.__qualname__} is not one"
-            )
-        func.__cache_call__ = _CallPolicy(ttl_key, unless, version)  # type: ignore[attr-defined]
-        return cast(F, func)
-
-    return decorator
+    return _CallPolicy(ttl_key, unless, version).attach
 
 
-def declares_cache_call(func: object) -> _CallPolicy | None:
-    """Return the policy *func* was marked with by :func:`cache_call`.
+def declares_cache_call(func: Callable[..., object]) -> TypeIs[_DeclaresCacheCall]:
+    """Return whether *func* carries a policy written by :func:`cache_call`.
 
     Args:
         func: Any callable, marked or not.
 
     Returns:
-        The declared policy, or ``None`` when *func* carries none.
+        Whether *func* carries a policy. Whether it may carry one is
+        :meth:`_CallPolicy.require_own_name`'s answer, which the binders ask next.
     """
-    policy = getattr(func, "__cache_call__", None)
-    return policy if isinstance(policy, _CallPolicy) else None
+    return isinstance(getattr(func, "__cache_call__", None), _CallPolicy)

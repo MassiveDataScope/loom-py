@@ -13,12 +13,14 @@ name: a cached call is awaited once and its single result is stored, which a
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Iterator
+from functools import partial
 from typing import Any
 
 import pytest
 
 from loom.core.cache import cache_call
 from loom.core.cache.decorators import declares_cache_call
+from loom.core.errors import InvalidType
 
 
 class TestACoroutineIsMarkedAndReturnedUnchanged:
@@ -42,9 +44,9 @@ class TestACoroutineIsMarkedAndReturnedUnchanged:
         async def fetch() -> str:
             return "x"
 
-        policy = declares_cache_call(fetch)
+        assert declares_cache_call(fetch) is True
+        policy = fetch.__cache_call__
 
-        assert policy is not None
         assert policy.ttl_key is None
         assert policy.unless is None
         assert policy.version == 1
@@ -59,9 +61,9 @@ class TestACoroutineIsMarkedAndReturnedUnchanged:
         async def fetch() -> list[str]:
             return []
 
-        policy = declares_cache_call(fetch)
+        assert declares_cache_call(fetch) is True
+        policy = fetch.__cache_call__
 
-        assert policy is not None
         assert policy.ttl_key == "web_search"
         assert policy.unless is empty
         assert policy.version == 2
@@ -73,19 +75,19 @@ class TestACoroutineIsMarkedAndReturnedUnchanged:
         async def fetch() -> str:
             return "x"
 
-        policy = declares_cache_call(fetch)
+        assert declares_cache_call(fetch) is True
+        policy = fetch.__cache_call__
 
-        assert policy is not None
         with pytest.raises(AttributeError):
             policy.ttl_key = "other"  # type: ignore[misc]
 
     def test_an_unmarked_function_declares_no_policy(self) -> None:
-        """``declares_cache_call`` answers ``None`` for a plain coroutine."""
+        """``declares_cache_call`` answers ``False`` for a plain coroutine."""
 
         async def fetch() -> str:
             return "x"
 
-        assert declares_cache_call(fetch) is None
+        assert declares_cache_call(fetch) is False
 
 
 class TestOnlyACoroutineFunctionMayBeMarked:
@@ -123,3 +125,29 @@ class TestOnlyACoroutineFunctionMayBeMarked:
 
         with pytest.raises(TypeError, match="astream"):
             decorator(astream)
+
+
+class TestOnlyACallableThatNamesItselfMayBeMarked:
+    """A partial or a callable instance has no name of its own for the key."""
+
+    def test_a_partial_is_refused(self) -> None:
+        """Two partials of one coroutine would share every cache entry."""
+
+        async def fetch(query: str) -> str:
+            return query
+
+        refused = partial(fetch, "q")
+
+        with pytest.raises(InvalidType, match="qualified name of its own"):
+            cache_call()(refused)
+        assert not hasattr(refused, "__cache_call__")
+
+    def test_a_callable_instance_is_refused_naming_its_class(self) -> None:
+        """An instance is not a coroutine function, even with an async ``__call__``."""
+
+        class Fetch:
+            async def __call__(self) -> str:
+                return "x"
+
+        with pytest.raises(InvalidType, match="Fetch"):
+            cache_call()(Fetch())

@@ -17,7 +17,7 @@ from loom.core.cache._single_flight import SingleFlight
 from loom.core.cache.abc.config import CacheConfig
 from loom.core.cache.abc.dependency import BatchFingerprintResolver, DependencyResolver
 from loom.core.cache.abc.store import CacheStore
-from loom.core.cache.decorators import declares_cache_policy
+from loom.core.cache.decorators import _declares_cache_query, declares_cache_policy
 from loom.core.cache.event import CacheEvent, CacheKey
 from loom.core.cache.keys import (
     custom_query_key,
@@ -71,11 +71,6 @@ IdT = TypeVar("IdT")
 
 _UNDECODABLE = object()
 """Sentinel for a cached payload that no longer fits its declared type."""
-
-
-def _is_cached_read(attr: object) -> bool:
-    """Whether *attr* is a coroutine function marked with ``@cache_query``."""
-    return getattr(attr, "__cache_query__", None) is not None and inspect.iscoroutinefunction(attr)
 
 
 class _ListIndexPayload(msgspec.Struct):
@@ -269,7 +264,7 @@ class _WrappedRepository:
                 if name in declared:
                     continue
                 declared.add(name)
-                if _is_cached_read(attr):
+                if _declares_cache_query(attr):
                     codecs[name] = self._codec_of(name, attr, model)
         return codecs
 
@@ -693,18 +688,8 @@ class CachedRepository(
         attr = getattr(self._repository, name)
         if name == "create_many":
             return self._create_many
-        if not callable(attr):
-            return attr
-
-        metadata = getattr(attr, "__cache_query__", None)
-        if metadata is None:
-            return attr
-        if inspect.iscoroutinefunction(attr):
-            return self._cached_method(
-                name,
-                cast(Callable[..., Awaitable[Any]], attr),
-                metadata,
-            )
+        if _declares_cache_query(attr):
+            return self._cached_method(name, attr, attr.__cache_query__)
         return attr
 
     def _log_abandoned_load(self, key: str, error: BaseException) -> None:

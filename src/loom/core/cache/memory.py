@@ -49,7 +49,7 @@ class _Ledger(OrderedDict[str, Any]):
         self.bytes = 0
         self._costs: dict[str, int] = {}
 
-    def get(self, key: str, default: Any = None) -> Any:
+    def get(self, key: Any, default: Any = None) -> Any:
         if key in self:
             self.move_to_end(key)
             return super().__getitem__(key)
