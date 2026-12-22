@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Any, TypeVar, cast
 
 from loom.core.errors import InvalidType
+from loom.core.symbols import definition_of
 
 T = TypeVar("T", bound=type[object])
 F = TypeVar("F", bound=Callable[..., object])
@@ -139,9 +140,8 @@ def cache_call(
 
     def decorator(func: F) -> F:
         if not inspect.iscoroutinefunction(func):
-            raise InvalidType(
-                f"@cache_call requires a coroutine function; {func.__qualname__} is not one"
-            )
+            name = definition_of(func).__qualname__
+            raise InvalidType(f"@cache_call requires a coroutine function; {name} is not one")
         func.__cache_call__ = _CallPolicy(ttl_key, unless, version)  # type: ignore[attr-defined]
         return cast(F, func)
 

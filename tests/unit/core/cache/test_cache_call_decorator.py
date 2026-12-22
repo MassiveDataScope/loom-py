@@ -13,12 +13,14 @@ name: a cached call is awaited once and its single result is stored, which a
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Iterator
+from functools import partial
 from typing import Any
 
 import pytest
 
 from loom.core.cache import cache_call
 from loom.core.cache.decorators import declares_cache_call
+from loom.core.errors import InvalidType
 
 
 class TestACoroutineIsMarkedAndReturnedUnchanged:
@@ -90,6 +92,10 @@ class TestACoroutineIsMarkedAndReturnedUnchanged:
 
 class TestOnlyACoroutineFunctionMayBeMarked:
     """A synchronous, generator or async-generator function is refused by name."""
+
+    def test_a_sync_partial_is_refused_naming_its_function(self) -> None:
+        with pytest.raises(InvalidType, match=r"; pow is not one$"):
+            cache_call()(partial(pow, 2))
 
     def test_a_plain_function_is_refused_naming_it(self) -> None:
         """A ``def`` cannot be awaited, so the decorator raises at import time."""

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+from functools import partial
 from typing import Any
 
 import pytest
@@ -8,6 +10,7 @@ from sqlalchemy import DateTime  # noqa: F401
 from loom.core.stores.repository import CursorCodec
 from loom.core.stores.repository.mutation import MutationEvent
 from loom.core.stores.uow.scope import InvocationScope
+from loom.stores.sqlalchemy.event import SqlalchemyEvent, SqlalchemyKey
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.transactional import transactional
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWork
@@ -49,6 +52,23 @@ class _NestedService:
 
 
 class TestTransactionalDecorator:
+    async def test_a_partial_logs_the_wrapped_method_name(
+        self, mock_session_manager: Any, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        async def run(owner: _NestedService, result: str) -> str:
+            return result
+
+        service = _NestedService(mock_session_manager)
+        execute = transactional(partial(run, result="ok"))
+
+        with caplog.at_level(logging.INFO):
+            await execute(service)
+
+        committed = next(
+            r for r in caplog.records if r.msg == SqlalchemyEvent.TRANSACTION_COMMITTED
+        )
+        assert vars(committed)[SqlalchemyKey.METHOD] == "run"
+
     async def test_transaction_commit_and_post_commit_hook(
         self,
         mock_session_manager: Any,
