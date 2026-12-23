@@ -50,8 +50,6 @@ def _write_valid_and_broken_siblings(write_yaml: Callable[[str, str], Path]) -> 
 
 
 class TestReadDeclarations:
-    # --- US5 scenario 1: single document ------------------------------------------
-
     def test_single_document_yields_one_declaration_with_etl_flow_settings(self) -> None:
         path = FIXTURES / "daily_orders.yaml"
         (declaration,) = read_declarations(str(path))
@@ -68,8 +66,6 @@ class TestReadDeclarations:
         assert declaration.identity == FlowIdentity.named("orders_reconcile")
         assert declaration.storage_config_path == DEFAULT_STORAGE_CONFIG_PATH
 
-    # --- US5 scenario 2: etls mapping ---------------------------------------------
-
     def test_etls_mapping_yields_one_declaration_per_key(self) -> None:
         path = FIXTURES / "billing.yaml"
         declarations = _by_name(read_declarations(str(path)))
@@ -78,8 +74,6 @@ class TestReadDeclarations:
         assert declarations["monthly_close"].settings.tags == ("billing",)
         assert declarations["invoice_sync"].pipeline is OrdersChildPipeline
         assert all(d.config_uri == str(path) for d in declarations.values())
-
-    # --- US5 scenario 3: glob -----------------------------------------------------
 
     def test_glob_processes_every_matching_file(self) -> None:
         declarations = _by_name(read_declarations(str(FIXTURES / "*.yaml")))
@@ -98,17 +92,22 @@ class TestReadDeclarations:
         with pytest.raises(ConfigError, match=str(stray)):
             read_declarations(str(tmp_path / "*.yaml"))
 
-    # --- US5 scenario 4: dotted paths ---------------------------------------------
-
     @pytest.mark.parametrize(
-        "dotted",
-        [f"{PIPELINES}.NotAPipeline", f"{PIPELINES}.Missing", "no.such.module.Cls", "bare"],
+        ("dotted", "reason"),
+        [
+            pytest.param(
+                f"{PIPELINES}.NotAPipeline", "is not an ETLPipeline subclass", id="wrong-class"
+            ),
+            pytest.param(f"{PIPELINES}.Missing", "has no attribute 'Missing'", id="no-attribute"),
+            pytest.param("no.such.module.Cls", "ModuleNotFoundError", id="no-module"),
+            pytest.param("bare", "is not a 'package.module.Name' path", id="no-module-in-path"),
+        ],
     )
     def test_invalid_pipeline_path_names_etl_and_path(
-        self, write_yaml: Callable[[str, str], Path], tmp_path: Path, dotted: str
+        self, write_yaml: Callable[[str, str], Path], dotted: str, reason: str
     ) -> None:
         path = write_yaml("orders.yaml", f"etl: orders\npipeline: {dotted}\n")
-        with pytest.raises(ConfigError) as excinfo:
+        with pytest.raises(ConfigError, match=reason) as excinfo:
             read_declarations(str(path))
         assert "'orders'" in str(excinfo.value)
         assert dotted in str(excinfo.value)
@@ -131,6 +130,13 @@ class TestReadDeclarations:
         with pytest.raises(ConfigError, match="'orders'.*pipeline"):
             read_declarations(str(path))
 
+    def test_etls_that_is_not_a_mapping_is_refused(
+        self, write_yaml: Callable[[str, str], Path]
+    ) -> None:
+        path = write_yaml("etls.yaml", "etls:\n  - orders\n")
+        with pytest.raises(ConfigError, match="'etls' must be a mapping"):
+            read_declarations(str(path))
+
     def test_params_type_not_a_struct_names_etl_and_path(
         self, write_yaml: Callable[[str, str], Path], tmp_path: Path
     ) -> None:
@@ -140,8 +146,6 @@ class TestReadDeclarations:
             read_declarations(str(path))
         assert "'orders'" in str(excinfo.value)
         assert dotted in str(excinfo.value)
-
-    # --- R7: params_type inference ------------------------------------------------
 
     def test_params_type_inferred_from_generic_binding(
         self, write_yaml: Callable[[str, str], Path], tmp_path: Path
@@ -174,8 +178,6 @@ class TestReadDeclarations:
         with pytest.raises(ConfigError, match="'orders'.*params_type"):
             read_declarations(str(path))
 
-    # --- FR-046: names and attributes ---------------------------------------------
-
     @pytest.mark.parametrize("name", ["sales.daily", "2024_close"])
     def test_non_identifier_attribute_is_rejected_naming_the_etl(
         self, write_yaml: Callable[[str, str], Path], tmp_path: Path, name: str
@@ -199,15 +201,13 @@ class TestReadDeclarations:
     ) -> None:
         first = write_yaml("a.yaml", f"etl: orders\npipeline: {PIPELINES}.OrdersPipeline\n")
         second = write_yaml("b.yaml", f"etl: orders\npipeline: {PIPELINES}.OrdersPipeline\n")
-        with pytest.raises(ConfigError) as excinfo:
+        with pytest.raises(ConfigError, match="is declared in") as excinfo:
             read_declarations(str(tmp_path / "*.yaml"))
         assert str(first) in str(excinfo.value)
         assert str(second) in str(excinfo.value)
 
 
 class TestLoadDeclaration:
-    # --- load_declaration ---------------------------------------------------------
-
     def test_finds_by_attribute(self) -> None:
         path = str(FIXTURES / "daily_orders.yaml")
         declaration = load_declaration(path, "daily_orders")
@@ -246,8 +246,6 @@ class TestLoadDeclaration:
 
 
 class TestDeclarationJobVariables:
-    # --- job_variables.env must be a mapping --------------------------------------
-
     def test_job_variables_env_as_a_list_is_rejected_naming_etl_and_environment(
         self,
         write_yaml: Callable[[str, str], Path],
@@ -287,8 +285,6 @@ class TestDeclarationJobVariables:
 
 
 class TestDeclarationYamlAndTrigger:
-    # --- read_yaml keyed etls -----------------------------------------------------
-
     def test_read_yaml_rejects_duplicate_etl_key_across_includes(
         self, write_yaml: Callable[[str, str], Path], tmp_path: Path
     ) -> None:
@@ -333,8 +329,6 @@ class TestDeclarationYamlAndTrigger:
 
 
 class TestFlowAndDeploymentKeys:
-    # --- several deployments grouped under one flow -------------------------------
-
     def test_a_document_names_its_flow_and_deployment(
         self, write_yaml: Callable[[str, str], Path]
     ) -> None:
