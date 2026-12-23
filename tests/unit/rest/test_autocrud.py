@@ -3,7 +3,7 @@
 from collections.abc import Callable, Mapping
 from datetime import datetime
 from typing import Any, get_args, get_origin
-from uuid import NAMESPACE_URL
+from uuid import NAMESPACE_URL, UUID
 
 import msgspec
 import pytest
@@ -225,22 +225,18 @@ class TestGeneratedWriteCommands:
 
 class TestWriteInputs:
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        ("payload", "expected"),
-        [
-            ({"id": "caller", "code": "override"}, "override"),
-            ({"id": "caller"}, msgspec.UNSET),
-        ],
-        ids=["overridden", "omitted"],
-    )
-    async def test_generated_create_accepts_caller_key(
-        self, payload: dict[str, str], expected: Any
-    ) -> None:
-        command, _ = GeneratedCrud(_CallerKeyModel).create_input().from_payload(payload)
-        assert command.code == expected
+    async def test_generated_create_takes_the_caller_key_and_generates_the_code(self) -> None:
+        create_input = GeneratedCrud(_CallerKeyModel).create_input()
+        command, _ = create_input.from_payload({"id": "caller", "code": "chosen"})
         result = await InMemoryRepository(_CallerKeyModel).create(command)
 
         assert result.id == "caller"
+        assert UUID(result.code).version == 4
+
+    def test_generated_patch_ignores_a_code_the_store_generated(self) -> None:
+        _, present = GeneratedCrud(_CallerKeyModel).update_input().from_payload({"code": "chosen"})
+
+        assert not present
 
     @pytest.mark.asyncio
     async def test_write_response_translates_invalid_value(self) -> None:

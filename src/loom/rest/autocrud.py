@@ -102,8 +102,8 @@ class GeneratedCrud:
     def create_input(self) -> type[Command]:
         """Derive a ``{ModelName}CreateInput`` command with only user-writable fields.
 
-        Caller-assigned keys are included. Generated keys, derived values and
-        store-owned timestamps are excluded. Other UUID4 defaults may be overridden.
+        Caller-assigned keys are included. Derived values and every column the store
+        fills on creation are excluded.
 
         Returns:
             A ``Command`` subclass named ``{ModelName}CreateInput``.
@@ -134,7 +134,8 @@ class GeneratedCrud:
 
         Every included field has its type widened to ``T | UnsetType`` and its default
         set to ``msgspec.UNSET``, giving PATCH semantics: fields absent from the
-        request body remain ``UNSET`` and are not written to the database.
+        request body remain ``UNSET`` and are not written to the database. The key and
+        every column the store fills on creation are excluded.
 
         Returns:
             A ``Command`` subclass named ``{ModelName}UpdateInput``.
@@ -146,6 +147,7 @@ class GeneratedCrud:
             (field.name, hints[field.name], field.default)
             for field in msgspec.structs.fields(schema.patch_type)
             if field.name not in schema.primary_key.names
+            and field.name not in schema.creation_fills
         ]
         return Command.define(f"{model.__name__}UpdateInput", field_defs, module=__name__)
 
