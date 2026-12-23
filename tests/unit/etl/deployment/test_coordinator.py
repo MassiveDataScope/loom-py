@@ -11,12 +11,13 @@ import pytest
 
 from loom.core.config import ConfigError
 from loom.core.errors import InvalidValue, UnknownKey
-from loom.core.observability.event import EventKind, Scope
+from loom.core.observability.event import EventKind, LifecycleEvent, Scope
 from loom.etl.deployment import (
     DeploymentIdentity,
     DeploymentRunCoordinator,
     DeploymentRunRequest,
     RunKeyBusy,
+    RunKeyTakenOver,
     RunProgress,
     StepProgress,
 )
@@ -193,6 +194,48 @@ class TestOneAttemptAtATime:
             orders.run(_DAY, observers=[spans])
 
         assert spans.of(Scope.PIPELINE, EventKind.START) == []
+
+    @pytest.mark.parametrize(
+        ("step", "moment", "written"),
+        [
+            ("AcmeExtract", EventKind.START, []),
+            ("AcmeExtract", EventKind.END, ["staging"]),
+            ("AcmePublish", EventKind.START, ["staging"]),
+        ],
+        ids=["before-the-first-write", "between-steps", "before-the-last-write"],
+    )
+    def test_an_attempt_that_loses_its_key_writes_nothing_more(
+        self,
+        coordinator: CoordinatorFactory,
+        progress_store: InMemoryProgressStore,
+        tmp_path: Path,
+        step: str,
+        moment: EventKind,
+        written: list[str],
+    ) -> None:
+        class AnotherAttempt:
+            def on_event(self, event: LifecycleEvent) -> None:
+                if (event.scope, event.name, event.kind) == (Scope.STEP, step, moment):
+                    progress_store.stored[_RUN_KEY] = make(
+                        RunProgress, run_key=_RUN_KEY, revision="other"
+                    )
+
+        with pytest.raises(RunKeyTakenOver):
+            coordinator(progress_store=progress_store).run(_DAY, observers=[AnotherAttempt()])
+
+        assert [name for name in ("staging", "model") if (tmp_path / name).exists()] == written
+
+    def test_a_store_that_fails_once_does_not_stop_the_attempt(
+        self, coordinator: CoordinatorFactory, progress_store: InMemoryProgressStore
+    ) -> None:
+        class Outage:
+            def on_event(self, event: LifecycleEvent) -> None:
+                if (event.scope, event.kind) == (Scope.STEP, EventKind.START):
+                    progress_store.fail_next_save(OSError("bucket unavailable"))
+
+        coordinator(progress_store=progress_store).run(_DAY, observers=[Outage()])
+
+        assert progress_store.stored[_RUN_KEY].completed_at is not None
 
     def test_progress_that_cannot_be_read_stops_the_launch(
         self,

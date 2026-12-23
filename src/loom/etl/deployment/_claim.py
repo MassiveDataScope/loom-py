@@ -80,7 +80,8 @@ class RunClaim:
     Inside the ``with`` a thread renews the hold, and as a ``LifecycleObserver`` the
     claim saves each step that ends. A save that fails is logged and the next one
     carries what it had. An attempt that finds its key taken stops saving, logs it
-    and ends with :class:`RunKeyTakenOver`; the steps it was running are not stopped.
+    and ends with :class:`RunKeyTakenOver`: it starts no other step or write, and a
+    write already under way is not stopped.
 
     Example::
 
@@ -174,6 +175,19 @@ class RunClaim:
                 now, self._lease
             )
             self._save_or_log()
+
+    def confirm_held(self) -> None:
+        """Renew the hold, to know that the key is still of this attempt.
+
+        A store that cannot answer does not stop the attempt: the failure is logged.
+
+        Raises:
+            RunKeyTakenOver: When the attempt lost the key.
+        """
+        with self._lock:
+            self._progress = self._progress.with_deadline(datetime.now(tz=UTC), self._lease)
+            self._save_or_log()
+        self._refuse_if_taken_over()
 
     def complete(self) -> None:
         """Save that no step of the run is left. The key is still held.
