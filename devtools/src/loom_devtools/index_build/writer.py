@@ -92,7 +92,7 @@ class IndexContents:
             built_at=built_at,
             source=source,
             api=api,
-            relations=PublicGraph(codegraph_db).relations(among=definitions),
+            relations=PublicGraph(codegraph_db, source).relations(among=definitions),
             checks=CheckCatalog.read(source, docs),
             docs=docs,
             changes=Changelog.read(repo).entries,

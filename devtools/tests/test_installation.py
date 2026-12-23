@@ -94,6 +94,29 @@ class TestLoomInstallation:
 
         assert "pyspark" in installation.installed_extras
 
+    @pytest.mark.parametrize(("sdk_installed", "missing"), [(False, ("ai",)), (True, ())])
+    def test_an_extra_needs_the_extras_of_its_requirements(
+        self, tmp_path: Path, sdk_installed: bool, missing: tuple[str, ...]
+    ) -> None:
+        site = _SitePackages(tmp_path)
+        site.install(
+            "loom-kernel",
+            "12.0.0",
+            "Provides-Extra: ai",
+            "Requires-Dist: pydantic-ai-slim[openai]>=2; extra == 'ai'",
+        )
+        site.install("loom-devtools", "12.0.0")
+        site.install(
+            "pydantic-ai-slim",
+            "2.68.0",
+            "Provides-Extra: openai",
+            "Requires-Dist: openai>=1; extra == 'openai'",
+        )
+        if sdk_installed:
+            site.install("openai", "1.2.0")
+
+        assert site.read().missing_extras == missing
+
     def test_without_loom_kernel_there_is_nothing_to_read(self, tmp_path: Path) -> None:
         with pytest.raises(PackageNotFoundError, match="loom-kernel"):
             LoomInstallation.read(path=[str(tmp_path)])

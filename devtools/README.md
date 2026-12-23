@@ -183,7 +183,9 @@ kind, qualified_name, file_path)` and `edges(source, target, kind)` and
 fails with `CodeGraphSchemaError` when one is missing. It keeps the edges
 whose two ends are among the definitions it is given: the `defined_in` of
 every symbol `PublicApi` reads, which is the one owner of what is public. A
-private definition that a public module re-exports keeps its relations. Its test runs on
+private definition that a public module re-exports keeps its relations.
+CodeGraph resolves a call by the name of the method alone, so a call to a
+member of a class that the calling module never names is left out. Its test runs on
 `tests/fixtures/codegraph/codegraph.db`, real CodeGraph output over the
 miniature package next to it. After changing that package, or the pinned
 CodeGraph, regenerate it from `devtools/`:

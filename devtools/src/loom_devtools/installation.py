@@ -43,9 +43,9 @@ class LoomInstallation:
         """Read the installation from the distributions on *path*, or on ``sys.path``.
 
         An extra counts as installed when every requirement it adds for this
-        Python is installed within its range, so one whose markers exclude
-        this Python counts as installed. The extras of a requirement, such as
-        ``openai`` in ``pydantic-ai-slim[openai]``, are not followed.
+        Python is installed within its range, with the extras it asks for:
+        ``pydantic-ai-slim[openai]`` needs what ``openai`` adds too. One whose
+        markers exclude this Python counts as installed.
 
         Raises:
             PackageNotFoundError: loom-kernel or loom-devtools is not installed.
@@ -80,8 +80,8 @@ class _Site:
             raise PackageNotFoundError(name)
         return found
 
-    def has_extra(self, kernel: Distribution, extra: str) -> bool:
-        requirements = (Requirement(line) for line in kernel.requires or ())
+    def has_extra(self, distribution: Distribution, extra: str) -> bool:
+        requirements = (Requirement(line) for line in distribution.requires or ())
         return all(
             self._is_satisfied(requirement)
             for requirement in requirements
@@ -92,7 +92,9 @@ class _Site:
         found = self._find(requirement.name)
         if found is None:
             return False
-        return requirement.specifier.contains(found.version, prereleases=True)
+        if not requirement.specifier.contains(found.version, prereleases=True):
+            return False
+        return all(self.has_extra(found, extra) for extra in requirement.extras)
 
     def _find(self, name: str) -> Distribution | None:
         return next(iter(distributions(name=name, path=list(self.path))), None)

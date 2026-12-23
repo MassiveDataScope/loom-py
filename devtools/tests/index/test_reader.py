@@ -571,6 +571,10 @@ class TestPackagedIndex:
         with DevtoolsIndex.packaged() as index:
             assert index.loom_version
 
+    def test_the_packaged_index_has_the_changes_of_the_changelog(self) -> None:
+        with DevtoolsIndex.packaged() as index:
+            assert index.changes_between("11.1.0", "12.0.0")
+
     @pytest.mark.parametrize(
         ("query", "first"),
         [

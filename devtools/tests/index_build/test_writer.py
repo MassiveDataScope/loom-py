@@ -57,7 +57,9 @@ def _contents() -> IndexContents:
         built_at=BUILT_AT,
         source=source,
         api=api,
-        relations=PublicGraph(CODEGRAPH_FIXTURE / "codegraph.db").relations(among=definitions),
+        relations=PublicGraph(CODEGRAPH_FIXTURE / "codegraph.db", source).relations(
+            among=definitions
+        ),
         checks=CheckCatalog((_CHECK,)),
         docs=DocsCorpus(_SECTIONS),
         changes=_CHANGES,

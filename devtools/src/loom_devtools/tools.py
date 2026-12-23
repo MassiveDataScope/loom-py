@@ -241,7 +241,10 @@ class ApiRelations(_Output):
 
 
 class ApiSymbol(_Output):
-    """A public symbol, whole, with what it extends, instantiates and calls and the reverse."""
+    """A public symbol, whole, with what it extends, instantiates and calls and the reverse.
+
+    Relations are read from the source without running it, so some may be missing.
+    """
 
     name: str
     names: list[str]
@@ -382,7 +385,7 @@ class DevtoolsTools:
                 from_version, up_to, f"{up_to} is older than {from_version}, the version it is from"
             )
         indexed = Version(self.index.loom_version)
-        if Version(up_to) > max(indexed, Version(indexed.base_version)):
+        if Version(up_to) > indexed:
             return self._without_notes(
                 from_version,
                 up_to,

@@ -16,6 +16,7 @@ from loom_devtools.tools import (
     REPORTED_RESULTS_LIMIT,
     CheckReport,
 )
+from tests.index_files import SmallIndex
 from tests.tool_builders import devtools_tools, small_index
 
 
@@ -184,6 +185,18 @@ class TestUpgradeNotes:
         assert notes.error is not None
         assert notes.error.kind == "invalid_version"
         assert reason in notes.error.message
+
+    @pytest.mark.parametrize("to_version", ["12.0.1rc1", "12.0.1"])
+    def test_a_development_index_ends_at_its_own_version(
+        self, tmp_path: Path, to_version: str
+    ) -> None:
+        development = SmallIndex(loom_version="12.0.1.dev9")
+        index = DevtoolsIndex.open(development.write(tmp_path / "index.db"))
+
+        notes = devtools_tools(index, tmp_path).upgrade_notes("12.0.0", to_version)
+
+        assert notes.error is not None
+        assert "the index ends at 12.0.1.dev9" in notes.error.message
 
 
 @pytest.mark.anyio

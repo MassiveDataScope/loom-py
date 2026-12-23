@@ -64,6 +64,7 @@ class SourceModule:
         values: Expression assigned to each name at module level.
         imports: Module and name each ``from … import`` binding points to.
         typing_only: Imported names bound only under ``if TYPE_CHECKING:``.
+        identifiers: Every name its code imports, defines as a class or refers to.
     """
 
     name: str
@@ -73,6 +74,7 @@ class SourceModule:
     values: Mapping[str, ast.expr]
     imports: Mapping[str, tuple[str, str]]
     typing_only: frozenset[str]
+    identifiers: frozenset[str]
 
     @classmethod
     def read(cls, source_root: Path, path: Path) -> SourceModule:
@@ -97,6 +99,7 @@ class SourceModule:
             values=values,
             imports=imports,
             typing_only=frozenset(imports.keys() - runtime_imports.keys()),
+            identifiers=frozenset(_identifiers(tree)),
         )
 
     @property
@@ -268,6 +271,18 @@ def _defined_names(statements: Iterable[ast.stmt]) -> Iterator[str]:
     for statement in statements:
         if isinstance(statement, ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef):
             yield statement.name
+
+
+def _identifiers(tree: ast.Module) -> Iterator[str]:
+    for node in ast.walk(tree):
+        match node:
+            case (
+                ast.Name(id=name)
+                | ast.Attribute(attr=name)
+                | ast.alias(name=name)
+                | ast.ClassDef(name=name)
+            ):
+                yield name
 
 
 def _module_values(statements: Iterable[ast.stmt]) -> dict[str, ast.expr]:

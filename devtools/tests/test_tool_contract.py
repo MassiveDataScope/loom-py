@@ -651,7 +651,8 @@ TOOL_CONTRACT: dict[str, Any] = {
                 },
                 "ApiSymbol": {
                     "description": "A public symbol, whole, with what it extends, instantiates and "
-                    "calls and the reverse.",
+                    "calls and the reverse.\n\nRelations are read from the source without "
+                    "running it, so some may be missing.",
                     "properties": {
                         "name": {"title": "Name", "type": "string"},
                         "names": {"items": {"type": "string"}, "title": "Names", "type": "array"},

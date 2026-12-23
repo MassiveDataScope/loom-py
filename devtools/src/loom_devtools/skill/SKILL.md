@@ -14,17 +14,17 @@ server, which answers for that exact version and works offline.
 
 | Tool | Use it to |
 |---|---|
-| `info` | Read the installed loom-kernel and loom-devtools versions, the installed and missing extras, and whether both versions match. |
+| `info` | Read the installed loom-kernel and loom-devtools versions, the installed and missing extras, and whether the answers describe the installed loom-kernel (`version_mismatch`). |
 | `api_search` | Find a public symbol by name or text. |
-| `api_get` | Read a symbol's signature, docstring, module, the extra it needs and its relations. |
+| `api_get` | Read a symbol's signature, docstring, module, the extra it needs and its relations; one that is not listed may still exist. |
 | `docs_search` | Search the documentation of the installed version (configuration keys, guides). |
 | `docs_get` | Read a section whole, by the slug `docs_search` or `upgrade_notes` gives. |
 | `check` | Run `loom check --deploy --format json` and get its findings. |
 | `explain_check` | Read what a check id means and how to fix it. |
 | `upgrade_notes` | List the breaking changes between two versions, and the migration guides that say how to apply them. |
 
-If `info` reports that the loom-kernel and loom-devtools versions differ, the
-answers describe the wrong version: align them (`loom-devtools` is pinned to
+If `version_mismatch` is true, the index was built from another loom-kernel
+version than the installed one: align both packages (`loom-devtools` is pinned to
 the same version as `loom-kernel`) before trusting `api_get` or
 `docs_search`.
 

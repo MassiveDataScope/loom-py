@@ -86,6 +86,13 @@ class TestChangeEntry:
 
         assert entry.summary == f"one {abbreviation} two."
 
+    def test_the_summary_leaves_out_the_links_a_bullet_ends_with(self) -> None:
+        links = "([#494](https://example.test/494)) ([ab12cd3](https://example.test/ab12cd3))"
+
+        assert _only_entry(f"* **ai:** see [the guide](a.md) {links}").summary == (
+            "see [the guide](a.md)"
+        )
+
     def test_a_long_summary_is_cut(self) -> None:
         summary = _only_entry(f"* **ai:** {'word ' * 200}").summary
 

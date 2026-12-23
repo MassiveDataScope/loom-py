@@ -15,11 +15,13 @@ SUMMARY_LIMIT: Final = 400
 _RELEASE_HEADING: Final = re.compile(r"^## \[([^\]]+)\].*$", re.MULTILINE)
 """``## [X.Y.Z](…) (date)``; its only group is the version."""
 _BREAKING_SECTION: Final = re.compile(
-    r"^### [^A-Za-z\n]*BREAKING CHANGES[ \t]*$(?P<bullets>.*?)(?=^#{1,3} |\Z)",
+    r"^### [^A-Za-z\n]*BREAKING CHANGES[ \t]*$(?P<bullets>.*?)(?=^#+ |\Z)",
     re.MULTILINE | re.DOTALL,
 )
 _BULLET: Final = re.compile(r"^[-*] ", re.MULTILINE)
 _AREA: Final = re.compile(r"^\*\*(?P<area>[^*]+?):\*\*\s*")
+_TRAILING_LINKS: Final = re.compile(r"(?:\s*\(\[[^\]]+\]\([^)]*\)\))+$")
+"""The pull requests and commits release-please ends a bullet with."""
 _SENTENCE_END: Final = re.compile(
     r"(?<!\be\.g\.)(?<!\bi\.e\.)(?<!\betc\.)(?<!\bvs\.)(?<=[.!?])\s", re.IGNORECASE
 )
@@ -33,7 +35,8 @@ class ChangeEntry:
     Attributes:
         version: The version that released it.
         area: The ``**area:**`` its bullet starts with, if any.
-        summary: Its first sentence after the area, up to ``SUMMARY_LIMIT`` characters.
+        summary: Its first sentence after the area, up to ``SUMMARY_LIMIT`` characters,
+            without the links it ends with.
     """
 
     version: Version
@@ -44,7 +47,8 @@ class ChangeEntry:
     def from_bullet(cls, version: Version, bullet: str) -> Self:
         """Read the text of a bullet, without its marker."""
         match = _AREA.match(bullet)
-        description = " ".join(_AREA.sub("", bullet, count=1).split())
+        text = " ".join(_AREA.sub("", bullet, count=1).split())
+        description = _TRAILING_LINKS.sub("", text)
         sentence = _SENTENCE_END.split(description, maxsplit=1)[0]
         if len(sentence) > SUMMARY_LIMIT:
             sentence = sentence[: SUMMARY_LIMIT - 1] + "…"

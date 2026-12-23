@@ -9,7 +9,6 @@ definitions are public is PublicApi's rule, not this module's. It only reads.
 
 from __future__ import annotations
 
-import builtins
 import sqlite3
 from collections.abc import Collection, Mapping
 from contextlib import closing
@@ -17,6 +16,8 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
 from typing import Final
+
+from loom_devtools.index_build.source import LoomSource
 
 CODEGRAPH_VERSION: Final = "0.9.3"
 """The CodeGraph release whose SQLite PublicGraph reads, as devtools/codegraph pins it."""
@@ -26,8 +27,6 @@ COLUMNS_READ: Final[Mapping[str, tuple[str, ...]]] = {
     "edges": ("source", "target", "kind"),
 }
 """The tables and columns of a CodeGraph SQLite that PublicGraph reads."""
-
-_BUILTIN_NAMES: Final = frozenset(dir(builtins))
 
 _SOURCE_ROOT: Final = PurePosixPath("src")
 _PACKAGE: Final = "loom"
@@ -63,9 +62,10 @@ class CodeGraphSymbol:
     qualified_name: str
 
     @property
-    def is_member_named_as_a_builtin(self) -> bool:
-        owner, _, name = self.qualified_name.rpartition("::")
-        return bool(owner) and name in _BUILTIN_NAMES
+    def owner(self) -> str | None:
+        """The name of the class or function it is defined in, ``None`` at module level."""
+        path = self.qualified_name.split("::")
+        return path[-2] if len(path) > 1 else None
 
     @property
     def dotted_name(self) -> str | None:
@@ -90,31 +90,40 @@ class CodeGraphEdge:
     source: CodeGraphSymbol
     target: CodeGraphSymbol
 
-    def relation_among(self, definitions: Collection[str]) -> Relation | None:
+    def relation_among(self, definitions: Collection[str], source: LoomSource) -> Relation | None:
         """The edge by dotted names, or ``None`` unless both ends are in *definitions*.
 
         CodeGraph resolves a call by name, so two more edges are ``None``. One
         from a symbol to itself: ``entry_point.load()`` inside ``load`` reads as
         recursion, and a real recursive call tells an agent nothing either. And
-        a call to a member named as a builtin: ``any(...)`` reads as a call to
-        the ``any`` method of some class.
+        a call to a member of a class that the calling module never names:
+        ``text.partition(...)`` reads as a call to the ``partition`` of some class.
         """
-        if self.kind is RelationKind.CALLS and self.target.is_member_named_as_a_builtin:
-            return None
-        source = self.source.dotted_name
+        caller = self.source.dotted_name
         target = self.target.dotted_name
-        if source is None or target is None or source == target:
+        if caller is None or target is None or caller == target:
             return None
-        if source not in definitions or target not in definitions:
+        if caller not in definitions or target not in definitions:
             return None
-        return Relation(source, target, self.kind)
+        owner = self.target.owner
+        if self.kind is RelationKind.CALLS and owner is not None:
+            module = source.module(source.module_defining(caller))
+            if module is None or owner not in module.identifiers:
+                return None
+        return Relation(caller, target, self.kind)
 
 
 class PublicGraph:
-    """The relations in one CodeGraph SQLite, opened read-only on each read."""
+    """The relations in one CodeGraph SQLite, opened read-only on each read.
 
-    def __init__(self, codegraph_db: Path) -> None:
+    Args:
+        codegraph_db: The CodeGraph SQLite.
+        source: The parsed ``src/loom`` it was built from.
+    """
+
+    def __init__(self, codegraph_db: Path, source: LoomSource) -> None:
         self._codegraph_db = codegraph_db
+        self._source = source
 
     def relations(self, among: Collection[str]) -> tuple[Relation, ...]:
         """The relations with both ends in *among*, sorted and without duplicates.
@@ -130,7 +139,7 @@ class PublicGraph:
         found = {
             relation
             for edge in self._edges()
-            if (relation := edge.relation_among(definitions)) is not None
+            if (relation := edge.relation_among(definitions, self._source)) is not None
         }
         return tuple(sorted(found))
 

@@ -166,6 +166,20 @@ class TestConfinedPaths:
 
         assert failure.kind == "usage_error"
 
+    @pytest.mark.parametrize(
+        ("path", "env", "skip"),
+        [("a\0b", None, []), ("app.yaml", "a\0b", []), ("app.yaml", None, ["a\0b"])],
+        ids=["path", "env", "skip"],
+    )
+    async def test_a_null_character_is_refused(
+        self, tmp_path: Path, path: str, env: str | None, skip: list[str]
+    ) -> None:
+        workdir = _write_project(tmp_path, "return None")
+
+        failure = _failure(await DeployCheckRun(workdir).check([path], env=env, skip=skip))
+
+        assert failure.kind == "usage_error"
+
     async def test_an_absolute_path_inside_the_workdir_is_checked(self, tmp_path: Path) -> None:
         workdir = _write_project(tmp_path, _finding("inside"))
 

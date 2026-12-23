@@ -27,6 +27,7 @@ from loom_devtools.index_build.public_graph import (
     Relation,
     RelationKind,
 )
+from loom_devtools.index_build.source import LoomSource
 
 FIXTURE = Path(__file__).parent.parent / "fixtures" / "codegraph" / "codegraph.db"
 MINIPKG = FIXTURE.parent / "minipkg"
@@ -66,7 +67,7 @@ class TestPublicGraph:
     def test_relations_are_the_deduplicated_edges_among_the_given_definitions(
         self, public_definitions: frozenset[str]
     ) -> None:
-        graph = PublicGraph(FIXTURE)
+        graph = PublicGraph(FIXTURE, LoomSource.read(MINIPKG))
 
         relations = graph.relations(among=public_definitions)
 
@@ -102,7 +103,7 @@ class TestPublicGraph:
         )
 
     def test_relations_among_a_few_definitions_drop_the_others(self) -> None:
-        graph = PublicGraph(FIXTURE)
+        graph = PublicGraph(FIXTURE, LoomSource.read(MINIPKG))
 
         relations = graph.relations(among={"loom.start", "loom.core.engine.Engine.build"})
 
@@ -111,14 +112,14 @@ class TestPublicGraph:
         )
 
     def test_a_recursive_call_is_no_relation(self) -> None:
-        graph = PublicGraph(FIXTURE)
+        graph = PublicGraph(FIXTURE, LoomSource.read(MINIPKG))
 
         relations = graph.relations(among={"loom.core.base.countdown"})
 
         assert relations == ()
 
     def test_reading_leaves_the_fixture_a_single_file(self) -> None:
-        PublicGraph(FIXTURE).relations(among=())
+        PublicGraph(FIXTURE, LoomSource.read(MINIPKG)).relations(among=())
 
         assert sorted(each.name for each in FIXTURE.parent.glob("codegraph.db*")) == [
             "codegraph.db"
@@ -137,7 +138,7 @@ class TestCodeGraphContract:
         assert dict(public_graph.COLUMNS_READ) == COLUMNS_READ
 
     def test_the_columns_read_are_all_the_query_needs(self, tmp_path: Path) -> None:
-        graph = PublicGraph(_empty_codegraph(tmp_path))
+        graph = PublicGraph(_empty_codegraph(tmp_path), LoomSource([]))
 
         relations = graph.relations(among=())
 
@@ -145,7 +146,7 @@ class TestCodeGraphContract:
 
     @pytest.mark.parametrize("lacking", _PARTS_READ)
     def test_a_missing_table_or_column_is_named(self, tmp_path: Path, lacking: str) -> None:
-        graph = PublicGraph(_empty_codegraph(tmp_path, lacking))
+        graph = PublicGraph(_empty_codegraph(tmp_path, lacking), LoomSource([]))
 
         with pytest.raises(CodeGraphSchemaError, match=rf"missing {re.escape(lacking)}$"):
             graph.relations(among=())
@@ -153,18 +154,33 @@ class TestCodeGraphContract:
 
 class TestCodeGraphEdge:
     @pytest.mark.parametrize(
-        ("target", "kept"),
-        [("Callbacks::any", False), ("Callbacks::send", True), ("compile", True)],
-        ids=["a member named as a builtin", "another member", "a function named as a builtin"],
+        ("caller_code", "target", "kept"),
+        [
+            ("def build(text): text.send()", "Callbacks::send", False),
+            ("def build(jobs: Callbacks): jobs.send()", "Callbacks::send", True),
+            (
+                "from loom.jobs import Callbacks as C\ndef build(): C.send()",
+                "Callbacks::send",
+                True,
+            ),
+            ("def build(): send()", "send", True),
+        ],
+        ids=["a class it never names", "an annotation", "a renamed import", "a function"],
     )
-    def test_a_call_to_a_member_named_as_a_builtin_is_no_relation(
-        self, target: str, kept: bool
+    def test_a_call_to_a_member_needs_its_class_named_by_the_caller(
+        self, tmp_path: Path, caller_code: str, target: str, kept: bool
     ) -> None:
-        source = CodeGraphSymbol("src/loom/plan.py", "build")
-        called = CodeGraphSymbol("src/loom/jobs.py", target)
+        package = tmp_path / "src" / "loom"
+        package.mkdir(parents=True)
+        (package / "plan.py").write_text(caller_code, encoding="utf-8")
+        edge = CodeGraphEdge(
+            RelationKind.CALLS,
+            CodeGraphSymbol("src/loom/plan.py", "build"),
+            CodeGraphSymbol("src/loom/jobs.py", target),
+        )
         definitions = {"loom.plan.build", f"loom.jobs.{target.replace('::', '.')}"}
 
-        relation = CodeGraphEdge(RelationKind.CALLS, source, called).relation_among(definitions)
+        relation = edge.relation_among(definitions, LoomSource.read(tmp_path))
 
         assert (relation is not None) == kept
 

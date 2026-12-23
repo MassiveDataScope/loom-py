@@ -104,6 +104,8 @@ class DeployCheckRun:
             env: The environment picking the overlay.
             skip: Configuration paths whose checks to leave out.
         """
+        if any("\0" in text for text in (*config_paths, env or "", *(skip or ()))):
+            return DeployCheckFailure("usage_error", "an argument holds a null character")
         config = self._confine(config_paths or [DEFAULT_CONFIG])
         if isinstance(config, DeployCheckFailure):
             return config
