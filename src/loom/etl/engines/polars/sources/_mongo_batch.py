@@ -192,7 +192,7 @@ _UINT64_MAX = 2**64 - 1
 _EPOCH_UTC = datetime.datetime(1970, 1, 1, tzinfo=datetime.UTC)
 _MICROSECOND = datetime.timedelta(microseconds=1)
 _NANOSECONDS_PER_TICK = {"ms": 1_000_000, "us": 1_000, "ns": 1}
-_SUB_MICROSECOND_DIGITS = re.compile(r"(?<=[T ]\d{2}:\d{2}:\d{2}\.\d{6})\d+")
+_SUB_MICROSECOND_DIGITS = re.compile(r"(?<=[Tt ]\d{2}:\d{2}:\d{2}\.\d{6})\d+")
 _SCALAR_TYPES: dict[DataTypeClass, Any] = {
     pl.Int8: Annotated[int, msgspec.Meta(ge=-(2**7), le=2**7 - 1)],
     pl.Int16: Annotated[int, msgspec.Meta(ge=-(2**15), le=2**15 - 1)],
