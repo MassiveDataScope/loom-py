@@ -12,7 +12,7 @@ from typing import Any
 
 from loom.core.command import Command, Computed, Internal
 from loom.core.identity import Identity
-from loom.core.use_case import Caller, Input, UseCase
+from loom.core.use_case import Caller, Compute, F, Input, UseCase
 from loom.core.use_case.keys import use_case_key
 
 
@@ -104,7 +104,13 @@ class LoadAgentThreadCommand(Command, frozen=True, kw_only=True):
 
 @use_case_key("conversations.load_agent_thread")
 class LoadAgentThread(UseCase[Any, bytes | None]):
-    """Refused: ``agent`` would keep its default."""
+    """Refused: its compute fills ``agent``, but the run does not."""
+
+    computes = (
+        Compute.set(F(LoadAgentThreadCommand).agent).from_command(
+            F(LoadAgentThreadCommand).conversation_id
+        ),
+    )
 
     async def execute(self, cmd: LoadAgentThreadCommand = Input()) -> bytes | None:
         return None
