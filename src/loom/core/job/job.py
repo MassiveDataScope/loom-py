@@ -80,16 +80,22 @@ class Job(ABC, Generic[ResultT]):
     __group_by__: ClassVar[str | None] = None
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
-        """Refuse a queue declaration that loom would misread.
+        """Refuse a retired declaration, or a queue declaration loom would misread.
 
         Raises:
             TypeError: When the class declares the retired ``__queue__``, which
-                would leave the job on the default queue, or an
-                ``__output_queues__`` that is not a tuple of queue names.
+                would leave the job on the default queue, or the retired
+                ``__retries__``, which would leave it with the default attempts,
+                or an ``__output_queues__`` that is not a tuple of queue names.
         """
         super().__init_subclass__(**kwargs)
         if "__queue__" in cls.__dict__:
             raise TypeError(f"{cls.__qualname__}.__queue__ is now __input_queue__: rename it")
+        if hasattr(cls, "__retries__"):
+            raise TypeError(
+                f"{cls.__qualname__}.__retries__ is retired: remove it and set "
+                f"jobs.{cls.__name__}.retry.max_attempts, which counts the first attempt"
+            )
         if not isinstance(cls.__output_queues__, tuple):
             raise TypeError(
                 f"{cls.__qualname__}.__output_queues__ must be a tuple of queue names, "

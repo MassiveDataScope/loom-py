@@ -85,6 +85,21 @@ class TestJob:
         with pytest.raises(TypeError, match=r"OldJob\.__queue__ is now __input_queue__"):
             type("OldJob", (Job,), {"__queue__": "heavy"})
 
+    @pytest.mark.parametrize(
+        ("bases", "namespace"),
+        [
+            ((Job,), {"__retries__": 0}),
+            ((type("Unrepeated", (), {"__retries__": 0}), Job), {}),
+        ],
+        ids=["own", "from-a-mixin"],
+    )
+    def test_the_retired_retries_declaration_is_refused(
+        self, bases: tuple[type, ...], namespace: dict[str, object]
+    ) -> None:
+        refusal = r"set jobs\.OldJob\.retry\.max_attempts, which counts the first attempt"
+        with pytest.raises(TypeError, match=refusal):
+            type("OldJob", bases, namespace)
+
     @pytest.mark.parametrize("declared", ["heavy", ["heavy"]], ids=["str", "list"])
     def test_output_queues_must_be_a_tuple(self, declared: object) -> None:
         with pytest.raises(TypeError, match="must be a tuple of queue names"):
