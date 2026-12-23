@@ -94,6 +94,15 @@ class TestFlowIdentity:
         with pytest.raises(ValueError, match="joined by single hyphens"):
             FlowIdentity.named(flow, deployment)
 
+    @pytest.mark.parametrize("value", ["42", "eu-north", "a b"], ids=["plain", "dashed", "unsafe"])
+    def test_a_classic_name_that_reads_as_a_grouped_key_keeps_its_own_run_key(
+        self, value: str
+    ) -> None:
+        classic = FlowIdentity.named("orders__daily")
+        grouped = FlowIdentity.named("orders", "daily")
+
+        assert classic.run_key(value) != grouped.run_key(value)
+
     def test_a_grouped_flow_yielding_no_identifier_is_rejected(self) -> None:
         with pytest.raises(ValueError, match="not a Python identifier"):
             FlowIdentity.named("2024-close", "daily")

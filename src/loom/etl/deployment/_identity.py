@@ -88,9 +88,9 @@ class DeploymentIdentity(LoomFrozenStruct, frozen=True, kw_only=True):
 
         Trap: a classic name containing ``__`` is not refused, so classic
         ``orders-ledger__daily`` and grouped ``orders-ledger``/``daily`` share this
-        key and the attribute, and with them the run progress. YAML declarations
-        refuse the pair by attribute; ``flows_package=`` and ``deploy_flow``
-        do not. Keep ``_`` out of classic names to rule it out.
+        key and the attribute. Their run keys still differ (:meth:`run_key`). YAML
+        declarations refuse the pair by attribute; ``flows_package=`` and
+        ``deploy_flow`` do not. Keep ``_`` out of classic names to rule it out.
         """
         if self.shares_name:
             return self.flow
@@ -104,16 +104,19 @@ class DeploymentIdentity(LoomFrozenStruct, frozen=True, kw_only=True):
         not look like a digest. Any other pair is written in those characters and ends
         in a digest of the original, so ``Sales`` and ``sales``, or
         ``orders``/``eu-north`` and ``orders-eu``/``north``, keep separate keys.
+        So does a classic name containing ``__``, which reads like a grouped key.
 
         Args:
             value: What tells this unit of work from the others of the deployment.
         """
         written = f"{self.key}-{value}"
         plain = _RunKey.UNSAFE.sub("_", written.lower())
-        ambiguous = "-" in value or _RUN_KEY_DIGEST.fullmatch(value)
+        reads_as_grouped = self.shares_name and _KEY_SEPARATOR in self.flow
+        ambiguous = reads_as_grouped or "-" in value or _RUN_KEY_DIGEST.fullmatch(value)
         if plain == written and not ambiguous and len(written) <= _RunKey.MAX_LENGTH:
             return written
-        digest = sha256(f"{self.key}/{value}".encode()).hexdigest()[:_RUN_KEY_DIGEST_LENGTH]
+        original = f"{'/' if reads_as_grouped else ''}{self.key}/{value}"
+        digest = sha256(original.encode()).hexdigest()[:_RUN_KEY_DIGEST_LENGTH]
         return f"{plain[: _RunKey.MAX_LENGTH - len(digest) - 1]}-{digest}"
 
     @property
