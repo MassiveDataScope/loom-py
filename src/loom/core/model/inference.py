@@ -86,6 +86,14 @@ class ClassAnnotations:
             holder, globalns=self._scope, localns=self._scope, include_extras=True
         )["annotation"]
 
+    def admit_unset(self, name: str) -> None:
+        """Widen the annotation of *name* to ``T | UnsetType``, when the class annotates it."""
+        if name not in self.hints:
+            return
+        hint = self.hints[name]
+        resolved = self.resolve(hint) if isinstance(hint, str) else hint
+        self.hints[name] = resolved | msgspec.UnsetType
+
 
 def resolve_type_hints(obj: Any, *, include_extras: bool = False) -> dict[str, Any]:
     """Return the resolved annotations of *obj*, or ``{}`` when they cannot be resolved.
