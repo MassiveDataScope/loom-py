@@ -51,7 +51,7 @@ class TestSessionManagerFor:
         assert calls == [(config, STREAMING_PROFILE)]
 
     @pytest.mark.parametrize(
-        "change", [{"pool": PoolConfig(size=1)}, {"hide_parameters": True}], ids=["pool", "hidden"]
+        "change", [{"pool": PoolConfig(size=1)}, {"hide_parameters": False}], ids=["pool", "shown"]
     )
     def test_a_different_section_gets_its_own_session_manager(
         self, monkeypatch: pytest.MonkeyPatch, change: dict[str, object]
