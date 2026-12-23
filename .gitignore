@@ -37,3 +37,7 @@ docs/_build/
 docs/reference/api/generated/
 .codegraph/
 memory/
+
+# loom-devtools: the index is generated and ships as a hatch artifact; CodeGraph's npm tree is local.
+devtools/src/loom_devtools/data/*.db
+devtools/codegraph/node_modules/
