@@ -4,6 +4,9 @@ name: release
 # date: the next version, from the Conventional Commit titles merged since the
 # last tag, and its CHANGELOG.md entry. Merging that pull request creates the
 # vX.Y.Z tag and the GitHub release, and the jobs below publish that tag to PyPI.
+# loom-devtools ships after loom-kernel, under the same version, in jobs of its
+# own that no loom-kernel job waits for. Its upload asks for its own approval,
+# and like loom-kernel's it holds the next run of the branch until it is given.
 # Any other push to master publishes a dev build to TestPyPI: the commit of the
 # latest push, because a push waiting behind a running release replaces the one
 # waiting before it. Every upload lives in this file: PyPI's and TestPyPI's
@@ -91,6 +94,7 @@ jobs:
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
       version: ${{ steps.tag.outputs.version }}
+      last: ${{ steps.tag.outputs.last }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
         with:
@@ -109,6 +113,7 @@ jobs:
             tag="$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' HEAD 2>/dev/null || true)"
             [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || tag=""
           fi
+          echo "last=$tag" >> "$GITHUB_OUTPUT"
           if [ -n "$tag" ] && [ -z "$CREATED" ]; then
             files="$RUNNER_TEMP/pypi-release.json"
             status="$(curl -sS --retry 3 --retry-all-errors --max-time 30 -o "$files" -w '%{http_code}' "${PYPI_PROJECT}/${tag#v}/json")"
@@ -183,6 +188,166 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  # What loom-devtools does in this run, in a job of its own so that a slow or
+  # failed answer costs loom-kernel nothing. `tag` is the release to publish: the
+  # last one, unless PyPI already has its loom-devtools, does not answer (a later
+  # push publishes it) or the release is older than devtools/. `ref` is the commit
+  # to build: that tag or, when the push releases nothing on master, the push
+  # itself as a dev build.
+  devtools-release:
+    needs: [release-please, release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.devtools.outputs.tag }}
+      ref: ${{ steps.devtools.outputs.ref }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: The loom-devtools this run builds and publishes
+        id: devtools
+        env:
+          CREATED: ${{ needs.release-please.outputs.tag }}
+          LAST: ${{ needs.release.outputs.last }}
+          KERNEL_TAG: ${{ needs.release.outputs.tag }}
+          PYPI_PROJECT: https://pypi.org/pypi/loom-devtools
+        run: |
+          set -euo pipefail
+          tag="$LAST"
+          if [ -n "$tag" ] && ! git cat-file -e "$tag:devtools/pyproject.toml" 2> /dev/null; then
+            tag=""
+          fi
+          if [ -n "$tag" ] && [ -z "$CREATED" ]; then
+            files="$RUNNER_TEMP/pypi-devtools.json"
+            status="$(curl -sS --retry 3 --retry-all-errors --max-time 30 -o "$files" -w '%{http_code}' "${PYPI_PROJECT}/${tag#v}/json")" || status="nothing"
+            case "$status" in
+              200)
+                if jq -e '[.urls[].packagetype] | (index("bdist_wheel") != null and index("sdist") != null)' "$files" > /dev/null; then
+                  tag=""
+                fi
+                ;;
+              404) ;;
+              *)
+                echo "::warning::PyPI answered $status for loom-devtools ${tag#v}: a later push publishes it"
+                tag=""
+                ;;
+            esac
+          fi
+          ref="$tag"
+          if [ -z "$ref" ] && [ -z "$KERNEL_TAG" ] && [ "$GITHUB_REF_NAME" = master ]; then
+            ref="$GITHUB_SHA"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
+  # Node runs only here, and hands the build nothing but a SQLite file.
+  devtools-index:
+    needs: devtools-release
+    if: ${{ needs.devtools-release.outputs.ref != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+        with:
+          ref: ${{ needs.devtools-release.outputs.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22.24.0"
+          package-manager-cache: false
+
+      - name: Install the pinned CodeGraph
+        working-directory: devtools/codegraph
+        run: npm ci --ignore-scripts
+
+      - name: CodeGraph SQLite of src/
+        run: devtools/scripts/build-index.sh codegraph "$RUNNER_TEMP/codegraph/codegraph.db"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: devtools-codegraph
+          path: ${{ runner.temp }}/codegraph/codegraph.db
+          if-no-files-found: error
+          retention-days: 1
+
+  # The loom-kernel wheel of the same commit gives the index its version, and
+  # loom-devtools must carry it too.
+  build-devtools:
+    needs: [devtools-release, devtools-index]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    env:
+      TAG: ${{ needs.devtools-release.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+        with:
+          ref: ${{ needs.devtools-release.outputs.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.10.2"
+          python-version: "3.12"
+          enable-cache: false
+
+      - name: Download the CodeGraph SQLite
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: devtools-codegraph
+          path: ${{ runner.temp }}/codegraph
+
+      - name: Build the distributions
+        run: |
+          set -euo pipefail
+          uv build --wheel --out-dir "$RUNNER_TEMP/kernel"
+          devtools/scripts/build-index.sh index --kernel-dist "$RUNNER_TEMP/kernel" \
+            --codegraph "$RUNNER_TEMP/codegraph/codegraph.db"
+          uv build devtools --out-dir dist
+          if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+            echo "::error::the build modified tracked files"
+            git status --short --untracked-files=no
+            exit 1
+          fi
+
+      - name: Require the version of the tag or of the loom-kernel build
+        id: version
+        run: |
+          set -euo pipefail
+          wheel=("$RUNNER_TEMP"/kernel/loom_kernel-*-py3-none-any.whl)
+          version="${wheel[0]##*/loom_kernel-}"
+          version="${TAG:-v${version%-py3-none-any.whl}}"
+          version="${version#v}"
+          if [ ! -f "dist/loom_devtools-${version}-py3-none-any.whl" ]; then
+            echo "::error::loom-devtools does not carry version ${version}"
+            ls -1 dist
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Check the distributions
+        run: uvx --from "twine==7.0.0" twine check --strict dist/*
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: distributions-devtools
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
   released-guard:
     needs: [release, build]
     if: ${{ needs.release.outputs.tag != '' }}
@@ -249,6 +414,32 @@ jobs:
         with:
           skip-existing: true
 
+  # loom-devtools pins loom-kernel, so it uploads only once that version is on
+  # PyPI: published by this run or, when the run releases no loom-kernel,
+  # already complete there.
+  publish-devtools:
+    needs: [release, devtools-release, build-devtools, publish]
+    if: >-
+      ${{ !cancelled() && needs.devtools-release.outputs.tag != ''
+      && needs.build-devtools.result == 'success'
+      && (needs.publish.result == 'success' || needs.release.outputs.tag == '') }}
+    runs-on: ubuntu-latest
+    environment: pypi
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+    steps:
+      - name: Download distributions
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: distributions-devtools
+          path: dist
+
+      - name: Publish loom-devtools to PyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1 2026-07-28 (handles Metadata-Version 2.5)
+        with:
+          skip-existing: true
+
   # TestPyPI's trusted publisher names this file. Only a push to master that
   # created no release ships, and only a dev version: a re-run of a release push
   # builds the tagged commit, whose version is the release itself.
@@ -260,6 +451,8 @@ jobs:
     timeout-minutes: 10
     permissions:
       id-token: write
+    outputs:
+      version: ${{ steps.dev.outputs.version }}
     steps:
       - name: Download distributions
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -299,3 +492,34 @@ jobs:
           set -euo pipefail
           url="https://test.pypi.org/project/loom-kernel/${VERSION}/"
           echo "## Dev build [loom-kernel ${VERSION}](${url}) on TestPyPI" >> "$GITHUB_STEP_SUMMARY"
+
+  # The loom-devtools dev build, only next to the very loom-kernel it pins: the
+  # versions differ when loom-kernel shipped nothing or the run built a release.
+  dev-publish-devtools:
+    needs: [build-devtools, dev-publish]
+    if: ${{ needs.build-devtools.outputs.version == needs.dev-publish.outputs.version }}
+    runs-on: ubuntu-latest
+    environment: testpypi
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+    steps:
+      - name: Download distributions
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: distributions-devtools
+          path: dist
+
+      - name: Publish the dev build to TestPyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1 2026-07-28 (handles Metadata-Version 2.5)
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          skip-existing: true
+
+      - name: Link the dev build
+        env:
+          VERSION: ${{ needs.dev-publish.outputs.version }}
+        run: |
+          set -euo pipefail
+          url="https://test.pypi.org/project/loom-devtools/${VERSION}/"
+          echo "## Dev build [loom-devtools ${VERSION}](${url}) on TestPyPI" >> "$GITHUB_STEP_SUMMARY"

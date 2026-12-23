@@ -34,14 +34,15 @@ jobs:
 
       # The scope labels the line in the changelog, so a scope is the name of any
       # public package under src/loom (core, config, authz, rls...) or one of
-      # OTHER_SCOPES: logging, the repository's own (ci, docs) and the ones
-      # dependabot writes (deps, deps-dev). release-please titles its pull
-      # requests `chore: release X.Y.Z` (release-please-config.json).
+      # OTHER_SCOPES: logging, the loom-devtools package (devtools), the
+      # repository's own (ci, docs) and the ones dependabot writes (deps,
+      # deps-dev). release-please titles its pull requests
+      # `chore: release X.Y.Z` (release-please-config.json).
       - name: The title is a Conventional Commit with a known scope
         id: title
         env:
           TITLE: ${{ github.event.pull_request.title }}
-          OTHER_SCOPES: logging ci docs deps deps-dev
+          OTHER_SCOPES: logging devtools ci docs deps deps-dev
         run: |
           SCOPES="$OTHER_SCOPES"
           while IFS= read -r init; do
