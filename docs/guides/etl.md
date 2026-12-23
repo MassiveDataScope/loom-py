@@ -1441,8 +1441,8 @@ hyphen included, is a `ValueError` when the flow is built (a `ConfigError`
 for a YAML declaration). So no grouped name contains `__`, and the attribute
 maps back to one identity: two grouped deployments never share a key. A classic name keeps its looser rules, which
 leaves one trap: a classic `orders-ledger__daily` and the grouped
-`orders-ledger`/`daily` share the key, the entrypoint attribute and therefore
-the run progress. A YAML declaration refuses the pair, as two declarations
+`orders-ledger`/`daily` share the entrypoint attribute, though not the run key
+or the run progress. A YAML declaration refuses the pair, as two declarations
 mapping to one attribute; `flows_package=` and `deploy_flow` do not. Keep `_`
 out of classic names to rule it out.
 
