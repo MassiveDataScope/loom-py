@@ -9,18 +9,9 @@ from typing import Any, cast
 import pytest
 
 from loom.core.command import Command
-from loom.core.engine.plan import (
-    ComputeStep,
-    ExecutionPlan,
-    InputBinding,
-    LoadStep,
-    ParamBinding,
-    RuleStep,
-)
 from loom.core.model import LoomStruct
-from loom.core.use_case.markers import LookupKind, OnMissing, SourceKind
 from loom.core.use_case.use_case import UseCase
-from loom.testing.golden import GoldenHarness, _ErrorProxy, _serialize_result, serialize_plan
+from loom.testing.golden import GoldenHarness, _ErrorProxy, _serialize_result
 
 # ---------------------------------------------------------------------------
 # Domain fixtures
@@ -34,22 +25,6 @@ class Product(LoomStruct):
 
 class CreateProductCmd(Command, frozen=True):
     name: str
-
-
-def _normalize(cmd: Any, fields: frozenset[str]) -> Any:
-    return cmd
-
-
-def _price_rule(cmd: Any, fields: frozenset[str]) -> None:
-    pass
-
-
-def _rule_step_fn(
-    command: Command,
-    fields_set: frozenset[str],
-    context: dict[str, object] | None = None,
-) -> None:
-    _price_rule(command, fields_set)
 
 
 class IProductRepo:
@@ -93,105 +68,6 @@ class CreateProductUseCase(UseCase[Product, Product]):
 class SimpleUseCase(UseCase[Any, str]):
     async def execute(self) -> str:
         return "ok"
-
-
-# ---------------------------------------------------------------------------
-# serialize_plan
-# ---------------------------------------------------------------------------
-
-
-class TestSerializePlan:
-    def _make_plan(self) -> ExecutionPlan:
-        return ExecutionPlan(
-            use_case_type=SimpleUseCase,
-            param_bindings=(ParamBinding("user_id", int),),
-            input_binding=InputBinding("cmd", CreateProductCmd),
-            load_steps=(
-                LoadStep(
-                    "product",
-                    Product,
-                    source_kind=SourceKind.PARAM,
-                    source_name="user_id",
-                    lookup_kind=LookupKind.BY_ID,
-                    against="id",
-                    profile="detail",
-                    on_missing=OnMissing.RAISE,
-                ),
-            ),
-            exists_steps=(),
-            compute_steps=(ComputeStep(fn=_normalize),),
-            rule_steps=(RuleStep(fn=_rule_step_fn),),
-        )
-
-    def test_returns_dict(self) -> None:
-        plan = self._make_plan()
-        result = serialize_plan(plan)
-        assert isinstance(result, dict)
-
-    def test_use_case_is_qualified_name(self) -> None:
-        plan = self._make_plan()
-        result = serialize_plan(plan)
-        assert "SimpleUseCase" in result["use_case"]
-        assert "." in result["use_case"]
-
-    def test_param_bindings_serialized(self) -> None:
-        plan = self._make_plan()
-        result = serialize_plan(plan)
-        assert len(result["param_bindings"]) == 1
-        assert result["param_bindings"][0]["name"] == "user_id"
-        assert "int" in result["param_bindings"][0]["annotation"]
-
-    def test_input_binding_serialized(self) -> None:
-        plan = self._make_plan()
-        result = serialize_plan(plan)
-        assert result["input_binding"] is not None
-        assert result["input_binding"]["name"] == "cmd"
-        assert "CreateProductCmd" in result["input_binding"]["command_type"]
-
-    def test_load_step_serialized(self) -> None:
-        plan = self._make_plan()
-        result = serialize_plan(plan)
-        ls = result["load_steps"][0]
-        assert ls["source_name"] == "user_id"
-        assert ls["lookup_kind"] == "by_id"
-        assert ls["profile"] == "detail"
-        assert "Product" in ls["entity_type"]
-
-    @pytest.mark.parametrize(
-        ("expected", "steps"),
-        [
-            pytest.param("_normalize", "compute_steps", id="compute_step_has_fn_qualname"),
-            pytest.param("_rule_step_fn", "rule_steps", id="rule_step_has_fn_qualname"),
-        ],
-    )
-    def test_step_has_fn_qualname(self, expected: str, steps: str) -> None:
-        plan = self._make_plan()
-        result = serialize_plan(plan)
-        assert expected in result[steps][0]["fn"]
-
-    def test_no_input_binding_is_none(self) -> None:
-        plan = ExecutionPlan(
-            use_case_type=SimpleUseCase,
-            param_bindings=(),
-            input_binding=None,
-            load_steps=(),
-            exists_steps=(),
-            compute_steps=(),
-            rule_steps=(),
-        )
-        result = serialize_plan(plan)
-        assert result["input_binding"] is None
-
-    def test_deterministic_same_plan_same_output(self) -> None:
-        first = serialize_plan(self._make_plan())
-        second = serialize_plan(self._make_plan())
-        assert first == second
-
-    def test_keys_are_sorted(self) -> None:
-        plan = self._make_plan()
-        result = serialize_plan(plan)
-        keys = list(result.keys())
-        assert keys == sorted(keys)
 
 
 # ---------------------------------------------------------------------------

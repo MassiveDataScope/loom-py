@@ -43,3 +43,13 @@ class TestInvalidStageError:
         assert restored.unknown == error.unknown
         assert str(restored) == str(error)
         assert restored.__notes__ == ["selected by the run"]
+
+    def test_an_invalid_stage_error_pickled_by_11_x_does_not_load(self) -> None:
+        pickled_by_11_x = (
+            b"\x80\x04\x95K\x00\x00\x00\x00\x00\x00\x00\x8c\x19loom.etl.compiler._filter"
+            b"\x94\x8c\x11InvalidStageError\x94\x93\x94(\x8c\x0bMissingStep\x94\x91\x94"
+            b"\x85\x94R\x94}\x94b."
+        )
+
+        with pytest.raises(ModuleNotFoundError, match=r"loom\.etl\.compiler\._filter"):
+            pickle.loads(pickled_by_11_x)

@@ -1,7 +1,7 @@
 """Incident-triage domain types exercised by the output-hook phase tests.
 
 ``RecordTriage`` is the satisfiable hook: its command asks only for the
-nested ``output`` and context names the runtime offers.  The other use cases
+nested ``output`` and context names the host offers.  The other use cases
 each break exactly one rule of the compile-time proof.
 """
 
@@ -75,6 +75,21 @@ class RecordReviewedTriage(UseCase[Any, TriageRecorded]):
 
     async def execute(self, cmd: ReviewedTriageCommand = Input()) -> TriageRecorded:
         return TriageRecorded(triage_id=cmd.interaction_id)
+
+
+class OwnedTriageCommand(Command, frozen=True, kw_only=True):
+    """Command expecting an offered name in a field the run never fills."""
+
+    output: TriageReport
+    subject: Internal[str]
+
+
+@use_case_key("incidents.record_owned_triage")
+class RecordOwnedTriage(UseCase[Any, TriageRecorded]):
+    """Refused: ``subject`` would stay empty."""
+
+    async def execute(self, cmd: OwnedTriageCommand = Input()) -> TriageRecorded:
+        return TriageRecorded(triage_id=cmd.subject)
 
 
 @use_case_key("incidents.record_triage_by_id")

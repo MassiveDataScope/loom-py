@@ -1,6 +1,6 @@
-"""Neutral runtime contracts of the AI pillar.
+"""Neutral contracts of the AI pillar.
 
-Everything the compiler, the runtime and the HTTP layer share with an engine
+Everything the compiler, the host and the HTTP layer share with an engine
 lives here, and nothing here imports an engine: the bootstrap resolves the
 provider through :mod:`loom.ai.registry` and hands the compiler plain values.
 
@@ -27,6 +27,7 @@ from typing import (
     Final,
     Generic,
     Protocol,
+    Self,
     TypeAlias,
     TypeVar,
     cast,
@@ -42,11 +43,17 @@ from loom.core.di import LoomContainer
 from loom.core.errors.model import BoundaryValidationError
 from loom.core.identity import Identity
 from loom.core.model import LoomFrozenStruct, LoomType
+from loom.core.observability.span import LoomSpan
 
 CONVERSATION_ID_MAX_LENGTH: Final[int] = 128
 """Longest ``conversation_id`` a run accepts; the value itself is opaque."""
 
 AnswerT = TypeVar("AnswerT")
+
+_USAGE_PREFIX: Final[str] = "gen_ai.usage."
+"""Prefix of the OpenTelemetry GenAI usage attributes every agent surface publishes."""
+
+_UNEXPECTED_FAILURE: Final[str] = "the agent run failed unexpectedly"
 """Output type of an :class:`AgentHandle`, carried by the annotation on the
 use-case parameter it fills — never by the marker that fills it."""
 
@@ -195,6 +202,40 @@ class AgentUsage(LoomFrozenStruct, frozen=True, kw_only=True):
             return 0.0
         return self.cache_read_tokens / self.input_tokens
 
+    @property
+    def span_attributes(self) -> dict[str, object]:
+        """The closing span attributes carrying this run's usage.
+
+        Mapped from this struct, not from the engine's usage type, so a second
+        engine publishes the same attributes and no engine type reaches a
+        transport. The names follow the OpenTelemetry GenAI semantic
+        conventions where those define one, and stay under the same prefix
+        where they do not: cost, requests and tool calls, which the
+        conventions leave out and an operator comparing models needs most.
+
+        An unpriced model contributes no cost key at all, since a zero would
+        read as a free run, but it always contributes ``cost_known``, so a
+        dashboard summing the cost can tell a complete total from a lower bound.
+        """
+        attributes: dict[str, object] = {
+            f"{_USAGE_PREFIX}input_tokens": self.input_tokens,
+            f"{_USAGE_PREFIX}output_tokens": self.output_tokens,
+            f"{_USAGE_PREFIX}cache_read.input_tokens": self.cache_read_tokens,
+            f"{_USAGE_PREFIX}cache_creation.input_tokens": self.cache_write_tokens,
+            f"{_USAGE_PREFIX}requests": self.requests,
+            f"{_USAGE_PREFIX}tool_calls": self.tool_calls,
+            f"{_USAGE_PREFIX}cost_known": self.cost is not None,
+        }
+        if self.cost is not None:
+            attributes[f"{_USAGE_PREFIX}cost"] = float(self.cost)
+        for name, value in self.details.items():
+            attributes[f"{_USAGE_PREFIX}details.{name}"] = value
+        return attributes
+
+    def annotate(self, span: LoomSpan) -> None:
+        """Publish this usage on the closing attributes of the open *span*."""
+        span.annotate(self.span_attributes)
+
 
 class Attachment(LoomFrozenStruct, frozen=True, kw_only=True):
     """One binary part of a :data:`Prompt`, alongside its media type.
@@ -226,14 +267,63 @@ class Conversation(LoomFrozenStruct, frozen=True, kw_only=True):
     history: bytes | None = None
 
 
-class AgentResult(LoomFrozenStruct, frozen=True, kw_only=True):
+class CompletedRun(LoomFrozenStruct, frozen=True, kw_only=True):
+    """The fields a completed run reports, as a result or as its terminal stream event.
+
+    Attributes:
+        output: Answer already decoded and validated against the declared
+            output shape.
+        usage: Resource accounting of the run.
+        interaction_id: Identifier the host minted for this run.
+        hook_result: Return value of the ``on_output`` use case, when the plan
+            declares one.
+        messages: New messages of this run in the engine's own serialised
+            form; ``None`` when they are longer than
+            ``policies.max_history_bytes``.
+        provider_details: What the provider reported about the final answer
+            beyond the answer itself, verbatim and opaque to loom. In process
+            only: no wire surface publishes it.
+    """
+
+    output: object
+    usage: AgentUsage
+    interaction_id: str | None = None
+    hook_result: object | None = None
+    messages: bytes | None = None
+    provider_details: Mapping[str, Any] | None = None
+
+    @property
+    def wire_payload(self) -> Mapping[str, object]:
+        """The published ``/run`` body or ``final`` frame: four keys, always present.
+
+        Projected rather than encoded wholesale, so a field added for
+        in-process use (``messages``, ``provider_details``) can never reach
+        the wire by accident.
+        """
+        return {
+            "output": self.output,
+            "usage": self.usage,
+            "interaction_id": self.interaction_id,
+            "hook_result": self.hook_result,
+        }
+
+    def with_builtin_output(self, output_type: LoomType) -> Self:
+        """Return this outcome with ``output`` projected to builtins by its *output_type*.
+
+        Every surface projects the run's already-validated answer here before
+        a wire encoder sees it, so no encoder meets the engine's own instance.
+        """
+        return msgspec.structs.replace(self, output=output_type.to_builtins(self.output))
+
+
+class AgentResult(CompletedRun, frozen=True, kw_only=True):
     """Outcome of a non-streaming agent run.
 
     Attributes:
         output: Answer already decoded and validated against the declared
             output shape.
         usage: Resource accounting of the run.
-        interaction_id: Identifier the runtime minted for this run.
+        interaction_id: Identifier the host minted for this run.
         hook_result: Return value of the ``on_output`` use case, when the plan
             declares one.
         messages: New messages of this run in the engine's own serialised
@@ -246,13 +336,6 @@ class AgentResult(LoomFrozenStruct, frozen=True, kw_only=True):
             process only: the ``/run`` body and the ``final`` frame never
             carry it.
     """
-
-    output: object
-    usage: AgentUsage
-    interaction_id: str | None = None
-    hook_result: object | None = None
-    messages: bytes | None = None
-    provider_details: Mapping[str, Any] | None = None
 
 
 class AgentAnswer(LoomFrozenStruct, Generic[AnswerT], frozen=True, kw_only=True):
@@ -271,7 +354,7 @@ class AgentAnswer(LoomFrozenStruct, Generic[AnswerT], frozen=True, kw_only=True)
             shape by default, or the type passed as ``expect`` when the run
             overrode it for this call only.
         usage: Resource accounting of this run only.
-        interaction_id: Identifier the runtime minted for this run.
+        interaction_id: Identifier the host minted for this run.
         provider_details: What the provider reported about this answer beyond
             the answer itself, verbatim and opaque to loom — a decision
             model's confidence and probabilities per field, another
@@ -646,7 +729,7 @@ class AgentHandle(Protocol[AnswerT]):
                 would have refused; with ``STATE_UNDECLARED`` or
                 ``STATE_REQUIRED`` when *state* does not match the
                 artefact's declared shape.
-            RuntimeError: When the runtime serving this handle was never
+            RuntimeError: When the host serving this handle was never
                 entered.
             NotImplementedError: When the engine serving this agent publishes
                 no native form.
@@ -678,6 +761,11 @@ class TextDeltaEvent(
 
     text: str
 
+    @property
+    def wire_payload(self) -> Mapping[str, object]:
+        """The published ``text_delta`` frame: the text only."""
+        return {"text": self.text}
+
 
 class ToolCallEvent(LoomFrozenStruct, frozen=True, kw_only=True, tag="tool_call", tag_field="type"):
     """The model invoked a tool.
@@ -691,6 +779,11 @@ class ToolCallEvent(LoomFrozenStruct, frozen=True, kw_only=True, tag="tool_call"
     tool: str
     call_id: str
     arguments: Mapping[str, Any]
+
+    @property
+    def wire_payload(self) -> Mapping[str, object]:
+        """The published ``tool_call`` frame: the tool, the call and its arguments."""
+        return {"tool": self.tool, "call_id": self.call_id, "arguments": self.arguments}
 
 
 class ToolResultEvent(
@@ -707,6 +800,11 @@ class ToolResultEvent(
     call_id: str
     ok: bool
     summary: str
+
+    @property
+    def wire_payload(self) -> Mapping[str, object]:
+        """The published ``tool_result`` frame: the call, its outcome and summary."""
+        return {"call_id": self.call_id, "ok": self.ok, "summary": self.summary}
 
 
 class ErrorEvent(LoomFrozenStruct, frozen=True, kw_only=True, tag="error", tag_field="type"):
@@ -731,15 +829,39 @@ class ErrorEvent(LoomFrozenStruct, frozen=True, kw_only=True, tag="error", tag_f
     interaction_id: str | None = None
     usage: AgentUsage | None = None
 
+    @property
+    def wire_payload(self) -> Mapping[str, object]:
+        """The published ``error`` frame: three keys; ``usage`` stays in-process."""
+        return {"code": self.code, "message": self.message, "interaction_id": self.interaction_id}
 
-class FinalEvent(LoomFrozenStruct, frozen=True, kw_only=True, tag="final", tag_field="type"):
+    @classmethod
+    def from_exception(cls, exc: BaseException) -> ErrorEvent:
+        """Return the terminal event of a stream that failed after its first byte.
+
+        The test is ``isinstance``, not an exact class match: a subclass of
+        :class:`~loom.ai.errors.AgentRunError` still owns a stable code, and
+        dropping it would answer a truthful ``TOOL_TIMEOUT`` as an invented
+        ``PROVIDER_UNAVAILABLE``. Anything else is ``PROVIDER_UNAVAILABLE``
+        with a fixed message, so no internal detail reaches the stream.
+        """
+        if isinstance(exc, AgentRunError):
+            return cls(
+                code=exc.code,
+                message=str(exc),
+                interaction_id=exc.interaction_id,
+                usage=exc.usage,
+            )
+        return cls(code=AgentRunErrorCode.PROVIDER_UNAVAILABLE, message=_UNEXPECTED_FAILURE)
+
+
+class FinalEvent(CompletedRun, frozen=True, kw_only=True, tag="final", tag_field="type"):
     """The run completed; the only variant carrying usage.
 
     Attributes:
         output: Answer already decoded and validated against the declared
             output shape.
         usage: Resource accounting of the whole run.
-        interaction_id: Identifier the runtime minted for this run.
+        interaction_id: Identifier the host minted for this run.
         hook_result: Return value of the ``on_output`` use case, when the plan
             declares one.
         messages: New messages of this run in the engine's own serialised
@@ -747,15 +869,8 @@ class FinalEvent(LoomFrozenStruct, frozen=True, kw_only=True, tag="final", tag_f
             ``policies.max_history_bytes``.
         provider_details: What the provider reported about the final answer
             beyond the answer itself, as on :class:`AgentResult`; the
-            runtime copies it there, and no wire surface publishes it.
+            host copies it there, and no wire surface publishes it.
     """
-
-    output: object
-    usage: AgentUsage
-    interaction_id: str | None = None
-    hook_result: object | None = None
-    messages: bytes | None = None
-    provider_details: Mapping[str, Any] | None = None
 
 
 AgentEvent = TextDeltaEvent | ToolCallEvent | ToolResultEvent | ErrorEvent | FinalEvent
@@ -767,6 +882,13 @@ Exactly one of ``final`` or ``error`` terminates every stream, and
 Adding a variant requires two independent real consumers: a single
 engine wanting a richer event is not grounds to widen a union every SSE
 client, test fake and contract suite must understand.
+"""
+
+TERMINAL_EVENTS: Final = (FinalEvent, ErrorEvent)
+"""The two events that end a stream; exactly one of them ends every stream.
+
+A tuple, so ``isinstance(event, TERMINAL_EVENTS)`` narrows the event and
+``type(event) in TERMINAL_EVENTS`` stays one membership test on a hot path.
 """
 
 
@@ -821,6 +943,13 @@ class AgentEngine(Protocol):
         Returns an async context manager rather than a bare iterator so that
         closing the stream — and the provider connection behind it — is
         deterministic on exit instead of being left to the garbage collector.
+        The host enters, iterates and exits the stream in the same task.
+        It cancels the run at most once, when the consumer leaves or a
+        deadline expires. An engine that lets that cancellation propagate
+        receives ``CancelledError`` at its stream exit. After a deadline, an
+        engine that swallows it and yields again receives
+        ``ClosedResourceError``.
+        After cancellation, the host waits for cleanup up to its wind-down bound.
 
         Args:
             prompt: Prompt for this run: text, or text and attachments in
@@ -851,7 +980,7 @@ class NativeCapableEngine(Protocol):
     """An :class:`AgentEngine` that also publishes its own native form.
 
     ``native`` is optional on :class:`AgentEngine` itself; this Protocol
-    exists only so :meth:`~loom.ai.runtime.AgentRuntime.native` can narrow to
+    exists only so :meth:`~loom.ai.execution.AgentHost.native` can narrow to
     it with ``isinstance`` instead of reflecting over ``getattr``.
     """
 
@@ -870,7 +999,7 @@ class NativeCapableEngine(Protocol):
             state: This run's state, already resolved against the plan's
                 declared shape.
             guard: Zero-argument factory of the async context manager a
-                driven run enters to rejoin the runtime's chain and
+                driven run enters to rejoin the host's chain and
                 admission bounds.
 
         Returns:
@@ -949,7 +1078,7 @@ class McpToolCallResult(LoomFrozenStruct, frozen=True, kw_only=True):
 
 
 class McpSession(Protocol):
-    """Minimal MCP session the runtime needs from any client library.
+    """Minimal MCP session the host needs from any client library.
 
     ``list_tools`` returns :class:`McpToolInfo` so a caller can see which
     tools publish an output schema, and ``call_tool`` returns
@@ -991,7 +1120,7 @@ class ConcurrentMcpSession:
     multiplexes concurrent calls by matching each response back to its own
     request id, rather than writing straight through a single unmatched
     stream — declares that guarantee by also subclassing this, in addition
-    to implementing :class:`McpSession`, and the runtime leaves it
+    to implementing :class:`McpSession`, and the host leaves it
     unwrapped.
 
     This class carries no members: subclassing it *is* the declaration. A
@@ -1000,7 +1129,7 @@ class ConcurrentMcpSession:
     A subclass keeping this promise must (a) tolerate overlapping calls by
     matching each response back to its own request id — the multiplexing
     that makes the guarantee true in the first place — and (b) must **not**
-    shield a call from its own caller's cancellation the way the runtime's
+    shield a call from its own caller's cancellation the way the host's
     locked wrapper does: with no shared frame to desynchronise, there is
     nothing left to drain, and shielding would only stop the plan's own
     ``tool_timeout_ms`` from bounding the call.
@@ -1134,7 +1263,7 @@ inside the retry loop would run once per attempt.
 """
 
 
-class AgentEngineProvider(Protocol):
+class AgentEnginePlugin(Protocol):
     """Entry-point target in group ``loom.ai.engines``.
 
     Attributes:
@@ -1151,7 +1280,7 @@ class AgentEngineProvider(Protocol):
     ) -> AgentEngine:
         """Build one engine for one compiled plan.
 
-        Called exactly once per plan by the runtime, never per request.
+        Called exactly once per plan by the host, never per request.
 
         Args:
             plan: The compiled ``AgentPlan``, typed as ``object``.

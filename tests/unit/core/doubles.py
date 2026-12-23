@@ -5,8 +5,9 @@ from __future__ import annotations
 from loom.core.model.audited import Audited
 from loom.core.model.base import BaseModel
 from loom.core.model.field import ColumnField
+from loom.core.model.introspection import PartialKind
 from loom.core.model.privilege import Privilege
-from loom.core.model.types import Integer, Text
+from loom.core.model.types import Boolean, Integer, Text
 
 
 class AcmeClock:
@@ -40,3 +41,16 @@ class Note(BaseModel, Audited):
 class Plain(BaseModel):
     __tablename__ = "plain"
     id: int = ColumnField(Integer, primary_key=True)
+
+
+def partial_index_model(kind: PartialKind, declared: object, **extra: object) -> type:
+    """A model ``Partial`` (``id``, ``is_owner``) whose *kind* attribute holds *declared*."""
+    namespace: dict[str, object] = {
+        "__tablename__": "partial",
+        kind: declared,
+        "__annotations__": {"id": int, "is_owner": bool},
+        "id": ColumnField(Integer, primary_key=True),
+        "is_owner": ColumnField(Boolean),
+        **extra,
+    }
+    return type("Partial", (BaseModel,), namespace)

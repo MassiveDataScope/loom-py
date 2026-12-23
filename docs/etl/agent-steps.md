@@ -24,9 +24,9 @@ import msgspec
 
 
 class SellerReply(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    respuesta: Literal["acepta", "contraoferta", "evalua", "rechaza", "otro"]
-    motivo: Literal["ya_vendida", "precio", "competencia", "sin_motivo"] | None
-    confianza: Annotated[float, msgspec.Meta(ge=0, le=1)]
+    answer: Literal["accept", "counteroffer", "evaluating", "reject", "other"]
+    reason: Literal["already_sold", "price", "competition", "no_reason"] | None
+    confidence: Annotated[float, msgspec.Meta(ge=0, le=1)]
 ```
 
 The artifact, reviewed in pull requests like any other code.
@@ -41,8 +41,8 @@ model_role: classifier
 instructions:
   - name: guide
     text: |
-      Classify the seller's message as one of acepta, contraoferta, evalua,
-      rechaza or otro. Give a reason only when the answer is rechaza.
+      Classify the seller's message as one of accept, counteroffer, evaluating,
+      reject or other. Give a reason only when the answer is reject.
 output: {kind: type_ref, ref: "pipelines.respondio.agents.seller_reply:SellerReply"}
 policies: {retries: 2, run_timeout_ms: 60000, max_requests: 3, max_usd: 0.01, on_unpriced_spend: refuse}
 ```
@@ -110,7 +110,12 @@ from decimal import Decimal
 
 import polars as pl
 
-from loom.etl import AgentMapper, ETLStep, FromTable, IntoTable, WithAgent, col, params
+from loom.etl.declarative import WithAgent
+from loom.etl.declarative.expr import col, params
+from loom.etl.declarative.source import FromTable
+from loom.etl.declarative.target import IntoTable
+from loom.etl.executor import AgentMapper
+from loom.etl.pipeline import ETLStep
 from pipelines.respondio.agents.seller_reply import SellerReply
 
 KEYS = ("workspace", "message_id")
@@ -286,21 +291,30 @@ name shared with a source or `client` (`CONFIG_ALIAS_CONFLICT`), and no
 ## Without `from_yaml`
 
 `ETLRunner`, `ETLRunner.from_config`, `ETLCompiler` and `ETLExecutor` take
-`agents=`, any implementation of `loom.etl.runtime.AgentBatchRunner`.
-`loom.ai.etl.PolarsAgentRunner(ai_config, root=...)` is the one loom ships;
-its `engine_provider=` lets a test serve the agent from a pydantic-ai
-`TestModel` or `FunctionModel`:
+`agents=`, any implementation of `loom.etl.ports.AgentBatchRunner`.
+`loom.ai.etl.PolarsAgentRunner` is the one loom ships.
+`loom.ai.etl.agent_runner(context, root=..., installed=InstalledEntryPoints.read())`
+returns the runner `from_yaml` builds, serving the engine `ai.engine` names.
+It pickles until it has compiled an agent: `validate`, `version` and `map` make
+it hold the compiled plans, which do not pickle. The entry point of the
+configured engine and its target must pickle themselves. A callable that holds
+an `InstalledEntryPoints` does not pickle.
+
+`PolarsAgentRunner(ai_config, root=..., engine_plugin=...)` takes the callable
+building the engine plugin of each host, so a test serves the agent from a
+pydantic-ai `TestModel` or `FunctionModel`. The lambda below does not pickle;
+it serves a runner that stays in its process:
 
 ```python
 from pydantic_ai.models.test import TestModel
 
-from loom.ai.engines.pydantic_ai import PydanticAIEngineProvider
+from loom.ai.engines.pydantic_ai import PydanticAIEnginePlugin
 from loom.ai.etl import PolarsAgentRunner
 
 agents = PolarsAgentRunner(
     ai_config,
     root=repo_root,
-    engine_provider=lambda: PydanticAIEngineProvider(model_resolver=lambda _: TestModel()),
+    engine_plugin=lambda: PydanticAIEnginePlugin(model_resolver=lambda _: TestModel()),
 )
 runner = ETLRunner.from_config(storage_config, agents=agents)
 ```

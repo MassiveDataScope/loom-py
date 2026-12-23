@@ -1,6 +1,6 @@
 """Authored ``on_output`` hook of spec version 1 (``loom.ai.declarative``).
 
-``on_output.usecase`` names the use case the runtime executes once per completed run
+``on_output.usecase`` names the use case the host executes once per completed run
 (002/D1). These tests pin the artifact half of AC1: the field decodes into
 :class:`OutputHookSpec`, stays ``None`` when absent, rejects unknown keys the same way
 every other struct does, and the published JSON Schema accepts the same document the
@@ -29,8 +29,8 @@ def _payload_without_hook() -> dict[str, Any]:
     return {
         "spec_version": 1,
         "name": "incident-triage",
-        "description": "Clasifica un incidente a partir de su descripcion.",
-        "instructions": "Lee la descripcion del incidente y devuelve un informe.",
+        "description": "Classify an incident from its description.",
+        "instructions": "Read the incident description and return a report.",
         "output": {"kind": "type_ref", "ref": "myapp.domain.incidents:IncidentReport"},
     }
 

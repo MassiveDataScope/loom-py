@@ -10,11 +10,11 @@ class CrudOp(StrEnum):
 
     Values are plain strings at runtime (``StrEnum``), compatible with any
     API that accepts ``str`` operation identifiers — e.g. the ``include``
-    parameter of :func:`~loom.rest.autocrud.build_auto_routes`.
+    parameter of :meth:`~loom.rest.autocrud.GeneratedCrud.routes`.
 
     Example::
 
-        routes = build_auto_routes(User, include=(CrudOp.CREATE, CrudOp.GET))
+        routes = GeneratedCrud(User).routes(include=(CrudOp.CREATE, CrudOp.GET))
     """
 
     CREATE = "create"

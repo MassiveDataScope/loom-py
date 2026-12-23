@@ -6,13 +6,28 @@ zero reflection at execution time.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections import Counter
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 
-from loom.etl.declarative.source import SourceSpec
+import msgspec
+
+from loom.core.config import ConfigContext
+from loom.core.errors import InvalidType
+from loom.etl.compiler._errors import ConfigValueError, ConfigValueFailure, InvalidStageError
+from loom.etl.declarative._declared_table import ModelBoundSpec
+from loom.etl.declarative._temp_scope import TempScope
+from loom.etl.declarative.source import (
+    FileSourceSpec,
+    SourceSpec,
+    TableSourceSpec,
+    TempSourceSpec,
+)
 from loom.etl.declarative.target import TargetSpec
+from loom.etl.declarative.target._temp import TempFanInSpec, TempSpec
+from loom.etl.schema import FrameType, JsonMismatch
 
 
 @dataclass(frozen=True)
@@ -32,8 +47,9 @@ class SourceBinding:
 class ConfigValueBinding:
     """Compiled binding between an ``execute()`` keyword and a config key.
 
-    Carries the declaration only; the value is resolved by the executor when
-    the step runs and is never stored on a plan.
+    Carries the declaration only; the value is never stored on a plan.  The
+    compiler asks for :meth:`failure` before a run, and the executor calls
+    :meth:`resolve` when the step runs.
 
     Args:
         alias:      Name matching the ``execute()`` keyword parameter.
@@ -44,6 +60,44 @@ class ConfigValueBinding:
     alias: str
     key: str
     value_type: object
+
+    def resolve(self, context: ConfigContext) -> Any:
+        """Return the value of the key in *context*, converted to the declared type.
+
+        Args:
+            context: Config the runner was built from.
+
+        Raises:
+            ConfigValueError: When the key is absent or null, its interpolation
+                cannot be resolved, or the value does not validate.
+        """
+        value, failure = self._read(context)
+        if failure is not None:
+            raise ConfigValueError(self.key, self.value_type, failure)
+        return value
+
+    def failure(self, context: ConfigContext) -> ConfigValueError | None:
+        """Return the error :meth:`resolve` would raise, or ``None``; the value is discarded."""
+        failure = self._read(context)[1]
+        return None if failure is None else ConfigValueError(self.key, self.value_type, failure)
+
+    def _read(self, context: ConfigContext) -> tuple[Any, ConfigValueFailure | None]:
+        """Return ``(value, None)``, or ``(None, failure)`` without the exception.
+
+        Any error of a resolver, of the config library or of the declared type may
+        hold the value, so none leaves this method or becomes the ``__context__``
+        of the error its caller raises.
+        """
+        try:
+            if not context.has(self.key):
+                return None, ConfigValueFailure.MISSING
+            raw = context.section(self.key, object)
+        except Exception:
+            return None, ConfigValueFailure.UNRESOLVED
+        try:
+            return msgspec.convert(raw, self.value_type, strict=False), None
+        except Exception:
+            return None, ConfigValueFailure.INVALID
 
 
 @dataclass(frozen=True)
@@ -75,8 +129,50 @@ class TargetBinding:
 
 
 @dataclass(frozen=True)
+class DeclaredJsonColumn:
+    """A column the step reads as JSON text, with the type it declares.
+
+    Args:
+        where: Owner and column, such as ``orders.payload``; a target column is prefixed
+            with ``target``.
+        frame_type: The type the column is decoded into.
+        can_refuse: Whether a document that does not fit the type fails the run.
+    """
+
+    where: str
+    frame_type: FrameType
+    can_refuse: bool
+
+    @classmethod
+    def of_step(
+        cls, source_bindings: tuple[SourceBinding, ...], target_binding: TargetBinding
+    ) -> tuple[DeclaredJsonColumn, ...]:
+        """The JSON columns the sources parse and the model target stores nested."""
+        declared = [
+            cls(
+                f"{binding.alias}.{json_column.column}",
+                json_column.frame_type,
+                json_column.on_mismatch is JsonMismatch.FAIL,
+            )
+            for binding in source_bindings
+            if isinstance(binding.spec, TableSourceSpec | FileSourceSpec)
+            for json_column in binding.spec.json_columns
+        ]
+        target = target_binding.spec
+        if isinstance(target, ModelBoundSpec) and target.model_table is not None:
+            declared.extend(
+                cls(f"target {target.table_ref.ref}.{column.name}", column.dtype, True)
+                for column in target.model_table.nested_columns
+            )
+        return tuple(declared)
+
+    def __str__(self) -> str:
+        return f"{self.where} as {self.frame_type}"
+
+
+@dataclass(frozen=True)
 class StepPlan:
-    """Compiled plan for a single :class:`~loom.etl.ETLStep`.
+    """Compiled plan for a single :class:`~loom.etl.pipeline.ETLStep`.
 
     Args:
         step_type:       The concrete ``ETLStep`` subclass.
@@ -97,6 +193,44 @@ class StepPlan:
     config_bindings: tuple[ConfigValueBinding, ...] = ()
     agent_bindings: tuple[AgentBinding, ...] = ()
 
+    @property
+    def name(self) -> str:
+        """Class name of the step, the one ``include=`` takes."""
+        return self.step_type.__name__
+
+    @property
+    def attempt_inputs(self) -> frozenset[tuple[str, str | None]]:
+        """The parts the step reads that are deleted with the attempt: temporary and writer.
+
+        The writer is ``None`` for a temporary that one step writes whole.
+        """
+        return frozenset(
+            (source.temp_name, writer)
+            for source in (binding.spec for binding in self.source_bindings)
+            if isinstance(source, TempSourceSpec) and source.scope is TempScope.ATTEMPT
+            for writer in source.writers or (None,)
+        )
+
+    @property
+    def temp_part(self) -> tuple[str, str | None] | None:
+        """The part of a temporary the step writes, named as in :attr:`attempt_inputs`."""
+        match self.target_binding.spec:
+            case TempFanInSpec(temp_name=name):
+                return name, self.name
+            case TempSpec(temp_name=name):
+                return name, None
+            case _:
+                return None
+
+    @property
+    def fallible_json_columns(self) -> tuple[str, ...]:
+        """The JSON columns that can refuse a document, each as ``owner.column as type``."""
+        return tuple(
+            str(declared)
+            for declared in DeclaredJsonColumn.of_step(self.source_bindings, self.target_binding)
+            if declared.can_refuse
+        )
+
 
 @dataclass(frozen=True)
 class ParallelStepGroup:
@@ -114,7 +248,7 @@ ProcessStepNode = StepPlan | ParallelStepGroup
 
 @dataclass(frozen=True)
 class ProcessPlan:
-    """Compiled plan for an :class:`~loom.etl.ETLProcess`.
+    """Compiled plan for an :class:`~loom.etl.pipeline.ETLProcess`.
 
     Args:
         process_type: The concrete ``ETLProcess`` subclass.
@@ -125,6 +259,41 @@ class ProcessPlan:
     process_type: type[Any]
     params_type: type[Any]
     nodes: tuple[ProcessStepNode, ...]
+
+    @property
+    def name(self) -> str:
+        """Class name of the process, the one ``include=`` takes."""
+        return self.process_type.__name__
+
+    @property
+    def steps(self) -> tuple[StepPlan, ...]:
+        """Every step in declaration order, parallel groups flattened."""
+        return tuple(
+            step
+            for node in self.nodes
+            for step in (node.plans if isinstance(node, ParallelStepGroup) else (node,))
+        )
+
+    def _keeping(self, include: frozenset[str]) -> ProcessPlan | None:
+        if self.name in include:
+            return self
+        nodes: list[ProcessStepNode] = []
+        for node in self.nodes:
+            match node:
+                case StepPlan():
+                    if node.name in include:
+                        nodes.append(node)
+                case ParallelStepGroup(plans=plans):
+                    kept = tuple(step for step in plans if step.name in include)
+                    if len(kept) == 1:
+                        nodes.append(kept[0])
+                    elif kept:
+                        nodes.append(ParallelStepGroup(plans=kept))
+        if not nodes:
+            return None
+        return ProcessPlan(
+            process_type=self.process_type, params_type=self.params_type, nodes=tuple(nodes)
+        )
 
 
 @dataclass(frozen=True)
@@ -143,7 +312,7 @@ PipelineProcessNode = ProcessPlan | ParallelProcessGroup
 
 @dataclass(frozen=True)
 class PipelinePlan:
-    """Compiled plan for an :class:`~loom.etl.ETLPipeline`.
+    """Compiled plan for an :class:`~loom.etl.pipeline.ETLPipeline`.
 
     Args:
         pipeline_type: The concrete ``ETLPipeline`` subclass.
@@ -155,155 +324,127 @@ class PipelinePlan:
     params_type: type[Any]
     nodes: tuple[PipelineProcessNode, ...]
 
+    @property
+    def processes(self) -> tuple[ProcessPlan, ...]:
+        """Every process in declaration order, parallel groups flattened."""
+        return tuple(
+            process
+            for node in self.nodes
+            for process in (node.plans if isinstance(node, ParallelProcessGroup) else (node,))
+        )
 
-def iter_processes(plan: PipelinePlan) -> Iterator[ProcessPlan]:
-    """Yield every concrete process plan in pipeline execution order.
+    @property
+    def steps(self) -> tuple[StepPlan, ...]:
+        """Every step in declaration order; one listed by two processes appears twice."""
+        return tuple(step for process in self.processes for step in process.steps)
 
-    Flattens top-level :class:`ParallelProcessGroup` nodes while preserving
-    the declared order within each group.
+    def steps_left(
+        self, done: Collection[str], include: Collection[str] | None = None
+    ) -> tuple[str, ...]:
+        """Names of the steps a later attempt has to run, in declaration order.
 
-    Args:
-        plan: Compiled pipeline plan.
+        They are the steps *include* selects that are not in *done*, and each finished step, of any
+        process, that wrote an ``ATTEMPT`` temporary one of them reads: it was deleted
+        with the attempt that wrote it.
 
-    Yields:
-        Each :class:`ProcessPlan` of *plan*, once.
-    """
-    for node in plan.nodes:
-        match node:
-            case ProcessPlan():
-                yield node
-            case ParallelProcessGroup(plans=plans):
-                yield from plans
+        Args:
+            done: Names of the steps that finished in earlier attempts.
+            include: Names of the processes and steps to run; ``None`` for all.
+        """
+        left: list[str] = []
+        lost: set[tuple[str, str | None]] = set()
+        for process in reversed(self.processes):
+            whole = include is None or process.name in include
+            for step in reversed(process.steps):
+                selected = whole or step.name in (include or ())
+                if step.temp_part in lost if step.name in done else selected:
+                    left.append(step.name)
+                    lost |= step.attempt_inputs
+        return tuple(reversed(left))
 
+    @property
+    def stage_names(self) -> frozenset[str]:
+        """Names of every process and step, the ones ``include=`` takes."""
+        processes = frozenset(process.name for process in self.processes)
+        return processes.union(step.name for step in self.steps)
 
-def iter_steps_in_process(plan: ProcessPlan) -> Iterator[StepPlan]:
-    """Yield every concrete step plan in process execution order.
+    def filtered(self, include: Iterable[str]) -> PipelinePlan:
+        """Return a new plan keeping only the steps and processes named in *include*.
 
-    Flattens :class:`ParallelStepGroup` nodes while preserving the declared
-    order within each group.
+        This is the selection :meth:`~loom.etl.runner.ETLRunner.run` applies for
+        ``include=``. A process name keeps the whole process; a step name keeps
+        that step inside its process. A process left with no step is dropped, and
+        a parallel group left with one member becomes that member. Execution
+        order and the remaining parallel groups are preserved.
 
-    Args:
-        plan: Compiled process plan, e.g. one yielded by :func:`iter_processes`.
+        Args:
+            include: Class names of steps or processes to keep. A bare string is
+                refused rather than read as its characters.
 
-    Yields:
-        Each :class:`StepPlan` of *plan*, once.
-    """
-    for node in plan.nodes:
-        match node:
-            case StepPlan():
-                yield node
-            case ParallelStepGroup(plans=plans):
-                yield from plans
+        Returns:
+            A new :class:`PipelinePlan`; this plan is not modified.
 
+        Raises:
+            InvalidType: When *include* is a ``str``.
+            InvalidStageError: When a name in *include* is neither a step nor a
+                process of this plan.
 
-def iter_all_steps(plan: PipelinePlan) -> Iterator[StepPlan]:
-    """Yield every concrete step plan in a pipeline, in execution order.
+        Example::
 
-    Equivalent to :func:`iter_steps_in_process` over each process yielded by
-    :func:`iter_processes`.
+            from loom.etl.compiler import ETLCompiler
 
-    Args:
-        plan: Compiled pipeline plan.
+            plan = ETLCompiler().compile(MyPipeline).filtered({"LoadStep"})
+            [step.name for step in plan.steps]
+        """
+        if isinstance(include, str):
+            raise InvalidType(
+                "PipelinePlan.filtered() takes an iterable of names, not a string; "
+                "wrap it in a collection, e.g. include={'name'}."
+            )
+        names = frozenset(include)
+        unknown = names - self.stage_names
+        if unknown:
+            raise InvalidStageError(unknown)
+        nodes: list[PipelineProcessNode] = []
+        for node in self.nodes:
+            match node:
+                case ProcessPlan():
+                    if (process := node._keeping(names)) is not None:
+                        nodes.append(process)
+                case ParallelProcessGroup(plans=plans):
+                    candidates = (plan._keeping(names) for plan in plans)
+                    kept = tuple(process for process in candidates if process is not None)
+                    if len(kept) == 1:
+                        nodes.append(kept[0])
+                    elif kept:
+                        nodes.append(ParallelProcessGroup(plans=kept))
+        return PipelinePlan(
+            pipeline_type=self.pipeline_type, params_type=self.params_type, nodes=tuple(nodes)
+        )
 
-    Yields:
-        Each :class:`StepPlan` of *plan*; a step class listed by two
-        processes is yielded once per process.
-    """
-    for proc in iter_processes(plan):
-        yield from iter_steps_in_process(proc)
+    @property
+    def repeated_stage_names(self) -> frozenset[str]:
+        """Names that more than one process or step has, so ``include=`` runs all of them."""
+        processes = Counter(process.name for process in self.processes)
+        names = processes + Counter(step.name for step in self.steps)
+        return frozenset(name for name, count in names.items() if count > 1)
 
+    @property
+    def temp_names(self) -> frozenset[str]:
+        """Names of every temporary a step writes or reads."""
+        return frozenset(
+            spec.temp_name
+            for step in self.steps
+            for spec in (step.target_binding.spec, *(b.spec for b in step.source_bindings))
+            if isinstance(spec, TempSpec | TempFanInSpec | TempSourceSpec)
+        )
 
-def visit_pipeline_nodes(
-    nodes: tuple[PipelineProcessNode, ...],
-    on_process: Callable[[ProcessPlan], None],
-    *,
-    on_parallel_group: Callable[[tuple[ProcessPlan, ...]], None] | None = None,
-) -> None:
-    """Visit pipeline nodes with optional custom handling for parallel groups.
-
-    Args:
-        nodes: Pipeline-level nodes to visit.
-        on_process: Callback for each concrete :class:`ProcessPlan`.
-        on_parallel_group: Optional callback for each
-            :class:`ParallelProcessGroup`. When omitted, groups are flattened
-            and ``on_process`` is called for every process in the group.
-    """
-    for node in nodes:
-        match node:
-            case ProcessPlan():
-                on_process(node)
-            case ParallelProcessGroup(plans=plans):
-                if on_parallel_group is None:
-                    for proc in plans:
-                        on_process(proc)
-                else:
-                    on_parallel_group(plans)
-
-
-def visit_process_nodes(
-    nodes: tuple[ProcessStepNode, ...],
-    on_step: Callable[[StepPlan], None],
-    *,
-    on_parallel_group: Callable[[tuple[StepPlan, ...]], None] | None = None,
-) -> None:
-    """Visit process nodes with optional custom handling for parallel groups.
-
-    Args:
-        nodes: Process-level nodes to visit.
-        on_step: Callback for each concrete :class:`StepPlan`.
-        on_parallel_group: Optional callback for each
-            :class:`ParallelStepGroup`. When omitted, groups are flattened and
-            ``on_step`` is called for every step in the group.
-    """
-    for node in nodes:
-        match node:
-            case StepPlan():
-                on_step(node)
-            case ParallelStepGroup(plans=plans):
-                if on_parallel_group is None:
-                    for step in plans:
-                        on_step(step)
-                else:
-                    on_parallel_group(plans)
-
-
-def flatten_step_names(
-    plan: PipelinePlan,
-    processes: tuple[str, ...] | None = None,
-) -> tuple[str, ...]:
-    """Flatten a compiled plan into the ordered tuple of step class names.
-
-    Steps are returned in their planned execution order (parallel groups
-    are flattened in declaration order). When *processes* is given, only
-    processes whose ``ProcessPlan.process_type.__name__`` is in that
-    tuple contribute their step names.
-
-    Args:
-        plan: The compiled pipeline plan.
-        processes: Optional whitelist of process class names. ``None``
-            (the default) includes every process.
-
-    Returns:
-        Ordered tuple of step class names ready to be passed to
-        :class:`~loom.etl.runner.ETLRunner.run` via ``include=``.
-
-    Example::
-
-        >>> from loom.etl.compiler import ETLCompiler, flatten_step_names
-        >>> plan = ETLCompiler().compile(MyPipeline)
-        >>> flatten_step_names(plan)
-        ('ExtractStep', 'TransformStep', 'LoadStep')
-    """
-    names: list[str] = []
-
-    def _add_process(proc: ProcessPlan) -> None:
-        if processes is not None and proc.process_type.__name__ not in processes:
-            return
-
-        def _add_step(step: StepPlan) -> None:
-            names.append(step.step_type.__name__)
-
-        visit_process_nodes(proc.nodes, _add_step)
-
-    visit_pipeline_nodes(plan.nodes, _add_process)
-    return tuple(names)
+    @property
+    def run_key_temp_names(self) -> frozenset[str]:
+        """Names of the temporaries written to outlive a failed attempt; they need a run key."""
+        return frozenset(
+            spec.temp_name
+            for step in self.steps
+            if isinstance(spec := step.target_binding.spec, TempSpec | TempFanInSpec)
+            and spec.temp_scope.outlives_failure
+        )

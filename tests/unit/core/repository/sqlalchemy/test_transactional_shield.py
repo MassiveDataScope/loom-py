@@ -13,8 +13,8 @@ from typing import Any
 
 import pytest
 
-from loom.core.engine.post_commit import PostCommitChannel, active_channel
-from loom.core.repository.sqlalchemy.transactional import transactional
+from loom.core.engine.post_commit import PostCommitChannel
+from loom.stores.sqlalchemy.transactional import transactional
 
 from .conftest import MockSessionManager
 
@@ -29,7 +29,7 @@ class _SlowPriorityOwner:
 
     @transactional
     async def execute(self) -> str:
-        channel: PostCommitChannel | None = active_channel()
+        channel: PostCommitChannel | None = PostCommitChannel.active_channel()
         assert channel is not None
 
         async def _slow() -> None:
@@ -51,7 +51,7 @@ class _SlowDispatchOwner:
 
     @transactional
     async def execute(self) -> str:
-        channel: PostCommitChannel | None = active_channel()
+        channel: PostCommitChannel | None = PostCommitChannel.active_channel()
         assert channel is not None
 
         async def _slow() -> None:

@@ -6,13 +6,10 @@ import pytest
 
 from loom.core.config import ConfigContext, ConfigError
 from loom.core.model import LoomStruct
-from loom.core.persistence.database import PoolConfig
-from loom.core.persistence.stores import load_catalog
+from loom.core.stores.database import PoolConfig
 from loom.streaming.nodes._table import IntoTable, SqlAlchemySinkConfig
-from loom.streaming.nodes._table.config import (
-    ResolvedSqlAlchemyTableConfig,
-    resolve_sqlalchemy_table_config,
-)
+from loom.streaming.nodes._table.config import ResolvedSqlAlchemyTableConfig, TableSinkConfigs
+from tests.helpers.persistence import catalog_of
 
 
 class AcmeSinkRow(LoomStruct):
@@ -22,7 +19,7 @@ class AcmeSinkRow(LoomStruct):
 def _resolve(config: dict[str, object]) -> ResolvedSqlAlchemyTableConfig:
     node = IntoTable(payload=AcmeSinkRow, table="orders", name="orders_sink")
     ctx = ConfigContext.from_dict(config)
-    return resolve_sqlalchemy_table_config(node, ctx, load_catalog(ctx))
+    return TableSinkConfigs(ctx, catalog_of(ctx)).sqlalchemy_of(node)
 
 
 class TestSqlAlchemySinkConfig:
@@ -135,5 +132,5 @@ class TestSqlAlchemySinkConfig:
     def test_a_relational_sink_names_the_renamed_database_key(self) -> None:
         config = {"streaming": {"sinks": {"orders_sink": {"database": "warehouse"}}}}
 
-        with pytest.raises(ValueError, match="'database' was renamed to 'store'"):
+        with pytest.raises(ConfigError, match="'database' was renamed to 'store'"):
             _resolve(config)

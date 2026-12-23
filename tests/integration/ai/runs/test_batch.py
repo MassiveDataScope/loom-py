@@ -3,23 +3,22 @@
 from __future__ import annotations
 
 from decimal import Decimal
-from typing import Any
 
 from loom.ai.etl._batch import Batch
 from loom.ai.etl._ledger import SpendLedger
-from loom.core.execution import current_execution
+from loom.core.execution import ExecutionContext
 from loom.core.identity import Identity
 
-from .doubles import AGENT, AcmeActingEngine
+from .doubles import AGENT, AcmeActingEngine, MakeRuntime
 
 
-class TestAnEtlBatch:
+class TestAnETLBatch:
     async def test_each_row_runs_as_the_batch_identity_in_an_execution_of_its_own(
-        self, make_runtime: Any
+        self, make_runtime: MakeRuntime
     ) -> None:
         engine = AcmeActingEngine()
         batch = Batch(
-            runtime=make_runtime(engine),
+            host=make_runtime(engine),
             name=AGENT,
             limit=2,
             ledger=SpendLedger(None),
@@ -32,4 +31,4 @@ class TestAnEtlBatch:
         assert [outcome.error for outcome in outcomes] == [None, None, None]
         assert engine.acting == [Identity(subject=f"etl:{AGENT}")] * 6
         assert engine.in_execution == [True] * 6
-        assert current_execution() is None
+        assert ExecutionContext.find_current() is None

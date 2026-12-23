@@ -14,17 +14,23 @@ type differs from the miss.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
 
+import msgspec
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
 from loom.core.cache import CacheConfig, CachedRepository
 from loom.core.cache.decorators import cache_query
+from loom.core.cache.event import CacheEvent
 from loom.core.cache.result_codec import build_result_codec
-from loom.core.errors import BoundaryValidationError
+from loom.core.errors import BoundaryValidationError, InvalidType
+from tests.helpers.loggers import CapturedLog
 
 from ._doubles import (
+    ROW_COUNT,
     AcmeCacheWidget,
     CachedEnv,
     CodecRepository,
@@ -37,40 +43,18 @@ from ._doubles import (
     UnmarkedOverrideRepository,
     WidgetCreate,
     WidgetUpdate,
-    rewrap_with_cache,
-    wrap_with_cache,
+    codec_widgets,
 )
 
-ROW_COUNT = 3
-
 Wrapper = CachedRepository[AcmeCacheWidget, WidgetCreate, WidgetUpdate, Any]
-
-
-def _widgets(count: int) -> list[AcmeCacheWidget]:
-    return [AcmeCacheWidget(id=index, name=f"w{index}") for index in range(1, count + 1)]
 
 
 def _expected_stats_list() -> list[Stats]:
     return [Stats(total=index, label=str(index + 1)) for index in range(ROW_COUNT)]
 
 
-@pytest.fixture
-def codec_env(cache_config: CacheConfig) -> CachedEnv[AcmeCacheWidget]:
-    """A cached repository over a double covering the codec grammar."""
-    return wrap_with_cache(CodecRepository(_widgets(ROW_COUNT), AcmeCacheWidget), cache_config)
-
-
-@pytest.fixture
-def codec_repository(codec_env: CachedEnv[AcmeCacheWidget]) -> CodecRepository[AcmeCacheWidget]:
-    """The repository double behind ``codec_env``."""
-    repository = codec_env.repository
-    assert isinstance(repository, CodecRepository)
-    return repository
-
-
-async def _call_twice(wrapper: Wrapper, method_name: str, *args: Any) -> tuple[Any, Any]:
+async def _call_twice(method: Callable[..., Awaitable[Any]], *args: Any) -> tuple[Any, Any]:
     """Call a cached read twice, so the second call is served from the cache."""
-    method = getattr(wrapper, method_name)
     return await method(*args), await method(*args)
 
 
@@ -97,7 +81,7 @@ class TestDeclaredReturnTypeSurvivesTheCache:
         args: tuple[Any, ...],
         expected: Any,
     ) -> None:
-        first, second = await _call_twice(codec_env.wrapper, method_name, *args)
+        first, second = await _call_twice(getattr(codec_env.wrapper, method_name), *args)
 
         assert first == expected
         assert second == expected
@@ -121,7 +105,7 @@ class TestDeclaredReturnTypeSurvivesTheCache:
         args: tuple[Any, ...],
         expected_type: type,
     ) -> None:
-        first, second = await _call_twice(codec_env.wrapper, method_name, *args)
+        first, second = await _call_twice(getattr(codec_env.wrapper, method_name), *args)
 
         assert type(first) is expected_type
         assert type(second) is expected_type
@@ -145,7 +129,7 @@ class TestDeclaredReturnTypeSurvivesTheCache:
         method_name: str,
         args: tuple[Any, ...],
     ) -> None:
-        await _call_twice(codec_env.wrapper, method_name, *args)
+        await _call_twice(getattr(codec_env.wrapper, method_name), *args)
 
         assert codec_repository.custom_calls[method_name] == 1
 
@@ -153,7 +137,7 @@ class TestDeclaredReturnTypeSurvivesTheCache:
         self,
         codec_env: CachedEnv[AcmeCacheWidget],
     ) -> None:
-        first, second = await _call_twice(codec_env.wrapper, "stats_list")
+        first, second = await _call_twice(codec_env.wrapper.stats_list)
 
         assert [type(item) for item in first] == [Stats] * ROW_COUNT
         assert [type(item) for item in second] == [Stats] * ROW_COUNT
@@ -165,7 +149,7 @@ class TestAbsentResults:
     async def test_none_is_returned_on_both_calls(
         self, codec_env: CachedEnv[AcmeCacheWidget]
     ) -> None:
-        first, second = await _call_twice(codec_env.wrapper, "stats_for", "other")
+        first, second = await _call_twice(codec_env.wrapper.stats_for, "other")
 
         assert first is None
         assert second is None
@@ -175,7 +159,7 @@ class TestAbsentResults:
         codec_env: CachedEnv[AcmeCacheWidget],
         codec_repository: CodecRepository[AcmeCacheWidget],
     ) -> None:
-        await _call_twice(codec_env.wrapper, "stats_for", "other")
+        await _call_twice(codec_env.wrapper.stats_for, "other")
 
         assert codec_repository.custom_calls["stats_for"] == 2
 
@@ -187,7 +171,7 @@ class TestAuditFinding05:
         self,
         codec_env: CachedEnv[AcmeCacheWidget],
     ) -> None:
-        first, second = await _call_twice(codec_env.wrapper, "stats")
+        first, second = await _call_twice(codec_env.wrapper.stats)
 
         assert first.total == ROW_COUNT
         assert second.total == ROW_COUNT
@@ -197,7 +181,7 @@ class TestAuditFinding05:
         self,
         codec_env: CachedEnv[AcmeCacheWidget],
     ) -> None:
-        _first, second = await _call_twice(codec_env.wrapper, "stats")
+        _first, second = await _call_twice(codec_env.wrapper.stats)
 
         assert not isinstance(second, dict)
 
@@ -209,10 +193,10 @@ class TestUnusableAnnotations:
         self,
         cache_config: CacheConfig,
     ) -> None:
-        repository = OutOfGrammarReadRepository(_widgets(ROW_COUNT), AcmeCacheWidget)
+        repository = OutOfGrammarReadRepository(codec_widgets(), AcmeCacheWidget)
 
-        with pytest.raises(RuntimeError) as excinfo:
-            wrap_with_cache(repository, cache_config)
+        with pytest.raises(InvalidType) as excinfo:
+            CachedEnv.wrap(repository, cache_config)
 
         message = str(excinfo.value)
         assert "OutOfGrammarReadRepository.out_of_grammar" in message
@@ -230,7 +214,7 @@ class TestUnusableAnnotations:
 
         codec_env.repository.attached = attached  # type: ignore[attr-defined]
 
-        with pytest.raises(RuntimeError, match="attached"):
+        with pytest.raises(InvalidType, match="attached"):
             _ = codec_env.wrapper.attached
 
 
@@ -253,9 +237,9 @@ class TestCodecConstruction:
         self,
         cache_config: CacheConfig,
     ) -> None:
-        repository = ExplodingAttributeRepository(_widgets(ROW_COUNT), AcmeCacheWidget)
+        repository = ExplodingAttributeRepository(codec_widgets(), AcmeCacheWidget)
 
-        wrap_with_cache(repository, cache_config)
+        CachedEnv.wrap(repository, cache_config)
 
         assert repository.property_reads == 0
 
@@ -284,10 +268,6 @@ class ExplodingAttributeRepository(CodecRepository[AcmeCacheWidget]):
 
 class TestResultContradictingItsAnnotation:
     """A read that does not survive the round trip fails on the first call."""
-
-    @pytest.fixture
-    def lying_env(self, cache_config: CacheConfig) -> CachedEnv[AcmeCacheWidget]:
-        return wrap_with_cache(LyingRepository(_widgets(ROW_COUNT), AcmeCacheWidget), cache_config)
 
     async def test_a_result_the_declared_struct_rejects_raises(
         self,
@@ -328,15 +308,11 @@ class TestResultContradictingItsAnnotation:
 class TestSubclassOfTheDeclaredType:
     """The declared type is the contract: a subclass is narrowed to it."""
 
-    @pytest.fixture
-    def lying_env(self, cache_config: CacheConfig) -> CachedEnv[AcmeCacheWidget]:
-        return wrap_with_cache(LyingRepository(_widgets(ROW_COUNT), AcmeCacheWidget), cache_config)
-
     async def test_both_calls_return_the_declared_type_not_the_subclass(
         self,
         lying_env: CachedEnv[AcmeCacheWidget],
     ) -> None:
-        first, second = await _call_twice(lying_env.wrapper, "narrowing")
+        first, second = await _call_twice(lying_env.wrapper.narrowing)
 
         assert type(first) is Stats
         assert type(second) is Stats
@@ -345,7 +321,7 @@ class TestSubclassOfTheDeclaredType:
         self,
         lying_env: CachedEnv[AcmeCacheWidget],
     ) -> None:
-        first, second = await _call_twice(lying_env.wrapper, "narrowing")
+        first, second = await _call_twice(lying_env.wrapper.narrowing)
 
         assert first == Stats(total=ROW_COUNT, label="detail")
         assert second == Stats(total=ROW_COUNT, label="detail")
@@ -354,19 +330,14 @@ class TestSubclassOfTheDeclaredType:
 class TestPayloadWrittenByAnEarlierVersion:
     """A cached payload that no longer fits its type is a miss, not an outage."""
 
-    @pytest.fixture
-    async def warm_env(self, codec_env: CachedEnv[AcmeCacheWidget]) -> CachedEnv[AcmeCacheWidget]:
-        await codec_env.wrapper.stats()
-        return codec_env
-
     def _evolved(
         self,
         warm_env: CachedEnv[AcmeCacheWidget],
         cache_config: CacheConfig,
     ) -> tuple[Wrapper, EvolvedRepository[AcmeCacheWidget]]:
         """The later deployment, in front of the warm cache of the earlier one."""
-        repository = EvolvedRepository(_widgets(ROW_COUNT), AcmeCacheWidget)
-        return rewrap_with_cache(warm_env, repository, cache_config), repository
+        repository = EvolvedRepository(codec_widgets(), AcmeCacheWidget)
+        return warm_env.rewrap(repository, cache_config), repository
 
     async def test_the_later_version_reads_the_key_the_earlier_one_wrote(
         self,
@@ -384,10 +355,14 @@ class TestPayloadWrittenByAnEarlierVersion:
         self,
         warm_env: CachedEnv[AcmeCacheWidget],
         cache_config: CacheConfig,
+        caplog: pytest.LogCaptureFixture,
     ) -> None:
         wrapper, _repository = self._evolved(warm_env, cache_config)
 
         assert await wrapper.stats() == EvolvedStats(total=ROW_COUNT, label="all", source="v2")
+        assert CapturedLog(caplog).exception_types(CacheEvent.PAYLOAD_MISMATCHED) == [
+            BoundaryValidationError
+        ]
 
     async def test_the_stale_entry_is_overwritten_so_the_next_call_hits(
         self,
@@ -405,19 +380,13 @@ class TestPayloadWrittenByAnEarlierVersion:
 class TestUnmarkedOverride:
     """An override that drops the marker takes the name out of the cache."""
 
-    @pytest.fixture
-    def override_env(self, cache_config: CacheConfig) -> CachedEnv[AcmeCacheWidget]:
-        repository = UnmarkedOverrideRepository(_widgets(ROW_COUNT), AcmeCacheWidget)
-
-        return wrap_with_cache(repository, cache_config)
-
     def test_the_base_annotation_of_an_overridden_read_is_not_refused(
         self,
         cache_config: CacheConfig,
     ) -> None:
-        repository = UnmarkedOverrideRepository(_widgets(ROW_COUNT), AcmeCacheWidget)
+        repository = UnmarkedOverrideRepository(codec_widgets(), AcmeCacheWidget)
 
-        env = wrap_with_cache(repository, cache_config)
+        env = CachedEnv.wrap(repository, cache_config)
 
         assert env.wrapper.out_of_grammar == repository.out_of_grammar
 
@@ -428,7 +397,7 @@ class TestUnmarkedOverride:
         repository = override_env.repository
         assert isinstance(repository, UnmarkedOverrideRepository)
 
-        await _call_twice(override_env.wrapper, "stats")
+        await _call_twice(override_env.wrapper.stats)
 
         assert repository.custom_calls["stats"] == 2
 
@@ -492,3 +461,20 @@ class TestGrammarBoundaries:
         assert codec is not None
         assert codec.decode([{"total": 1, "label": "a"}]) == [Stats(total=1, label="a")]
         assert codec.decode(None) is None
+
+
+def _returns_numbers() -> tuple[int, ...]:
+    raise NotImplementedError
+
+
+class TestResultCodecProperties:
+    @given(values=st.lists(st.integers(min_value=-(2**63), max_value=2**63 - 1), max_size=12))
+    def test_tuple_result_round_trips_through_payload(self, values: list[int]) -> None:
+        codec = build_result_codec(_returns_numbers, model=None)
+        assert codec is not None
+
+        encoded = codec.encode(tuple(values))
+        stored = msgspec.json.decode(msgspec.json.encode(encoded.payload))
+
+        assert encoded.value == tuple(values)
+        assert codec.decode(stored) == tuple(values)

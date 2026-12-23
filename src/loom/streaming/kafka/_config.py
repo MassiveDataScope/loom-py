@@ -7,11 +7,13 @@ from typing import Literal, TypeAlias
 
 import msgspec
 
+from loom.connections.aws import AwsSecretReader
 from loom.core.config import ConfigResolver
-from loom.core.config.overrides import load_application_config
+from loom.core.config.application import LoadedConfig
+from loom.core.errors import InvalidValue
 from loom.core.model import LoomFrozenStruct
 from loom.core.model.redaction import RedactedMap, Secret, reveal_for_driver
-from loom.core.routing import DefaultingRouteResolver, LogicalRef, as_logical_ref
+from loom.core.routing import DefaultingRouteResolver, LogicalRef
 
 KafkaConfigValue: TypeAlias = str | int | float | bool
 
@@ -78,15 +80,19 @@ class ProducerSettings(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unkno
             String-keyed Confluent configuration mapping.
 
         Raises:
-            ValueError: If ``extra`` redefines a typed configuration key.
+            InvalidValue: If ``extra`` redefines a typed configuration key.
         """
 
         managed = {
             "bootstrap.servers": _broker_list(self.brokers),
             **_without_none({"client.id": self.client_id}),
-            **_security_config(self.security),
+            **(self.security.to_confluent_config() if self.security else {}),
         }
         return _merge_extra_config(managed, reveal_for_driver(self.extra))
+
+    def topic_for(self, ref: str | LogicalRef) -> str:
+        """The physical topic of logical output *ref*: ``topic`` when set, else *ref* itself."""
+        return self.topic or LogicalRef.of(ref).ref
 
 
 class ConsumerSettings(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fields=True):
@@ -128,15 +134,15 @@ class ConsumerSettings(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unkno
         """Validate batch consumption parameters.
 
         Raises:
-            ValueError: If ``batch_size`` or ``poll_backoff_ms`` is not
+            InvalidValue: If ``batch_size`` or ``poll_backoff_ms`` is not
                 greater than zero.
         """
         if self.batch_size < 1:
-            raise ValueError("ConsumerSettings.batch_size must be greater than zero.")
+            raise InvalidValue("ConsumerSettings.batch_size must be greater than zero.")
         if self.poll_backoff_ms < 1:
-            raise ValueError("ConsumerSettings.poll_backoff_ms must be greater than zero.")
+            raise InvalidValue("ConsumerSettings.poll_backoff_ms must be greater than zero.")
         if self.commit_keepalive_ms < 1:
-            raise ValueError("ConsumerSettings.commit_keepalive_ms must be greater than zero.")
+            raise InvalidValue("ConsumerSettings.commit_keepalive_ms must be greater than zero.")
 
     def to_confluent_config(self) -> dict[str, KafkaConfigValue]:
         """Compile settings to a Confluent-compatible config mapping.
@@ -149,7 +155,7 @@ class ConsumerSettings(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unkno
             String-keyed Confluent configuration mapping.
 
         Raises:
-            ValueError: If ``extra`` redefines a typed configuration key.
+            InvalidValue: If ``extra`` redefines a typed configuration key.
         """
 
         managed = {
@@ -157,9 +163,13 @@ class ConsumerSettings(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unkno
             "group.id": self.group_id,
             "auto.offset.reset": self.auto_offset_reset,
             "enable.auto.commit": self.delivery == "at_most_once",
-            **_security_config(self.security),
+            **(self.security.to_confluent_config() if self.security else {}),
         }
         return _merge_extra_config(managed, reveal_for_driver(self.extra))
+
+    def topics_for(self, ref: str | LogicalRef) -> tuple[str, ...]:
+        """The physical topics of logical input *ref*: ``topics`` when set, else *ref* itself."""
+        return self.topics or (LogicalRef.of(ref).ref,)
 
 
 class KafkaSettings(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fields=True):
@@ -229,45 +239,8 @@ class KafkaSettings(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_
             ``"consumers.<ref>"`` when a specific consumer is configured for
             *ref*, otherwise ``"consumer"``; both relative to this section.
         """
-        logical = as_logical_ref(ref).ref
+        logical = LogicalRef.of(ref).ref
         return f"consumers.{logical}" if logical in self.consumers else "consumer"
-
-
-def resolve_producer_topic(ref: str | LogicalRef, settings: ProducerSettings) -> str:
-    """Resolve physical producer topic from settings or logical fallback.
-
-    Args:
-        ref: Logical output reference used as fallback only when the config
-            does not define ``topic``.
-        settings: Resolved producer settings.
-
-    Returns:
-        Physical topic name.
-    """
-
-    logical_ref = ref.ref if isinstance(ref, LogicalRef) else ref
-    return settings.topic or logical_ref
-
-
-def resolve_consumer_topics(
-    ref: str | LogicalRef,
-    settings: ConsumerSettings,
-) -> tuple[str, ...]:
-    """Resolve physical consumer topics from settings or logical fallback.
-
-    Args:
-        ref: Logical input reference used as fallback only when the config does
-            not define ``topics``.
-        settings: Resolved consumer settings.
-
-    Returns:
-        Physical topic names.
-    """
-
-    if settings.topics:
-        return settings.topics
-    logical_ref = ref.ref if isinstance(ref, LogicalRef) else ref
-    return (logical_ref,)
 
 
 def load_kafka_settings(
@@ -277,13 +250,17 @@ def load_kafka_settings(
 ) -> KafkaSettings:
     """Load Kafka settings from YAML as an application's configuration.
 
-    The ``LOOM__*`` variables merge last (see :mod:`loom.core.config.overrides`).
+    The files load through :meth:`~loom.core.config.application.LoadedConfig.from_sources`
+    with the built-in resolvers: merged left to right, a directory standing
+    for ``base.yaml`` and the ``LOOM_ENV`` overlay, the default config
+    directory when none is given, and the ``LOOM__*`` variables last.
 
     Args:
-        *config_files: One or more local paths or cloud URIs.
+        *config_files: Local paths, cloud URIs or config directories.
         section_name: Dot-separated config section path. Defaults to
             ``"kafka"``.
-        resolvers: Optional core config resolvers for custom placeholders.
+        resolvers: Resolvers for custom placeholders, registered before the
+            built-in ones; a resolver named like a built-in one replaces it.
 
     Returns:
         Validated Kafka settings.
@@ -293,9 +270,10 @@ def load_kafka_settings(
             is missing, or the section fails validation.
     """
 
-    return load_application_config(*config_files, resolvers=resolvers).section(
-        section_name, KafkaSettings
+    loaded = LoadedConfig.from_sources(
+        *config_files, resolvers=resolvers, secret_reader=AwsSecretReader()
     )
+    return loaded.config.section(section_name, KafkaSettings)
 
 
 def _merge_extra_config(
@@ -309,26 +287,19 @@ def _merge_extra_config(
         extra: Extra user-provided configuration values.
 
     Raises:
-        ValueError: If ``extra`` redefines a typed configuration key.
+        InvalidValue: If ``extra`` redefines a typed configuration key.
     """
 
     duplicate_keys = set(config).intersection(extra)
     if duplicate_keys:
         ordered_keys = ", ".join(sorted(duplicate_keys))
-        raise ValueError(f"extra contains keys already managed by typed settings: {ordered_keys}")
+        raise InvalidValue(f"extra contains keys already managed by typed settings: {ordered_keys}")
     return {**config, **extra}
 
 
 def _broker_list(brokers: tuple[str, ...]) -> str:
     """Return Confluent bootstrap server string."""
     return ",".join(brokers)
-
-
-def _security_config(security: KafkaSecuritySettings | None) -> dict[str, KafkaConfigValue]:
-    """Return security config when configured."""
-    if security is None:
-        return {}
-    return security.to_confluent_config()
 
 
 def _without_none(

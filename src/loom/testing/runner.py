@@ -17,13 +17,15 @@ from loom.ai.abc import (
     SqlGrantHandle,
 )
 from loom.ai.errors import AgentRunError, AgentRunErrorCode
+from loom.core.command.introspection import CommandFields
 from loom.core.di import LoomContainer
 from loom.core.engine.compiler import UseCaseCompiler
-from loom.core.engine.executor import RuntimeExecutor
+from loom.core.engine.executor import UseCaseExecutor
 from loom.core.engine.plan import ExecutionPlan
-from loom.core.execution import current_execution, execution_identity
+from loom.core.errors import InvalidUse
+from loom.core.execution import ExecutionContext
 from loom.core.identity import Identity
-from loom.core.repository.abc import RepoFor
+from loom.core.stores.repository import RepoFor
 from loom.core.use_case.use_case import UseCase
 
 ResultT = TypeVar("ResultT")
@@ -593,11 +595,11 @@ class _Doubles(Generic[_DoubleT]):
             loom.core.errors.Unauthenticated: Inside an execution acting with no caller.
             RuntimeError: When no double is registered under *key*.
         """
-        if current_execution() is not None:
-            execution_identity()
+        if ExecutionContext.find_current() is not None:
+            ExecutionContext.identity()
         double = self._doubles.get(key)
         if double is None:
-            raise RuntimeError(
+            raise InvalidUse(
                 f"{self._declarer} declares {spelling} but no double was registered; "
                 f"call {self._harness}.{method}({key!r}, ...) before running it."
             )
@@ -700,8 +702,10 @@ class UseCaseTest(Generic[ResultT]):
     def with_command(self, cmd: Any) -> UseCaseTest[ResultT]:
         """Set a pre-built Command instance as the execution payload.
 
-        Serializes the command via ``msgspec.to_builtins`` so it is
-        compatible with the standard ``from_payload`` pipeline.
+        Serializes the input fields of *cmd* via ``msgspec.to_builtins`` so
+        they pass through the standard ``from_payload`` pipeline. Internal and
+        calculated values are not sent: as in production, the use case gets
+        their defaults or what its ``Compute`` steps set.
 
         Args:
             cmd: A ``Command`` (msgspec.Struct) instance.
@@ -709,7 +713,14 @@ class UseCaseTest(Generic[ResultT]):
         Returns:
             ``self`` for chaining.
         """
-        self._payload = msgspec.to_builtins(cmd)
+        command_type = type(cmd)
+        fields = CommandFields.of(command_type)
+        not_input = fields.by_name.keys() - fields.input.keys()
+        payload = msgspec.to_builtins(cmd)
+        for field in msgspec.structs.fields(command_type):
+            if field.name in not_input:
+                payload.pop(field.encode_name, None)
+        self._payload = payload
         return self
 
     def with_loaded(self, entity_type: type[Any], entity: Any) -> UseCaseTest[ResultT]:
@@ -834,7 +845,7 @@ class UseCaseTest(Generic[ResultT]):
             The result produced by the UseCase.
 
         Raises:
-            loom.core.errors.RuleViolations: If one or more rule steps fail.
+            loom.core.errors.RuleViolationsError: If one or more rule steps fail.
             NotFound: If a Load step finds no entity.
             loom.core.errors.Unauthenticated: If the UseCase declares
                 ``Caller()``, ``Agent(name)`` or ``Mcp(server, ...)`` and
@@ -843,12 +854,12 @@ class UseCaseTest(Generic[ResultT]):
                 matching :meth:`with_agent` call registered a double for
                 *name*, or declares ``Mcp(server, ...)`` and no matching
                 :meth:`with_mcp` call registered a double for *server*.
-            loom.core.engine.compiler.CompilationError: If the UseCase fails
+            loom.core.engine.errors.CompilationError: If the UseCase fails
                 structural validation.
         """
         declarer = f"{type(self._use_case).__qualname__}.execute"
         harness = type(self).__name__
-        executor = RuntimeExecutor(
+        executor = UseCaseExecutor(
             UseCaseCompiler(),
             agent_resolver=_AgentDoubles(declarer, harness, self._agent_doubles),
             mcp_resolver=_McpDoubles(declarer, harness, self._mcp_doubles),

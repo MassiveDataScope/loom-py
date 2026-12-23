@@ -1,90 +1,111 @@
-"""The interfaces and authentication of an ``http`` function of ``lambda.functions``."""
+"""The interfaces and authentication of an ``http`` service."""
 
 from __future__ import annotations
 
 import dataclasses
 import functools
-import warnings
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
-from loom.core.config import ConfigContext, ConfigError
-from loom.serverless.aws.lambda_.functions import (
+from loom.core.config import ConfigContext, ConfigError, ConfigSection
+from loom.core.config.loader import convert_section
+from loom.core.errors import InvalidType, InvalidValue
+from loom.core.model.redaction import RedactedMap
+from loom.rest._discovery import RestRoutes
+from loom.serverless.aws.lambda_.services import (
     HttpTrigger,
-    LambdaFunction,
-    declared_lambda,
-    named_function,
+    Service,
+    ServicesConfig,
     source_of,
 )
 
 if TYPE_CHECKING:
-    from loom.rest.fastapi.adapter import InterfaceSelector
+    from loom.rest._discovery import InterfaceSelector
     from loom.rest.model import RestInterface
 
-_SECTION = "lambda.functions"
 
+@dataclasses.dataclass(frozen=True, kw_only=True)
+class HttpService:
+    """What an HTTP service changes in the REST composition; nothing by default."""
 
-@dataclasses.dataclass(frozen=True)
-class HttpFunction:
-    """What an HTTP function changes in the REST composition; nothing by default."""
-
-    auth_section: str | None = None
+    name: str | None = None
+    auth: RedactedMap | None = None
     select: InterfaceSelector | None = None
 
+    def __post_init__(self) -> None:
+        """Refuse an unwrapped auth value or an override without a service name."""
+        if self.auth is None:
+            return
+        if not isinstance(self.auth, RedactedMap):
+            raise InvalidType("auth must be RedactedMap")
+        if not self.name:
+            raise InvalidValue("auth override requires a service name")
 
-def http_function(
-    ctx: ConfigContext, name: str | None, functions: Mapping[str, LambdaFunction] | None = None
-) -> HttpFunction:
-    """The authentication and interfaces of the HTTP function *name*, of *functions* if decoded.
+    @property
+    def auth_section(self) -> str | None:
+        """Return the configuration path of the service's override, if declared."""
+        return None if self.auth is None else f"{ConfigSection.SERVICES}.{self.name}.trigger.auth"
 
-    Every interface, with ``app.rest.auth``, when *name* is ``None``.
+    def written_auth(self, ctx: ConfigContext) -> RedactedMap | None:
+        """Return the effective auth as written, preserving an explicit empty override."""
+        if self.auth is not None:
+            return self.auth
+        section = ConfigSection.APP_REST_AUTH.value
+        written = ctx.raw(section)
+        if written is None:
+            return None
+        return convert_section(written, section, RedactedMap, environment=ctx.environment)
 
-    Raises:
-        ConfigError: When no HTTP function is called *name*, or
-            ``lambda.functions`` is misdeclared.
-    """
-    if name is None:
-        return HttpFunction()
-    functions = declared_lambda(ctx).functions if functions is None else functions
-    trigger = named_function(functions, name).trigger
-    if not isinstance(trigger, HttpTrigger):
-        raise ConfigError(f"{_SECTION}.{name} is a {source_of(trigger)} function, not an http one")
-    return HttpFunction(
-        auth_section=None if trigger.auth is None else f"{_SECTION}.{name}.trigger.auth",
-        select=functools.partial(_served_by, functions, name),
-    )
+    @classmethod
+    def from_config(
+        cls,
+        ctx: ConfigContext,
+        name: str | None,
+        declared: ServicesConfig | None = None,
+    ) -> HttpService:
+        """The authentication and interfaces of the HTTP service *name*.
 
+        Reuse *declared* when it has already been decoded.
+        Every interface, with ``app.rest.auth``, when *name* is ``None``.
 
-def _served_by(
-    functions: Mapping[str, LambdaFunction],
-    name: str,
-    named: Mapping[str, tuple[type[RestInterface[Any]], ...]],
-) -> tuple[type[RestInterface[Any]], ...]:
-    listed = {
-        owner: function.trigger.interfaces
-        for owner, function in functions.items()
-        if isinstance(function.trigger, HttpTrigger)
-    }
-    for owner, interfaces in listed.items():
-        for interface in interfaces:
-            where = f"{_SECTION}.{owner}.trigger.interfaces"
-            _check_reference(where, interface, named.get(interface, ()))
-    unserved = sorted(set(named) - {interface for found in listed.values() for interface in found})
-    if unserved:
-        warnings.warn(
-            f"No function of {_SECTION} serves {', '.join(unserved)}", UserWarning, stacklevel=2
+        Raises:
+            ConfigError: When no HTTP service is called *name*, or
+                ``services`` is misdeclared.
+        """
+        if name is None:
+            return cls()
+        declared = ServicesConfig.declared_in(ctx) if declared is None else declared
+        trigger = declared.named_service(name).trigger
+        if not isinstance(trigger, HttpTrigger):
+            raise ConfigError(
+                f"{ConfigSection.SERVICES}.{name} is a {source_of(trigger)} service, "
+                "not an http one"
+            )
+        return cls(
+            name=name,
+            auth=trigger.auth,
+            select=functools.partial(cls._served_by, declared.services, name),
         )
-    return tuple(named[interface][0] for interface in listed[name])
 
-
-def _check_reference(
-    where: str, interface: str, found: tuple[type[RestInterface[Any]], ...]
-) -> None:
-    if not found:
-        raise ConfigError(
-            f"{where} names {interface!r}: no discovered RestInterface "
-            "and no app.rest.interfaces key is called so"
-        )
-    if len(found) > 1:
-        origins = ", ".join(sorted(f"{cls.__module__}.{cls.__qualname__}" for cls in found))
-        raise ConfigError(f"{where} names {interface!r}, which is ambiguous: {origins}")
+    @classmethod
+    def _served_by(
+        cls,
+        services: Mapping[str, Service],
+        name: str,
+        named: Mapping[str, tuple[type[RestInterface[Any]], ...]],
+    ) -> tuple[type[RestInterface[Any]], ...]:
+        listed = {
+            owner: service.trigger.interfaces
+            for owner, service in services.items()
+            if isinstance(service.trigger, HttpTrigger)
+        }
+        served = {
+            owner: tuple(
+                RestRoutes.named_interface(
+                    named, f"{ConfigSection.SERVICES}.{owner}.trigger.interfaces", interface
+                )
+                for interface in interfaces
+            )
+            for owner, interfaces in listed.items()
+        }
+        return served[name]

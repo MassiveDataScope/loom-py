@@ -14,7 +14,9 @@ import msgspec
 import prefect
 import pytest
 
-from loom.etl import ETLPipeline, ETLProcess, ETLStep, FromTable, IntoTable
+from loom.etl.declarative.source import FromTable
+from loom.etl.declarative.target import IntoTable
+from loom.etl.pipeline import ETLPipeline, ETLProcess, ETLStep
 from loom.prefect import backfill_flow, deploy_flow, etl_flow, maintenance_flow
 from loom.prefect._meta import LOOM_ETL_META_ATTR
 from loom.prefect.deploy import deploy_flow as deploy_flow_from_deploy
@@ -114,7 +116,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from loom.etl import ETLParams, ETLPipeline, ETLProcess, ETLStep, FromTable, IntoTable
+from loom.etl.declarative.source import FromTable
+from loom.etl.declarative.target import IntoTable
+from loom.etl.pipeline import ETLParams, ETLPipeline, ETLProcess, ETLStep
 from loom.prefect import etl_flow
 
 
@@ -194,7 +198,7 @@ class TestDeployFlow:
         _expose(monkeypatch, daily_orders=flow)
         _, deploy = _stub_prefect(flow)
 
-        deploy_flow_from_deploy(flow, env="development", work_pool="loom-docker")
+        deploy_flow_from_deploy(flow, env="local", work_pool="loom-docker")
 
         kwargs = deploy.call_args.kwargs
         assert kwargs["work_pool_name"] == "loom-docker"
@@ -208,10 +212,8 @@ class TestDeployFlow:
         _expose(monkeypatch, daily_orders=flow)
         from_source, _ = _stub_prefect(flow)
 
-        with pytest.raises(
-            ValueError, match="no work pool for flow 'daily-orders' in env 'development'"
-        ):
-            deploy_flow(flow, env="development")
+        with pytest.raises(ValueError, match="no work pool for flow 'daily-orders' in env 'local'"):
+            deploy_flow(flow, env="local")
 
         from_source.assert_not_called()
 
@@ -269,7 +271,7 @@ class TestDeployFlow:
         )
         from_source, _ = _stub_prefect(flow)
 
-        with pytest.raises(TypeError, match=r"discover_and_deploy_etls\(config=\.\.\.\)"):
+        with pytest.raises(ValueError, match=r"discover_and_deploy_etls\(config=\.\.\.\)"):
             deploy_flow(flow, env="production")
 
         from_source.assert_not_called()
@@ -366,7 +368,7 @@ class TestDeployFlow:
         monkeypatch.setattr(sys, "path", list(sys.path))
         from_source, _ = _stub_prefect(flow)
 
-        with pytest.raises(ValueError, match="on_demand_missing"):
+        with pytest.raises(ValueError, match="not an importable Python file"):
             deploy_flow(flow, env="production")
 
         from_source.assert_not_called()

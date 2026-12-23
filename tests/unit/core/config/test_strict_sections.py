@@ -18,20 +18,21 @@ from loom.core.observability.config import (
     OtelObservabilityConfig,
     PrometheusObservabilityConfig,
 )
-from loom.rest.auth import JwtAuthConfig
-from loom.rest.cors import CorsConfig
-from loom.rest.fastapi.adapter import _RestAuthConfig, _RestConfig
+from loom.http._cors import CorsConfig
+from loom.http.auth.config import JwtAuthConfig, RestAuthConfig
+from loom.http.fastapi.runtime import RestConfig
 
 
 class TestStrictSections:
     @pytest.mark.parametrize(
         ("struct", "document", "typo"),
         [
-            (_RestConfig, {"docs_ulr": None}, "docs_ulr"),
-            (_RestAuthConfig, {"custm": True}, "custm"),
+            (RestConfig, {"docs_ulr": None}, "docs_ulr"),
+            (RestConfig, {"backend": "fastapi"}, "backend"),
+            (RestAuthConfig, {"custm": True}, "custm"),
             (
                 JwtAuthConfig,
-                {"secret_path": "/k", "algorithms": ["HS256"], "audiance": "a"},
+                {"secret": "${secrets:jwt}", "algorithms": ["HS256"], "audiance": "a"},
                 "audiance",
             ),
             (CorsConfig, {"allow_orgins": ["https://a.example"]}, "allow_orgins"),
@@ -45,4 +46,4 @@ class TestStrictSections:
         self, struct: type[Any], document: dict[str, Any], typo: str
     ) -> None:
         with pytest.raises(msgspec.ValidationError, match=typo):
-            convert_config(document, struct, strict=True)
+            convert_config(document, struct, strict=True, environment=None)

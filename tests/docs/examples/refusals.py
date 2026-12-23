@@ -1,4 +1,4 @@
-"""An unbound use-case port refused when create_kernel verifies at start-up."""
+"""An unbound use-case port refused when Kernel.create verifies at start-up."""
 
 from __future__ import annotations
 

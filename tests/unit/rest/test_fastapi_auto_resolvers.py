@@ -3,21 +3,16 @@
 from __future__ import annotations
 
 from pathlib import Path
-from unittest.mock import MagicMock
 
 import pytest
 
 from loom.core.config import ConfigError
-from loom.rest.fastapi.auto import create_app
-from tests.helpers.extras import with_boto3, without_boto3
+from loom.http.fastapi.app import create_app
+from tests.helpers.aws_island import FakeAwsIsland
+from tests.helpers.composition import write_project
 from tests.unit._resolver_stubs import MappingResolver
-from tests.unit.rest._fixture_app import write_project
 
 pytestmark = pytest.mark.usefixtures("clear_builtin_resolvers")
-
-
-def _without_boto3(monkeypatch: pytest.MonkeyPatch) -> None:
-    without_boto3(monkeypatch)
 
 
 class TestUserResolver:
@@ -30,35 +25,33 @@ class TestUserResolver:
 
         assert app.title == "Resolved API"
 
-    def test_user_secrets_resolver_wins_over_the_default(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        _without_boto3(monkeypatch)
-        config_path = write_project(tmp_path, rest={"title": "${secrets:/api/title}"})
+    def test_a_user_resolver_named_secrets_is_refused(self, tmp_path: Path) -> None:
+        config_path = write_project(tmp_path)
 
-        app = create_app(
-            config_path, resolvers=[MappingResolver("secrets", {"/api/title": "From vault"})]
-        )
+        resolvers = [MappingResolver("secrets", {"title": "vault"})]
 
-        assert app.title == "From vault"
+        with pytest.raises(ConfigError, match="a resolver may not be named 'secrets'"):
+            create_app(config_path, resolvers=resolvers)
 
 
 class TestSecretsPlaceholder:
-    def test_secrets_placeholder_without_boto3_names_the_extra(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    def test_a_secret_read_into_the_title_is_refused_without_fetching_it(
+        self, tmp_path: Path, island: FakeAwsIsland
     ) -> None:
-        _without_boto3(monkeypatch)
-        config_path = write_project(tmp_path, rest={"title": "${secrets:/api/title}"})
+        config_path = write_project(
+            tmp_path,
+            rest={"title": "${secrets:title}"},
+            sections={"secrets": {"title": {"secretsmanager": "/api/title"}}},
+        )
 
-        with pytest.raises(ConfigError, match=r"loom-kernel\[config-ssm\]"):
+        with pytest.raises(ConfigError, match=r"app\.rest\.title reads secret 'title'"):
             create_app(config_path)
+        assert island.sessions == []
 
     def test_no_aws_client_without_placeholders(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, island: FakeAwsIsland
     ) -> None:
-        boto3 = MagicMock()
-        with_boto3(monkeypatch, boto3)
         config_path = write_project(tmp_path)
 
         assert create_app(config_path) is not None
-        boto3.client.assert_not_called()
+        assert island.sessions == []

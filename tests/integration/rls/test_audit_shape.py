@@ -5,13 +5,9 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from sqlalchemy import text
-from sqlalchemy.ext.asyncio import create_async_engine
-from sqlalchemy.pool import NullPool
 
-from loom.core.repository.sqlalchemy.rls import create_schema
-from loom.core.repository.sqlalchemy.rls.guard_manifest import AUDIT_LOG_SHAPE
-from loom.core.repository.sqlalchemy.rls.integrity import AUDIT_SHAPE
+from loom.stores.sqlalchemy.rls.guard_manifest import AUDIT_LOG_SHAPE
+from loom.stores.sqlalchemy.rls.integrity import AUDIT_SHAPE
 from tests.integration.agnosticism import bookkeeping
 from tests.integration.rls.conftest import BootstrapFactory, application_for
 
@@ -25,28 +21,18 @@ TRIGGERS = (
 )
 
 
-async def _lines(url: str, query: str, **parameters: str) -> tuple[str, ...]:
-    engine = create_async_engine(url, poolclass=NullPool)
-    try:
-        async with engine.connect() as connection:
-            rows = await connection.execute(text(query), parameters)
-            return tuple(str(row[0]) for row in rows)
-    finally:
-        await engine.dispose()
-
-
 class TestAuditShape:
     async def test_the_log_has_exactly_the_contracted_shape(
         self, scoped_database: BootstrapFactory, tmp_path: Path
     ) -> None:
         database = await scoped_database(SCHEMA)
-        await create_schema(
-            database.migrator, application_for(bookkeeping, database, tmp_path, schema=SCHEMA)
+        await application_for(bookkeeping, database, tmp_path, schema=SCHEMA).create_tables(
+            database.migrator
         )
         log = f"{SCHEMA}.audit_log"
 
-        shape = await _lines(database.superuser, AUDIT_SHAPE, schema=SCHEMA)
-        triggers = await _lines(database.superuser, TRIGGERS, log=log)
+        shape = await database.superuser_user.scalars(AUDIT_SHAPE, schema=SCHEMA)
+        triggers = await database.superuser_user.scalars(TRIGGERS, log=log)
 
         assert shape == AUDIT_LOG_SHAPE
         assert triggers == EXPECTED_TRIGGERS

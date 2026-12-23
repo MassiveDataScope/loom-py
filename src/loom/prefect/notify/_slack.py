@@ -3,17 +3,20 @@
 from __future__ import annotations
 
 import json as _json
+import logging
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from typing import Any
 
-from loom.core.logger import get_logger
+from loom.core.errors import InvalidUse, InvalidValue
 from loom.core.model.redaction import Dsn
+from loom.prefect.event import PrefectEvent
 from loom.prefect.notify._event import NotifyEvent
-from loom.prefect.notify._format import FAILURE_STATES, NotifyFilter, run_details, title
+from loom.prefect.notify._format import FAILURE_STATES, NotifyFilter
 
-_log = get_logger(__name__)
+_log = logging.getLogger(__name__)
 
 
 HttpPost = Callable[..., Any]
@@ -23,7 +26,7 @@ class SlackNotifier:
     """Post terminal flow events to a Slack incoming webhook.
 
     Args:
-        webhook_url: Slack incoming webhook URL.
+        webhook_url: Slack incoming webhook URL; it must use https.
         on_failure: Post when state is ``"Failed"``.
         on_completion: Post when state is ``"Completed"``.
         on_crashed: Post when state is ``"Crashed"``. ``None`` follows
@@ -65,21 +68,21 @@ class SlackNotifier:
         payload = self._render(event)
         url = self._webhook_url
         webhook = url.reveal() if isinstance(url, Dsn) else url
+        if urllib.parse.urlsplit(webhook).scheme != "https":
+            raise InvalidValue("A Slack webhook URL must use https.")
         try:
             self._http_post(webhook, json=payload, timeout=5.0)
         except (urllib.error.URLError, TimeoutError, RuntimeError):
             _log.warning(
-                "Slack post failed",
-                flow=event.flow_name,
-                run=event.flow_run_name,
-                state=event.state,
+                PrefectEvent.NOTIFICATION_FAILED,
+                extra=event.log_fields(),
                 exc_info=True,
             )
 
     def _render(self, event: NotifyEvent) -> dict[str, Any]:
         icon = ":x:" if event.state in FAILURE_STATES else ":white_check_mark:"
-        header = f"{icon} *{title(event)}* → `{event.state}`"
-        meta = "  ".join(f"{label}: `{value}`" for label, value in run_details(event))
+        header = f"{icon} *{event.title}* → `{event.state}`"
+        meta = "  ".join(f"{label}: `{value}`" for label, value in event.run_details())
 
         lines = [header, meta]
         if event.message:
@@ -98,7 +101,7 @@ class SlackNotifier:
 
 def _default_http_post(url: str, *, json: dict[str, Any], timeout: float) -> None:
     data = _json.dumps(json).encode("utf-8")
-    req = urllib.request.Request(
+    req = urllib.request.Request(  # noqa: S310
         url,
         data=data,
         headers={"Content-Type": "application/json"},
@@ -108,7 +111,7 @@ def _default_http_post(url: str, *, json: dict[str, Any], timeout: float) -> Non
         with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
             resp.read()
     except urllib.error.URLError as exc:
-        raise RuntimeError(f"Slack webhook POST failed: {exc}") from exc
+        raise InvalidUse("Slack webhook POST failed") from exc
 
 
 __all__ = ["SlackNotifier"]

@@ -14,8 +14,8 @@ import pytest
 
 from loom.core.config.convert import convert_config
 from loom.core.connections import ConnectionPool
-from loom.core.persistence.database import PoolConfig
-from loom.core.sql.config import SqlConnectionConfig
+from loom.core.stores.database import PoolConfig
+from loom.core.stores.sql.config import SqlConnectionConfig
 from tests.helpers.version_limited_extras import require_bytewax
 
 _SQL_REQUIRED = {"backend": "clickhouse", "url": "http://localhost:8123"}
@@ -71,7 +71,7 @@ class TestPositiveOperationalKeys:
         self, struct: Callable[[], type[Any]], required: dict[str, Any], field: str, value: int
     ) -> None:
         with pytest.raises(msgspec.ValidationError, match=field):
-            convert_config({**required, field: value}, struct(), strict=True)
+            convert_config({**required, field: value}, struct(), strict=True, environment=None)
 
     def test_a_negative_pool_overflow_is_refused_at_decode_naming_the_field(self) -> None:
         with pytest.raises(msgspec.ValidationError, match="max_overflow"):

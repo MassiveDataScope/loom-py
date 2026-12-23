@@ -19,13 +19,13 @@ from loom.etl.schema._schema import ColumnSchema, LoomDtype
 _UNKNOWN_DTYPE = LoomDtype.NULL
 
 
-class StubCatalog:
+class InMemoryCatalog:
     """In-memory :class:`~loom.etl._io.TableDiscovery` for tests.
 
     Accepts two optional seed dictionaries:
 
     * ``tables``  — column name tuples (for quick existence + column checks)
-    * ``schemas`` — full :class:`~loom.etl._schema.ColumnSchema` tuples
+    * ``schemas`` — full :class:`~loom.etl.schema.ColumnSchema` tuples
                     (for type-aware writer tests)
 
     When ``schemas`` is provided, ``columns`` and ``exists`` are also derived
@@ -38,7 +38,7 @@ class StubCatalog:
 
     Example::
 
-        catalog = StubCatalog(
+        catalog = InMemoryCatalog(
             schemas={
                 "raw.orders": (
                     ColumnSchema("id",     LoomDtype.INT64,   nullable=False),
@@ -79,7 +79,7 @@ class StubCatalog:
         self._schemas[ref.ref] = schema
 
 
-class StubSourceReader:
+class InMemorySourceReader:
     """In-memory :class:`~loom.etl._io.SourceReader` for tests.
 
     Returns pre-seeded frames keyed by source alias.  Any alias not found
@@ -90,7 +90,7 @@ class StubSourceReader:
 
     Example::
 
-        reader = StubSourceReader({"orders": pl.LazyFrame({"id": [1, 2]})})
+        reader = InMemorySourceReader({"orders": pl.LazyFrame({"id": [1, 2]})})
         frame = reader.read(orders_spec, params)
         assert frame is not None
     """
@@ -125,12 +125,12 @@ class StubSourceReader:
         _ = frames
         _ = query
         raise NotImplementedError(
-            "StubSourceReader does not implement SQLExecutor.execute_sql(). "
+            "InMemorySourceReader does not implement SQLExecutor.execute_sql(). "
             "Use backend-specific readers/runners for StepSQL tests."
         )
 
 
-class StubTargetWriter:
+class InMemoryTargetWriter:
     """In-memory :class:`~loom.etl._io.TargetWriter` for tests.
 
     Captures all write calls in :attr:`written` for post-execution assertion.
@@ -141,7 +141,7 @@ class StubTargetWriter:
 
     Example::
 
-        writer = StubTargetWriter()
+        writer = InMemoryTargetWriter()
         writer.write(frame, spec, params)
         assert len(writer.written) == 1
         frame_out, spec_out = writer.written[0]
@@ -167,7 +167,7 @@ class StubTargetWriter:
         self.streaming_flags.append(streaming)
 
 
-class StubRunObserver(LifecycleObserver):
+class RecordingRunObserver(LifecycleObserver):
     """In-memory lifecycle observer for tests.
 
     Captures all lifecycle events as a flat list of ``(event_name, data)``
@@ -178,8 +178,8 @@ class StubRunObserver(LifecycleObserver):
 
     Example::
 
-        observer = StubRunObserver()
-        runtime = ObservabilityRuntime([observer])
+        observer = RecordingRunObserver()
+        runtime = Observability([observer])
         executor = ETLExecutor(reader, writer, observability=runtime)
         executor.run_step(plan, params)
 
@@ -195,17 +195,17 @@ class StubRunObserver(LifecycleObserver):
         event_key = (event.scope, event.id)
         if event.kind is EventKind.END and event_key in self._synthesized_terminal_events:
             return
-        name = _event_name(event)
+        name = self._event_name(event)
         data: dict[str, Any] = {
             "scope": event.scope,
             "kind": event.kind,
             "name": event.name,
             "trace_id": event.trace_id,
-            "correlation_id": event.correlation_id,
+            "run_key": event.meta.get("run_key"),
             "id": event.id,
-            "status": _run_status(event),
+            "status": self._run_status(event),
             "duration_ms": event.duration_ms,
-            "error": event.error,
+            "error": event.failure.describe() if event.failure else None,
             "meta": event.meta,
         }
         if event.scope is Scope.PIPELINE and event.kind is EventKind.START:
@@ -247,7 +247,7 @@ class StubRunObserver(LifecycleObserver):
                 self.events.append(
                     (
                         EventName.PIPELINE_END,
-                        {"run_id": event.id, "status": RunStatus.FAILED},
+                        {"run_id": event.meta.get("run_id"), "status": RunStatus.FAILED},
                     )
                 )
                 self._synthesized_terminal_events.add(event_key)
@@ -272,26 +272,26 @@ class StubRunObserver(LifecycleObserver):
                 deduped.append(status)
         return deduped
 
+    @staticmethod
+    def _event_name(event: LifecycleEvent) -> EventName:
+        if event.scope is Scope.PIPELINE and event.kind is EventKind.START:
+            return EventName.PIPELINE_START
+        if event.scope is Scope.PIPELINE and event.kind is not EventKind.START:
+            return EventName.PIPELINE_END
+        if event.scope is Scope.PROCESS and event.kind is EventKind.START:
+            return EventName.PROCESS_START
+        if event.scope is Scope.PROCESS and event.kind is not EventKind.START:
+            return EventName.PROCESS_END
+        if event.scope is Scope.STEP and event.kind is EventKind.START:
+            return EventName.STEP_START
+        if event.scope is Scope.STEP and event.kind is EventKind.ERROR:
+            return EventName.STEP_ERROR
+        return EventName.STEP_END
 
-def _event_name(event: LifecycleEvent) -> EventName:
-    if event.scope is Scope.PIPELINE and event.kind is EventKind.START:
-        return EventName.PIPELINE_START
-    if event.scope is Scope.PIPELINE and event.kind is not EventKind.START:
-        return EventName.PIPELINE_END
-    if event.scope is Scope.PROCESS and event.kind is EventKind.START:
-        return EventName.PROCESS_START
-    if event.scope is Scope.PROCESS and event.kind is not EventKind.START:
-        return EventName.PROCESS_END
-    if event.scope is Scope.STEP and event.kind is EventKind.START:
-        return EventName.STEP_START
-    if event.scope is Scope.STEP and event.kind is EventKind.ERROR:
-        return EventName.STEP_ERROR
-    return EventName.STEP_END
-
-
-def _run_status(event: LifecycleEvent) -> RunStatus | None:
-    if event.status is LifecycleStatus.SUCCESS:
-        return RunStatus.SUCCESS
-    if event.status is LifecycleStatus.FAILURE:
-        return RunStatus.FAILED
-    return None
+    @staticmethod
+    def _run_status(event: LifecycleEvent) -> RunStatus | None:
+        if event.status is LifecycleStatus.SUCCESS:
+            return RunStatus.SUCCESS
+        if event.status is LifecycleStatus.FAILURE:
+            return RunStatus.FAILED
+        return None

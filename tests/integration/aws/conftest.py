@@ -10,7 +10,8 @@ names its own resources with a uuid so reruns never collide.
 from __future__ import annotations
 
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -21,10 +22,12 @@ import yaml
 from botocore.config import Config  # type: ignore[import-untyped]
 from botocore.exceptions import BotoCoreError, ClientError  # type: ignore[import-untyped]
 
+from loom.testing import make
+from tests.helpers.aws import FAKE_KEY, REGION, scrub_aws_environment
+
 URL_ENV_VAR = "LOOM_AWS_IT_URL"
 COMPOSE_COMMAND = "docker compose -f docker-compose.local.yaml up -d localstack"
-REGION = "us-east-1"
-_DUMMY_CREDENTIALS = {"aws_access_key_id": "test", "aws_secret_access_key": "test"}
+_CREDENTIALS = {"aws_access_key_id": FAKE_KEY, "aws_secret_access_key": FAKE_KEY}
 
 AwsClientFactory = Callable[[str], Any]
 ConfigWriter = Callable[[dict[str, Any]], Path]
@@ -41,7 +44,7 @@ def _client(url: str, service: str) -> Any:
         endpoint_url=url,
         region_name=REGION,
         config=Config(connect_timeout=2, read_timeout=10, retries={"total_max_attempts": 1}),
-        **_DUMMY_CREDENTIALS,
+        **_CREDENTIALS,
     )
 
 
@@ -54,7 +57,9 @@ def aws_url() -> str:
             "and export it"
         )
     try:
-        _client(url, "sqs").list_queues()
+        with pytest.MonkeyPatch.context() as patch:
+            scrub_aws_environment(patch)
+            _client(url, "sqs").list_queues()
     except (BotoCoreError, ClientError) as exc:
         pytest.skip(
             f"the AWS emulator at ${URL_ENV_VAR} is not reachable ({type(exc).__name__});"
@@ -63,27 +68,16 @@ def aws_url() -> str:
     return url
 
 
-@pytest.fixture(autouse=True)
-def _emulator_credentials(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """Dummy keys for boto3's chain; region and endpoint can only come from ``aws:``."""
-    monkeypatch.setenv("AWS_ACCESS_KEY_ID", _DUMMY_CREDENTIALS["aws_access_key_id"])
-    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", _DUMMY_CREDENTIALS["aws_secret_access_key"])
-    monkeypatch.setenv("AWS_CONFIG_FILE", str(tmp_path / "no-aws-config"))
-    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(tmp_path / "no-aws-credentials"))
-    for name in (
-        "AWS_PROFILE",
-        "AWS_SESSION_TOKEN",
-        "AWS_ENDPOINT_URL",
-        "AWS_REGION",
-        "AWS_DEFAULT_REGION",
-    ):
-        monkeypatch.delenv(name, raising=False)
-
-
 @pytest.fixture
 def aws(aws_url: str) -> AwsClientFactory:
     """Build a boto3 client on the emulator, to create and inspect what loom uses."""
     return lambda service: _client(aws_url, service)
+
+
+@pytest.fixture
+def sqs(aws: AwsClientFactory) -> Any:
+    """The SQS client of the emulator."""
+    return aws("sqs")
 
 
 @pytest.fixture
@@ -97,3 +91,27 @@ def write_config(tmp_path: Path, aws_url: str) -> ConfigWriter:
         return path
 
     return write
+
+
+@dataclass(frozen=True, slots=True)
+class _Subscribed:
+    topic_arn: str
+    queue_url: str
+
+
+@pytest.fixture
+def subscribed(aws: AwsClientFactory) -> Iterator[_Subscribed]:
+    """A topic whose messages land, raw, in a queue the test reads."""
+    sns, sqs = aws("sns"), aws("sqs")
+    topic_arn = sns.create_topic(Name=unique("loom-it-flows"))["TopicArn"]
+    queue_url = sqs.create_queue(QueueName=unique("loom-it-flow-events"))["QueueUrl"]
+    queue_arn = sqs.get_queue_attributes(QueueUrl=queue_url, AttributeNames=["QueueArn"])
+    sns.subscribe(
+        TopicArn=topic_arn,
+        Protocol="sqs",
+        Endpoint=queue_arn["Attributes"]["QueueArn"],
+        Attributes={"RawMessageDelivery": "true"},
+    )
+    yield make(_Subscribed, topic_arn=topic_arn, queue_url=queue_url)
+    sns.delete_topic(TopicArn=topic_arn)
+    sqs.delete_queue(QueueUrl=queue_url)

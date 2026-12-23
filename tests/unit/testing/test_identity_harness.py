@@ -16,7 +16,7 @@ from loom.core.errors import Unauthenticated
 from loom.core.identity import ANONYMOUS, Identity
 from loom.core.use_case.markers import Caller
 from loom.core.use_case.use_case import UseCase
-from loom.testing.golden import GoldenHarness, serialize_plan
+from loom.testing.golden import GoldenHarness
 from loom.testing.runner import UseCaseTest
 
 _SUBJECT = "user-1"
@@ -29,19 +29,17 @@ class WhoAmIUseCase(UseCase[Any, str]):
         return caller.subject
 
 
-def _caller() -> Identity:
-    return Identity(subject=_SUBJECT, roles=("reader",), mechanism="test")
-
-
 # ---------------------------------------------------------------------------
 # UseCaseTest
 # ---------------------------------------------------------------------------
 
 
 class TestIdentityHarness:
-    async def test_the_runner_executes_as_the_declared_caller(self) -> None:
+    async def test_the_runner_executes_as_the_declared_caller(
+        self, reader_identity: Identity
+    ) -> None:
         """``with_caller`` fills the declared identity parameter."""
-        result = await UseCaseTest(WhoAmIUseCase()).with_caller(_caller()).run()
+        result = await UseCaseTest(WhoAmIUseCase()).with_caller(reader_identity).run()
         assert result == _SUBJECT
 
     async def test_the_runner_can_pin_the_anonymous_path(self) -> None:
@@ -59,9 +57,11 @@ class TestIdentityHarness:
     # GoldenHarness
     # ---------------------------------------------------------------------------
 
-    async def test_the_golden_harness_executes_as_the_declared_caller(self) -> None:
+    async def test_the_golden_harness_executes_as_the_declared_caller(
+        self, reader_identity: Identity
+    ) -> None:
         """Golden runs pin behaviour per caller, not per anonymous request."""
-        result = await GoldenHarness().run(WhoAmIUseCase, identity=_caller())
+        result = await GoldenHarness().run(WhoAmIUseCase, identity=reader_identity)
         assert result == _SUBJECT
 
     async def test_the_golden_harness_fails_closed_without_a_caller(self) -> None:
@@ -73,4 +73,4 @@ class TestIdentityHarness:
     def test_the_plan_snapshot_records_the_caller_binding(self) -> None:
         """A golden plan must show that a use case reads its caller."""
         plan = UseCaseCompiler().compile(WhoAmIUseCase)
-        assert serialize_plan(plan)["caller_binding"] == {"name": "caller"}
+        assert plan.snapshot()["caller_binding"] == {"name": "caller"}

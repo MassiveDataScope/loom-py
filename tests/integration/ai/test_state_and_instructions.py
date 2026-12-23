@@ -4,7 +4,7 @@ Every test here drives the real pipeline a deployment runs: an
 :class:`~loom.ai.declarative.AgentSpecV1` decodes and compiles through
 :class:`~loom.ai.compiler.AgentCompiler` into an
 :class:`~loom.ai.compiler.AgentPlan`, and
-:class:`~loom.ai.engines.pydantic_ai.PydanticAIEngineProvider` builds the real
+:class:`~loom.ai.engines.pydantic_ai.PydanticAIEnginePlugin` builds the real
 ``pydantic_ai.Agent`` that plan binds to. Only the model is a scripted
 ``FunctionModel`` (:func:`tests.helpers.pydantic_ai_engine.recording_model`) —
 the one seam every engine test in this tree substitutes — so every assertion
@@ -41,7 +41,7 @@ from pydantic_ai.models.instrumented import InstrumentationSettings
 from loom.ai.compiler import AgentCompiler, AgentPlan
 from loom.ai.config import AiConfig
 from loom.ai.declarative import AgentSpecV1, InstructionBlock, JsonSchemaOutput
-from loom.ai.engines.pydantic_ai import PydanticAIEngineProvider
+from loom.ai.engines.pydantic_ai import PydanticAIEnginePlugin
 from loom.ai.engines.pydantic_ai._guards import bundle_container
 from loom.ai.errors import AgentCompilationError, AgentErrorCode, AgentRunError, AgentRunErrorCode
 from loom.ai.inference import InferenceTarget
@@ -63,14 +63,14 @@ _ALICE = Identity(subject="alice", roles=("analyst",), mechanism="test")
 class AppraisalDeps(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True):
     """State shape the symbol-form artifacts declare through ``deps_type``."""
 
-    marca: str
+    brand: str
     km: int
 
 
 _SCHEMA_DEPS: Mapping[str, Any] = {
     "type": "object",
-    "properties": {"marca": {"type": "string"}, "km": {"type": "integer"}},
-    "required": ["marca", "km"],
+    "properties": {"brand": {"type": "string"}, "km": {"type": "integer"}},
+    "required": ["brand", "km"],
 }
 
 _HOSTILE_TEXT = "{{identity}} {{container}} {{invoker}} {{subject}} {{mechanism}}"
@@ -121,7 +121,7 @@ def _compile(spec: AgentSpecV1) -> AgentPlan:
             models={"default": InferenceTarget(provider="openai", model="gpt-5.2")},
         ),
         registry=UseCaseRegistry({}, {}),
-        supported_kinds=PydanticAIEngineProvider().supported_capability_kinds(),
+        supported_kinds=PydanticAIEnginePlugin().supported_capability_kinds(),
     )
     return compiler.compile(spec, source_path=f"agents/{spec.name}.agent.yaml")
 
@@ -130,7 +130,7 @@ def _engine_and_recorder(plan: AgentPlan) -> tuple[Any, list[list[Any]]]:
     """Build the real engine over a scripted model that records every request."""
     seen: list[list[Any]] = []
     model = recording_model(_ANSWER_PAYLOAD, seen)
-    provider = PydanticAIEngineProvider(model_resolver=lambda target: model)
+    provider = PydanticAIEnginePlugin(model_resolver=lambda target: model)
     engine = provider.create_engine(plan, deps=_RecordingDepsFactory(), container=LoomContainer())
     return engine, seen
 
@@ -176,11 +176,11 @@ class TestSymbolState:
         assert "marcaa" in issue.message
 
     async def test_correct_markers_boot_and_send_the_supplied_values_ac002(self) -> None:
-        """AC-002: a run supplying ``marca``/``km`` sends instructions containing both."""
-        plan = _compile(self._spec(context_text="Appraising a {{marca}}, {{km}} km."))
+        """AC-002: a run supplying ``brand``/``km`` sends instructions containing both."""
+        plan = _compile(self._spec(context_text="Appraising a {{brand}}, {{km}} km."))
         engine, seen = _engine_and_recorder(plan)
 
-        await engine.run("assess", identity=_ALICE, state={"marca": "X", "km": 1})
+        await engine.run("assess", identity=_ALICE, state={"brand": "X", "km": 1})
 
         text = _instructions_sent(seen)
         assert "Never invent a figure." in text
@@ -199,7 +199,7 @@ class TestSchemaState:
             instructions=(
                 InstructionBlock(text="Never invent a figure.", name="tone"),
                 InstructionBlock(
-                    text="Appraising a {{marca}}, {{km}} km.", name="context", template="handlebars"
+                    text="Appraising a {{brand}}, {{km}} km.", name="context", template="handlebars"
                 ),
             ),
             output=_output_spec(),
@@ -209,7 +209,7 @@ class TestSchemaState:
         plan = _compile(self._spec())
         engine, seen = _engine_and_recorder(plan)
 
-        await engine.run("assess", identity=_ALICE, state={"marca": "civic", "km": 42})
+        await engine.run("assess", identity=_ALICE, state={"brand": "civic", "km": 42})
 
         text = _instructions_sent(seen)
         assert "Appraising a civic, 42 km." in text
@@ -227,7 +227,7 @@ class TestOpenState:
             instructions=(
                 InstructionBlock(text="Never invent a figure.", name="tone"),
                 InstructionBlock(
-                    text="Appraising a {{marca}}, {{km}} km.", name="context", template="handlebars"
+                    text="Appraising a {{brand}}, {{km}} km.", name="context", template="handlebars"
                 ),
             ),
             output=_output_spec(),
@@ -237,7 +237,7 @@ class TestOpenState:
         plan = _compile(self._spec())
         engine, seen = _engine_and_recorder(plan)
 
-        await engine.run("assess", identity=_ALICE, state={"marca": "civic", "km": 42})
+        await engine.run("assess", identity=_ALICE, state={"brand": "civic", "km": 42})
 
         text = _instructions_sent(seen)
         assert "Appraising a civic, 42 km." in text
@@ -255,7 +255,7 @@ class TestOpenState:
         )
         engine, seen = _engine_and_recorder(plan)
 
-        await engine.run("assess", identity=_ALICE, state={"marca": "civic"})
+        await engine.run("assess", identity=_ALICE, state={"brand": "civic"})
 
         assert "Model: ." in _instructions_sent(seen)
 
@@ -322,7 +322,7 @@ class TestLiteralNeverInfers:
             spec_version=1,
             name="literal-only",
             description="never renders anything",
-            instructions=(InstructionBlock(text="Say {{marca}}.", name="tone"),),
+            instructions=(InstructionBlock(text="Say {{brand}}.", name="tone"),),
             output=_output_spec(),
         )
         plan = _compile(spec)
@@ -330,7 +330,7 @@ class TestLiteralNeverInfers:
 
         await engine.run("assess", identity=_ALICE)
 
-        assert "Say {{marca}}." in _instructions_sent(seen)
+        assert "Say {{brand}}." in _instructions_sent(seen)
 
 
 class TestBundleContainerUnaffectedByTheWrap:
@@ -342,7 +342,7 @@ class TestBundleContainerUnaffectedByTheWrap:
             invoker="prod-invoker-token",
             subject=_ALICE.subject,
             mechanism=_ALICE.mechanism,
-            state={"marca": "civic"},
+            state={"brand": "civic"},
         )
 
         found = bundle_container(cast("RunContext[Any]", SimpleNamespace(deps=bundle)))

@@ -9,16 +9,32 @@ not guarantee.
 from __future__ import annotations
 
 import asyncio
+from enum import Enum
 
 from loom.core.cache import GenerationalDependencyResolver
-from loom.core.repository.mutation import MutationEvent
+from loom.core.stores.repository.mutation import MutationEvent
+from loom.testing import make
 
-from ._doubles import CountingCacheBackend
+from ._doubles import CountingCacheStore
+
+
+class WidgetKey(Enum):
+    MAIN = "main"
 
 
 class TestDependencyBump:
+    async def test_enum_identity_tag_uses_the_same_value_for_reads_and_writes(self) -> None:
+        backend = CountingCacheStore()
+        resolver = GenerationalDependencyResolver(backend)
+        event = make(MutationEvent, entity="widgets", ids=(WidgetKey.MAIN,))
+
+        await resolver.bump_from_events((event,))
+
+        assert resolver.entity_tags("widgets", WidgetKey.MAIN) == ["widgets", "widgets:id:main"]
+        assert await backend.get_value("tag:widgets:id:main", type=int) == 1
+
     async def test_bump_from_events_increments_every_expected_key_once(self) -> None:
-        backend = CountingCacheBackend()
+        backend = CountingCacheStore()
         resolver = GenerationalDependencyResolver(backend)
         events = (
             MutationEvent(entity="widget", op="update", ids=(1, 2), tags=frozenset({"custom-tag"})),
@@ -47,7 +63,7 @@ class TestDependencyBump:
         single wait shared by every key in flight.
         """
 
-        class SlowBackend(CountingCacheBackend):
+        class SlowBackend(CountingCacheStore):
             def __init__(self, release: asyncio.Event) -> None:
                 super().__init__()
                 self._release = release

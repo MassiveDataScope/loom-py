@@ -15,15 +15,15 @@ JWT for mutual TLS changes the composition root and nothing else.
 ## The identity
 
 ```python
-from loom.core.identity import Identity, current_identity
+from loom.core.identity import Identity, IdentityContext
 
-identity = current_identity()
+identity = IdentityContext.current().effective
 
-identity.is_authenticated          # False for the anonymous caller
-identity.subject                   # stable caller id, "" when anonymous
-identity.has_role("role_admin")    # exact match, never a prefix
-identity.attribute("email")        # verified string attribute, or None
-identity.mechanism                 # "jwt", "api-key", ... — audit only
+identity.is_authenticated  # False for the anonymous caller
+identity.subject  # stable caller id, "" when anonymous
+identity.has_role("role_admin")  # exact match, never a prefix
+identity.attribute("email")  # verified string attribute, or None
+identity.mechanism  # "jwt", "api-key", ... — audit only
 ```
 
 Two accessors fail closed instead of returning `None`:
@@ -67,7 +67,7 @@ the policy, as role-guarded routes do.
 data and must not reach a log through a stray f-string.
 ```
 
-`current_identity()` never returns `None`: with no authenticated caller it yields
+With no authenticated caller, `IdentityContext.current().effective` yields
 `ANONYMOUS`, so no consumer can mistake "unknown" for "authorized".
 
 ---
@@ -105,7 +105,7 @@ explicitly — the framework never substitutes it.
 The most common use of the caller is not a role check but a data boundary:
 
 ```python
-from loom.core.repository.abc.query import FilterGroup, FilterOp, FilterSpec, QuerySpec
+from loom.core.stores.repository.query import FilterGroup, FilterOp, FilterSpec, QuerySpec
 
 
 def owned_by(query: QuerySpec, subject: str) -> QuerySpec:
@@ -139,14 +139,14 @@ in every use case:
 ```python
 class ReportsInterface(RestInterface[Report]):
     prefix = "/reports"
-    requires_roles = ("report_reader",)          # default for every route
+    requires_roles = ("report_reader",)  # default for every route
     routes = (
         RestRoute(use_case=ListReportsUseCase, method="GET", path="/"),
         RestRoute(
             use_case=PurgeReportsUseCase,
             method="DELETE",
             path="/",
-            requires_roles=("report_admin",),    # route wins over the interface
+            requires_roles=("report_admin",),  # route wins over the interface
         ),
     )
 ```
@@ -163,6 +163,56 @@ Use `requires_roles` for "who may reach this endpoint" and `Caller()` for "what 
 caller may see". They compose: a route can require a role and the use case can still
 narrow the data to the caller's own rows.
 
+## Public routes
+
+A route that must be served without credentials declares it on the route; an
+auto-CRUD interface names the operations it opens:
+
+```python
+class ProductsInterface(RestInterface[Product]):
+    prefix = "/products"
+    auto = True
+    include = ("create", "get", "list")
+    public = ("list", "get")  # create still needs a token
+
+
+class CatalogInterface(RestInterface[Product]):
+    prefix = "/catalog"
+    routes = (RestRoute(use_case=ListFeatured, method="GET", path="/featured", public=True),)
+```
+
+```yaml
+app:
+  rest:
+    interfaces:
+      products:
+        prefix: /products
+        auto: true
+        model: shop.models:Product
+        include: [create, get, list]
+        public: [list, get]
+```
+
+- There is no interface-wide switch. Each public operation is named, so adding an
+  operation to `include` later never publishes it by accident.
+- A public route has no caller. Start-up refuses one that requires roles (on the
+  route or its interface) or whose use case's `execute` declares `Caller()`, and a
+  `public` entry naming an operation the interface does not generate, or set on an
+  interface that generates no CRUD route.
+- `Agent()`, `Mcp()` and `Input()` are accepted on a public route; the handle runs as
+  the anonymous caller.
+- A constructor (of the use case or a dependency) that declares `Caller()` fails
+  closed at run time. Reading `IdentityContext.current().effective` in the
+  use case body returns `ANONYMOUS`. Use a protected route and declare
+  [`Caller()` on `execute()`](#reading-the-caller-from-a-use-case) to require an
+  authenticated caller. For an explicit check on an ambient identity, call
+  `IdentityContext.current().effective.require_subject()`, which raises
+  `Unauthenticated` for `ANONYMOUS`.
+
+A public route never asks the authentication mechanism: a token sent to it is
+ignored, the use case runs as the anonymous caller, and the route keeps answering
+while the mechanism cannot reach its keys.
+
 ---
 
 ## Configuring authentication
@@ -175,7 +225,7 @@ app:
     auth:
       jwt:
         public_keys:
-          "2026-08": {alg: EdDSA, pem: "${ssm:/myapp/jwt/2026-08}"}
+          "2026-08": {alg: EdDSA, pem: "${secrets:jwt_2026_08}"}
         audience: loom-api
         issuer: https://idp.example.com
         roles_claim: loom_roles
@@ -197,8 +247,9 @@ only where developers need it:
 
 | Rule | Where it applies | Why |
 |---|---|---|
-| `audience` declared (`loom.rest.E002`) | staging and production | without it a token minted for another service on the same identity provider is accepted |
-| `issuer` declared (`loom.rest.E003`) | staging and production | without it a token from any issuer holding the key is accepted |
+| `audience` declared (`loom.rest.E002`) | deployed environments | without it a token minted for another service on the same identity provider is accepted |
+| `issuer` declared (`loom.rest.E003`) | deployed environments | without it a token from any issuer holding the key is accepted |
+| One mechanism selected per `auth` section (`loom.rest.E004`) | deployed environments; the configuration decode refuses it always | `jwt` and `custom: true` together leave unclear which mechanism verifies callers |
 | `leeway_seconds` at most 300 | always | a larger leeway silently extends every token's lifetime |
 | HS secret of at least the hash size (32, 48 or 64 bytes for HS256, HS384, HS512), one algorithm per secret | always, verifier and issuer | RFC 7518 §3.2 and RFC 8725 §3.1; the check is on length, not strength, so generate the secret randomly, and a hex or base64 secret needs twice or a third more characters for the same strength |
 | RSA key of at least 2048 bits, signing and published keys | always, verifier and issuer | RFC 7518 §3.3 |
@@ -206,10 +257,10 @@ only where developers need it:
 | A key in a common encoding (PEM, OpenSSH, base64 or base64url DER, JWK) is never an HS secret | always, verifier and issuer | algorithm confusion: whoever holds the public half could sign |
 | Each public key verifies only its own `alg` | `public_keys` entries written as `{alg, pem}` | RFC 8725 §3.1; the token cannot pick the algorithm |
 | A public key is a PEM or OpenSSH public key of the type and curve its algorithm needs | always, at startup | a mismatch would refuse every token; an unparsed key skipped the RSA size check |
-| The resolved audience and issuer are checked against the environment the app is composed for | staging and production, at startup | the static check sees only the written value |
+| The resolved audience and issuer are checked against the environment the app is composed for | deployed environments, at startup | the static check sees only the written value |
 | `accepted_types` | opt-in | an RFC 9068 provider marks access tokens `at+jwt`; declaring it stops an ID token being used as an access token |
 
-The two deployment checks follow `LOOM_ENV`: they do not run in `development` or `test`,
+The deployment checks follow `LOOM_ENV`: they do not run in `local` or `test`,
 and an unset `LOOM_ENV` counts as production. Silencing one is explicit
 (`checks.silenced: [loom.rest.E002]`) and logged. The same rule is applied again at
 startup to the resolved values, so a placeholder that resolves to nothing is refused
@@ -224,32 +275,57 @@ matching config and a token minter.
 
 ### Where a key comes from
 
-The configurator resolves the key; these settings only judge it. Any placeholder works:
-`${file:...}` reads a local file or a cloud object (`s3://`, `gs://`, `abfss://`, the
-same paths `load_config` reads), and `${secrets:...}` or `${ssm:...}` read AWS. A secret
+The configurator resolves the key; these settings only judge it. `${secrets:<name>}`
+reads a secret declared under `secrets` (see [Secrets by service](secrets.md)): an SSM
+parameter, a Secrets Manager secret, or a `file`, a local file or a cloud object
+(`s3://`, `gs://`, `abfss://`, the same paths `ConfigContext.from_yaml` reads). A secret
 lands in a `Secret`, which no repr, log or dump shows. The raw configuration tree still
 holds the resolved text before it is typed, so never dump it whole (for example with
 `OmegaConf.to_yaml(cfg, resolve=True)`): dump typed sections with `dump_config`.
 
 ```yaml
+secrets:
+  jwt_secret: {file: /run/secrets/jwt}
+  jwt_ec_2026: {file: "s3://keys/jwt/ec-2026.pem"}
+
 app:
   rest:
     auth:
       jwt:
-        secret: ${file:/run/secrets/jwt}          # HS*: one algorithm
+        secret: ${secrets:jwt_secret}             # HS*: one algorithm
         algorithms: [HS256]
 ```
+
+Use [detect-secrets](https://github.com/Yelp/detect-secrets) as a pre-commit
+hook to catch literal keys in YAML. `loom check` checks the configuration's
+shape. Startup verifies that the key resolves.
+
+```yaml
+# .pre-commit-config.yaml
+repos:
+  - repo: https://github.com/Yelp/detect-secrets
+    rev: v1.5.0
+    hooks:
+      - id: detect-secrets
+        args: ["--baseline", ".secrets.baseline"]
+```
+
+Run `detect-secrets scan > .secrets.baseline` once, then review and commit the
+baseline. Placeholders such as `secret: ${oc.env:JWT_SECRET}` pass the scan.
+[Gitleaks](https://github.com/gitleaks/gitleaks) is an alternative that can
+also scan Git history. Both scanners miss a key written as a placeholder's
+fallback, so leave the fallback out of secret placeholders.
 
 ```yaml
       jwt:
         public_keys:                               # RS*, PS*, ES*, EdDSA
-          rsa-2025: {alg: RS256, pem: "${ssm:/myapp/jwt/rsa-2025}"}
-          ec-2026:  {alg: ES256, pem: "${file:s3://keys/jwt/ec-2026.pem}"}
+          rsa-2025: {alg: RS256, pem: "${secrets:jwt_rsa_2025}"}
+          ec-2026:  {alg: ES256, pem: "${secrets:jwt_ec_2026}"}
 ```
 
 Each `{alg, pem}` entry verifies only its own algorithm, so `algorithms` is not written
-and a rotation can change the key type under a new `kid`. The released forms still
-load: `secret_path` (a local path or, as `${file:...}` reads, a cloud URI), and `public_keys` entries as PEM text with a shared `algorithms`
+and a rotation can change the key type under a new `kid`. The released form still
+loads: `public_keys` entries as PEM text with a shared `algorithms`
 list, where each key keeps only the algorithms of its own type (an RSA key never takes
 `EdDSA`). One configuration uses one form or the other, never both. Keys are
 read once at startup, so rotating one takes a restart.
@@ -258,12 +334,14 @@ read once at startup, so rotating one takes a restart.
 
 `signing_key` is the key itself, as a `Secret`: a PEM private key for RS*, PS*, ES* and
 EdDSA, a secret of at least the hash size for HS*. Bound from configuration, a
-placeholder resolves it; built in code, wrap it:
+placeholder resolves it; built in code, wrap it. In code the algorithm is a
+`JwtAlgorithm` member (`from loom.http.auth.keys import JwtAlgorithm`); configuration
+writes its value, such as `EdDSA`:
 
 ```python
 config = JwtIssuerConfig(
     signing_key=Secret(Path("/run/secrets/jwt.pem").read_text()),
-    algorithm="EdDSA",
+    algorithm=JwtAlgorithm.EDDSA,
     audience="my-api",
     issuer="my-gateway",
     roles_claim="loom_sql_roles",
@@ -285,7 +363,7 @@ does not fail loudly. Derive it instead:
 ```python
 issuer = JwtIssuerConfig(
     signing_key=Secret(signing_pem),
-    algorithm="EdDSA",
+    algorithm=JwtAlgorithm.EDDSA,
     kid="2026-09",
     audience="orders-api",
     issuer="https://auth.example.com",
@@ -293,71 +371,159 @@ issuer = JwtIssuerConfig(
     typ="at+jwt",
 )
 auth = JwtAuthConfig.for_issuer(
-    issuer, previous_keys={"2026-08": JwtPublicKey(alg="EdDSA", pem=previous_public_pem)}
+    issuer,
+    previous_keys={
+        "2026-08": JwtPublicKey(alg=JwtAlgorithm.EDDSA, pem=Secret(previous_public_pem))
+    },
 )
 ```
 
 Everything that must match is read from the issuer settings, so the verifier cannot
 drift from them: the key, algorithm, audience, issuer, roles claim and `typ`. Only
-what belongs to the verifier is passed apart: `previous_keys`, the clock-skew
-`leeway_seconds` and `exclude_paths`. `previous_keys` keeps the earlier `kid`
+what belongs to the verifier is passed apart: `previous_keys` and the clock-skew
+`leeway_seconds`. `previous_keys` keeps the earlier `kid`
 published for one rotation window; it is public material, so unlike the signing key
 it is safe to carry as a value, and each one names its own algorithm. A symmetric
 issuer shares its secret instead.
 
 ### A mechanism of your own
 
-Implement {class}`~loom.rest.auth.Authenticator` and hand it to `create_app`:
+Implement {class}`~loom.http.auth.abc.Authenticator` and bind it in an installer
+in a package listed in `app.packages`. This example gives one service account a
+shared API key and checks the configured credential before serving.
 
 ```python
+from contextlib import nullcontext
+from hmac import compare_digest
+
+import httpx
+
+from loom.core.di.container import LoomContainer
+from loom.core.di.installer import ConfiguredInstaller
 from loom.core.identity import Identity
-from loom.rest.auth import Authenticator, RequestCredentials
+from loom.core.model import LoomFrozenStruct
+from loom.core.model.redaction import Secret
+from loom.core.resources import Resource
+from loom.http.auth.abc import Authenticator, RequestCredentials
+from loom.http.auth.errors import InvalidCredentials
+
+
+class ApiKeySettings(LoomFrozenStruct):
+    api_key: Secret[str]
+    verification_url: str
+
+    def __post_init__(self) -> None:
+        if len(self.api_key.reveal()) < 32:
+            raise ValueError("The configured API key must be at least 32 characters.")
 
 
 class ApiKeyAuthenticator:
     name = "api-key"
-    provides_roles = True
+    provides_roles = False
+    www_authenticate = 'ApiKey header="X-API-Key"'
 
-    def __init__(self, keys: KeyStore) -> None:
-        self._keys = keys
+    def __init__(self, settings: ApiKeySettings) -> None:
+        self._settings = settings
+
+    async def verify_credential(self) -> None:
+        async with httpx.AsyncClient(timeout=5) as client:
+            response = await client.get(
+                self._settings.verification_url,
+                headers={"X-API-Key": self._settings.api_key.reveal()},
+            )
+            response.raise_for_status()
 
     async def authenticate(self, credentials: RequestCredentials) -> Identity | None:
         key = credentials.header("x-api-key")
-        owner = await self._keys.owner_of(key) if key else None
-        if owner is None:
-            return None                      # a refusal, with no reason attached
-        return Identity(
-            subject=owner.id,
-            roles=owner.roles,
-            attributes={"email": owner.email},
-            mechanism=self.name,
-        )
+        if key is None:
+            return None
+        if not compare_digest(key.encode(), self._settings.api_key.reveal().encode()):
+            raise InvalidCredentials()
+        return Identity(subject="orders-client", mechanism=self.name)
 
 
-# config/app.yaml declares it: app.rest.auth.custom: true
-app = create_app("config/app.yaml", authenticator=ApiKeyAuthenticator(store))
+class ApiKeyInstaller(ConfiguredInstaller[ApiKeySettings]):
+    section = "acme.api_key"
+    settings_type = ApiKeySettings
+
+    def __init__(self, settings: ApiKeySettings) -> None:
+        super().__init__(settings)
+        self._keys = ApiKeyAuthenticator(settings)
+
+    def install(self, container: LoomContainer) -> None:
+        container.register_instance(Authenticator, self._keys)
+
+    def resources(self, container: LoomContainer) -> tuple[Resource, ...]:
+        return (Resource(name="api-keys", manager=nullcontext, check=self._keys.verify_credential),)
 ```
 
-The configuration names the mechanism: `app.rest.auth.custom: true` says an
-authenticator is passed in code, so `loom check --deploy` sees authentication
-the way `create_app` builds it. `create_app` refuses an `authenticator`
-without `custom: true`, `custom: true` without an `authenticator`, and
-`custom: true` beside `app.rest.auth.jwt`.
+One installer binds `Authenticator`; a later registration of the same key
+replaces the earlier one, as for any container key.
+
+With the installer in `shop.auth`, merge the following into the application
+configuration. Add `shop.auth` alongside the packages that declare the routes.
+
+```yaml
+acme:
+  api_key:
+    api_key: "${secrets:shop_api_key}"
+    verification_url: "https://keys.example.com/verify"
+app:
+  packages: [shop.orders, shop.auth]
+  rest:
+    auth:
+      custom: true
+```
+
+Start the configured application with `create_app("config/app.yaml")`. A named
+Lambda HTTP function can select the same binding with `trigger.auth.custom: true`.
+
+- Use `register_instance` for a credential holder with a cheap, I/O-free
+  constructor. A factory binding must use `scope=Scope.APPLICATION`.
+- Use the resource's `check=` for startup verification and raise on failure.
+  `readiness=` supplies a health probe. `loom deploy verify` composes the
+  application and checks the authenticator's contract without opening resources.
+- Every function that collects the installer resolves its settings and runs
+  its startup resource check. This includes functions that select JWT and
+  functions that run jobs.
+
+`loom check --deploy` validates the selectors and the installer's configuration
+as written, without resolving the key. The settings struct validates the key
+length when the key is available. The startup resource check contacts the
+verification endpoint with the resolved credential. After sealing the
+container, composition requires an application-scoped binding when
+`custom: true` is selected. Its `authenticate` must be declared with `async def`. A synchronous function that
+returns an awaitable fails composition. JWT uses its own verifier regardless of
+the binding. With neither selector the application authenticates no caller.
+A single `auth` section can select at most one mechanism.
 
 - `RequestCredentials` exposes headers (case-insensitive), path and peer address —
   and deliberately not the body, which would have to be buffered before deciding
   whether the caller exists at all.
-- Returning `None` is a refusal. It carries no reason on purpose: the `401` must not
-  say which part of the credentials failed.
-- Raising {class}`~loom.rest.auth.AuthenticationUnavailable` means the credentials
+- The mechanism alone says whether a credential was presented; loom never guesses it
+  from a header. Return `None` when the request presents nothing it reads, and raise
+  {class}`~loom.http.auth.errors.InvalidCredentials` when it presented a credential the
+  mechanism refuses. A refusal can set `InvalidCredentials(www_authenticate=...)`
+  to send a challenge specific to that refusal. Keep credentials, subjects and
+  reasons for refusal out of the challenge. Clients see both the default and
+  refusal-specific challenges on the wire. Varying them by account or failure
+  reason can reveal private data or let callers probe which accounts exist
+  and why verification failed. Use only public scheme parameters and generic
+  error codes.
+- `www_authenticate` supplies the mechanism's default challenge. Use a single ASCII
+  [RFC 9110 §11.3 challenge](https://www.rfc-editor.org/rfc/rfc9110.html#section-11.3).
+  Loom captures and validates it during composition. A missing or invalid value
+  fails application startup. ASCII lets the same value pass through the ASGI
+  response and Lambda's API Gateway adapter.
+- Raising {class}`~loom.http.auth.errors.AuthenticationUnavailable` means the credentials
   cannot be checked right now — the identity provider's key set, the key store or a
   revocation list is unreachable. The request answers `503` with
   `code: service_unavailable`, a fixed message and the `trace_id`, and no
   `WWW-Authenticate` challenge, so clients keep credentials that are still valid. The
   exception's message and its chained cause go to the server log at `WARNING`, never
   to the caller. Raised outside an authenticator — from a use case, for instance —
-  {class}`~loom.rest.errors.HttpErrorMapper` answers `503` with a fixed message and
-  logs the exception's, like any `5xx` `LoomError`. Any other exception from an authenticator keeps
+  {class}`~loom.http.errors.HttpErrorMapper` answers `503` with a fixed message and
+  logs the exception's, like any `5xx` `CodedError`. Any other exception from an authenticator keeps
   answering `500`.
 
   ```python
@@ -368,30 +534,122 @@ without `custom: true`, `custom: true` without an `authenticator`, and
   ```
 - `provides_roles` is read by startup gates — a role-based SQL endpoint refuses to
   mount behind a mechanism that issues no role.
-- The authenticator argument is mutually exclusive with `app.rest.auth.jwt`: two
-  mechanisms would mean two sources of truth for the caller.
 
 Everything else — `requires_roles`, `Caller()`, SQL role resolution — works unchanged,
 because none of it knows what a token is.
 
-### Paths served without authentication
+### Where authentication is decided
 
-Left unset, `exclude_paths` follows the paths the application actually publishes —
-`docs_url`, `redoc_url`, `openapi_url`, the metrics endpoint when enabled and
-`/health` — instead of a hardcoded list that goes stale the moment an operator moves
-Swagger. An explicit list replaces that detection entirely, so it must name `/health`
-itself for the readiness probe to stay anonymous.
+The authentication middleware decides nothing: it leaves the request's caller on the
+request, unverified. The route the router matched decides. A private REST,
+documentation, health or metrics route is wrapped in its lock, which verifies the
+caller before the framework resolves its path parameters, query or body, so a refused
+request never learns whether its input was valid; a public route never asks. The SQL,
+agent and A2A routes resolve nothing before their handler, so they ask the same lock on
+its first line, before they read the body or look the agent up. Nothing compares paths outside the router, so the route that answers and
+the decision cannot disagree, whatever a proxy prefixes.
 
-```{warning}
-Exclusions are matched by the **router**, not by string comparison. A route declared
-as `/{tenant}` answers `/openapi.json` too, so excluding the schema would serve a
-business route with no credentials at all. `create_app` walks the registered routes at
-startup and refuses to boot when an exclusion is captured that way.
+The REST handler asks the lock again before it reads anything, so a route keeps its
+answer when its wrapper is lost: `app.include_router(router)` copies the routes and
+drops the wrapped app, so the refusal then comes from the handler, after FastAPI has
+resolved the parameters it declares; `app.mount("/prefix", sub_app)` keeps the wrapper.
+
+| Request to a private route | Answer |
+| --- | --- |
+| Nothing the mechanism reads | `401` with the mechanism's default challenge, `Bearer` for JWT |
+| A credential the mechanism refuses (`InvalidCredentials`) | `401` with the refusal's challenge if supplied, otherwise the mechanism's default. JWT supplies `Bearer error="invalid_token"`. |
+| The mechanism cannot decide (`AuthenticationUnavailable`) | `503`, no challenge |
+
+Loom's exception handlers fill a missing `WWW-Authenticate` on any `401` they
+serve, including a use-case failure or a raised `HTTPException(401)`. They use
+the mounted mechanism's default, or `Bearer` when no mechanism is mounted.
+An explicit challenge takes precedence, and RFC 9470 step-up responses use
+`Bearer`. Hand-written routes that return `Response(status_code=401)` supply
+their own header.
+
+Every refusal carries the same message, so the answer is no oracle. The refusal is
+logged at `INFO` as `loom.http.authentication_refused` with the method and the route
+template, never the credential; an outage is logged at `WARNING` with its cause. The
+mechanism is asked at most once per request, however many readers ask.
+
+Each surface reads its own setting:
+
+| Surface | Setting | Default |
+| --- | --- | --- |
+| REST routes | `public` on the route (or the operation of an auto-CRUD interface) | private |
+| `/health` | `app.rest.health_public` | public |
+| OpenAPI schema and documentation pages | `app.rest.docs_public` | public |
+| Prometheus metrics | `observability.prometheus.public` | public |
+| SQL endpoints | none: private whenever the application authenticates | private |
+| Agent run, stream and health, A2A | `allow_anonymous` on the agent endpoint | private |
+
+`exclude_paths` has been removed: an `app.rest.auth` or `app.rest.auth.jwt` section that
+still names it fails at startup. Use the settings above instead.
+
+A path loom is asked to lock that matches no route fails at startup too, so no surface
+is left open by a mistyped path.
+
+An agent that allows anonymous callers asks the mechanism too, once per request, so an
+API key or a client certificate works like a bearer token. It runs as `ANONYMOUS` when
+the mechanism reads nothing, and as the verified caller otherwise; a credential the
+mechanism refuses answers `401` with the same challenge as on a private route,
+and an unavailable mechanism answers `503`. Its health shows its `checks` to
+a verified caller only.
+
+The lock answers after routing, so a request to a path no route serves gets `404`, a
+method the path does not serve `405`, and a path missing its trailing slash a `307`
+redirect, before any credential is asked for. These answers tell an anonymous caller
+which paths exist; this is accepted, since the route table is the application's public
+shape and no response carries data from behind the lock.
+
+Routes added to the application by hand are not locked by loom. A handler that needs
+a caller asks the same lock on its first line:
+
+```python
+from loom.http.auth.middleware import RequestCaller
+
+
+@app.get("/reports/{report_id}")
+async def report(request: Request, report_id: str) -> Report:
+    identity = await RequestCaller.from_scope(request.scope).identity_for(
+        "/reports/{report_id}", is_locked=True
+    )
+    ...
 ```
 
-An authenticated application that still publishes its OpenAPI document anonymously
-gets a startup warning: the schema lists every route, parameter and field. Set
-`app.rest.openapi_url: null` (with `docs_url` and `redoc_url`) in production.
+In a deployed environment, an application that authenticates refuses to start while a
+route added by hand is not declared (`loom.rest.E006`). List every such path, private or
+public, once you have checked it:
+
+```yaml
+app:
+  rest:
+    custom_routes:
+      - /reports/{report_id}
+      - /status
+```
+
+A mounted application or router is listed by its mount path. The check runs at start-up,
+not in `loom check`, because these routes exist only once the application is built. It
+covers paths, not dependencies or middlewares, and it is a reminder, not a lock: it does not see a
+route added after start-up, for example in the lifespan of an included router, and a server that
+runs with its lifespan off skips it with the rest of loom's start-up.
+
+A middleware of your own that wants the caller reads it with
+`await RequestCaller.from_scope(scope).identity()`: it is verified once and kept for the
+request, and is `ANONYMOUS` when the credentials verify no one. WebSocket scopes carry
+no caller.
+
+Deploy check `loom.rest.W001` reads `app.rest.docs_url`, `redoc_url`, and
+`openapi_url` as written. A URL omitted from the configuration counts as
+published, even when `docs_public: false` locks the pages or a null
+`openapi_url` prevents them from being mounted. Set all three URLs to `null`
+to withhold the schema and documentation, or set `app.rest.docs_public: false`
+to serve them only to authenticated callers.
+
+Deploy check `loom.rest.W003` reports enabled Prometheus metrics on a FastAPI
+API when scrapes can be anonymous. Set `observability.prometheus.public` to
+the boolean `false` to require credentials.
 
 ---
 
@@ -413,9 +671,13 @@ app:
   with no end takes the worker down. The cap is enforced by a middleware — it covers
   routes the application mounted by hand too — and endpoints with a stricter budget,
   such as the SQL one, apply theirs on top.
-- **Pagination.** `?limit=` is clamped to `RestApiDefaults.max_limit` (1000 by
-  default) and `?page=` must be a positive integer; anything else answers `400`
-  instead of reaching the database as a full scan.
+- **Pagination.** Both adapters clamp the requested limit, or the default of 50
+  when `?limit=` is omitted, to `app.rest.defaults.max_limit` (1000 by default).
+  FastAPI advertises the same maximum and effective default in OpenAPI.
+  Nonpositive `limit` or `page` values return `400`. A route that resolves to
+  `cursor` needs a codec configured under `stores.settings.cursors` before the
+  application can start. Explicit `pagination_mode: offset` on a route takes
+  precedence over an inherited cursor mode.
 - **CORS** is only mounted when the section exists. `allow_origins: ["*"]` together
   with `allow_credentials: true` fails at config parse: Starlette does not reject that
   pair, it starts reflecting the caller's `Origin` and allowing credentials, which
@@ -426,18 +688,21 @@ app:
   `[A-Za-z0-9._-]{1,128}`; anything else is replaced by a generated one, because the
   value is echoed back and reaches every log line.
 
-Fields of your own — an audit `request_id`, a tenant — join every log line the same
-way through `loom.core.logger.log_context`, without importing the logging backend.
+Fields of your own — an audit `request_id`, a tenant — join every log record the same
+way through `loom.core.logger.log_context`, whoever emits it (see the
+[logging guide](../guides/logging.md)).
 The values belong to the current task, so concurrent requests never see each other's,
 and each key regains its previous value when the block exits, even by exception:
 
 ```python
-from loom.core.logger import get_logger, log_context
+import logging
 
-logger = get_logger(__name__)
+from loom.core.logger import log_context
+
+logger = logging.getLogger(__name__)
 
 with log_context(request_id=audit_request_id):
-    logger.info("audit.recorded")  # carries request_id; stdlib records too, once configure_logging has run
+    logger.info("audit.recorded")  # carries request_id
 ```
 
 ---
@@ -450,10 +715,10 @@ envelope:
 ```python
 class ExportUseCase(UseCase[Export, None]):
     async def execute(self, jobs: JobService = ..., caller: Identity = Caller()) -> None:
-        jobs.dispatch(BuildExportJob, payload={"format": "csv"})
+        jobs.dispatch_after_commit(BuildExportJob, payload={"format": "csv"})
 ```
 
-`dispatch` captures the caller at registration time, the worker republishes it for the
+`dispatch_after_commit` captures the caller at registration time, the worker republishes it for the
 whole task and hands it to the executor, and a job dispatching another job propagates
 the same caller onward.
 
@@ -490,16 +755,19 @@ forgot to state whose request it is would otherwise be vacuous.
 source of truth for a security decision, sitting next to the identity context — and two
 sources of truth for who the caller is were the defect this design closes.
 
-| Before | Now |
-|--------|-----|
-| `request.scope["state"]["jwt_claims"]["sub"]` | `current_identity().subject` |
-| `jwt_claims["email"]` | `current_identity().attribute("email")` |
-| `jwt_claims.get("loom_roles", [])` | `current_identity().roles` |
-| reading claims inside `execute()` | declaring `caller: Identity = Caller()` |
+Within a use-case run, read the caller from `IdentityContext.current().effective`.
+Middleware and hand-added routes read it with
+`await RequestCaller.from_scope(scope).identity()`.
+
+| Before | Now, inside a use-case run | Now, in a middleware or hand-added route |
+|--------|-----|-----|
+| `request.scope["state"]["jwt_claims"]["sub"]` | `IdentityContext.current().effective.subject` | `(await RequestCaller.from_scope(scope).identity()).subject` |
+| `jwt_claims["email"]` | `IdentityContext.current().effective.attribute("email")` | `(await ...identity()).attribute("email")` |
+| `jwt_claims.get("loom_roles", [])` | `IdentityContext.current().effective.roles` | `(await ...identity()).roles` |
+| reading claims inside `execute()` | declaring `caller: Identity = Caller()` | not applicable |
 
 Other renames in the same change:
 
 - `auth: jwt` → `auth: identity`; `jwt` is no longer accepted.
-- The `401` error code is now `unauthenticated`, matching
-  `ErrorCode`, and the response carries a
-  `WWW-Authenticate: Bearer` challenge.
+- The `401` error code is now `unauthenticated`, matching `ErrorCode`.
+  The response carries the applicable `WWW-Authenticate` challenge.

@@ -1,4 +1,4 @@
-"""Unit tests for loom.rest.config — app.rest.interfaces conversion."""
+"""Unit tests for loom.rest._config — app.rest.interfaces conversion."""
 
 from __future__ import annotations
 
@@ -9,21 +9,27 @@ from typing import Any
 import msgspec
 import pytest
 
-from loom.core.engine.compiler import UseCaseCompiler
-from loom.core.model import BaseModel, ColumnField
+from loom.core.config import ConfigContext
+from loom.core.errors import InvalidValue
+from loom.core.model import BaseModel, LoomStruct
 from loom.core.use_case.use_case import UseCase
-from loom.rest.compiler import InterfaceCompilationError, RestInterfaceCompiler, RouteSources
-from loom.rest.config import (
+from loom.rest._config import (
     RestInterfaceConfig,
     RestInterfaceConfigError,
     RestRouteConfig,
-    build_interfaces_from_config,
     validate_disable_routes_config,
     validate_interfaces_config,
 )
+from loom.rest._discovery import RestRoutes
+from loom.rest._selection import InterfaceCompilationError, RouteSources
 from loom.rest.model import ALL, RestInterface, RestRoute
+from loom.testing import make
+from tests.helpers.composition import composition_project
+from tests.unit.core._doubles import RecordEvent
+from tests.unit.rest.doubles import PingUseCase, Ticket, TicketConfig
 
 _MODULE = __name__
+_AGENTS_SO_THE_SCAN_IS_NOT_EMPTY = "agents/*.yaml"
 
 # Fields RestRoute/RestRouteConfig declare besides the three required ones
 # (use_case, method, path) — used by TestFieldDefaultsMatchThePythonRoute to
@@ -31,126 +37,195 @@ _MODULE = __name__
 _ROUTE_REQUIRED_FIELDS = frozenset({"use_case", "method", "path"})
 
 
-class Ticket(BaseModel):
-    __tablename__ = "rest_config_unit_tickets"
-
-    id: int = ColumnField(primary_key=True, autoincrement=True)
-    title: str = ColumnField(length=80)
+class TicketDraft(LoomStruct):
+    title: str
 
 
-class PingUseCase(UseCase[Any, str]):
-    async def execute(self, **kwargs: Any) -> str:
-        return "pong"
+class FindTicket(UseCase[Ticket, Ticket | None]):
+    async def execute(self, **kwargs: Any) -> Ticket | None:
+        return None
+
+
+class FindTicketAgain(FindTicket):
+    """Inherits the model of its parent."""
+
+
+class _SkipsInitSubclass:
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        """Leave the model of the subclass unresolved."""
+
+
+class FindTicketUnresolved(_SkipsInitSubclass, UseCase[Ticket, Ticket | None]):
+    async def execute(self, **kwargs: Any) -> Ticket | None:
+        return None
+
+
+class CheckDraft(UseCase[TicketDraft, bool]):
+    async def execute(self, **kwargs: Any) -> bool:
+        return True
+
+
+class ReadRecordEvent(UseCase[RecordEvent, bool]):
+    async def execute(self, **kwargs: Any) -> bool:
+        return True
 
 
 class NotAUseCase:
     """A plain class the ``use_case`` reference must not accept."""
 
 
-class TestBuildInterfacesFromConfig:
-    def test_produces_a_real_rest_interface_subclass(self) -> None:
-        cfg = {
-            "pings": RestInterfaceConfig(
-                prefix="/pings",
-                routes=(
-                    RestRouteConfig(use_case=f"{_MODULE}:PingUseCase", method="GET", path="/"),
-                ),
-            )
+class TestModelsOfConfigInterfaces:
+    @pytest.mark.parametrize(
+        ("use_cases", "models"),
+        [
+            pytest.param([FindTicket, FindTicketAgain], (Ticket,), id="shared-model"),
+            pytest.param([FindTicketUnresolved], (), id="unresolved-model"),
+            pytest.param([CheckDraft], (), id="struct-that-is-not-a-model"),
+            pytest.param([ReadRecordEvent], (), id="model-without-own-table"),
+        ],
+    )
+    def test_the_use_cases_and_their_models_are_composed(
+        self, use_cases: list[type[UseCase[Any, Any]]], models: tuple[type[BaseModel], ...]
+    ) -> None:
+        routes = [
+            {"use_case": f"{_MODULE}:{use_case.__name__}", "method": "GET", "path": f"/{index}"}
+            for index, use_case in enumerate(use_cases)
+        ]
+        interfaces = {"tickets": {"prefix": "/tickets", "routes": routes}}
+        app = {
+            "name": "demo",
+            "agents": [_AGENTS_SO_THE_SCAN_IS_NOT_EMPTY],
+            "rest": {"interfaces": interfaces},
         }
 
-        built = build_interfaces_from_config(cfg)
+        components = RestRoutes(
+            composition_project(ConfigContext.from_dict({"app": app}))
+        ).components
 
-        assert len(built) == 1
-        (interface,) = built
+        assert (components.models, components.use_cases) == (models, tuple(use_cases))
+
+    def test_an_app_declaring_only_yaml_auto_interfaces_is_served(self) -> None:
+        interfaces = {"tickets": {"prefix": "/tickets", "auto": True, "model": f"{_MODULE}:Ticket"}}
+        app = {"name": "demo", "rest": {"interfaces": interfaces}}
+
+        selection = RestRoutes(
+            composition_project(ConfigContext.from_dict({"app": app}))
+        ).select_routes()
+
+        assert ("GET", "/tickets/") in selection.published_keys
+
+
+class TestBuildInterfacesFromConfig:
+    def test_produces_a_real_rest_interface_subclass(self) -> None:
+        app = {
+            "name": "demo",
+            "agents": [_AGENTS_SO_THE_SCAN_IS_NOT_EMPTY],
+            "rest": {
+                "interfaces": {
+                    "pings": {
+                        "prefix": "/pings",
+                        "routes": [
+                            {"use_case": f"{_MODULE}:PingUseCase", "method": "GET", "path": "/"},
+                        ],
+                    },
+                },
+            },
+        }
+
+        built = RestRoutes(
+            composition_project(ConfigContext.from_dict({"app": app}))
+        ).select_routes()
+
+        (served,) = built.config
+        interface = served.interface
         assert issubclass(interface, RestInterface)
         assert interface.prefix == "/pings"
         assert len(interface.routes) == 1
         assert interface.routes[0].use_case is PingUseCase
         assert interface.routes[0].method == "GET"
 
-    def test_auto_crud_resolves_the_model_reference(self) -> None:
-        cfg = {
-            "tickets": RestInterfaceConfig(prefix="/tickets", auto=True, model=f"{_MODULE}:Ticket")
-        }
+    def test_auto_crud_resolves_the_model_reference(self, ticket_config: TicketConfig) -> None:
+        interface = ticket_config().build_interface("tickets")
 
-        (interface,) = build_interfaces_from_config(cfg)
+        assert (interface.model, interface.auto_crud_model()) == (Ticket, Ticket)
+        assert len(interface.declared_routes()) == 5
 
-        assert interface.auto_crud_model is Ticket
-        assert len(interface.routes) == 5
+    def test_explicit_routes_take_precedence_over_auto(
+        self, ping_route_config: RestRouteConfig, ticket_config: TicketConfig
+    ) -> None:
+        interface = ticket_config(routes=(ping_route_config,)).build_interface("tickets")
 
-    def test_explicit_routes_take_precedence_over_auto(self) -> None:
-        cfg = {
-            "tickets": RestInterfaceConfig(
-                prefix="/tickets",
-                auto=True,
-                model=f"{_MODULE}:Ticket",
-                routes=(
-                    RestRouteConfig(use_case=f"{_MODULE}:PingUseCase", method="GET", path="/"),
-                ),
-            )
-        }
+        assert len(interface.declared_routes()) == 1
+        assert interface.auto_crud_model() is None
 
-        (interface,) = build_interfaces_from_config(cfg)
+    def test_public_marks_the_named_generated_operations(self, ticket_config: TicketConfig) -> None:
+        cfg = ticket_config(public=("list", "get"))
 
-        assert len(interface.routes) == 1
-        assert interface.auto_crud_model is None
+        routes = cfg.build_interface("tickets").declared_routes()
+
+        assert tuple(route.public for route in routes) == (False, True, True, False, False)
+
+    def test_a_public_route_entry_builds_a_public_route(
+        self, ping_route_config: RestRouteConfig
+    ) -> None:
+        route = msgspec.structs.replace(ping_route_config, public=True)
+        cfg = make(RestInterfaceConfig, prefix="/pings", routes=(route,))
+
+        (built,) = cfg.build_interface("pings").routes
+
+        assert built.public is True
 
 
 class TestReferenceErrors:
     def test_unresolvable_use_case_module_raises(self) -> None:
-        cfg = {
-            "pings": RestInterfaceConfig(
-                prefix="/pings",
-                routes=(RestRouteConfig(use_case="no.such.module:Ping", method="GET", path="/"),),
-            )
-        }
+        cfg = make(
+            RestInterfaceConfig,
+            prefix="/pings",
+            routes=(make(RestRouteConfig, use_case="no.such.module:Ping", method="GET", path="/"),),
+        )
 
         with pytest.raises(RestInterfaceConfigError, match="pings"):
-            build_interfaces_from_config(cfg)
+            cfg.build_interface("pings")
 
     def test_use_case_reference_resolving_to_a_non_use_case_raises(self) -> None:
-        cfg = {
-            "pings": RestInterfaceConfig(
-                prefix="/pings",
-                routes=(
-                    RestRouteConfig(use_case=f"{_MODULE}:NotAUseCase", method="GET", path="/"),
-                ),
-            )
-        }
+        cfg = make(
+            RestInterfaceConfig,
+            prefix="/pings",
+            routes=(
+                make(RestRouteConfig, use_case=f"{_MODULE}:NotAUseCase", method="GET", path="/"),
+            ),
+        )
 
         with pytest.raises(RestInterfaceConfigError, match="UseCase subclass"):
-            build_interfaces_from_config(cfg)
+            cfg.build_interface("pings")
 
-    def test_auto_without_a_model_reference_raises(self) -> None:
-        cfg = {"tickets": RestInterfaceConfig(prefix="/tickets", auto=True)}
+    def test_auto_without_a_model_reference_raises(self, ticket_config: TicketConfig) -> None:
+        cfg = ticket_config(model="")
 
         with pytest.raises(RestInterfaceConfigError, match="'model'"):
-            build_interfaces_from_config(cfg)
+            cfg.build_interface("tickets")
 
-    def test_model_reference_resolving_to_a_non_type_raises(self) -> None:
-        cfg = {
-            "tickets": RestInterfaceConfig(prefix="/tickets", auto=True, model=f"{_MODULE}:_MODULE")
-        }
+    def test_model_reference_resolving_to_a_non_type_raises(
+        self, ticket_config: TicketConfig
+    ) -> None:
+        cfg = ticket_config(model=f"{_MODULE}:_MODULE")
 
         with pytest.raises(RestInterfaceConfigError, match="does not resolve to a class"):
-            build_interfaces_from_config(cfg)
+            cfg.build_interface("tickets")
 
 
 class TestStructuralErrorsNameTheConfigEntry:
     """L6: an empty prefix/routes names the config entry, not a class nobody wrote."""
 
-    def test_empty_prefix_names_the_config_entry(self) -> None:
-        cfg = {
-            "pings": RestInterfaceConfig(
-                prefix="",
-                routes=(
-                    RestRouteConfig(use_case=f"{_MODULE}:PingUseCase", method="GET", path="/"),
-                ),
-            )
-        }
+    def test_empty_prefix_names_the_config_entry(self, ping_route_config: RestRouteConfig) -> None:
+        cfg = make(
+            RestInterfaceConfig,
+            prefix="",
+            routes=(ping_route_config,),
+        )
 
         with pytest.raises(RestInterfaceConfigError) as excinfo:
-            build_interfaces_from_config(cfg)
+            cfg.build_interface("pings")
         message = str(excinfo.value)
         assert "app.rest.interfaces.pings" in message
         assert "'prefix'" in message
@@ -159,81 +234,92 @@ class TestStructuralErrorsNameTheConfigEntry:
     def test_empty_routes_without_auto_names_the_config_entry_and_advises_auto_or_routes(
         self,
     ) -> None:
-        cfg = {"pings": RestInterfaceConfig(prefix="/pings")}
+        cfg = make(RestInterfaceConfig, prefix="/pings")
 
         with pytest.raises(RestInterfaceConfigError) as excinfo:
-            build_interfaces_from_config(cfg)
+            cfg.build_interface("pings")
         message = str(excinfo.value)
         assert "app.rest.interfaces.pings" in message
         assert "'routes'" in message
         assert "RestRoute" not in message  # no advice to declare a Python RestRoute
 
-    def test_auto_with_no_routes_and_a_model_is_not_rejected_here(self) -> None:
+    def test_auto_with_no_routes_and_a_model_is_not_rejected_here(
+        self, ticket_config: TicketConfig
+    ) -> None:
         """auto=True defers the emptiness question to CRUD generation, not this guard."""
-        cfg = {
-            "tickets": RestInterfaceConfig(prefix="/tickets", auto=True, model=f"{_MODULE}:Ticket")
-        }
+        interface = ticket_config().build_interface("tickets")
 
-        (interface,) = build_interfaces_from_config(cfg)
+        assert len(interface.declared_routes()) == 5
 
-        assert len(interface.routes) == 5
-
-    def test_partial_include_typo_names_the_unknown_operation(self) -> None:
+    def test_partial_include_typo_names_the_unknown_operation(
+        self, ticket_config: TicketConfig
+    ) -> None:
         """M2: a typo among otherwise-valid names must not be silently dropped."""
-        cfg = {
-            "tickets": RestInterfaceConfig(
-                prefix="/tickets",
-                auto=True,
-                model=f"{_MODULE}:Ticket",
-                include=("craete", "get"),
-            )
-        }
+        cfg = ticket_config(include=("craete", "get"))
 
         with pytest.raises(RestInterfaceConfigError) as excinfo:
-            build_interfaces_from_config(cfg)
+            cfg.build_interface("tickets")
         message = str(excinfo.value)
         assert "app.rest.interfaces.tickets" in message
         assert "'include'" in message
         assert "craete" in message
         assert "create" in message  # listed among the valid operations
 
-    def test_include_with_only_typos_names_the_unknown_operation(self) -> None:
+    def test_include_with_only_typos_names_the_unknown_operation(
+        self, ticket_config: TicketConfig
+    ) -> None:
         """M2: an all-typo 'include' must not fall through to the empty-routes advice."""
-        cfg = {
-            "tickets": RestInterfaceConfig(
-                prefix="/tickets",
-                auto=True,
-                model=f"{_MODULE}:Ticket",
-                include=("craete",),
-            )
-        }
+        cfg = ticket_config(include=("craete",))
 
         with pytest.raises(RestInterfaceConfigError) as excinfo:
-            build_interfaces_from_config(cfg)
+            cfg.build_interface("tickets")
         message = str(excinfo.value)
         assert "app.rest.interfaces.tickets" in message
         assert "'include'" in message
         assert "craete" in message
         assert "RestInterface" not in message  # no generated-class name leaks in
 
-    def test_model_without_auto_is_rejected_rather_than_silently_ignored(self) -> None:
+    def test_model_without_auto_is_rejected_rather_than_silently_ignored(
+        self, ping_route_config: RestRouteConfig, ticket_config: TicketConfig
+    ) -> None:
         """L4: 'model' has no effect unless 'auto' is set — reject instead of no-op."""
-        cfg = {
-            "tickets": RestInterfaceConfig(
-                prefix="/tickets",
-                model=f"{_MODULE}:Ticket",
-                routes=(
-                    RestRouteConfig(use_case=f"{_MODULE}:PingUseCase", method="GET", path="/"),
-                ),
-            )
-        }
+        cfg = ticket_config(auto=False, routes=(ping_route_config,))
 
         with pytest.raises(RestInterfaceConfigError) as excinfo:
-            build_interfaces_from_config(cfg)
+            cfg.build_interface("tickets")
         message = str(excinfo.value)
         assert "app.rest.interfaces.tickets" in message
         assert "'model'" in message
         assert "'auto'" in message
+
+
+class TestPublicOperationErrors:
+    def test_public_naming_an_operation_not_generated_is_refused(
+        self, ticket_config: TicketConfig
+    ) -> None:
+        interface = ticket_config(include=("create",), public=("get",)).build_interface("tickets")
+
+        with pytest.raises(InvalidValue) as error:
+            interface.declared_routes()
+
+        assert str(error.value) == (
+            "ticketsRestInterface: public names ['get'], which include does not generate; "
+            "the generated operations are create"
+        )
+
+    def test_public_on_an_entry_that_generates_no_crud_is_refused(
+        self, ping_route_config: RestRouteConfig, ticket_config: TicketConfig
+    ) -> None:
+        cfg = ticket_config(auto=False, model="", routes=(ping_route_config,), public=("list",))
+        interface = cfg.build_interface("tickets")
+
+        with pytest.raises(InvalidValue) as error:
+            interface.declared_routes()
+
+        assert str(error.value) == (
+            "ticketsRestInterface: public ('list',) names auto-CRUD operations, but no CRUD "
+            "route is generated: 'auto' is off; set `public` on each written route instead"
+        )
 
 
 class TestValidateInterfacesConfig:
@@ -343,51 +429,50 @@ class TestValidateDisableRoutesConfig:
 class TestGeneratedClassNamesAreDistinct:
     """Two config keys that collapse to the same identifier still differ (H5)."""
 
-    def test_underscore_and_hyphen_variants_produce_different_classes(self) -> None:
+    def test_underscore_and_hyphen_variants_produce_different_classes(
+        self, ping_route_config: RestRouteConfig
+    ) -> None:
         cfg = {
-            "my_widgets": RestInterfaceConfig(
+            "my_widgets": make(
+                RestInterfaceConfig,
                 prefix="/a",
-                routes=(
-                    RestRouteConfig(use_case=f"{_MODULE}:PingUseCase", method="GET", path="/"),
-                ),
+                routes=(ping_route_config,),
             ),
-            "my-widgets": RestInterfaceConfig(
+            "my-widgets": make(
+                RestInterfaceConfig,
                 prefix="/b",
-                routes=(
-                    RestRouteConfig(use_case=f"{_MODULE}:PingUseCase", method="GET", path="/"),
-                ),
+                routes=(ping_route_config,),
             ),
         }
 
-        first, second = build_interfaces_from_config(cfg)
+        first = cfg["my_widgets"].build_interface("my_widgets")
+        second = cfg["my-widgets"].build_interface("my-widgets")
 
         assert first.__qualname__ != second.__qualname__
 
-    def test_collision_message_names_each_config_key_uniquely(self) -> None:
+    def test_collision_message_names_each_config_key_uniquely(
+        self, ping_route_config: RestRouteConfig
+    ) -> None:
         """A collision between the two now-distinct classes names both, not one twice."""
-        uc_compiler = UseCaseCompiler()
-        uc_compiler.compile(PingUseCase)
-        compiler = RestInterfaceCompiler(uc_compiler)
 
         cfg = {
-            "my_widgets": RestInterfaceConfig(
+            "my_widgets": make(
+                RestInterfaceConfig,
                 prefix="/widgets",
-                routes=(
-                    RestRouteConfig(use_case=f"{_MODULE}:PingUseCase", method="GET", path="/"),
-                ),
+                routes=(ping_route_config,),
             ),
-            "my-widgets": RestInterfaceConfig(
+            "my-widgets": make(
+                RestInterfaceConfig,
                 prefix="/widgets",
-                routes=(
-                    RestRouteConfig(use_case=f"{_MODULE}:PingUseCase", method="GET", path="/"),
-                ),
+                routes=(ping_route_config,),
             ),
         }
-        first, second = build_interfaces_from_config(cfg)
+        first = cfg["my_widgets"].build_interface("my_widgets")
+        second = cfg["my-widgets"].build_interface("my-widgets")
 
-        sources = RouteSources(config=(first, second))
+        sources = RouteSources.from_interfaces(config=(first, second))
         with pytest.raises(InterfaceCompilationError) as excinfo:
-            compiler.compile_sources(sources)
+            sources.select_routes()
         message = str(excinfo.value)
         assert first.__qualname__ in message
         assert second.__qualname__ in message
@@ -397,45 +482,38 @@ class TestGeneratedClassNamesAreDistinct:
 class TestGeneratedClassesReportTheirOwnModule:
     """A generated class names its origin under introspection, not ``types``."""
 
-    def test_module_is_loom_rest_config_not_types(self) -> None:
-        cfg = {
-            "pings": RestInterfaceConfig(
-                prefix="/pings",
-                routes=(
-                    RestRouteConfig(use_case=f"{_MODULE}:PingUseCase", method="GET", path="/"),
-                ),
-            )
-        }
+    def test_module_is_loom_rest_config_not_types(self, ping_route_config: RestRouteConfig) -> None:
+        cfg = make(
+            RestInterfaceConfig,
+            prefix="/pings",
+            routes=(ping_route_config,),
+        )
 
-        (interface,) = build_interfaces_from_config(cfg)
+        interface = cfg.build_interface("pings")
 
-        assert interface.__module__ == "loom.rest.config"
+        assert interface.__module__ == "loom.rest._config"
 
-    def test_qualname_matches_the_class_name(self) -> None:
-        cfg = {
-            "pings": RestInterfaceConfig(
-                prefix="/pings",
-                routes=(
-                    RestRouteConfig(use_case=f"{_MODULE}:PingUseCase", method="GET", path="/"),
-                ),
-            )
-        }
+    def test_qualname_matches_the_class_name(self, ping_route_config: RestRouteConfig) -> None:
+        cfg = make(
+            RestInterfaceConfig,
+            prefix="/pings",
+            routes=(ping_route_config,),
+        )
 
-        (interface,) = build_interfaces_from_config(cfg)
+        interface = cfg.build_interface("pings")
 
         assert interface.__qualname__ == interface.__name__ == "pingsRestInterface"
 
-    def test_docstring_names_the_config_entry_it_came_from(self) -> None:
-        cfg = {
-            "pings": RestInterfaceConfig(
-                prefix="/pings",
-                routes=(
-                    RestRouteConfig(use_case=f"{_MODULE}:PingUseCase", method="GET", path="/"),
-                ),
-            )
-        }
+    def test_docstring_names_the_config_entry_it_came_from(
+        self, ping_route_config: RestRouteConfig
+    ) -> None:
+        cfg = make(
+            RestInterfaceConfig,
+            prefix="/pings",
+            routes=(ping_route_config,),
+        )
 
-        (interface,) = build_interfaces_from_config(cfg)
+        interface = cfg.build_interface("pings")
 
         assert interface.__doc__ is not None
         assert "app.rest.interfaces.pings" in interface.__doc__
@@ -451,24 +529,25 @@ class TestFieldDefaultsMatchThePythonRoute:
     docstring promises.
     """
 
-    def test_route_defaults_match_the_python_route_field_by_field(self) -> None:
-        cfg = {
-            "pings": RestInterfaceConfig(
-                prefix="/pings",
-                routes=(
-                    RestRouteConfig(use_case=f"{_MODULE}:PingUseCase", method="GET", path="/"),
-                ),
-            )
-        }
+    def test_route_defaults_match_the_python_route_field_by_field(
+        self, ping_route_config: RestRouteConfig
+    ) -> None:
+        cfg = make(
+            RestInterfaceConfig,
+            prefix="/pings",
+            routes=(ping_route_config,),
+        )
 
-        (interface,) = build_interfaces_from_config(cfg)
+        interface = cfg.build_interface("pings")
         built_route = interface.routes[0]
-        reference_route = RestRoute(use_case=PingUseCase, method="GET", path="/")
+        reference_route = make(RestRoute, use_case=PingUseCase, method="GET", path="/")
 
-        for f in dataclasses.fields(RestRoute):
-            if f.name in _ROUTE_REQUIRED_FIELDS:
-                continue
-            assert getattr(built_route, f.name) == getattr(reference_route, f.name), f.name
+        optional_fields = {
+            field.name for field in dataclasses.fields(RestRoute)
+        } - _ROUTE_REQUIRED_FIELDS
+        assert {name: getattr(built_route, name) for name in optional_fields} == {
+            name: getattr(reference_route, name) for name in optional_fields
+        }
 
     def test_route_config_declares_the_same_optional_fields_as_the_python_route(self) -> None:
         route_optional_fields = {
@@ -482,55 +561,38 @@ class TestFieldDefaultsMatchThePythonRoute:
 
         assert config_optional_fields == route_optional_fields
 
-    def test_interface_defaults_match_the_python_interface_field_by_field(self) -> None:
-        # 'prefix' and 'routes' are required (see TestGeneratedClassesReportTheirOwnModule's
-        # sibling in loom.rest.config: _validate_structural rejects either
-        # empty), so this compares every *other* optional field against the
-        # Python interface's own class defaults.
-        cfg = {
-            "pings": RestInterfaceConfig(
-                prefix="/pings",
-                routes=(
-                    RestRouteConfig(use_case=f"{_MODULE}:PingUseCase", method="GET", path="/"),
-                ),
-            )
+    def test_interface_defaults_match_the_python_interface_field_by_field(
+        self, ping_route_config: RestRouteConfig
+    ) -> None:
+        cfg = make(
+            RestInterfaceConfig,
+            prefix="/pings",
+            routes=(ping_route_config,),
+        )
+
+        interface = cfg.build_interface("pings")
+
+        optional_fields = self._interface_field_names() - {"prefix", "routes"}
+        assert {name: getattr(interface, name) for name in optional_fields} == {
+            name: getattr(RestInterface, name) for name in optional_fields
         }
-
-        (interface,) = build_interfaces_from_config(cfg)
-
-        for field_name in _interface_field_names() - {"prefix", "routes"}:
-            assert getattr(interface, field_name) == getattr(RestInterface, field_name), field_name
 
     def test_interface_config_declares_the_same_fields_as_the_python_interface(self) -> None:
         # 'model' is the one key with no Python equivalent — see the module
-        # docstring of loom.rest.config for why.
+        # docstring of loom.rest._config for why.
         config_fields = {
             f.name for f in msgspec.structs.fields(RestInterfaceConfig) if f.name != "model"
         }
 
-        assert config_fields == _interface_field_names()
+        assert config_fields == self._interface_field_names()
 
-
-class TestRestInterfaceConfigErrorIsPublic:
-    """L3: the only exception a config-error handler needs is reachable from loom.rest."""
-
-    def test_reexported_from_loom_rest(self) -> None:
-        import loom.rest
-
-        assert loom.rest.RestInterfaceConfigError is RestInterfaceConfigError
-        assert "RestInterfaceConfigError" in loom.rest.__all__
-
-
-def _interface_field_names() -> frozenset[str]:
-    """Return ``RestInterface``'s overridable field names, excluding ``auto_crud_model``.
-
-    ``auto_crud_model`` is a ``ClassVar`` computed by CRUD generation, not a
-    declarable field — config has no key for it, by design.
-    """
-    hints = typing.get_type_hints(RestInterface)
-    return frozenset(
-        name for name, hint in hints.items() if typing.get_origin(hint) is not typing.ClassVar
-    )
+    @staticmethod
+    def _interface_field_names() -> frozenset[str]:
+        """Return overridable fields, excluding the computed CRUD model."""
+        hints = typing.get_type_hints(RestInterface)
+        return frozenset(
+            name for name, hint in hints.items() if typing.get_origin(hint) is not typing.ClassVar
+        )
 
 
 class TestDeclaredColumns:
@@ -550,9 +612,7 @@ class TestDeclaredColumns:
             ],
         }
 
-        (interface,) = build_interfaces_from_config(
-            {"pings": msgspec.convert(raw, RestInterfaceConfig)}
-        )
+        interface = msgspec.convert(raw, RestInterfaceConfig).build_interface("pings")
         (route,) = interface.routes
 
         assert (interface.filterable, interface.sortable) == (("title",), ALL)

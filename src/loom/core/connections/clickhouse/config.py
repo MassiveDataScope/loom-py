@@ -3,7 +3,7 @@
 The SQL service (``sql.connections.<name>``), the ETL (``storage.clickhouse``)
 and the streaming sinks (a ``clickhouse`` store, ``stores.<name>``, named by
 a sink) declare :class:`ClickHouseConnection` or a subclass of it, and build
-their clients through :mod:`loom.core.connections.clickhouse.client`.
+their clients through :mod:`loom.connections.clickhouse.client`.
 """
 
 from __future__ import annotations
@@ -18,7 +18,6 @@ from loom.core.connections._base import (
     ConnectionPool,
     ConnectionSettings,
     omit_none,
-    require_text,
 )
 from loom.core.model.redaction import Dsn, Secret
 from loom.core.model.types import PositiveInt
@@ -57,7 +56,7 @@ class ClickHouseConnection(
     pool: ConnectionPool = msgspec.field(default_factory=ConnectionPool)
 
     def __post_init__(self) -> None:
-        require_text(self.url, "url")
+        self.require_text("url")
 
     def client_options(self) -> dict[str, Any]:
         """Return the ``get_client`` keyword options; ``read_timeout`` is ``send_receive_timeout``.

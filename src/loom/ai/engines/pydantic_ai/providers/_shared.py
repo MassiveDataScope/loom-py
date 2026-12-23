@@ -1,4 +1,4 @@
-"""What every provider island shares: its contract, and the two readers of a binding."""
+"""What every model builder shares: its contract, and the two readers of a binding."""
 
 from __future__ import annotations
 
@@ -9,15 +9,15 @@ from pydantic_ai.settings import ModelSettings
 
 from loom.ai.inference import InferenceTarget
 from loom.ai.registry import require_provider_setting
-from loom.core.environment import configured_variable
+from loom.core.environment import process_variables
 
 
 @runtime_checkable
-class ProviderIsland(Protocol):
-    """The two names a provider island publishes.
+class ModelBuilder(Protocol):
+    """The two names a model builder publishes.
 
     Attributes:
-        MODEL_CLASS: The pydantic-ai model class the island builds, for the
+        MODEL_CLASS: The pydantic-ai model class the model builder builds, for the
             questions a compiled plan asks about a binding with no client
             built — which provider-run tools it admits.
     """
@@ -63,6 +63,6 @@ def api_key(target: InferenceTarget) -> str | None:
     reference = target.credentials_ref
     if reference is None:
         return None
-    value = configured_variable(reference)
+    value = process_variables.configured_variable(reference)
     require_provider_setting(target.provider, f"credentials_ref ({reference})", value)
     return value

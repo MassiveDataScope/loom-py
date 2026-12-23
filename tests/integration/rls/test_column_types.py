@@ -6,15 +6,15 @@ from pathlib import Path
 
 import pytest
 
-from loom.core.backend.sqlalchemy import compile_all, reset_registry
-from loom.core.identity import Identity, reset_identity, set_identity
-from loom.core.persistence.stores import DEFAULT_STORE
-from loom.core.repository.abc import CursorCodec
-from loom.core.repository.sqlalchemy.repository import RepositorySQLAlchemy
-from loom.core.repository.sqlalchemy.rls import create_schema, rls_session_settings
-from loom.core.repository.sqlalchemy.session_manager import SessionManager
+from loom.core.identity import Identity, IdentityContext
+from loom.core.stores.repository import CursorCodec
+from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
+from loom.stores.sqlalchemy.rls import DeferredScopedSettings
+from loom.stores.sqlalchemy.schema import compile_all, reset_registry
+from loom.testing import make
+from tests.helpers.persistence import open_session_manager_at
 from tests.integration.agnosticism import devices
-from tests.integration.rls.conftest import BootstrapFactory, application_for, scalar
+from tests.integration.rls.conftest import BootstrapFactory, application_for
 
 pytestmark = pytest.mark.integration
 
@@ -25,23 +25,25 @@ FINGERPRINT = b"\x00\xffloom\x80"
 
 class TestColumnTypes:
     async def test_bytes_and_inet_values_are_written_and_read_back_by_their_owner_only(
-        self, scoped_database: BootstrapFactory, tmp_path: Path
+        self, scoped_database: BootstrapFactory, tmp_path: Path, ephemeral_cursor_codec: CursorCodec
     ) -> None:
         database = await scoped_database(devices.SCHEMA)
         application = application_for(devices, database, tmp_path)
-        await create_schema(database.migrator, application)
+        await application.create_tables(database.migrator)
         reset_registry()
         compile_all(*devices.MODELS)
-        manager = SessionManager(
-            database.write, session_settings=rls_session_settings(application), store=DEFAULT_STORE
+        manager = open_session_manager_at(
+            database.write,
+            session_settings=DeferredScopedSettings.from_schema(application).provider(
+                application.scoped
+            ),
         )
-        repository: RepositorySQLAlchemy[devices.Device, tuple[int, str]] = RepositorySQLAlchemy(
+        repository: SQLAlchemyRepository[devices.Device, tuple[int, str]] = SQLAlchemyRepository(
             session_manager=manager,
             model=devices.Device,
-            cursor_codec=CursorCodec(signing="ephemeral"),
+            cursor_codec=ephemeral_cursor_codec,
         )
-        identity = set_identity(Identity(subject=OWNER))
-        try:
+        with IdentityContext.as_transport_caller(make(Identity, subject=OWNER)):
             host = await repository.create(
                 devices.RegisterDevice(owner_id=OWNER, fingerprint=FINGERPRINT, address="10.1.2.3")
             )
@@ -50,14 +52,12 @@ class TestColumnTypes:
             )
             read_host = await repository.get_by_id((host.id, OWNER))
             read_network = await repository.get_by_id((network.id, OWNER))
-        finally:
-            reset_identity(identity)
-        other = set_identity(Identity(subject=OTHER))
+
         try:
-            hidden = await repository.get_by_id((host.id, OWNER))
+            with IdentityContext.as_transport_caller(make(Identity, subject=OTHER)):
+                hidden = await repository.get_by_id((host.id, OWNER))
         finally:
-            reset_identity(other)
-            await manager.dispose()
+            await manager.close()
             reset_registry()
 
         assert (host.fingerprint, host.address) == (FINGERPRINT, "10.1.2.3")
@@ -68,6 +68,6 @@ class TestColumnTypes:
         assert hidden is None
         stored = "SELECT encode(fingerprint, 'hex') || ' ' || host(address) FROM devices.devices"
         assert (
-            await scalar(database.bypass, f"{stored} WHERE id = {host.id}")
+            await database.bypass_user.scalar(f"{stored} WHERE id = {host.id}")
             == "00ff6c6f6f6d80 10.1.2.3"
         )

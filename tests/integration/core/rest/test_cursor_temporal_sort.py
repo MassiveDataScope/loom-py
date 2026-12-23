@@ -8,7 +8,7 @@ import pytest
 import yaml
 from fastapi.testclient import TestClient
 
-from loom.rest.fastapi.auto import create_app
+from loom.http.fastapi.app import create_app
 
 _APP = '''\
 """Fixture app listing slots sorted by a time or a date column."""
@@ -44,7 +44,9 @@ _ROWS = [
 
 def _config(tmp_path: Path) -> str:
     module = f"loom_temporal_sort_{tmp_path.name.replace('-', '_')}"
-    (tmp_path / f"{module}.py").write_text(_APP, encoding="utf-8")
+    package = tmp_path / module
+    package.mkdir()
+    (package / "__init__.py").write_text(_APP, encoding="utf-8")
     config = tmp_path / "app.yaml"
     config.write_text(
         yaml.safe_dump(
@@ -52,18 +54,15 @@ def _config(tmp_path: Path) -> str:
                 "app": {
                     "name": "temporal-sort",
                     "code_path": ".",
-                    "discovery": {
-                        "mode": "interfaces",
-                        "interfaces": {"modules": [module], "warn_recommended": False},
-                    },
+                    "packages": [module],
                 },
                 "stores": {
                     "default": {
                         "backend": "sqlalchemy",
                         "url": f"sqlite+aiosqlite:///{tmp_path / 'slots.sqlite'}",
-                    }
+                    },
+                    "settings": {"cursors": {"signing": "ephemeral"}},
                 },
-                "persistence": {"cursors": {"signing": "ephemeral"}},
             }
         ),
         encoding="utf-8",
@@ -82,7 +81,7 @@ class TestCursorTemporalSort:
     def test_a_cursor_page_sorted_by_a_temporal_column_reaches_the_next_page(
         self, tmp_path: Path, field: str, expected: list[str]
     ) -> None:
-        app = create_app(_config(tmp_path), environment="development")
+        app = create_app(_config(tmp_path), environment="local")
         page = f"/slots/?pagination=cursor&limit=2&sort={field}&direction=ASC"
 
         with TestClient(app, raise_server_exceptions=False) as client:

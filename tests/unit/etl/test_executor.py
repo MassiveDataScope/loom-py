@@ -8,29 +8,24 @@ from typing import Any
 
 import pytest
 
-from loom.core.observability.runtime import ObservabilityRuntime
-from loom.etl import ETLPipeline, ETLProcess, ETLStep, FromTable, IntoTable
+from loom.core.observability.observability import Observability
 from loom.etl.compiler import ETLCompiler
+from loom.etl.declarative.source import FromTable
+from loom.etl.declarative.target import IntoTable, TableSpec
 from loom.etl.executor import ETLExecutor, ThreadDispatcher
 from loom.etl.lineage._records import (
     EventName as LineageEventName,
 )
 from loom.etl.lineage._records import (
-    RunContext as LineageRunContext,
-)
-from loom.etl.lineage._records import (
     RunStatus as LineageRunStatus,
 )
-from loom.etl.testing import StubRunObserver, StubSourceReader, StubTargetWriter
+from loom.etl.pipeline import ETLPipeline, ETLProcess, ETLStep
+from loom.etl.runner import RunAttempt
+from loom.etl.temp import TempStore
+from loom.etl.testing import InMemorySourceReader, InMemoryTargetWriter, RecordingRunObserver
 from tests.unit.etl.doubles import OrdersStagingAStep, RunDateIgnoredParams
 
-ExecutorFactory = Callable[..., tuple[ETLExecutor, StubTargetWriter, StubRunObserver]]
-
-
-def _table_ref(spec: Any) -> Any:
-    table_ref = getattr(spec, "table_ref", None)
-    assert table_ref is not None
-    return table_ref
+ExecutorFactory = Callable[..., tuple[ETLExecutor, InMemoryTargetWriter, RecordingRunObserver]]
 
 
 SENTINEL_A = object()
@@ -77,6 +72,14 @@ class OrdersCustomersParallelProcess(ETLProcess[RunDateIgnoredParams]):
     steps = [[OrdersStagingAStep, CustomersStagingBStep]]
 
 
+class ProcFailing(ETLProcess[RunDateIgnoredParams]):
+    steps = [FailingStep]
+
+
+class PipelineFailing(ETLPipeline[RunDateIgnoredParams]):
+    processes = [ProcFailing]
+
+
 class PipelineSeq(ETLPipeline[RunDateIgnoredParams]):
     processes = [OrdersCustomersProcess]
 
@@ -99,17 +102,19 @@ def compiler() -> ETLCompiler:
 def executor_factory() -> ExecutorFactory:
     def _make(
         frames: dict[str, Any] | None = None,
-        observer: StubRunObserver | None = None,
+        observer: RecordingRunObserver | None = None,
         dispatcher: Any = None,
-    ) -> tuple[ETLExecutor, StubTargetWriter, StubRunObserver]:
-        writer = StubTargetWriter()
-        run_observer = observer or StubRunObserver()
-        reader = StubSourceReader(frames or {"orders": SENTINEL_A, "customers": SENTINEL_B})
+        temp_store: TempStore | None = None,
+    ) -> tuple[ETLExecutor, InMemoryTargetWriter, RecordingRunObserver]:
+        writer = InMemoryTargetWriter()
+        run_observer = observer or RecordingRunObserver()
+        reader = InMemorySourceReader(frames or {"orders": SENTINEL_A, "customers": SENTINEL_B})
         executor = ETLExecutor(
             reader,
             writer,
-            observability=ObservabilityRuntime([run_observer]),
+            observability=Observability([run_observer]),
             dispatcher=dispatcher,
+            temp_store=temp_store,
         )
         return executor, writer, run_observer
 
@@ -140,8 +145,8 @@ class TestRunStep:
         assert len(writer.written) == 1
         frame, spec = writer.written[0]
         assert frame == expected_frame
-        table_ref = _table_ref(spec)
-        assert table_ref.ref == expected_target
+        assert isinstance(spec, TableSpec)
+        assert spec.table_ref.ref == expected_target
 
     def test_run_step_observer_success_and_metadata(
         self,
@@ -151,14 +156,15 @@ class TestRunStep:
     ) -> None:
         plan = compiler.compile_step(OrdersStagingAStep)
         executor, _, observer = executor_factory()
-        context = LineageRunContext(run_id="fixed-run-id")
-        executor.run_step(plan, params, context)
+        attempt = RunAttempt(run_id="fixed-run-id", attempt_id="fixed-attempt-id")
+        executor.run_step(plan, params, attempt)
 
         assert observer.event_names == [LineageEventName.STEP_START, LineageEventName.STEP_END]
         assert observer.step_statuses == [LineageRunStatus.SUCCESS]
         start_event = next(data for name, data in observer.events if name == "step_start")
         assert start_event["step"] == "OrdersStagingAStep"
         assert start_event["run_id"] == "fixed-run-id"
+        assert start_event["meta"]["target"] == "staging.a"
 
     def test_run_step_forwards_streaming_flag_to_writer(
         self,
@@ -196,11 +202,11 @@ class TestRunStep:
                 return SENTINEL_A
 
         reader = _TracingReader()
-        writer = StubTargetWriter()
+        writer = InMemoryTargetWriter()
         executor = ETLExecutor(
             reader,
             writer,
-            observability=ObservabilityRuntime([StubRunObserver()]),
+            observability=Observability([RecordingRunObserver()]),
         )
 
         streaming_plan = compiler.compile_step(StepStreaming)
@@ -222,8 +228,8 @@ class TestRunStep:
 
         executor = ETLExecutor(
             _NonStreamingReader(),
-            StubTargetWriter(),
-            observability=ObservabilityRuntime([StubRunObserver()]),
+            InMemoryTargetWriter(),
+            observability=Observability([RecordingRunObserver()]),
         )
         streaming_plan = compiler.compile_step(StepStreaming)
 
@@ -344,13 +350,7 @@ class TestRunPipeline:
         params: RunDateIgnoredParams,
         executor_factory: ExecutorFactory,
     ) -> None:
-        class ProcFail(ETLProcess[RunDateIgnoredParams]):
-            steps = [FailingStep]
-
-        class PipelineFail(ETLPipeline[RunDateIgnoredParams]):
-            processes = [ProcFail]
-
-        plan = compiler.compile(PipelineFail)
+        plan = compiler.compile(PipelineFailing)
         executor, _, observer = executor_factory()
         with pytest.raises(ValueError):
             executor.run_pipeline(plan, params)
@@ -371,9 +371,9 @@ class TestFlush:
 
         observer = _FlushObserver()
         executor = ETLExecutor(
-            StubSourceReader({"raw.orders": object()}),
-            StubTargetWriter(),
-            observability=ObservabilityRuntime([observer]),
+            InMemorySourceReader({"raw.orders": object()}),
+            InMemoryTargetWriter(),
+            observability=Observability([observer]),
         )
 
         executor.flush()

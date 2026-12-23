@@ -7,16 +7,15 @@ from typing import Any
 
 import polars as pl
 
-from loom.etl.backends.polars import PolarsSourceReader, PolarsTargetWriter
-from loom.etl.backends.polars._writer import _last_commit, _open_delta_table
+from loom.core.schema import SchemaMode
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.source import TableSourceSpec
-from loom.etl.declarative.target import SchemaMode, TargetSpec
-from loom.etl.declarative.target._table import ReplaceSpec, UpdateSpec, UpsertSpec
-from loom.etl.storage import MissingTablePolicy, PrefixLocator
+from loom.etl.declarative.target import MergeSpec, ReplaceSpec, TargetSpec
+from loom.etl.engines.polars._reader import PolarsSourceReader
+from loom.etl.engines.polars._schema import DeltaCommit, PolarsPhysicalTable
+from loom.etl.engines.polars._writer import PolarsTargetWriter
+from loom.etl.storage import MissingTablePolicy, PathLocation, StorageLocator
 from loom.etl.testing._result import MergeMetrics
-
-_MERGE = "MERGE"
 
 
 class _DeltaRoot:
@@ -31,10 +30,11 @@ class _DeltaRoot:
     """
 
     def __init__(self, root: str | Path) -> None:
-        self._root = str(root)
-        self._locator = PrefixLocator(self._root)
-        self.reader = PolarsSourceReader(self._root)
-        self.writer = PolarsTargetWriter(self._root, missing_table_policy=MissingTablePolicy.CREATE)
+        self._locator = StorageLocator(PathLocation(str(root)))
+        self.reader = PolarsSourceReader(self._locator)
+        self.writer = PolarsTargetWriter(
+            self._locator, missing_table_policy=MissingTablePolicy.CREATE
+        )
         self.last_merge: MergeMetrics | None = None
 
     def seed(self, ref: str, frame: pl.LazyFrame) -> None:
@@ -62,25 +62,37 @@ class _DeltaRoot:
         update, or when the table did not exist and this write created it.
         """
         self.last_merge = None
-        table = None
-        if isinstance(spec, (UpsertSpec, UpdateSpec)):
-            table = _open_delta_table(self._locator.locate(spec.table_ref))
-        version_before = None if table is None else table.version()
+        table = self._merged_table(spec)
+        before = table.load_last_commit() if table is not None else None
         self.writer.write(frame, spec, params_instance, streaming=streaming, write_ctx=write_ctx)
-        if table is None:
-            return
-        table.update_incremental()
-        version, commit = _last_commit(table)
-        if version == version_before:
+        if table is not None and before is not None:
+            self._record_merge(table, before)
+
+    def _record_merge(self, table: PolarsPhysicalTable, before: DeltaCommit) -> None:
+        """Keep in :attr:`last_merge` what the MERGE applied to *table* since commit *before*.
+
+        A MERGE that changes nothing commits nothing, so an unchanged commit
+        reads as zeros; a commit that is not a MERGE records nothing.
+        """
+        table.refresh()
+        after = table.load_last_commit()
+        if after.version == before.version:
             self.last_merge = MergeMetrics(inserted=0, updated=0, deleted=0)
-        elif commit.get("operation") == _MERGE:
-            self.last_merge = _merge_metrics(commit.get("operationMetrics") or {})
+        elif after.operation == "MERGE":
+            self.last_merge = MergeMetrics(
+                inserted=int(after.metrics.get("num_target_rows_inserted", 0)),
+                updated=int(after.metrics.get("num_target_rows_updated", 0)),
+                deleted=int(after.metrics.get("num_target_rows_deleted", 0)),
+            )
 
+    def _merged_table(self, spec: TargetSpec) -> PolarsPhysicalTable | None:
+        """The existing table an upsert or update *spec* merges into, at its current commit.
 
-def _merge_metrics(metrics: dict[str, Any]) -> MergeMetrics:
-    """Read delta-rs MERGE ``operationMetrics`` (snake_case keys)."""
-    return MergeMetrics(
-        inserted=int(metrics.get("num_target_rows_inserted", 0)),
-        updated=int(metrics.get("num_target_rows_updated", 0)),
-        deleted=int(metrics.get("num_target_rows_deleted", 0)),
-    )
+        Returns:
+            ``None`` when *spec* is not a merge or the table does not exist.
+        """
+        if not isinstance(spec, MergeSpec):
+            return None
+        ref = spec.table_ref
+        table = PolarsPhysicalTable(ref, self._locator.locate_path(ref))
+        return table if table.exists() else None

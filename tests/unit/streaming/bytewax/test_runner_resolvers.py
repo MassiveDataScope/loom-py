@@ -5,7 +5,6 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock
 
 import pytest
 
@@ -18,22 +17,30 @@ from bytewax.dataflow import Dataflow  # noqa: E402
 from loom.core.config import ConfigContext, ConfigError  # noqa: E402
 from loom.streaming.bytewax.runner import StreamingRunner  # noqa: E402
 from loom.streaming.graph._flow import StreamFlow  # noqa: E402
-from tests.helpers.extras import with_boto3, without_boto3  # noqa: E402
+from tests.helpers.aws_island import FakeAwsIsland  # noqa: E402
 from tests.unit._resolver_stubs import MappingResolver  # noqa: E402
 from tests.unit.streaming.bytewax.cases import AcmeOrder, AcmeResult  # noqa: E402
 
 pytestmark = pytest.mark.usefixtures("clear_builtin_resolvers")
 
 
-def _write_streaming_yaml(tmp_path: Path, workers: str) -> str:
+def _write_streaming_yaml(tmp_path: Path, workers: str, sasl_password: str | None = None) -> str:
+    security = (
+        ""
+        if sasl_password is None
+        else f"    security:\n      protocol: SASL_SSL\n      sasl_password: {sasl_password}\n"
+    )
     path = tmp_path / "streaming.yaml"
     path.write_text(
+        "secrets:\n"
+        "  kafka_password: {secretsmanager: /stream/kafka}\n"
         "kafka:\n"
         "  consumer:\n"
         '    brokers: ["localhost:9092"]\n'
         '    group_id: "test"\n'
         "    delivery: at_most_once\n"
         '    topics: ["orders.in"]\n'
+        f"{security}"
         "  producer:\n"
         '    brokers: ["localhost:9092"]\n'
         '    client_id: "test-producer"\n'
@@ -44,10 +51,6 @@ def _write_streaming_yaml(tmp_path: Path, workers: str) -> str:
         encoding="utf-8",
     )
     return str(path)
-
-
-def _without_boto3(monkeypatch: pytest.MonkeyPatch) -> None:
-    without_boto3(monkeypatch)
 
 
 def _stub_execution(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -71,46 +74,39 @@ class TestFromYaml:
 
         assert runner._runtime.workers_per_process == 3
 
-    def test_secrets_placeholder_without_boto3_names_the_extra(
+    def test_a_secret_placeholder_loads_without_an_aws_client(
         self,
         bytewax_stream_flow: StreamFlow[AcmeOrder, AcmeResult],
         tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
+        island: FakeAwsIsland,
     ) -> None:
-        _without_boto3(monkeypatch)
-        config_path = _write_streaming_yaml(tmp_path, "${secrets:/stream/workers}")
+        config_path = _write_streaming_yaml(tmp_path, "2", "${secrets:kafka_password}")
 
-        with pytest.raises(ConfigError, match=r"loom-kernel\[config-ssm\]"):
-            StreamingRunner.from_yaml(bytewax_stream_flow, config_path)
+        StreamingRunner.from_yaml(bytewax_stream_flow, config_path)
+
+        assert island.sessions == []
 
     def test_no_aws_client_without_placeholders(
         self,
         bytewax_stream_flow: StreamFlow[AcmeOrder, AcmeResult],
         tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
+        island: FakeAwsIsland,
     ) -> None:
-        boto3 = MagicMock()
-        with_boto3(monkeypatch, boto3)
         config_path = _write_streaming_yaml(tmp_path, "2")
 
         runner = StreamingRunner.from_yaml(bytewax_stream_flow, config_path)
 
         assert runner._runtime.workers_per_process == 2
-        boto3.client.assert_not_called()
+        assert island.sessions == []
 
-    def test_user_secrets_resolver_wins_over_the_default(
-        self,
-        bytewax_stream_flow: StreamFlow[AcmeOrder, AcmeResult],
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
+    def test_a_user_resolver_named_secrets_is_refused(
+        self, bytewax_stream_flow: StreamFlow[AcmeOrder, AcmeResult], tmp_path: Path
     ) -> None:
-        _without_boto3(monkeypatch)
-        config_path = _write_streaming_yaml(tmp_path, "${secrets:/stream/workers}")
-        vault = MappingResolver("secrets", {"/stream/workers": 4})
+        config_path = _write_streaming_yaml(tmp_path, "2")
+        vault = MappingResolver("secrets", {"workers": 4})
 
-        runner = StreamingRunner.from_yaml(bytewax_stream_flow, config_path, resolvers=[vault])
-
-        assert runner._runtime.workers_per_process == 4
+        with pytest.raises(ConfigError, match="a resolver may not be named 'secrets'"):
+            StreamingRunner.from_yaml(bytewax_stream_flow, config_path, resolvers=[vault])
 
 
 class TestRunResolversRequireConfigPath:
@@ -174,28 +170,28 @@ class TestRunWithConfigPath:
 
         assert runner._runtime.workers_per_process == 3
 
-    def test_secrets_placeholder_without_boto3_names_the_extra(
+    def test_a_secret_placeholder_loads_without_an_aws_client(
         self,
         bytewax_stream_flow: StreamFlow[AcmeOrder, AcmeResult],
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
+        island: FakeAwsIsland,
     ) -> None:
-        _without_boto3(monkeypatch)
         _stub_execution(monkeypatch)
-        config_path = _write_streaming_yaml(tmp_path, "${secrets:/stream/workers}")
+        config_path = _write_streaming_yaml(tmp_path, "2", "${secrets:kafka_password}")
         runner = StreamingRunner()
 
-        with pytest.raises(ConfigError, match=r"loom-kernel\[config-ssm\]"):
-            runner.run(flow=bytewax_stream_flow, config_path=config_path)
+        runner.run(flow=bytewax_stream_flow, config_path=config_path)
+
+        assert island.sessions == []
 
     def test_no_aws_client_without_placeholders(
         self,
         bytewax_stream_flow: StreamFlow[AcmeOrder, AcmeResult],
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
+        island: FakeAwsIsland,
     ) -> None:
-        boto3 = MagicMock()
-        with_boto3(monkeypatch, boto3)
         _stub_execution(monkeypatch)
         config_path = _write_streaming_yaml(tmp_path, "2")
         runner = StreamingRunner()
@@ -203,23 +199,23 @@ class TestRunWithConfigPath:
         runner.run(flow=bytewax_stream_flow, config_path=config_path)
 
         assert runner._runtime.workers_per_process == 2
-        boto3.client.assert_not_called()
+        assert island.sessions == []
 
-    def test_user_secrets_resolver_wins_over_the_default(
+    def test_a_user_resolver_named_secrets_is_refused(
         self,
         bytewax_stream_flow: StreamFlow[AcmeOrder, AcmeResult],
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        _without_boto3(monkeypatch)
         _stub_execution(monkeypatch)
-        config_path = _write_streaming_yaml(tmp_path, "${secrets:/stream/workers}")
+        config_path = _write_streaming_yaml(tmp_path, "2")
         runner = StreamingRunner()
 
-        runner.run(
-            flow=bytewax_stream_flow,
-            config_path=config_path,
-            resolvers=[MappingResolver("secrets", {"/stream/workers": 4})],
-        )
+        resolvers = [MappingResolver("secrets", {"workers": 4})]
 
-        assert runner._runtime.workers_per_process == 4
+        with pytest.raises(ConfigError, match="a resolver may not be named 'secrets'"):
+            runner.run(
+                flow=bytewax_stream_flow,
+                config_path=config_path,
+                resolvers=resolvers,
+            )

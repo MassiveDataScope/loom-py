@@ -1,25 +1,19 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Mapping
-from typing import TYPE_CHECKING, Any, TypeVar, cast, overload
+from typing import Any, TypeVar, cast, overload
 
 import msgspec
 from aiocache import caches  # type: ignore[import-untyped]
 
+from loom.core.cache.abc.config import _DEFAULT_ALIAS, CacheConfig
 from loom.core.cache.errors import CacheWriteError
 from loom.core.cache.serializer import MsgspecSerializer
-from loom.core.config.errors import ConfigError
 from loom.core.model import loom_type_of
 from loom.core.model.redaction import reveal_for_driver
 
-if TYPE_CHECKING:
-    from loom.core.cache.abc.config import CacheConfig
-
 T = TypeVar("T")
 
-_SIMPLE_MEMORY_CACHE = "SimpleMemoryCache"
-_BOUNDED_MEMORY_CACHE = "loom.core.cache.memory.BoundedMemoryCache"
-_DEFAULT_ALIAS = "default"
 _MEMORY_FALLBACK = {"cache": "aiocache.SimpleMemoryCache"}
 
 
@@ -38,52 +32,6 @@ def _is_raw_backend(cache: Any) -> bool:
     corrupt.
     """
     return not isinstance(getattr(cache, "serializer", None), MsgspecSerializer)
-
-
-def _require_declared_aliases(config: CacheConfig) -> None:
-    """Refuse a data or counter alias that has no entry in ``aiocache_config``.
-
-    The ``default`` alias is exempt: :meth:`CacheGateway.apply_config` supplies
-    a fallback for it.
-    """
-    for declared in (config.aiocache_alias, config.effective_counter_alias):
-        if declared != _DEFAULT_ALIAS and declared not in config.aiocache_config:
-            raise ConfigError(
-                f"Cache alias {declared!r} is declared but missing from 'aiocache_config'."
-            )
-
-
-def _translate_backend(backend_cfg: Any, config: CacheConfig) -> Any:
-    """Return the aiocache entry for one alias.
-
-    Non-dict entries are forwarded as they are.  Dict entries are copied, and a
-    bounded ``SimpleMemoryCache`` entry becomes a ``BoundedMemoryCache`` one.
-    """
-    if not isinstance(backend_cfg, dict):
-        return backend_cfg
-    entry: dict[str, Any] = backend_cfg
-    if _is_bounded(entry, config) and _SIMPLE_MEMORY_CACHE in str(entry.get("cache", "")):
-        return _bounded_memory_entry(entry, config)
-    return dict(entry)
-
-
-def _is_bounded(entry: Mapping[str, Any], config: CacheConfig) -> bool:
-    """Return ``True`` when the config or the entry itself sets a memory bound."""
-    return (
-        config.max_size is not None
-        or config.max_bytes is not None
-        or "max_size" in entry
-        or "max_bytes" in entry
-    )
-
-
-def _bounded_memory_entry(entry: Mapping[str, Any], config: CacheConfig) -> dict[str, Any]:
-    """Copy *entry* onto ``BoundedMemoryCache``; the entry's own bounds win."""
-    bounded = {**entry, "cache": _BOUNDED_MEMORY_CACHE}
-    for key, bound in (("max_size", config.max_size), ("max_bytes", config.max_bytes)):
-        if bound is not None:
-            bounded.setdefault(key, bound)
-    return bounded
 
 
 class CacheGateway:
@@ -115,7 +63,7 @@ class CacheGateway:
         resolver = GenerationalDependencyResolver(counter_gateway)
     """
 
-    def __init__(self, *, alias: str = "default") -> None:
+    def __init__(self, *, alias: str = _DEFAULT_ALIAS) -> None:
         """Initialise the gateway using the named aiocache alias.
 
         Args:
@@ -159,11 +107,10 @@ class CacheGateway:
             )
             CacheGateway.apply_config(cache_cfg)
         """
-        _require_declared_aliases(config)
+        config.require_declared_aliases()
         revealed = cast("dict[str, Any]", reveal_for_driver(config.aiocache_config))
         raw: dict[str, Any] = {
-            alias: _translate_backend(backend_cfg, config)
-            for alias, backend_cfg in revealed.items()
+            alias: config.aiocache_entry(backend_cfg) for alias, backend_cfg in revealed.items()
         }
         if _DEFAULT_ALIAS not in raw:
             raw[_DEFAULT_ALIAS] = dict(raw.get(config.aiocache_alias) or _MEMORY_FALLBACK)

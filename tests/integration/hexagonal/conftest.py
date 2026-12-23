@@ -17,38 +17,44 @@ import json
 from collections.abc import Callable, Iterator
 from typing import Any
 
+import httpx
 import pytest
+from celery.signals import worker_init, worker_shutdown
+from fastapi.testclient import TestClient
+from starlette.types import ASGIApp
 
 from loom.ai.abc import AgentAnswer, AgentUsage
 from loom.ai.errors import require_authenticated
-from loom.celery.adapter import CeleryAdapter
-from loom.composition import Adapter, Application, CompositionSource, Recipe, compose_application
+from loom.celery.runtime import CeleryRuntime
+from loom.composition import Application, Project, Recipe, Runtime
 from loom.core.config import ConfigContext
 from loom.core.di.container import LoomContainer
-from loom.core.identity import ANONYMOUS, Delegation, Identity
-from loom.core.job.envelope import encode_job_message
+from loom.core.identity import NO_DELEGATION, Delegation, Identity, IdentityContext
+from loom.core.job import JobService
+from loom.core.job.context import pending_dispatches
+from loom.core.job.envelope import JobEnvelope
+from loom.core.job.handle import JobHandle
+from loom.core.log_names import LogField
+from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.core.use_case.kinds import AGENT, MCP
-from loom.rest.auth import RequestCredentials
-from loom.rest.fastapi import FastAPIAdapter
-from loom.serverless.aws.lambda_ import LambdaAdapter
-from tests.helpers.composition import Serving, composition_source
-from tests.integration.hexagonal.adapters import gateway_root
+from loom.http.fastapi.runtime import FastAPIRuntime
+from loom.serverless.aws.lambda_ import LambdaHandler, LambdaRuntime
+from loom.testing import LambdaEvent, LambdaTestClient, make
+from tests.helpers.auth_installer import CUSTOM_AUTH
+from tests.helpers.aws_island import FakeAwsIsland
+from tests.helpers.celery import WorkerDouble
+from tests.helpers.composition import Serving, WithOverrides, composition_project
+from tests.helpers.lambda_services import lambda_service
+from tests.integration.hexagonal.adapters import ANA, BO, gateway_root
 from tests.integration.hexagonal.shipping import TrackShipment, TrackShipmentJob
 
 SHIPPING = "tests.integration.hexagonal.shipping"
-API_FUNCTION = "acme-api"
-WORKER_FUNCTION = "acme-worker"
-KEY_HEADER = "x-acme-key"
-ANA = Identity(subject="acme-ana", mechanism="acme-key")
-BO = Identity(
-    subject="acme-bo", roles=("dispatcher",), attributes={"depot": "north"}, mechanism="acme-key"
-)
-KEYS = {"key-ana": ANA, "key-bo": BO, "key-guest": ANONYMOUS}
+API_SERVICE = "acme_api"
+WORKER_SERVICE = "acme_worker"
 STATUS = "in transit"
 PATH_TO_GATEWAY = "TrackShipment -> queries: ShipmentQueries: gateway"
 CALLERS = pytest.mark.parametrize("caller", [ANA, BO], ids=["ana", "bo"])
 RENDEZVOUS_SECONDS = 2
-PARAMS = {"shipment_id": "ACME-1"}
 BAD_IDENTITIES: dict[str, object] = {
     "empty-subject": {"subject": ""},
     "not-a-mapping": "ana",
@@ -62,43 +68,84 @@ Module = Callable[[LoomContainer], None]
 Call = tuple[str, Identity]
 
 
-class AcmeKeys:
-    """Authenticates a request by its exact ``x-acme-key`` header."""
+@dataclasses.dataclass(frozen=True, slots=True)
+class ShipmentScenario:
+    """The expected notice and report for a fixture shipment."""
 
-    name = "acme-key"
-    provides_roles = True
+    shipment_id: str = "ACME-1"
 
-    async def authenticate(self, credentials: RequestCredentials) -> Identity | None:
-        return KEYS.get(credentials.header(KEY_HEADER) or "")
+    @property
+    def params(self) -> dict[str, str]:
+        return {"shipment_id": self.shipment_id}
+
+    @property
+    def path(self) -> str:
+        return f"/shipments/{self.shipment_id}"
+
+    def notice_for(self, identity: Identity) -> str:
+        """The notice the stub agent words for *identity*."""
+        return f"{identity.subject}: Tell the customer that {self.shipment_id} is {STATUS}."
+
+    def report_for(self, identity: Identity) -> dict[str, str]:
+        """The report ``TrackShipment`` returns to *identity*."""
+        return {
+            "shipment_id": self.shipment_id,
+            "status": STATUS,
+            "notice": self.notice_for(identity),
+        }
+
+    @staticmethod
+    def acted_as(*identities: Identity) -> list[Call]:
+        """The calls made in order by one shipment run as each identity."""
+        return [
+            call for who in identities for call in (("mcp:track_shipment", who), ("agent", who))
+        ]
+
+    async def dispatched_by(
+        self, application: Application, caller: Identity | None
+    ) -> JobHandle[str]:
+        """Dispatch the job as *caller* and return its handle once the job has run."""
+        with IdentityContext.as_transport_caller(caller):
+            handle = application.jobs.dispatch_after_commit(TrackShipmentJob, params=self.params)
+
+        await pending_dispatches.flush()
+        await application.jobs.wait_until_idle()
+        return handle
+
+    async def run_as(self, application: Application, caller: Identity) -> str:
+        with IdentityContext.as_transport_caller(caller):
+            service = application.kernel.container.resolve(JobService)
+            return await service.run(TrackShipmentJob, params=self.params)
+
+    def job_event(self, caller: Identity | None) -> LambdaEvent:
+        return LambdaEvent.jobs(TrackShipmentJob, params=self.params, identity=caller)
+
+    def enqueued_with(self, identity: object) -> dict[str, Any]:
+        return {"params": self.params, "identity": identity}
+
+    def job_body(self, identity: object) -> str:
+        """Encode an SQS envelope with the supplied raw identity field."""
+        envelope = json.loads(
+            JobEnvelope.for_job(
+                TrackShipmentJob, delegation=NO_DELEGATION, params=self.params
+            ).encode()
+        )
+        return json.dumps({**envelope, "identity": identity})
+
+    async def served(
+        self, application: Application, app: ASGIApp, headers: dict[str, str]
+    ) -> object:
+        async with (
+            application.running(),
+            httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://acme.test"
+            ) as client,
+        ):
+            return (await client.get(self.path, headers=headers)).json()
 
 
-def key_of(identity: Identity) -> dict[str, str]:
-    """The header that authenticates *identity*."""
-    return {KEY_HEADER: next(key for key, known in KEYS.items() if known == identity)}
-
-
-def notice_for(identity: Identity, shipment_id: str = "ACME-1") -> str:
-    """The notice the stub agent words for *identity* about *shipment_id*."""
-    return f"{identity.subject}: Tell the customer that {shipment_id} is {STATUS}."
-
-
-def report_for(identity: Identity, shipment_id: str = "ACME-1") -> dict[str, str]:
-    """The report ``TrackShipment`` returns to *identity* for *shipment_id*."""
-    notice = notice_for(identity, shipment_id)
-    return {"shipment_id": shipment_id, "status": STATUS, "notice": notice}
-
-
-def acted_as(*identities: Identity) -> list[Call]:
-    """What one ``TrackShipment`` run as each of *identities* asks the stub handles, in order."""
-    return [call for who in identities for call in (("mcp:track_shipment", who), ("agent", who))]
-
-
-def job_body(identity: object) -> str:
-    """The SQS body of a ``TrackShipmentJob`` envelope whose identity field is *identity*."""
-    envelope = json.loads(
-        encode_job_message(TrackShipmentJob, payload=None, params=PARAMS, identity=None)
-    )
-    return json.dumps({**envelope, "identity": identity})
+SHIPMENT = make(ShipmentScenario)
+SECOND_SHIPMENT = make(ShipmentScenario, shipment_id="ACME-2")
 
 
 @dataclasses.dataclass
@@ -143,8 +190,8 @@ class WriterHandle:
 
     async def run(self, prompt: str) -> AgentAnswer[str]:
         caller = self._seen.record("agent")
-        usage = AgentUsage(input_tokens=0, output_tokens=0, requests=1, duration_ms=0)
-        return AgentAnswer(output=f"{caller.subject}: {prompt}", usage=usage)
+        usage = make(AgentUsage, input_tokens=0, output_tokens=0, requests=1, duration_ms=0)
+        return make(AgentAnswer, output=f"{caller.subject}: {prompt}", usage=usage)
 
 
 class StubResolver:
@@ -166,51 +213,63 @@ class Stubs:
     agent: StubResolver
     mcp: StubResolver
 
-    def bind(self, container: LoomContainer) -> None:
-        container.kinds.bind(AGENT, self.agent)
-        container.kinds.bind(MCP, self.mcp)
+    def register(self, container: LoomContainer) -> None:
+        container.kinds.register(AGENT, self.agent)
+        container.kinds.register(MCP, self.mcp)
 
 
 class Stubbed:
     """*transport*'s own adapter, composing in testing mode with the stub resolvers bound."""
 
-    def __init__(self, transport: Adapter[Any], stubs: Stubs) -> None:
+    def __init__(self, transport: Runtime[Any], stubs: Stubs, root: Module) -> None:
         self._transport = transport
         self._stubs = stubs
+        self._root = root
 
-    def recipe(self, source: CompositionSource) -> Recipe:
-        recipe = self._transport.recipe(source)
+    def recipe(self, project: Project) -> Recipe:
+        recipe = self._transport.recipe(project)
         return dataclasses.replace(
-            recipe, agents=False, lenient=True, overrides=(*recipe.overrides, self._stubs.bind)
+            recipe,
+            agents=False,
+            lenient=True,
+            overrides=(*recipe.overrides, self._root, self._stubs.register),
         )
 
-    def bind(self, application: Application) -> Any:
-        return self._transport.bind(application)
+    def mount(self, application: Application) -> Any:
+        return self._transport.mount(application)
 
 
-def acme_config() -> dict[str, Any]:
+@pytest.fixture(scope="session")
+def shipping_config() -> dict[str, Any]:
     """One route, an HTTP and a jobs Lambda function, an eager worker, no database."""
     route = {"use_case": f"{SHIPPING}:TrackShipment", "method": "GET", "path": "/{shipment_id}"}
-    api = {"source": "http", "interfaces": ["shipments"], "auth": {"custom": True}}
+    api = {"source": "http", "interfaces": ["shipments"], "auth": CUSTOM_AUTH}
     return {
         "app": {
             "name": "acme-shipping",
             "job_service": "inline",
-            "discovery": {"mode": "modules", "modules": {"include": [SHIPPING]}},
+            "packages": [SHIPPING, gateway_root.__module__],
             "rest": {
                 "docs_url": None,
                 "redoc_url": None,
                 "openapi_url": None,
-                "auth": {"custom": True},
+                "auth": CUSTOM_AUTH,
                 "interfaces": {"shipments": {"prefix": "/shipments", "routes": [route]}},
             },
         },
         "stores": {"default": {"backend": "none"}},
-        "lambda": {
-            "functions": {
-                API_FUNCTION: {"trigger": api},
-                WORKER_FUNCTION: {"trigger": {"source": "jobs"}},
+        "aws": {"region": "us-east-1"},
+        "sqs": {
+            "queues": {
+                "jobs": {
+                    "url": "https://sqs.us-east-1.amazonaws.com/123456789012/loom-jobs",
+                    "abandoned": "discard",
+                }
             }
+        },
+        "services": {
+            API_SERVICE: lambda_service(api),
+            WORKER_SERVICE: lambda_service({"source": "jobs", "queue": {"name": "jobs"}}),
         },
         "celery": {
             "broker_url": "memory://",
@@ -220,52 +279,54 @@ def acme_config() -> dict[str, Any]:
     }
 
 
-TRANSPORTS: dict[str, Callable[[], Adapter[Any]]] = {
-    "fastapi": lambda: FastAPIAdapter(authenticator=AcmeKeys()),
-    "lambda-http": lambda: LambdaAdapter(function=API_FUNCTION, authenticator=AcmeKeys()),
-    "lambda-jobs": lambda: LambdaAdapter(function=WORKER_FUNCTION, jobs=(TrackShipmentJob,)),
-    "celery": lambda: CeleryAdapter(jobs=(TrackShipmentJob,), use_cases=(TrackShipment,)),
+TRANSPORTS: dict[str, Callable[[], Runtime[Any]]] = {
+    "fastapi": FastAPIRuntime,
+    "lambda-http": lambda: LambdaRuntime(service=API_SERVICE),
+    "lambda-jobs": lambda: LambdaRuntime(service=WORKER_SERVICE, jobs=(TrackShipmentJob,)),
+    "celery": lambda: CeleryRuntime(jobs=(TrackShipmentJob,)),
     "inline-jobs": lambda: Serving(use_cases=(TrackShipment,), jobs=(TrackShipmentJob,)),
 }
 """Each entry point's own adapter, as acme builds it; ``inline-jobs`` mounts no transport."""
 
 
-@pytest.fixture
-def source() -> CompositionSource:
-    """Acme shipping's configuration, held in memory."""
-    return composition_source(ConfigContext.from_dict(acme_config()))
+@pytest.fixture(scope="session")
+def project(installed: InstalledEntryPoints, shipping_config: dict[str, Any]) -> Project:
+    """Share the shipping configuration and discovery across fresh compositions."""
+    return composition_project(ConfigContext.from_dict(shipping_config), installed=installed)
 
 
 @pytest.fixture
 def seen() -> Seen:
     """Who the stub handles acted as."""
-    return Seen()
+    return make(Seen)
 
 
 @pytest.fixture
 def stubs(seen: Seen) -> Stubs:
     """The stub agent and MCP resolvers."""
-    return Stubs(agent=StubResolver(WriterHandle(seen)), mcp=StubResolver(TrackingHandle(seen)))
+    return make(
+        Stubs, agent=StubResolver(WriterHandle(seen)), mcp=StubResolver(TrackingHandle(seen))
+    )
 
 
 Compose = Callable[..., tuple[Application, Any]]
 
 
 @pytest.fixture
-def compose(source: CompositionSource, stubs: Stubs) -> Iterator[Compose]:
+def compose(project: Project, stubs: Stubs) -> Iterator[Compose]:
     """Compose acme shipping on *transport* with *root*; return the application and its entry.
 
     A Lambda function's handler is closed when the test ends.
     """
-    opened: list[LambdaAdapter] = []
+    opened: list[LambdaRuntime] = []
 
     def build(transport: str, root: Module = gateway_root) -> tuple[Application, Any]:
         adapter = TRANSPORTS[transport]()
-        if isinstance(adapter, LambdaAdapter):
+        if isinstance(adapter, LambdaRuntime):
             opened.append(adapter)
-        stubbed = Stubbed(adapter, stubs)
-        application = compose_application(source, stubbed, modules=(root,))
-        return application, stubbed.bind(application)
+        stubbed = Stubbed(adapter, stubs, root)
+        application = project.compose(stubbed)
+        return application, stubbed.mount(application)
 
     yield build
     for adapter in opened:
@@ -273,10 +334,58 @@ def compose(source: CompositionSource, stubs: Stubs) -> Iterator[Compose]:
 
 
 @pytest.fixture
-def compose_strictly(source: CompositionSource) -> Callable[..., Application]:
+def compose_strictly(project: Project) -> Callable[..., Application]:
     """Compose acme shipping on *transport* with *root* as production does, with no stub."""
 
     def build(transport: str, root: Module = gateway_root) -> Application:
-        return compose_application(source, TRANSPORTS[transport](), modules=(root,))
+        return project.compose(WithOverrides(TRANSPORTS[transport](), root))
 
     return build
+
+
+@pytest.fixture
+def task(compose: Compose) -> Iterator[Any]:
+    """Run the shipping worker's eager task."""
+    _, celery_app = compose("celery")
+    worker_init.send(sender=WorkerDouble())
+    yield celery_app.tasks[JobEnvelope.wire_name_for(TrackShipmentJob)]
+    worker_shutdown.send(sender=None)
+
+
+@pytest.fixture
+def application(compose: Compose) -> Application:
+    """Run shipping jobs on the inline job service without a transport."""
+    return compose("inline-jobs")[0]
+
+
+@pytest.fixture
+def lambda_worker(compose: Compose, island: FakeAwsIsland) -> LambdaHandler:
+    """Serve the shipping jobs Lambda over a stand-in SQS."""
+    return compose("lambda-jobs")[1]
+
+
+@pytest.fixture
+def lambda_failures(
+    caplog: pytest.LogCaptureFixture,
+) -> Callable[[], list[tuple[str, str]]]:
+    def recorded() -> list[tuple[str, str]]:
+        return [
+            (record.getMessage(), record.exc_info[0].__name__)
+            for record in caplog.records
+            if LogField.REASON in record.__dict__ and record.exc_info and record.exc_info[0]
+        ]
+
+    return recorded
+
+
+HTTP_CLIENTS = {"fastapi": TestClient, "lambda-http": LambdaTestClient}
+
+
+@pytest.fixture(params=list(HTTP_CLIENTS))
+def http_client(
+    request: pytest.FixtureRequest, compose: Compose
+) -> Iterator[TestClient | LambdaTestClient]:
+    """Serve shipping over FastAPI or Lambda HTTP."""
+    _, entry = compose(request.param)
+    with HTTP_CLIENTS[request.param](entry) as client:
+        yield client

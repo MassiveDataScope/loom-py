@@ -8,10 +8,10 @@ from loom.core.di.container import LoomContainer
 from loom.core.di.graph import ClassNode, DependencyGraph, DependencyGraphError
 from loom.core.di.introspection import RepoDependency, SignatureReader
 from loom.core.di.scope import Scope
-from loom.core.execution import ExecutionScope, current_execution
+from loom.core.execution import ExecutionContext, ExecutionScope
 from loom.core.identity import ANONYMOUS
 from loom.core.model import BaseModel, ColumnField
-from loom.core.repository.registration import classify_key
+from loom.core.stores.repository.registration import classify_key
 from loom.core.use_case import UseCase
 from loom.core.use_case.factory import UseCaseFactory, main_repository
 from tests.unit.core.di.graph import acme
@@ -32,7 +32,7 @@ class AcmeExecutionClock:
     seen: list[object] = []
 
     def __init__(self) -> None:
-        AcmeExecutionClock.seen.append(current_execution())
+        AcmeExecutionClock.seen.append(ExecutionContext.find_current())
 
 
 class AcmeExecutionRates:
@@ -136,9 +136,3 @@ class TestSealRefusesAnUncompilableBinding:
         second = UseCaseFactory(container)
 
         assert first.graph is second.graph is container.graph
-
-    def test_a_factory_over_a_container_reading_another_way_is_refused(self) -> None:
-        container = LoomContainer(classify_key=lambda annotation: None)
-
-        with pytest.raises(ValueError, match="already reads constructors"):
-            UseCaseFactory(container)

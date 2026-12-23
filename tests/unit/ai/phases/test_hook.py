@@ -26,9 +26,7 @@ from .conftest import ANSWER_SCHEMA
 HOOK_KEY = "incidents.record_triage"
 TRIAGE_REF = "myapp.domain.triage:TriageReport"
 
-ACCEPTED_NAMES = frozenset(
-    {"output", "interaction_id", "conversation_id", "agent", "model", "recorded_by"}
-)
+ACCEPTED_NAMES = frozenset({"output", "interaction_id", "conversation_id", "agent", "model"})
 
 
 @pytest.fixture
@@ -44,6 +42,7 @@ def triage_registry(triage: ModuleType) -> UseCaseRegistry:
     use_cases = [
         triage.RecordTriage,
         triage.RecordReviewedTriage,
+        triage.RecordOwnedTriage,
         triage.RecordTriageById,
         triage.CountTriages,
         triage.RecordTurn,
@@ -109,10 +108,16 @@ class TestHookCompilation:
         ("key", "reason_fragment"),
         [
             ("incidents.record_reviewed_triage", "reviewer_email"),
+            ("incidents.record_owned_triage", "marks subject as Internal"),
             ("incidents.record_triage_by_id", "triage_id"),
             ("incidents.count_triages", "no Input()"),
         ],
-        ids=["required_name_not_offered", "primitive_parameter", "no_input"],
+        ids=[
+            "required_name_not_offered",
+            "internal_field_never_fed",
+            "primitive_parameter",
+            "no_input",
+        ],
     )
     def test_reports_input_unsatisfied_when_the_run_cannot_feed_the_input(
         self,

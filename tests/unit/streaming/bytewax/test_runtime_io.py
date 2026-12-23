@@ -15,7 +15,7 @@ from tests.helpers.version_limited_extras import require_bytewax
 require_bytewax()
 
 from loom.core.model.redaction import Dsn  # noqa: E402
-from loom.core.observability.runtime import ObservabilityRuntime  # noqa: E402
+from loom.core.observability.observability import Observability  # noqa: E402
 from loom.core.plugins.optional import MissingExtraError  # noqa: E402
 from loom.streaming.bytewax import _adapter, _runtime_io  # noqa: E402
 from loom.streaming.bytewax._commit_tracker import KafkaCommitTracker  # noqa: E402
@@ -414,7 +414,7 @@ class TestRuntimeIOBuilders:
         ctx = _adapter._BuildContext(
             plan=build_compiled_plan(),
             bridge=None,
-            flow_runtime=ObservabilityRuntime.noop(),
+            flow_runtime=Observability.noop(),
             flow_run_id="run-1",
             sink=None,
             terminal_sinks={},
@@ -499,7 +499,7 @@ class TestCommitTrackerGapsAndFloor:
         tracker.complete("orders.in", 0, 9)
         assert tracker.flush_partition("orders.in", 0) == [TopicPartition("orders.in", 0, 10)]
 
-        assert tracker.flush_partition("orders.in", 0) == []  # sin avance: nada que commitear
+        assert tracker.flush_partition("orders.in", 0) == []
         assert tracker.keepalive_partition("orders.in", 0) == [TopicPartition("orders.in", 0, 10)]
 
     def test_rebuilding_a_partition_clears_inflight_state(self) -> None:

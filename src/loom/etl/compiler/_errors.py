@@ -10,18 +10,25 @@
     human-readable message. The compiler raises one per failure, built from
     an issue with :meth:`ETLCompilationError.from_issue`.
 
-Where a message shows a list of names (``['a', 'b']``), the call site passes
-that list already formatted, so the text stays as it was.
+``ConfigValueError``
+    A ``FromConfig`` value a step cannot receive, with its
+    ``ConfigValueFailure``. The executor raises it when the step runs; at
+    compile time its message is the reason of an ``ETLCompilationError``.
 """
 
 from __future__ import annotations
 
-from enum import unique
-from typing import Final
+from enum import StrEnum, unique
+from typing import Any, Final
 
+from loom.core.config import ConfigError
+from loom.core.errors import InvalidUse, InvalidValue
 from loom.core.errors.codes import CompileIssue, IssueCode, Template
+from loom.etl.declarative.source._from_config import type_label
 
 _ALIAS: Final = "{alias}"
+_NAME: Final = "{name}"
+_FIELD: Final = "{field}"
 _ALIAS_REASON: Final = Template("{component}.{alias}: {reason}", field=_ALIAS)
 """Issue of a step attribute (a ``FromConfig`` key or a ``WithAgent``) with its reason."""
 
@@ -86,27 +93,27 @@ class ETLErrorCode(IssueCode):
             'Pass keys=("col",) to identify rows uniquely.'
         ),
     )
-    UPSERT_EXCLUDE_INCLUDE_CONFLICT = (
-        "UPSERT_EXCLUDE_INCLUDE_CONFLICT",
+    UPSERT_UPDATE_COLUMNS_CONFLICT = (
+        "UPSERT_UPDATE_COLUMNS_CONFLICT",
         Template(
-            "{component}: {method}() exclude= and include= are mutually exclusive. "
+            "{component}: {method}() never_update= and update_only= are mutually exclusive. "
             "Use one or the other, not both."
         ),
     )
-    UPSERT_KEY_IN_EXCLUDE = (
-        "UPSERT_KEY_IN_EXCLUDE",
+    UPSERT_KEY_IN_NEVER_UPDATE = (
+        "UPSERT_KEY_IN_NEVER_UPDATE",
         Template(
-            "{component}: {method}() exclude={overlap} overlaps with {method} keys — key "
-            "columns are always excluded from UPDATE SET."
+            "{component}: {method}() never_update={overlap} overlaps with {method} keys — key "
+            "columns are never updated."
         ),
     )
     UPDATE_EMPTY_UPDATE_SET = (
         "UPDATE_EMPTY_UPDATE_SET",
         Template(
-            "{component}: update() include={include} is fully covered by keys/partition_cols, "
-            "which are always excluded from UPDATE SET — the MERGE would update no columns "
-            "and the write would be a guaranteed no-op. List at least one non-key, "
-            "non-partition column."
+            "{component}: {method}() update_only={update_only} is fully covered by "
+            "keys/partitions, which are always excluded from UPDATE SET — the MERGE would "
+            "update no columns and the write would be a guaranteed no-op. List at least one "
+            "non-key, non-partition column."
         ),
     )
     UPSERT_DELETE_FLAG_CONFLICT = (
@@ -140,17 +147,34 @@ class ETLErrorCode(IssueCode):
     DUPLICATE_TEMP_NAME = (
         "DUPLICATE_TEMP_NAME",
         Template(
-            "{component}: IntoTemp({name!r}) already written by a prior step. Use append=True "
+            "{component}: IntoTemp({name!r}) already written by a prior step. Use is_fan_in=True "
             "on all writers to enable fan-in, or choose a unique name for each intermediate.",
-            field="{name}",
+            field=_NAME,
         ),
     )
-    INVALID_TEMP_APPEND_MIX = (
-        "INVALID_TEMP_APPEND_MIX",
+    INVALID_TEMP_FAN_IN_MIX = (
+        "INVALID_TEMP_FAN_IN_MIX",
         Template(
-            "{component}: IntoTemp({name!r}) mixes append=True and append=False. All writers "
+            "{component}: IntoTemp({name!r}) mixes is_fan_in=True and is_fan_in=False. All writers "
             "for the same intermediate must use the same mode.",
-            field="{name}",
+            field=_NAME,
+        ),
+    )
+    INVALID_TEMP_SCOPE_MIX = (
+        "INVALID_TEMP_SCOPE_MIX",
+        Template(
+            "{component}: IntoTemp({name!r}) mixes the scopes {first} and {second}. All writers "
+            "for the same intermediate must use the same scope.",
+            field=_NAME,
+        ),
+    )
+    DUPLICATE_FAN_IN_WRITER = (
+        "DUPLICATE_FAN_IN_WRITER",
+        Template(
+            "{component}: another step with this name already writes IntoTemp({name!r}). Each "
+            "fan-in writer keeps its part under its step name; give the steps names that differ "
+            "in more than upper case.",
+            field=_NAME,
         ),
     )
     UNKNOWN_PARAM_FIELD = (
@@ -269,9 +293,69 @@ class ETLErrorCode(IssueCode):
             field="delete_marker",
         ),
     )
+    MODEL_COLUMN_TYPE_REFUSED = (
+        "MODEL_COLUMN_TYPE_REFUSED",
+        Template(
+            "{component}: model {model} (table {table!r}) cannot be a lake table. {reason}",
+            field=_FIELD,
+        ),
+    )
+    JSON_LEAF_UNSUPPORTED = (
+        "JSON_LEAF_UNSUPPORTED",
+        Template(
+            "{component}: {where} declares {reason}. "
+            "Declare the leaf with a type a JSON value can hold (a list, array or struct "
+            "needs its inner type or fields), or read the column as text and decode it "
+            "in the step.",
+            field="{path}",
+        ),
+    )
+    MODEL_COLUMN_UNKNOWN = (
+        "MODEL_COLUMN_UNKNOWN",
+        Template(
+            "{component}: {role} names column {field!r}, which model {model} does not "
+            "declare for table {table!r}. Use one of {known}, or add the field to {model}.",
+            field=_FIELD,
+        ),
+    )
+    MODEL_KEY_NOT_IN_FRAME = (
+        "MODEL_KEY_NOT_IN_FRAME",
+        Template(
+            "{component}: model {model} (table {table!r}) {reason}, so its key cannot come "
+            "from the frame and no default keys exist. Pass keys=(...) naming columns the "
+            "frame carries; surrogate keys supplied by the frame are not supported yet.",
+            field=_FIELD,
+        ),
+    )
+    MODEL_SCHEMA_MODE_UNSUPPORTED = (
+        "MODEL_SCHEMA_MODE_UNSUPPORTED",
+        Template(
+            "{component}: model {model} (table {table!r}) is written with schema mode "
+            "{mode}, but a model target only allows STRICT. Use schema_mode=SchemaMode.STRICT; "
+            "EVOLVE and OVERWRITE are not supported on a model target yet.",
+            field=_FIELD,
+        ),
+    )
+    MODEL_BOUNDARY_NOT_TEMPORAL = (
+        "MODEL_BOUNDARY_NOT_TEMPORAL",
+        Template(
+            "{component}: model {model} (table {table!r}) declares valid_from column "
+            "{field!r} with a type that holds no dates. Declare it as a date or a datetime.",
+            field=_FIELD,
+        ),
+    )
+    MODEL_DATE_TYPE_MISMATCH = (
+        "MODEL_DATE_TYPE_MISMATCH",
+        Template(
+            "{component}: IntoHistory date_type={declared!r} contradicts model {model} "
+            "(table {table!r}), whose {column!r} column holds {actual!r} values. Drop "
+            "date_type= to follow the model, or change the column type.",
+            field=_FIELD,
+        ),
+    )
 
 
-class ETLCompilationError(Exception):
+class ETLCompilationError(InvalidUse):
     """Raised when an ETL class fails structural validation.
 
     Attributes:
@@ -289,6 +373,7 @@ class ETLCompilationError(Exception):
         code: ETLErrorCode,
         component: str,
         message: str,
+        *,
         field: str | None = None,
     ) -> None:
         super().__init__(message)
@@ -302,3 +387,52 @@ class ETLCompilationError(Exception):
         return cls(
             code=issue.code, component=issue.component, message=issue.message, field=issue.field
         )
+
+
+class ConfigValueFailure(StrEnum):
+    """Why a config value could not be supplied."""
+
+    MISSING = "is not set"
+    UNRESOLVED = "cannot be resolved (check its interpolations and resolvers)"
+    INVALID = "does not validate as"
+
+
+class ConfigValueError(ConfigError):
+    """A declared config value is missing, unresolvable or of the wrong type.
+
+    The message names the key and the expected type only; neither the value
+    nor the exception that rejected it is attached.
+
+    Attributes:
+        key: Dot-separated config path.
+        failure: Why the value could not be supplied.
+    """
+
+    def __init__(self, key: str, value_type: object, failure: ConfigValueFailure) -> None:
+        reason = failure.value
+        if failure is ConfigValueFailure.INVALID:
+            reason = f"{reason} {type_label(value_type)!r}"
+        super().__init__(f"Config key {key!r} {reason}")
+        self.key = key
+        self.failure = failure
+
+
+class InvalidStageError(InvalidValue):
+    """Raised when a selection names a step or process absent from the compiled plan.
+
+    Args:
+        unknown: The selected names that match no step or process.
+
+    Attributes:
+        unknown: The selected names that match no step or process.
+    """
+
+    def __init__(self, unknown: frozenset[str]) -> None:
+        self.unknown = frozenset(unknown)
+        super().__init__(
+            f"Unknown step or process names: {sorted(self.unknown)!r}. "
+            "Check that the names match the class names of your ETLStep or ETLProcess subclasses."
+        )
+
+    def __reduce__(self) -> tuple[type[InvalidStageError], tuple[frozenset[str]], dict[str, Any]]:
+        return type(self), (self.unknown,), self.__dict__

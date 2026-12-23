@@ -1,6 +1,11 @@
 REST API
 ========
 
+Every REST and HTTP name is imported from the module that defines it. The packages
+``loom.rest``, ``loom.http``, ``loom.http.auth`` and ``loom.http.fastapi``
+export nothing themselves. Import ``PaginationMode`` from
+:mod:`loom.core.stores.repository`.
+
 REST declarations
 -----------------
 
@@ -8,35 +13,52 @@ REST declarations
    :toctree: generated
 
    loom.rest.model
-   loom.rest.compiler
    loom.rest.autocrud
 
-FastAPI adapter
----------------
+Application
+-----------
 
 .. autosummary::
    :toctree: generated
 
-   loom.rest.fastapi
-   loom.rest.fastapi.app
-   loom.rest.fastapi.router_runtime
-   loom.rest.fastapi.openapi
-   loom.rest.fastapi.response
-   loom.rest.fastapi.sql
+   loom.http.fastapi.app
+   loom.http.fastapi.runtime
 
-Request edge
-------------
+Extension points
+----------------
 
 .. autosummary::
    :toctree: generated
 
-   loom.rest.middleware
-   loom.rest.cors
+   loom.http.middleware
+   loom.http.auth.abc
+   loom.http.auth.errors
+   loom.http.auth.middleware
 
-Authentication
---------------
+JWT
+---
 
 .. autosummary::
    :toctree: generated
 
-   loom.rest.auth
+   loom.http.auth.config
+   loom.http.auth.keys
+   loom.http.auth.issuer
+
+Errors
+------
+
+.. autosummary::
+   :toctree: generated
+
+   loom.http.errors
+
+Log events and deploy checks
+----------------------------
+
+.. autosummary::
+   :toctree: generated
+
+   loom.rest.event
+   loom.http.event
+   loom.rest.checks

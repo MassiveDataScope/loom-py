@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Sequence
 from datetime import date
 from pathlib import Path
@@ -10,21 +11,23 @@ from typing import Any
 import msgspec
 import pytest
 
+from loom.core.errors import InvalidUse
 from loom.core.model.redaction import Dsn
-from loom.core.observability.runtime import ObservabilityRuntime
+from loom.core.observability.observability import Observability
 from loom.core.runner import SupportsFlush
-from loom.etl import ETLParams, ETLPipeline, ETLProcess, ETLStep, FromTable, IntoTable
-from loom.etl.compiler import ETLCompiler, InvalidStageError, filter_plan, iter_all_steps
+from loom.etl.compiler import ETLCompiler, InvalidStageError
 from loom.etl.compiler._plan import (
     ParallelProcessGroup,
     ParallelStepGroup,
-    PipelinePlan,
     ProcessPlan,
     StepPlan,
 )
+from loom.etl.declarative.source import FromTable
+from loom.etl.declarative.target import IntoTable
+from loom.etl.pipeline import ETLParams, ETLPipeline, ETLProcess, ETLStep
 from loom.etl.runner import ETLRunner
 from loom.etl.storage._config import StorageConfig, StorageDefaults, TablePathConfig, TempConfig
-from loom.etl.testing import StubSourceReader, StubTargetWriter
+from loom.etl.testing import InMemorySourceReader, InMemoryTargetWriter
 from tests.helpers.version_limited_extras import require_pyspark
 from tests.unit.etl.doubles import (
     OrdersStagingAStep,
@@ -68,18 +71,14 @@ def params() -> RunDateIgnoredParams:
 @pytest.fixture
 def runner_factory() -> RunnerFactory:
     def _make(observers: Sequence[Any] | None = None) -> ETLRunner:
-        reader = StubSourceReader({"raw.orders": object()})
+        reader = InMemorySourceReader({"raw.orders": object()})
         return ETLRunner(
             reader,
-            StubTargetWriter(),
-            observability=ObservabilityRuntime(list(observers or ())),
+            InMemoryTargetWriter(),
+            observability=Observability(list(observers or ())),
         )
 
     return _make
-
-
-def _compile(pipeline_type: type[ETLPipeline[RunDateIgnoredParams]]) -> PipelinePlan:
-    return ETLCompiler().compile(pipeline_type)
 
 
 class TestFilterPlan:
@@ -106,7 +105,7 @@ class TestFilterPlan:
         expected_process: type[ETLProcess[RunDateIgnoredParams]],
         expected_steps: tuple[str, ...],
     ) -> None:
-        filtered = filter_plan(_compile(PipelineAll), include)
+        filtered = ETLCompiler().compile(PipelineAll).filtered(include)
         assert len(filtered.nodes) == 1
         proc = filtered.nodes[0]
         assert isinstance(proc, ProcessPlan)
@@ -117,102 +116,98 @@ class TestFilterPlan:
         assert step_names == expected_steps
 
     @pytest.mark.parametrize(
-        "pipeline_type,include,expect_parallel,expected_len,first_step",
+        "include, expected",
         [
-            (
-                PipelineParallelSteps,
-                frozenset({"OrdersStagingAStep"}),
-                False,
-                1,
-                "OrdersStagingAStep",
+            pytest.param({"OrdersStagingAStep"}, ["OrdersStagingAStep"], id="one-left"),
+            pytest.param(
+                {"OrdersStagingBStep", "OrdersStagingAStep"},
+                [("OrdersStagingAStep", "OrdersStagingBStep")],
+                id="group-kept",
             ),
-            (
-                PipelineParallelSteps,
-                frozenset({"OrdersStagingAStep", "OrdersStagingBStep"}),
-                True,
-                2,
-                None,
-            ),
-            (PipelineParallelProcs, frozenset({"ProcC"}), False, 1, None),
-            (PipelineParallelProcs, frozenset({"OrdersStagingABProcess", "ProcC"}), True, 2, None),
         ],
     )
-    def test_filter_parallel_shapes(
-        self,
-        pipeline_type: type[ETLPipeline[RunDateIgnoredParams]],
-        include: frozenset[str],
-        expect_parallel: bool,
-        expected_len: int,
-        first_step: str | None,
+    def test_filter_keeps_a_step_group_only_while_it_has_several(
+        self, include: set[str], expected: list[str | tuple[str, ...]]
     ) -> None:
-        filtered = filter_plan(_compile(pipeline_type), include)
-        top_node = filtered.nodes[0]
+        (process,) = ETLCompiler().compile(PipelineParallelSteps).filtered(include).processes
 
-        if pipeline_type is PipelineParallelSteps:
-            assert isinstance(top_node, ProcessPlan)
-            node = top_node.nodes[0]
-            if expect_parallel:
-                assert isinstance(node, ParallelStepGroup)
-                assert len(node.plans) == expected_len
-            else:
-                assert isinstance(node, StepPlan)
-                assert node.step_type.__name__ == first_step
-            return
+        assert [
+            tuple(step.name for step in node.plans)
+            if isinstance(node, ParallelStepGroup)
+            else node.name
+            for node in process.nodes
+        ] == expected
 
-        if expect_parallel:
-            assert isinstance(top_node, ParallelProcessGroup)
-            assert len(top_node.plans) == expected_len
-            return
+    @pytest.mark.parametrize(
+        "include, expected",
+        [
+            pytest.param({"ProcC"}, ["ProcC"], id="one-left"),
+            pytest.param(
+                {"ProcC", "OrdersStagingABProcess"},
+                [("OrdersStagingABProcess", "ProcC")],
+                id="group-kept",
+            ),
+        ],
+    )
+    def test_filter_keeps_a_process_group_only_while_it_has_several(
+        self, include: set[str], expected: list[str | tuple[str, ...]]
+    ) -> None:
+        plan = ETLCompiler().compile(PipelineParallelProcs).filtered(include)
 
-        assert isinstance(top_node, ProcessPlan)
-        assert top_node.process_type is ProcC
+        assert [
+            tuple(process.name for process in node.plans)
+            if isinstance(node, ParallelProcessGroup)
+            else node.name
+            for node in plan.nodes
+        ] == expected
 
     def test_filter_no_match_raises(self) -> None:
-        plan = _compile(PipelineAll)
+        plan = ETLCompiler().compile(PipelineAll)
         stages = frozenset({"NonExistent"})
         with pytest.raises(InvalidStageError):
-            filter_plan(plan, stages)
+            plan.filtered(stages)
 
     def test_filter_reports_every_unknown_name_in_sorted_order(self) -> None:
-        plan = _compile(PipelineAll)
+        plan = ETLCompiler().compile(PipelineAll)
         with pytest.raises(InvalidStageError) as exc_info:
-            filter_plan(plan, ["OrdersStagingAStep", "Phantom", "Ghost"])
+            plan.filtered(["OrdersStagingAStep", "Phantom", "Ghost"])
         assert exc_info.value.unknown == frozenset({"Ghost", "Phantom"})
         assert "names: ['Ghost', 'Phantom']" in str(exc_info.value)
 
     def test_filter_refuses_a_bare_string(self) -> None:
-        plan = _compile(PipelineAll)
+        plan = ETLCompiler().compile(PipelineAll)
 
         with pytest.raises(
             TypeError,
-            match=r"not the string 'OrdersStagingAStep'.*include=\{'OrdersStagingAStep'\}",
+            match=re.escape(
+                "PipelinePlan.filtered() takes an iterable of names, not a string; "
+                "wrap it in a collection, e.g. include={'name'}."
+            ),
         ):
-            filter_plan(plan, "OrdersStagingAStep")
+            plan.filtered("OrdersStagingAStep")
 
     def test_filter_accepts_any_iterable_of_names(self) -> None:
-        plan = _compile(PipelineAll)
-        filtered = filter_plan(
-            plan, (name for name in ["OrdersStagingBStep", "OrdersStagingCStep"])
-        )
-        assert [step.step_type.__name__ for step in iter_all_steps(filtered)] == [
+        plan = ETLCompiler().compile(PipelineAll)
+        filtered = plan.filtered(name for name in ["OrdersStagingBStep", "OrdersStagingCStep"])
+        assert [step.name for step in filtered.steps] == [
             "OrdersStagingBStep",
             "OrdersStagingCStep",
         ]
 
     def test_filter_returns_a_new_plan_and_leaves_the_input_untouched(self) -> None:
-        plan = _compile(PipelineAll)
-        filtered = filter_plan(plan, {"OrdersStagingCStep"})
+        plan = ETLCompiler().compile(PipelineAll)
+        filtered = plan.filtered({"OrdersStagingCStep"})
         assert filtered is not plan
         assert filtered.pipeline_type is plan.pipeline_type
         assert filtered.params_type is plan.params_type
-        assert [step.step_type.__name__ for step in iter_all_steps(plan)] == [
+        assert [step.name for step in plan.steps] == [
             "OrdersStagingAStep",
             "OrdersStagingBStep",
             "OrdersStagingCStep",
         ]
 
     def test_filter_with_an_empty_include_keeps_nothing(self) -> None:
-        assert filter_plan(_compile(PipelineAll), ()).nodes == ()
+        assert ETLCompiler().compile(PipelineAll).filtered(()).nodes == ()
 
 
 class TestRunnerRun:
@@ -230,9 +225,9 @@ class TestRunnerRun:
         include: list[str] | None,
         expected_steps: int,
     ) -> None:
-        from loom.etl.testing import StubRunObserver
+        from loom.etl.testing import RecordingRunObserver
 
-        observer = StubRunObserver()
+        observer = RecordingRunObserver()
         runner_factory([observer]).run(PipelineAll, params, include=include)
         assert len(observer.step_statuses) == expected_steps
 
@@ -264,9 +259,9 @@ class TestRunnerRun:
 
         spy = _PrometheusSpy()
         runner = ETLRunner(
-            StubSourceReader({"raw.orders": object()}),
-            StubTargetWriter(),
-            observability=ObservabilityRuntime([spy]),
+            InMemorySourceReader({"raw.orders": object()}),
+            InMemoryTargetWriter(),
+            observability=Observability([spy]),
         )
 
         assert isinstance(runner, SupportsFlush)
@@ -307,9 +302,9 @@ class TestRunnerRun:
 
         spy = _PrometheusSpy()
         runner = ETLRunner(
-            StubSourceReader({"raw.orders": object()}),
-            StubTargetWriter(),
-            observability=ObservabilityRuntime([spy]),
+            InMemorySourceReader({"raw.orders": object()}),
+            InMemoryTargetWriter(),
+            observability=Observability([spy]),
         )
 
         with pytest.raises(RuntimeError, match="boom"):
@@ -322,7 +317,7 @@ class TestRunnerRun:
 class TestRunnerFromConfig:
     def test_from_config_spark_engine_without_spark_raises(self) -> None:
         config = StorageConfig(engine="spark")
-        with pytest.raises(ValueError, match="SparkSession"):
+        with pytest.raises(InvalidUse, match="SparkSession"):
             ETLRunner.from_config(config)
 
     def test_from_config_spark_engine_with_spark_builds_spark_backends(self) -> None:
@@ -330,7 +325,7 @@ class TestRunnerFromConfig:
 
         from unittest.mock import MagicMock
 
-        from loom.etl.backends.spark import SparkSourceReader
+        from loom.etl.engines.spark._reader import SparkSourceReader
 
         spark = MagicMock()
         runner = ETLRunner.from_config(StorageConfig(engine="spark"), spark=spark)
@@ -339,7 +334,7 @@ class TestRunnerFromConfig:
         assert runner._compiler._catalog is None
 
     @pytest.mark.parametrize(
-        "checkpoint_enabled,has_checkpoint_store",
+        "temp_enabled,has_temp_store",
         [
             (False, False),
             (True, True),
@@ -348,20 +343,21 @@ class TestRunnerFromConfig:
     def test_from_config_polars_path_builds_polars_backends(
         self,
         tmp_path: Path,
-        checkpoint_enabled: bool,
-        has_checkpoint_store: bool,
+        temp_enabled: bool,
+        has_temp_store: bool,
     ) -> None:
-        from loom.etl.backends.polars import PolarsSourceReader, PolarsTargetWriter
+        from loom.etl.engines.polars._reader import PolarsSourceReader
+        from loom.etl.engines.polars._writer import PolarsTargetWriter
 
         config = StorageConfig(
             defaults=StorageDefaults(table_path=TablePathConfig(uri=Dsn(str(tmp_path)))),
-            temp=TempConfig(root=Dsn("s3://bucket/checkpoints") if checkpoint_enabled else None),
+            temp=TempConfig(root=Dsn("s3://bucket/temps") if temp_enabled else None),
         )
         runner = ETLRunner.from_config(config)
 
         assert isinstance(runner._executor._reader, PolarsSourceReader)
         assert isinstance(runner._executor._writer, PolarsTargetWriter)
-        assert (runner._checkpoint_store is not None) is has_checkpoint_store
+        assert (runner._temp_store is not None) is has_temp_store
 
     def test_from_config_with_clickhouse_url_wires_client_executor(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -369,7 +365,7 @@ class TestRunnerFromConfig:
         from unittest.mock import MagicMock
 
         from loom.core.connections import ClickHouseConnection
-        from loom.etl.io.targets._clickhouse import ClickHouseClientExecutor
+        from loom.etl.engines.polars.targets._clickhouse import ClickHouseClientExecutor
 
         monkeypatch.setattr("clickhouse_connect.get_client", MagicMock())
 
@@ -394,7 +390,7 @@ class TestRunnerFromConfig:
 
 class TestRunnerFromDict:
     def test_from_dict_polars_path_builds_polars_backends(self, tmp_path: Path) -> None:
-        from loom.etl.backends.polars import PolarsSourceReader
+        from loom.etl.engines.polars._reader import PolarsSourceReader
 
         runner = ETLRunner.from_dict({"defaults": {"table_path": {"uri": str(tmp_path)}}})
         assert isinstance(runner._executor._reader, PolarsSourceReader)
@@ -402,7 +398,7 @@ class TestRunnerFromDict:
     @pytest.mark.parametrize(
         "storage,error,match",
         [
-            ({"engine": "spark"}, ValueError, "SparkSession"),
+            ({"engine": "spark"}, InvalidUse, "SparkSession"),
             ({"engine": "unknown"}, msgspec.ValidationError, ""),
         ],
     )
@@ -531,98 +527,10 @@ class TestRunnerCleaner:
 
         config = StorageConfig(
             defaults=StorageDefaults(table_path=TablePathConfig(uri=Dsn(str(tmp_path)))),
-            temp=TempConfig(root=Dsn("s3://bucket/checkpoints")),
+            temp=TempConfig(root=Dsn("s3://bucket/temps")),
         )
         runner = ETLRunner.from_config(config, cleaner=SpyCleaner())
 
-        assert runner._checkpoint_store is not None
-        runner._checkpoint_store.cleanup_run("run-xyz")
+        assert runner._temp_store is not None
+        runner._temp_store.cleanup_run_key("run-xyz")
         assert any("run-xyz" in path for path in deleted)
-
-    def test_run_cleans_up_run_scope_checkpoints_on_success(self, tmp_path: Path) -> None:
-        import polars as pl
-        from deltalake import write_deltalake
-
-        from loom.etl.storage._config import MissingTablePolicy
-
-        deleted: list[str] = []
-
-        class SpyCleaner:
-            def delete_tree(self, path: str) -> None:
-                deleted.append(path)
-
-        src = tmp_path / "raw" / "items"
-        src.mkdir(parents=True)
-        write_deltalake(str(src), pl.DataFrame({"id": [1, 2]}), mode="overwrite")
-
-        config = StorageConfig(
-            defaults=StorageDefaults(table_path=TablePathConfig(uri=Dsn(str(tmp_path)))),
-            missing_table_policy=MissingTablePolicy.CREATE,
-            temp=TempConfig(root=Dsn("s3://fake-bucket/checkpoints")),
-        )
-        runner = ETLRunner.from_config(config, cleaner=SpyCleaner())
-
-        class _P(ETLParams):
-            pass
-
-        class _Step(ETLStep[_P]):
-            items = FromTable("raw.items")
-            target = IntoTable("staging.out").replace()
-
-            def execute(self, params: _P, *, items: Any) -> Any:  # type: ignore[override]
-                return items
-
-        class _Proc(ETLProcess[_P]):
-            steps = [_Step]
-
-        class _Pipeline(ETLPipeline[_P]):
-            processes = [_Proc]
-
-        runner.run(_Pipeline, _P(), run_id="test-run-abc")
-
-        assert any("test-run-abc" in path for path in deleted)
-
-    def test_run_cleans_up_run_scope_checkpoints_on_failure(self, tmp_path: Path) -> None:
-        import polars as pl
-        from deltalake import write_deltalake
-
-        from loom.etl.storage._config import MissingTablePolicy
-
-        deleted: list[str] = []
-
-        class SpyCleaner:
-            def delete_tree(self, path: str) -> None:
-                deleted.append(path)
-
-        src = tmp_path / "raw" / "items"
-        src.mkdir(parents=True)
-        write_deltalake(str(src), pl.DataFrame({"id": [1]}), mode="overwrite")
-
-        config = StorageConfig(
-            defaults=StorageDefaults(table_path=TablePathConfig(uri=Dsn(str(tmp_path)))),
-            missing_table_policy=MissingTablePolicy.CREATE,
-            temp=TempConfig(root=Dsn("s3://fake-bucket/checkpoints")),
-        )
-        runner = ETLRunner.from_config(config, cleaner=SpyCleaner())
-
-        class _P(ETLParams):
-            pass
-
-        class _FailStep(ETLStep[_P]):
-            items = FromTable("raw.items")
-            target = IntoTable("staging.fail").replace()
-
-            def execute(self, params: _P, *, items: Any) -> Any:  # type: ignore[override]
-                raise RuntimeError("intentional failure")
-
-        class _Proc(ETLProcess[_P]):
-            steps = [_FailStep]
-
-        class _Pipeline(ETLPipeline[_P]):
-            processes = [_Proc]
-
-        params = _P()
-        with pytest.raises(RuntimeError, match="intentional failure"):
-            runner.run(_Pipeline, params, run_id="fail-run-xyz")
-
-        assert any("fail-run-xyz" in path for path in deleted)

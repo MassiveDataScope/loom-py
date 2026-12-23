@@ -8,26 +8,22 @@ the first one compiled nor make the first one create the second one's tables.
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
 
-from loom.composition import (
-    AppConfig,
-    Application,
-    CompositionSource,
-    Recipe,
-    compose_application,
-)
-from loom.composition.resources import ResourceKind
+from loom.composition import AppConfig, Application, Project, Recipe
 from loom.core.command import Command
 from loom.core.config import ConfigContext, ConfigError
-from loom.core.discovery.base import DiscoveryResult
+from loom.core.discovery.base import AppComponents
+from loom.core.errors import ForeignSessionError
 from loom.core.model import BaseModel, ColumnField
-from loom.core.persistence.profile import SERVER_PROFILE
-from loom.core.repository.abc import PageParams
-from loom.core.repository.sqlalchemy.transactional import ForeignSessionError
-from tests.helpers.composition import composition_source, uow_factory
+from loom.core.resources import ResourceKind
+from loom.core.stores.profile import SERVER_PROFILE
+from loom.core.stores.repository import PageParams
+from loom.testing import make
+from tests.helpers.composition import ExecutorCommits, composition_project
 
 
 class AcmeIsolatedInvoice(BaseModel):
@@ -61,15 +57,15 @@ class _Models:
     def __init__(self, *models: type[BaseModel]) -> None:
         self.models = models
 
-    def recipe(self, source: CompositionSource) -> Recipe:
-        del source
+    def recipe(self, project: Project) -> Recipe:
+        del project
         return Recipe(
             profile=SERVER_PROFILE,
-            discovered=DiscoveryResult(models=self.models, use_cases=(), interfaces=()),
-            default_backend="sqlalchemy",
+            discovered=AppComponents(models=self.models, use_cases=()),
+            default_store_plugin="sqlalchemy",
         )
 
-    def bind(self, application: Application) -> Application:
+    def mount(self, application: Application) -> Application:
         return application
 
 
@@ -77,17 +73,17 @@ def _compose(database: Path, *models: type[BaseModel]) -> Application:
     ctx = ConfigContext.from_dict(
         {
             "stores": {
-                "default": {"backend": "sqlalchemy", "url": f"sqlite+aiosqlite:///{database}"}
+                "default": {"backend": "sqlalchemy", "url": f"sqlite+aiosqlite:///{database}"},
+                "settings": {"cursors": {"signing": "ephemeral"}},
             },
-            "persistence": {"cursors": {"signing": "ephemeral"}},
         }
     )
-    source = composition_source(ctx, app=AppConfig(name=database.stem))
-    return compose_application(source, _Models(*models))
+    project = composition_project(ctx, app=make(AppConfig, name=database.stem))
+    return project.compose(_Models(*models))
 
 
 def _tables(database: Path) -> set[str]:
-    with sqlite3.connect(database) as connection:
+    with closing(sqlite3.connect(database)) as connection:
         rows = connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
         return {name for (name,) in rows}
 
@@ -124,7 +120,7 @@ class TestStoreIsolation:
                 _NewInvoice(number="L-1")
             )
             page = await second.kernel.container.resolve_repo(AcmeIsolatedInvoice).list_paginated(
-                PageParams()
+                make(PageParams)
             )
 
         assert page.items == ()
@@ -141,7 +137,7 @@ class TestStoreIsolation:
 
         async with first.running(), second.running():
             foreign = second.kernel.container.resolve_repo(AcmeIsolatedInvoice)
-            factory = uow_factory(first)
+            factory = ExecutorCommits.of(first).uow_factory()
             assert factory is not None
             invoice = _NewInvoice(number="B-1")
             async with factory.create():
@@ -150,7 +146,7 @@ class TestStoreIsolation:
                 ):
                     await foreign.create(invoice)
 
-        with sqlite3.connect(invoices) as a, sqlite3.connect(shipments) as b:
+        with closing(sqlite3.connect(invoices)) as a, closing(sqlite3.connect(shipments)) as b:
             counts = [
                 db.execute("SELECT COUNT(*) FROM isolation_invoices").fetchone() for db in (a, b)
             ]

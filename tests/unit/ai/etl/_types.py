@@ -37,7 +37,7 @@ class Offer(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
 
 
 class Rich(msgspec.Struct, frozen=True, forbid_unknown_fields=True, rename={"seen_at": "seenAt"}):
-    label: Literal["acepta", "rechaza"]
+    label: Literal["accept", "reject"]
     mood: Mood
     priority: Priority
     day: date

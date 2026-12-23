@@ -1,7 +1,7 @@
 """The ``conversation`` loader at run time (006 T5: AC6-AC10).
 
-Every run goes through ``AgentRuntime`` over a ``ScriptedEngine``; the loader
-and hook use cases are real use cases executed by a real ``RuntimeExecutor``
+Every run goes through ``AgentHost`` over a ``ScriptedEngine``; the loader
+and hook use cases are real use cases executed by a real ``UseCaseExecutor``
 over a recording unit of work.  No network, no database, no model.
 """
 
@@ -17,7 +17,7 @@ import msgspec
 import pytest
 
 from loom.ai.abc import AgentEvent, Conversation, FinalEvent, TextDeltaEvent
-from loom.ai.compiler._plan import AgentPlan, CompiledConversation, CompiledOutputHook
+from loom.ai.compiler import AgentPlan, CompiledConversation, CompiledOutputHook
 from loom.ai.errors import (
     CONVERSATION_LOAD_FAILED_MESSAGE,
     CONVERSATION_LOAD_TIMEOUT_MESSAGE,
@@ -25,11 +25,9 @@ from loom.ai.errors import (
     AgentErrorCode,
     AgentRunErrorClass,
     AgentRunErrorCode,
-    is_retriable,
-    run_error_class,
 )
-from loom.ai.runtime import AgentRunError, AgentRuntime
-from loom.ai.runtime._turn import TurnCallbacks
+from loom.ai.execution import AgentHost, AgentRunError
+from loom.ai.execution._turn import TurnCallbacks
 from loom.core.command import Command
 from loom.core.di import LoomContainer
 from loom.core.errors import Forbidden
@@ -38,21 +36,23 @@ from loom.core.identity import Identity
 from loom.core.use_case import Caller, Input, UseCase
 from loom.core.use_case.invoker import ApplicationInvoker
 from loom.core.use_case.keys import use_case_key
-from tests.integration.ai.conftest import (
-    DEFAULT_USAGE,
-    CountingEngineProvider,
+from tests.helpers.agents import (
+    TEST_POLICIES,
+    CountingMcpClientFactory,
     RecordingDepsFactory,
     RecordingMcpSession,
-    ScriptedEngine,
-    StubDepsFactory,
     StubMcpClient,
-    default_script,
-    make_ai_config,
     make_mcp_capability,
     make_mcp_servers,
-    make_plan,
-    make_policies,
-    mcp_client_factory,
+    scripted_plan,
+)
+from tests.helpers.ai import (
+    DEFAULT_USAGE,
+    CountingEngineProvider,
+    ScriptedEngine,
+    StubDepsFactory,
+    default_script,
+    make_ai_config,
 )
 
 _AGENT = "incident-triage"
@@ -84,6 +84,7 @@ class LoaderRecorder:
         gate: When set, an execution waits on it before completing.
         sleep_s: Time an execution sleeps before completing.
         failure: Exception an execution raises after its waits.
+        entered: Set when the first execution starts.
         cancelled: Whether an execution observed ``CancelledError``.
     """
 
@@ -92,11 +93,13 @@ class LoaderRecorder:
     gate: asyncio.Event | None = None
     sleep_s: float = 0.0
     failure: BaseException | None = None
+    entered: asyncio.Event = field(default_factory=asyncio.Event)
     cancelled: bool = False
 
     async def load(self, command: Command, caller: Identity) -> object:
         """Record one execution, honouring the configured gate, sleep and failure."""
         self.calls.append(RecordedCall(command=command, caller=caller))
+        self.entered.set()
         try:
             if self.gate is not None:
                 await self.gate.wait()
@@ -239,7 +242,7 @@ def _plan(
     **plan_kwargs: Any,
 ) -> AgentPlan:
     """Build a plan declaring ``loader`` and ``hook``, as the compiler would."""
-    plan = make_plan(_AGENT, **plan_kwargs)
+    plan = scripted_plan(_AGENT, **plan_kwargs)
     if loader is not None:
         conversation = CompiledConversation(
             usecase=_key(loader), use_case=loader, accepted=_accepted(loader)
@@ -251,14 +254,14 @@ def _plan(
     return plan
 
 
-def _runtime(
+def _host(
     engine: ScriptedEngine, plan: AgentPlan, *, deps: object, container: LoomContainer
-) -> AgentRuntime:
+) -> AgentHost:
     """Build a runtime serving one scripted agent."""
-    return AgentRuntime(
+    return AgentHost(
         plans=[plan],
         config=make_ai_config(),
-        engine_provider=CountingEngineProvider(engines={_AGENT: engine}),  # type: ignore[arg-type]
+        engine_plugin=CountingEngineProvider(engines={_AGENT: engine}),
         deps=deps,  # type: ignore[arg-type]
         container=container,
     )
@@ -281,9 +284,9 @@ def _holds_conversation(value: object, *, excluded: object, seen: set[int]) -> b
         return True
     children: list[object] = []
     if isinstance(value, dict):
-        children.extend(value.values())  # type: ignore[arg-type]  # scanned heterogeneously
+        children.extend(value.values())  # scanned heterogeneously
     elif isinstance(value, list | tuple | set | frozenset):
-        children.extend(value)  # type: ignore[arg-type]
+        children.extend(value)
     elif dataclasses.is_dataclass(value) and not isinstance(value, type):
         children.extend(getattr(value, f.name) for f in dataclasses.fields(value))
     elif hasattr(value, "__dict__"):
@@ -320,6 +323,31 @@ def conversation_deps(container: LoomContainer) -> RecordingDepsFactory:
 
 
 class TestLoaderExecution:
+    async def test_completes_the_load_when_the_consumer_is_cancelled_twice(
+        self,
+        identity: Identity,
+        loader: LoaderRecorder,
+        conversation_deps: RecordingDepsFactory,
+        container: LoomContainer,
+    ) -> None:
+        """A loader outlasts its consumer as a hook does: one rule for every bounded step."""
+        loader.gate = asyncio.Event()
+        host = _host(ScriptedEngine(), _plan(), deps=conversation_deps, container=container)
+
+        async with host:
+            consumer = asyncio.create_task(
+                host.run(_AGENT, "prompt", identity=identity, conversation_id="c-42")
+            )
+            await loader.entered.wait()
+            consumer.cancel()
+            await asyncio.sleep(0)
+            consumer.cancel()
+            loader.gate.set()
+            with pytest.raises(asyncio.CancelledError):
+                await consumer
+
+        assert conversation_deps.uow.log == ["begin", "commit"]
+
     async def test_runs_the_loader_once_with_the_context_when_the_run_carries_a_conversation_id(
         self,
         identity: Identity,
@@ -330,10 +358,10 @@ class TestLoaderExecution:
         """The command carries the conversation and the run context; the engine gets the bytes."""
         engine = ScriptedEngine()
         plan = _plan()
-        runtime = _runtime(engine, plan, deps=conversation_deps, container=container)
+        host = _host(engine, plan, deps=conversation_deps, container=container)
 
-        async with runtime:
-            result = await runtime.run(_AGENT, "prompt", identity=identity, conversation_id="c-42")
+        async with host:
+            result = await host.run(_AGENT, "prompt", identity=identity, conversation_id="c-42")
 
         assert len(loader.calls) == 1
         command = loader.calls[0].command
@@ -380,10 +408,10 @@ class TestLoaderExecution:
         """A first turn has an id but no history."""
         loader.results = [None]
         engine = ScriptedEngine()
-        runtime = _runtime(engine, _plan(), deps=conversation_deps, container=container)
+        host = _host(engine, _plan(), deps=conversation_deps, container=container)
 
-        async with runtime:
-            await runtime.run(_AGENT, "prompt", identity=identity, conversation_id="c-42")
+        async with host:
+            await host.run(_AGENT, "prompt", identity=identity, conversation_id="c-42")
 
         assert engine.conversations == [Conversation(conversation_id="c-42", history=None)]
 
@@ -397,11 +425,11 @@ class TestLoaderExecution:
         """A ``None`` history is never measured against ``max_history_bytes``."""
         loader.results = [None]
         engine = ScriptedEngine()
-        plan = _plan(policies=make_policies(max_history_bytes=1024))
-        runtime = _runtime(engine, plan, deps=conversation_deps, container=container)
+        plan = _plan(policies=msgspec.structs.replace(TEST_POLICIES, max_history_bytes=1024))
+        host = _host(engine, plan, deps=conversation_deps, container=container)
 
-        async with runtime:
-            await runtime.run(_AGENT, "prompt", identity=identity, conversation_id="c-42")
+        async with host:
+            await host.run(_AGENT, "prompt", identity=identity, conversation_id="c-42")
 
         assert engine.conversations == [Conversation(conversation_id="c-42", history=None)]
 
@@ -415,11 +443,11 @@ class TestLoaderExecution:
         """The ceiling is inclusive: a history of exactly the bound reaches the engine intact."""
         loader.results = [b"x" * 2048]
         engine = ScriptedEngine()
-        plan = _plan(policies=make_policies(max_history_bytes=2048))
-        runtime = _runtime(engine, plan, deps=conversation_deps, container=container)
+        plan = _plan(policies=msgspec.structs.replace(TEST_POLICIES, max_history_bytes=2048))
+        host = _host(engine, plan, deps=conversation_deps, container=container)
 
-        async with runtime:
-            await runtime.run(_AGENT, "prompt", identity=identity, conversation_id="c-42")
+        async with host:
+            await host.run(_AGENT, "prompt", identity=identity, conversation_id="c-42")
 
         assert engine.conversations == [Conversation(conversation_id="c-42", history=b"x" * 2048)]
 
@@ -432,12 +460,10 @@ class TestLoaderExecution:
     ) -> None:
         """The offered context is filtered to the Input's names before decoding."""
         engine = ScriptedEngine()
-        runtime = _runtime(
-            engine, _plan(loader=LoadStrict), deps=conversation_deps, container=container
-        )
+        host = _host(engine, _plan(loader=LoadStrict), deps=conversation_deps, container=container)
 
-        async with runtime:
-            await runtime.run(_AGENT, "prompt", identity=identity, conversation_id="c-42")
+        async with host:
+            await host.run(_AGENT, "prompt", identity=identity, conversation_id="c-42")
 
         assert loader.calls[0].command == StrictLoadCommand(conversation_id="c-42")
         assert engine.conversations == [Conversation(conversation_id="c-42", history=_HISTORY)]
@@ -451,10 +477,10 @@ class TestLoaderExecution:
     ) -> None:
         """Without a conversation the run is single-shot: no loader, ``None`` to the engine."""
         engine = ScriptedEngine()
-        runtime = _runtime(engine, _plan(), deps=conversation_deps, container=container)
+        host = _host(engine, _plan(), deps=conversation_deps, container=container)
 
-        async with runtime:
-            await runtime.run(_AGENT, "prompt", identity=identity)
+        async with host:
+            await host.run(_AGENT, "prompt", identity=identity)
 
         assert loader.calls == []
         assert engine.conversations == [None]
@@ -469,10 +495,10 @@ class TestLoaderExecution:
     ) -> None:
         """A ``conversation_id`` on a plan without a loader reaches no use case and no engine."""
         engine = ScriptedEngine()
-        runtime = _runtime(engine, _plan(loader=None), deps=conversation_deps, container=container)
+        host = _host(engine, _plan(loader=None), deps=conversation_deps, container=container)
 
-        async with runtime:
-            await runtime.run(_AGENT, "prompt", identity=identity, conversation_id="c-42")
+        async with host:
+            await host.run(_AGENT, "prompt", identity=identity, conversation_id="c-42")
 
         assert loader.calls == []
         assert engine.conversations == [None]
@@ -497,11 +523,11 @@ class TestLoaderFailures:
         loader.failure = ValueError("secret detail")
         engine = ScriptedEngine()
         plan = _plan(hook=RecordTurn)
-        runtime = _runtime(engine, plan, deps=conversation_deps, container=container)
+        host = _host(engine, plan, deps=conversation_deps, container=container)
 
-        async with runtime:
+        async with host:
             with pytest.raises(AgentRunError) as failure:
-                await runtime.run(_AGENT, "prompt", identity=identity, conversation_id="c-42")
+                await host.run(_AGENT, "prompt", identity=identity, conversation_id="c-42")
 
         error = failure.value
         assert error.code is AgentRunErrorCode.CONVERSATION_LOAD_FAILED
@@ -512,8 +538,8 @@ class TestLoaderFailures:
         assert engine.stream_count == 0
         assert hooks.calls == []
         assert conversation_deps.uow.log == ["begin", "rollback"]
-        assert is_retriable(error.code) is False
-        assert run_error_class(error.code) is AgentRunErrorClass.APPLICATION
+        assert error.code.is_retriable is False
+        assert error.code.error_class is AgentRunErrorClass.APPLICATION
 
     async def test_maps_forbidden_to_unauthorized_when_the_loaders_rules_refuse(
         self,
@@ -525,11 +551,11 @@ class TestLoaderFailures:
         """A thread owned by another subject is a denial with the fixed text."""
         loader.failure = Forbidden("thread c-42 belongs to another subject")
         engine = ScriptedEngine()
-        runtime = _runtime(engine, _plan(), deps=conversation_deps, container=container)
+        host = _host(engine, _plan(), deps=conversation_deps, container=container)
 
-        async with runtime:
+        async with host:
             with pytest.raises(AgentRunError) as failure:
-                await runtime.run(_AGENT, "prompt", identity=identity, conversation_id="c-42")
+                await host.run(_AGENT, "prompt", identity=identity, conversation_id="c-42")
 
         assert failure.value.code is AgentRunErrorCode.UNAUTHORIZED
         assert str(failure.value) == _DENIED_MESSAGE
@@ -546,14 +572,14 @@ class TestLoaderFailures:
         """A loader sleeping past the bound is cut and reported as a retriable timeout."""
         loader.sleep_s = 5.0
         engine = ScriptedEngine()
-        plan = _plan(policies=make_policies(tool_timeout_ms=50))
-        runtime = _runtime(engine, plan, deps=conversation_deps, container=container)
+        plan = _plan(policies=msgspec.structs.replace(TEST_POLICIES, tool_timeout_ms=50))
+        host = _host(engine, plan, deps=conversation_deps, container=container)
         loop = asyncio.get_running_loop()
 
-        async with runtime:
+        async with host:
             started = loop.time()
             with pytest.raises(AgentRunError) as failure:
-                await runtime.run(_AGENT, "prompt", identity=identity, conversation_id="c-42")
+                await host.run(_AGENT, "prompt", identity=identity, conversation_id="c-42")
             elapsed = loop.time() - started
 
         assert failure.value.code is AgentRunErrorCode.CONVERSATION_LOAD_TIMEOUT
@@ -563,8 +589,8 @@ class TestLoaderFailures:
         assert loader.cancelled is True
         assert engine.stream_count == 0
         assert conversation_deps.uow.log == ["begin", "rollback"]
-        assert is_retriable(failure.value.code) is True
-        assert run_error_class(failure.value.code) is AgentRunErrorClass.INFRASTRUCTURE
+        assert failure.value.code.is_retriable is True
+        assert failure.value.code.error_class is AgentRunErrorClass.INFRASTRUCTURE
 
     async def test_fails_with_conversation_load_timeout_when_the_loader_raises_timeout_error(
         self,
@@ -576,11 +602,11 @@ class TestLoaderFailures:
         """A ``TimeoutError`` from the loader's own I/O gets the same code as a bound cut."""
         loader.failure = TimeoutError()
         engine = ScriptedEngine()
-        runtime = _runtime(engine, _plan(), deps=conversation_deps, container=container)
+        host = _host(engine, _plan(), deps=conversation_deps, container=container)
 
-        async with runtime:
+        async with host:
             with pytest.raises(AgentRunError) as failure:
-                await runtime.run(_AGENT, "prompt", identity=identity, conversation_id="c-42")
+                await host.run(_AGENT, "prompt", identity=identity, conversation_id="c-42")
 
         assert failure.value.code is AgentRunErrorCode.CONVERSATION_LOAD_TIMEOUT
         assert str(failure.value) == CONVERSATION_LOAD_TIMEOUT_MESSAGE
@@ -598,11 +624,11 @@ class TestLoaderFailures:
         """Only ``bytes`` or ``None`` cross the boundary; a ``str`` never reaches the engine."""
         loader.results = ["[]"]
         engine = ScriptedEngine()
-        runtime = _runtime(engine, _plan(), deps=conversation_deps, container=container)
+        host = _host(engine, _plan(), deps=conversation_deps, container=container)
 
-        async with runtime:
+        async with host:
             with pytest.raises(AgentRunError) as failure:
-                await runtime.run(_AGENT, "prompt", identity=identity, conversation_id="c-42")
+                await host.run(_AGENT, "prompt", identity=identity, conversation_id="c-42")
 
         assert failure.value.code is AgentRunErrorCode.CONVERSATION_LOAD_FAILED
         assert str(failure.value) == CONVERSATION_LOAD_FAILED_MESSAGE
@@ -621,15 +647,15 @@ class TestLoaderFailures:
         """A history over the ceiling fails closed; the size and the bound stay server-side."""
         loader.results = [b"x" * 2049]
         engine = ScriptedEngine()
-        plan = _plan(policies=make_policies(max_history_bytes=2048))
-        runtime = _runtime(engine, plan, deps=conversation_deps, container=container)
+        plan = _plan(policies=msgspec.structs.replace(TEST_POLICIES, max_history_bytes=2048))
+        host = _host(engine, plan, deps=conversation_deps, container=container)
 
-        async with runtime:
+        async with host:
             with (
-                caplog.at_level(logging.ERROR, logger="loom.ai.runtime._turn"),
+                caplog.at_level(logging.ERROR, logger="loom.ai.execution._turn"),
                 pytest.raises(AgentRunError) as failure,
             ):
-                await runtime.run(_AGENT, "prompt", identity=identity, conversation_id="c-42")
+                await host.run(_AGENT, "prompt", identity=identity, conversation_id="c-42")
 
         error = failure.value
         assert error.code is AgentRunErrorCode.CONVERSATION_LOAD_FAILED
@@ -640,33 +666,33 @@ class TestLoaderFailures:
         records = [
             record
             for record in caplog.records
-            if record.name == "loom.ai.runtime._turn" and record.levelno == logging.ERROR
+            if record.name == "loom.ai.execution._turn" and record.levelno == logging.ERROR
         ]
         assert len(records) == 1
         assert records[0].exc_text is not None
-        assert "2049" in records[0].exc_text
+        assert "more bytes than max_history_bytes" in records[0].exc_text
         assert "2048" in records[0].exc_text
         assert "2049" not in str(error)
         assert "2048" not in str(error)
 
-    async def test_raises_on_entry_when_the_loader_fails_in_stream(
+    async def test_raises_on_first_pull_when_the_loader_fails_in_stream(
         self,
         identity: Identity,
         loader: LoaderRecorder,
         conversation_deps: RecordingDepsFactory,
         container: LoomContainer,
     ) -> None:
-        """``run_stream`` raises before any event, so no stream ever opens."""
+        """The loader failure reaches the first pull before the engine opens."""
         loader.failure = ValueError("secret detail")
         engine = ScriptedEngine()
-        runtime = _runtime(engine, _plan(), deps=conversation_deps, container=container)
+        host = _host(engine, _plan(), deps=conversation_deps, container=container)
 
-        async with runtime:
+        async with (
+            host,
+            host.run_stream(_AGENT, "prompt", identity=identity, conversation_id="c-42") as stream,
+        ):
             with pytest.raises(AgentRunError) as failure:
-                async with runtime.run_stream(
-                    _AGENT, "prompt", identity=identity, conversation_id="c-42"
-                ):
-                    pytest.fail("the stream opened despite the loader failure")
+                await anext(stream)
 
         assert failure.value.code is AgentRunErrorCode.CONVERSATION_LOAD_FAILED
         assert failure.value.interaction_id is not None
@@ -690,14 +716,14 @@ class TestNoCache:
         second = Identity(subject="user-2", roles=("analyst",), mechanism="test")
         loader.results = [b"[1]", b"[2]"]
         engine = ScriptedEngine()
-        runtime = _runtime(engine, _plan(), deps=conversation_deps, container=container)
+        host = _host(engine, _plan(), deps=conversation_deps, container=container)
 
-        async with runtime:
-            await runtime.run(_AGENT, "prompt", identity=first, conversation_id="c-42")
-            await runtime.run(_AGENT, "prompt", identity=second, conversation_id="c-42")
-            slots = vars(runtime)["_slots"]
+        async with host:
+            await host.run(_AGENT, "prompt", identity=first, conversation_id="c-42")
+            await host.run(_AGENT, "prompt", identity=second, conversation_id="c-42")
+            slots = vars(host)["_slots"]
             slot = slots[_AGENT]
-            retained = _holds_conversation(vars(runtime), excluded=engine, seen=set()) or any(
+            retained = _holds_conversation(vars(host), excluded=engine, seen=set()) or any(
                 _holds_conversation(getattr(slot, f.name), excluded=engine, seen=set())
                 for f in dataclasses.fields(slot)
             )
@@ -733,10 +759,10 @@ class TestMessagesInTheHook:
         """The hook command and the result carry the event's bytes verbatim."""
         engine = ScriptedEngine(script=_script(_NEW_MESSAGES))
         plan = _plan(loader=None, hook=RecordTurn)
-        runtime = _runtime(engine, plan, deps=conversation_deps, container=container)
+        host = _host(engine, plan, deps=conversation_deps, container=container)
 
-        async with runtime:
-            result = await runtime.run(_AGENT, "prompt", identity=identity, conversation_id="c-42")
+        async with host:
+            result = await host.run(_AGENT, "prompt", identity=identity, conversation_id="c-42")
 
         command = hooks.calls[0].command
         assert isinstance(command, TurnCommand)
@@ -755,10 +781,10 @@ class TestMessagesInTheHook:
         """A run whose engine reports no messages offers ``None``; the result carries ``None``."""
         engine = ScriptedEngine(script=default_script({"answer": "42"}))
         plan = _plan(loader=None, hook=RecordTurn)
-        runtime = _runtime(engine, plan, deps=conversation_deps, container=container)
+        host = _host(engine, plan, deps=conversation_deps, container=container)
 
-        async with runtime:
-            result = await runtime.run(_AGENT, "prompt", identity=identity)
+        async with host:
+            result = await host.run(_AGENT, "prompt", identity=identity)
 
         command = hooks.calls[0].command
         assert isinstance(command, TurnCommand)
@@ -775,10 +801,10 @@ class TestMessagesInTheHook:
         """``messages`` is filtered out before a strict Command decodes."""
         engine = ScriptedEngine(script=_script(_NEW_MESSAGES))
         plan = _plan(loader=None, hook=RecordStrictTurn)
-        runtime = _runtime(engine, plan, deps=conversation_deps, container=container)
+        host = _host(engine, plan, deps=conversation_deps, container=container)
 
-        async with runtime:
-            result = await runtime.run(_AGENT, "prompt", identity=identity, conversation_id="c-42")
+        async with host:
+            result = await host.run(_AGENT, "prompt", identity=identity, conversation_id="c-42")
 
         assert isinstance(hooks.calls[0].command, StrictTurnCommand)
         assert result.interaction_id is not None
@@ -803,17 +829,17 @@ class TestStartupProbe:
             "tools": StubMcpClient(label="tools", session=RecordingMcpSession(), log=lifecycle_log)
         }
         plan = _plan(capabilities=(make_mcp_capability("tools"),))
-        runtime = AgentRuntime(
+        host = AgentHost(
             plans=[plan],
             config=make_ai_config(mcp_servers=make_mcp_servers("tools")),
-            engine_provider=CountingEngineProvider(),  # type: ignore[arg-type]
+            engine_plugin=CountingEngineProvider(),
             deps=deps,
             container=container,
-            mcp_client_factory=mcp_client_factory(clients),  # type: ignore[arg-type]
+            mcp_client_factory=CountingMcpClientFactory(clients),
         )
 
         with pytest.raises(AgentCompilationError) as failure:
-            async with runtime:
+            async with host:
                 pass
 
         issues = failure.value.issues
@@ -825,10 +851,10 @@ class TestStartupProbe:
         self, deps: StubDepsFactory, container: LoomContainer
     ) -> None:
         """A plan declaring both surfaces both issues in one start-up failure."""
-        runtime = _runtime(ScriptedEngine(), _plan(hook=RecordTurn), deps=deps, container=container)
+        host = _host(ScriptedEngine(), _plan(hook=RecordTurn), deps=deps, container=container)
 
         with pytest.raises(AgentCompilationError) as failure:
-            async with runtime:
+            async with host:
                 pass
 
         issues = failure.value.issues
@@ -847,10 +873,10 @@ class TestStartupProbe:
     ) -> None:
         """An invoker satisfies the probe for a conversational plan."""
         engine = ScriptedEngine()
-        runtime = _runtime(engine, _plan(), deps=conversation_deps, container=container)
+        host = _host(engine, _plan(), deps=conversation_deps, container=container)
 
-        async with runtime:
-            result = await runtime.run(_AGENT, "prompt", identity=identity)
+        async with host:
+            result = await host.run(_AGENT, "prompt", identity=identity)
 
         assert result.interaction_id is not None
         assert loader.calls == []

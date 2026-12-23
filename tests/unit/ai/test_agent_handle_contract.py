@@ -24,10 +24,10 @@ def _sample_usage() -> AgentUsage:
 
 class TestAgentAnswer:
     def test_is_immutable_once_constructed(self) -> None:
-        respuesta = AgentAnswer(output="hola", usage=_sample_usage(), interaction_id="run-1")
+        answer = AgentAnswer(output="hello", usage=_sample_usage(), interaction_id="run-1")
 
         with pytest.raises(AttributeError):
-            respuesta.output = "cambiada"  # type: ignore[misc]
+            answer.output = "changed"  # type: ignore[misc]
 
     def test_usage_belongs_to_its_own_run_and_is_not_merged(self) -> None:
         primera = AgentAnswer(output=1, usage=_sample_usage(), interaction_id="run-1")
@@ -37,14 +37,14 @@ class TestAgentAnswer:
         assert primera.usage.requests == segunda.usage.requests == 1
 
     def test_interaction_id_is_optional(self) -> None:
-        respuesta = AgentAnswer(output="hola", usage=_sample_usage())
+        answer = AgentAnswer(output="hello", usage=_sample_usage())
 
-        assert respuesta.interaction_id is None
+        assert answer.interaction_id is None
 
 
 class TestAgentHandleRun:
-    def _signature_of(self, nombre: str) -> inspect.Signature:
-        return inspect.signature(getattr(AgentHandle, nombre))
+    def _signature_of(self, name: str) -> inspect.Signature:
+        return inspect.signature(getattr(AgentHandle, name))
 
     def test_run_exposes_exactly_the_four_per_run_parameters(self) -> None:
         parametros = set(self._signature_of("run").parameters) - {"self"}

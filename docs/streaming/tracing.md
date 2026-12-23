@@ -1,5 +1,11 @@
 # Message lifecycle tracing
 
+```{admonition} Provisional API
+:class: important
+
+Provisional API: `loom.streaming` may change within the 12.x line. Pin your loom version if you depend on it.
+```
+
 A streaming message is traceable from ingestion, through every node, to its
 death, under one trace id, continuous across services.
 

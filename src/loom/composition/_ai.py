@@ -3,32 +3,33 @@
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Collection, Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar, get_args
 
-from loom.composition.resources import Resource, ResourceKind
-from loom.core.bootstrap import KernelRuntime
-from loom.core.config import ConfigContext, ConfigKey
+from loom.composition.ai_loader import ai_island
+from loom.core.bootstrap import Kernel
+from loom.core.config import ConfigSection
 from loom.core.config.errors import ConfigError
 from loom.core.di.container import LoomContainer
 from loom.core.di.graph import ClassNode, DependencyGraph, DependencyPath, GraphAnalysis, Node
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.execution import ExecutionBinding, Kind
 from loom.core.identity import Identity
-from loom.core.observability.runtime import ObservabilityRuntime
-from loom.core.sql import SqlConfig, SqlQueryService
+from loom.core.observability.observability import Observability
+from loom.core.resources import Resource, ResourceKind
+from loom.core.stores.sql import SqlConfig, SqlQueryService
 from loom.core.use_case.invoker import AppInvoker
 from loom.core.use_case.kinds import AGENT, MCP
 from loom.core.use_case.registry import UseCaseRegistry
 
 if TYPE_CHECKING:
-    import pathlib
-
     from loom.ai.compiler import AgentPlan
     from loom.ai.config import AiConfig, McpServerConfig
     from loom.ai.errors import AgentCompilationIssue
-    from loom.ai.runtime import AgentRuntime, UseCaseMcpGrant
+    from loom.ai.execution import AgentHost, UseCaseMcpGrant
+    from loom.composition.project import Project
+    from loom.composition.recipe import Recipe
 
 
 @dataclass(frozen=True)
@@ -87,96 +88,141 @@ class AgentDepsFactory:
 
 @dataclass(frozen=True)
 class AiWiring:
-    """The agent runtime of a composed application and the ``ai:`` section it was built from.
+    """The agent host of a composed application and the ``ai:`` section it was built from.
 
     Args:
         config: Parsed ``ai:`` section, or ``None`` when absent.
-        runtime: Agent runtime entered by the app lifespan alongside the SQL
+        agent_host: Agent host entered by the app lifespan alongside the SQL
             registry, or ``None`` when no section is configured.
-        plans: Compiled agent plans, the runtime's own; empty when there is no
-            runtime.
+        plans: Compiled agent plans, the agent host's own; empty when there is no
+            agent host.
     """
 
     ABSENT: ClassVar[AiWiring]
 
     config: AiConfig | None
-    runtime: AgentRuntime | None
+    agent_host: AgentHost | None
     plans: tuple[AgentPlan, ...] = ()
 
     @classmethod
-    def hosted(cls, config: AiConfig, runtime: AgentRuntime) -> AiWiring:
-        """The wiring of *runtime*, built from *config*, with the runtime's own plans."""
-        return cls(config=config, runtime=runtime, plans=runtime.plans)
+    def hosted(cls, config: AiConfig, agent_host: AgentHost) -> AiWiring:
+        """The wiring of *agent_host*, built from *config*, with the agent host's own plans."""
+        return cls(config=config, agent_host=agent_host, plans=agent_host.plans)
 
     @classmethod
     def build(
         cls,
-        ctx: ConfigContext,
-        *,
-        kernel: KernelRuntime,
-        sql_cfg: SqlConfig | None,
-        code_path: pathlib.Path,
-        manifest_agent_specs: tuple[str, ...],
-        declared: MarkerDeclarations,
-        names: Collection[str] | None = None,
+        project: Project,
+        recipe: Recipe,
+        kernel: Kernel,
+        analysis: GraphAnalysis,
+        sql_config: SqlConfig | None,
     ) -> AiWiring:
-        """Build the agent runtime the ``ai:`` section configures, without opening a connection.
+        """Build the agent host when the entry point hosts it, else nothing.
+
+        Every ``Agent()`` and ``Mcp()`` declaration the analysed graph reaches
+        counts, in a use case's ``execute()`` or on an adapter it is built
+        with; the graph is walked once, here. An entry point that does not host
+        agents still refuses, at start-up, any such declaration. One that
+        serves no agent endpoints builds only the agents a declaration names. A
+        lenient recipe that hosts no agents refuses none and walks nothing.
+
+        Args:
+            project: What the application composes from.
+            recipe: What it composes.
+            kernel: The kernel whose executor resolves the markers.
+            analysis: The analysed dependency graph.
+            sql_config: The ``sql`` section the agent host reads, or ``None``.
+
+        Returns:
+            The wiring, :attr:`ABSENT` when no agent host is built.
+
+        Raises:
+            ConfigError: When ``app.agents`` is set and there is no
+                ``ai:`` section.
+            AgentCompilationError: When a declaration cannot be satisfied.
+        """
+        if not recipe.agents and recipe.lenient:
+            return cls.ABSENT
+        declared = MarkerDeclarations.from_analysis(analysis, kernel.compiler, kernel.registry)
+        if not recipe.agents:
+            declared.mcp_grants({})
+            declared.verify({})
+            return cls.ABSENT
+        ai = cls._from_config(project, recipe, kernel, declared, sql_config)
+        declared.verify({agent.name: agent for agent in ai.plans})
+        ai.bind_resolvers(kernel)
+        return ai
+
+    @classmethod
+    def _from_config(
+        cls,
+        project: Project,
+        recipe: Recipe,
+        kernel: Kernel,
+        declared: MarkerDeclarations,
+        sql_config: SqlConfig | None,
+    ) -> AiWiring:
+        """Build the agent host the ``ai:`` section configures, without opening a connection.
 
         Without the section the AI pillar is never imported. With it, every
         ``Mcp()`` declaration is checked against ``ai.mcp_servers`` and
-        granted, the engine is resolved and the artifacts are compiled
-        offline; the runtime's live clients open with the application.
+        granted, the engine ``ai.engine`` names is resolved from the project's
+        entry points, once, and the artifacts are compiled offline; the agent
+        host's live clients open with the application. A recipe that serves no
+        agent endpoints compiles only the agents an ``Agent()`` declaration
+        names: an agent left out is never entered, so its MCP servers are
+        never opened.
 
         Args:
-            ctx: The application's configuration.
-            kernel: The kernel the runtime serves.
-            sql_cfg: The ``sql`` section, or ``None``.
-            code_path: Root the artifact globs are relative to.
-            manifest_agent_specs: Glob patterns of the manifest ``AGENTS`` attribute.
+            project: What the application composes from; its code directory is
+                the root the ``app.agents`` globs are relative to.
+            recipe: What it composes.
+            kernel: The kernel the agent host serves.
             declared: Every ``Agent()`` and ``Mcp()`` declaration reached.
-            names: The agents to compile, those an ``Agent()`` declaration
-                names; ``None`` compiles every declared artifact. An agent left
-                out is never entered, so its MCP servers are never opened.
+            sql_config: The ``sql`` section, or ``None``.
 
         Returns:
             The wiring; :attr:`ABSENT` without the section.
 
         Raises:
-            ConfigError: When the manifest declares ``AGENTS`` and there is no
+            ConfigError: When ``app.agents`` declares artifacts and there is no
                 ``ai:`` section.
             AgentCompilationError: When an ``Mcp()`` declaration names an
                 unknown server, the artifact sources conflict or are missing,
                 or an artifact does not compile.
         """
-        if not ctx.has(ConfigKey.AI):
-            if manifest_agent_specs:
+        ctx, agent_specs = project.config, recipe.discovered.agent_specs
+        if not ctx.has(ConfigSection.AI):
+            if agent_specs:
                 raise ConfigError(
-                    "The manifest declares AGENTS but the configuration has no 'ai:' section: "
+                    "app.agents declares artifacts but the configuration has no 'ai:' section: "
                     "agent artifacts need an engine and its model bindings to compile. Add the "
-                    "'ai:' section, or remove AGENTS from the manifest."
+                    "'ai:' section, or remove app.agents."
                 )
             declared.mcp_grants({})
             return cls.ABSENT
-        from loom.ai.bootstrap import build_agent_runtime
-        from loom.ai.config import AiConfig
-        from loom.ai.registry import resolve_engine_provider
-
-        ai_cfg = ctx.section(ConfigKey.AI, AiConfig)
+        ai = ai_island()
+        ai_cfg = ctx.section(ConfigSection.AI, ai.AiConfig)
         grants = declared.mcp_grants(ai_cfg.mcp_servers)
-        provider = resolve_engine_provider(ai_cfg.engine)
-        runtime = build_agent_runtime(
+        provider = ai_cfg.resolve_engine_plugin(installed=project.installed)
+        agent_host = ai.build_agent_host(
             ai_cfg,
-            root=code_path,
-            names=names,
-            specs=ai_cfg.artifact_specs(manifest_agent_specs, mcp_declared=bool(declared.mcp)),
-            engine_provider=provider,
+            root=project.code_path,
+            names=(
+                None
+                if recipe.agent_endpoints
+                else frozenset(found.binding.declaration.name for _, found in declared.agents)
+            ),
+            specs=ai_cfg.artifact_specs(agent_specs, mcp_declared=bool(declared.mcp)),
+            engine_plugin=provider,
             registry=kernel.registry,
             container=kernel.container,
-            deps=AgentDepsFactory(kernel.app),
-            sql=sql_cfg,
+            deps=AgentDepsFactory(kernel.invoker),
+            sql=sql_config,
             use_case_mcp=grants,
         )
-        return cls.hosted(ai_cfg, runtime)
+        return cls.hosted(ai_cfg, agent_host)
 
     @property
     def mcp_servers(self) -> Mapping[str, McpServerConfig]:
@@ -185,39 +231,39 @@ class AiWiring:
 
     @property
     def resource(self) -> Resource | None:
-        """The agent runtime as the application's resource; ``None`` without a runtime."""
-        runtime = self.runtime
-        if runtime is None:
+        """The agent host as the application's resource; ``None`` without an agent host."""
+        agent_host = self.agent_host
+        if agent_host is None:
             return None
-        return Resource(kind=ResourceKind.AGENTS, name="agents", manager=lambda: runtime)
+        return Resource(kind=ResourceKind.AGENTS, name="agents", manager=lambda: agent_host)
 
-    def bind_resolvers(self, kernel: KernelRuntime) -> None:
-        """Bind the executor's ``Agent()`` and ``Mcp()`` resolvers over :attr:`runtime`, if any.
+    def bind_resolvers(self, kernel: Kernel) -> None:
+        """Bind the executor's ``Agent()`` and ``Mcp()`` resolvers over :attr:`agent_host`, if any.
 
         Args:
             kernel: The kernel whose executor resolves the markers; its
                 container serves ``SqlQueryService`` and, optionally,
-                ``ObservabilityRuntime``.
+                ``Observability``.
         """
-        if self.runtime is None:
+        if self.agent_host is None:
             return
-        from loom.ai.runtime._handle import AgentMarkerResolver, McpMarkerResolver
+        ai = ai_island()
 
         container = kernel.container
-        observability = container.resolve_or_none(ObservabilityRuntime)
+        observability = container.resolve_or_none(Observability)
         kernel.executor.bind_agent_resolver(
-            AgentMarkerResolver(
-                self.runtime,
+            ai.AgentMarkerResolver(
+                self.agent_host,
                 sql_query_service=container.resolve(SqlQueryService),
                 observability=observability,
             )
         )
         kernel.executor.bind_mcp_resolver(
-            McpMarkerResolver(self.runtime, observability=observability)
+            ai.McpMarkerResolver(self.agent_host, observability=observability)
         )
 
 
-AiWiring.ABSENT = AiWiring(config=None, runtime=None)
+AiWiring.ABSENT = AiWiring(config=None, agent_host=None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -314,7 +360,7 @@ class MarkerDeclarations:
     mcp: tuple[tuple[str, ReachedDeclaration], ...]
 
     @classmethod
-    def of(
+    def from_analysis(
         cls, analysis: GraphAnalysis, compiler: UseCaseCompiler, registry: UseCaseRegistry
     ) -> MarkerDeclarations:
         """Walk each root of *analysis* once and keep what it reaches of the two AI markers.
@@ -344,7 +390,7 @@ class MarkerDeclarations:
         """Refuse every ``Agent()`` declaration start-up cannot satisfy.
 
         Args:
-            plans: Every compiled agent plan, by name; empty when no runtime
+            plans: Every compiled agent plan, by name; empty when no agent host
                 is built, which reports every declared agent as unknown.
 
         Raises:
@@ -353,14 +399,14 @@ class MarkerDeclarations:
         """
         if not self.agents:
             return
-        from loom.ai.errors import AgentCompilationError
+        ai = ai_island()
 
         issues = list(self._agent_issues(plans))
         if issues:
-            raise AgentCompilationError(issues)
+            raise ai.AgentCompilationError(issues)
 
     def mcp_grants(self, servers: Mapping[str, McpServerConfig]) -> tuple[UseCaseMcpGrant, ...]:
-        """Compile every ``Mcp()`` declaration into the runtime's own grants.
+        """Compile every ``Mcp()`` declaration into the agent host's own grants.
 
         Args:
             servers: Every configured MCP server, by name; empty when no
@@ -377,16 +423,14 @@ class MarkerDeclarations:
         """
         if not self.mcp:
             return ()
-        from loom.ai.compiler.phases import compile_mcp_capability
-        from loom.ai.errors import AgentCompilationError, AgentErrorCode
-        from loom.ai.runtime import UseCaseMcpGrant
+        ai = ai_island()
 
         available = tuple(servers)
         issues: list[AgentCompilationIssue] = []
         grants: list[UseCaseMcpGrant] = []
         for component, found in self.mcp:
             marker = found.binding.declaration
-            capability, _ = compile_mcp_capability(
+            capability, _ = ai.compile_mcp_capability(
                 marker.server,
                 include=marker.include,
                 exclude=(),
@@ -395,7 +439,7 @@ class MarkerDeclarations:
             )
             if capability is None:
                 issues.append(
-                    AgentErrorCode.MCP_MARKER_UNKNOWN.issue(
+                    ai.AgentErrorCode.MCP_MARKER_UNKNOWN.issue(
                         component=component,
                         parameter=found.where,
                         server=marker.server,
@@ -404,21 +448,21 @@ class MarkerDeclarations:
                 )
                 continue
             grants.append(
-                UseCaseMcpGrant(capability=capability, usecase=component, parameter=found.where)
+                ai.UseCaseMcpGrant(capability=capability, usecase=component, parameter=found.where)
             )
         if issues:
-            raise AgentCompilationError(issues)
+            raise ai.AgentCompilationError(issues)
         return tuple(grants)
 
     def _agent_issues(self, plans: Mapping[str, AgentPlan]) -> Iterator[AgentCompilationIssue]:
-        from loom.ai.errors import AgentErrorCode
+        ai = ai_island()
 
         available = tuple(plans)
         for component, found in self.agents:
             agent = found.binding.declaration.name
             plan = plans.get(agent)
             if plan is None:
-                yield AgentErrorCode.AGENT_MARKER_UNKNOWN.issue(
+                yield ai.AgentErrorCode.AGENT_MARKER_UNKNOWN.issue(
                     component=component, parameter=found.where, agent=agent, available=available
                 )
                 continue
@@ -428,7 +472,7 @@ class MarkerDeclarations:
             expected, declared = expected_args[0], plan.output.loom_type.type
             if expected is declared:
                 continue
-            yield AgentErrorCode.AGENT_MARKER_OUTPUT_MISMATCH.issue(
+            yield ai.AgentErrorCode.AGENT_MARKER_OUTPUT_MISMATCH.issue(
                 component=component,
                 parameter=found.where,
                 agent=agent,

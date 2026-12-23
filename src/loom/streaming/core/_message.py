@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Generic, TypeVar
+from typing import Generic, TypeAliasType, TypeVar
 
 import msgspec
-from typing_extensions import TypeAliasType
 
 from loom.core.model import LoomFrozenStruct, LoomStruct
 

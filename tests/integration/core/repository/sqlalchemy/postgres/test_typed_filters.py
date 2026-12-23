@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
 from datetime import UTC, date, datetime, time, timedelta, timezone
-from enum import Enum
 from typing import Any
 from uuid import UUID
 
@@ -14,35 +12,15 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
-from loom.core.backend.sqlalchemy import compile_all, get_metadata, reset_registry
 from loom.core.command import Command
-from loom.core.errors import BoundaryValidationError
-from loom.core.model import BaseModel, ColumnField, ColumnType, Postgres, String
-from loom.core.persistence.stores import DEFAULT_STORE
-from loom.core.repository.abc import CursorCodec
-from loom.core.repository.abc.query import FilterGroup, FilterOp, FilterSpec, QuerySpec
-from loom.core.repository.sqlalchemy.repository import RepositorySQLAlchemy
-from loom.core.repository.sqlalchemy.session_manager import SessionManager
+from loom.core.errors import InvalidValue
+from loom.core.stores.repository.query import FilterGroup, FilterOp, FilterSpec, QuerySpec
+from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
+from loom.testing import make
+
+from ._doubles import Sample, Shade
 
 pytestmark = pytest.mark.integration
-
-
-class Shade(Enum):
-    LIGHT = "light"
-    DARK = "dark"
-
-
-class Sample(BaseModel):
-    __tablename__ = "loom_it_typed_filter_samples"
-
-    id: int = ColumnField(primary_key=True, autoincrement=True)
-    shade: Shade = ColumnField(String(16))
-    seen_at: datetime = ColumnField()
-    ref: UUID = ColumnField(Postgres.UUID)
-    inferred_ref: UUID = ColumnField()
-    due_on: date = ColumnField()
-    opens_at: time = ColumnField()
-    closes_at: time = ColumnField(ColumnType("Time", kwargs={"timezone": True}))
 
 
 class CreateSample(Command, frozen=True):
@@ -75,27 +53,6 @@ _SECOND = CreateSample(
 )
 
 
-@pytest.fixture
-async def repo(pg_admin_uri: str) -> AsyncIterator[RepositorySQLAlchemy[Sample, int]]:
-    reset_registry()
-    compile_all(Sample)
-    manager = SessionManager(
-        pg_admin_uri, pool_size=1, max_overflow=0, pool_pre_ping=False, store=DEFAULT_STORE
-    )
-    async with manager.engine.begin() as conn:
-        await conn.run_sync(get_metadata().drop_all)
-        await conn.run_sync(get_metadata().create_all)
-    try:
-        yield RepositorySQLAlchemy(
-            session_manager=manager, model=Sample, cursor_codec=CursorCodec(signing="ephemeral")
-        )
-    finally:
-        async with manager.engine.begin() as conn:
-            await conn.run_sync(get_metadata().drop_all)
-        await manager.dispose()
-        reset_registry()
-
-
 class TestTypedFilters:
     @pytest.mark.parametrize(
         ("field", "op", "value"),
@@ -110,34 +67,41 @@ class TestTypedFilters:
         ],
     )
     async def test_a_typed_filter_value_selects_the_row_written_with_it(
-        self, repo: RepositorySQLAlchemy[Sample, int], field: str, op: FilterOp, value: Any
+        self,
+        sample_repository: SQLAlchemyRepository[Sample, int],
+        field: str,
+        op: FilterOp,
+        value: Any,
     ) -> None:
-        first = await repo.create(_FIRST)
-        await repo.create(_SECOND)
+        first = await sample_repository.create(_FIRST)
+        await sample_repository.create(_SECOND)
 
-        page = await repo.list_with_query(
-            QuerySpec(filters=FilterGroup(filters=(FilterSpec(field=field, op=op, value=value),)))
+        page = await sample_repository.list_with_query(
+            make(
+                QuerySpec,
+                filters=FilterGroup(filters=(FilterSpec(field=field, op=op, value=value),)),
+            )
         )
 
         assert [item.id for item in page.items] == [first.id]
 
     async def test_date_and_time_values_read_back_as_written(
         self,
-        repo: RepositorySQLAlchemy[Sample, int],
+        sample_repository: SQLAlchemyRepository[Sample, int],
     ) -> None:
-        created = await repo.create(_FIRST)
+        created = await sample_repository.create(_FIRST)
 
-        stored = await repo.get_by_id(created.id)
+        stored = await sample_repository.get_by_id(created.id)
 
         assert stored is not None
         assert (stored.due_on, stored.opens_at) == (_FIRST.due_on, _FIRST.opens_at)
 
     async def test_an_undeclared_uuid_is_a_native_uuid_column_read_back_as_written(
-        self, repo: RepositorySQLAlchemy[Sample, int], pg_admin_uri: str
+        self, sample_repository: SQLAlchemyRepository[Sample, int], pg_admin_uri: str
     ) -> None:
-        created = await repo.create(_FIRST)
+        created = await sample_repository.create(_FIRST)
 
-        stored = await repo.get_by_id(created.id)
+        stored = await sample_repository.get_by_id(created.id)
         engine = create_async_engine(pg_admin_uri, poolclass=NullPool)
         try:
             async with engine.connect() as conn:
@@ -157,11 +121,11 @@ class TestTypedFilters:
 
     async def test_a_time_with_time_zone_column_keeps_the_offset(
         self,
-        repo: RepositorySQLAlchemy[Sample, int],
+        sample_repository: SQLAlchemyRepository[Sample, int],
     ) -> None:
-        created = await repo.create(_FIRST)
+        created = await sample_repository.create(_FIRST)
 
-        stored = await repo.get_by_id(created.id)
+        stored = await sample_repository.get_by_id(created.id)
 
         assert stored is not None
         assert stored.closes_at.utcoffset() == timedelta(hours=2)
@@ -169,13 +133,11 @@ class TestTypedFilters:
 
     async def test_a_naive_time_for_a_time_with_time_zone_column_is_refused(
         self,
-        repo: RepositorySQLAlchemy[Sample, int],
+        sample_repository: SQLAlchemyRepository[Sample, int],
     ) -> None:
         naive = msgspec.structs.replace(_FIRST, closes_at=time(18, 0))
 
         with pytest.raises(
-            BoundaryValidationError, match="closes_at: time must carry a UTC offset"
-        ) as caught:
-            await repo.create(naive)
-
-        assert caught.value.code == "boundary_validation"
+            InvalidValue, match=r"Sample.closes_at: expected a value with a UTC offset"
+        ):
+            await sample_repository.create(naive)

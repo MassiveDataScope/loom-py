@@ -31,11 +31,11 @@ from loom.ai.a2a.card import (
     DEFAULT_A2A_PREFIX,
     PROTOCOL_VERSION,
     SKILL_TAGS,
+    AgentCard,
     agent_url,
-    build_agent_card,
     card_path,
 )
-from loom.ai.a2a.events import A2AEventProjector
+from loom.ai.a2a.events import A2ARunProjection
 from loom.ai.abc import (
     AgentEvent,
     AgentUsage,
@@ -64,7 +64,7 @@ from loom.ai.inference import InferenceTarget
 from loom.core.di import LoomContainer
 from loom.core.model import msgspec_type
 from loom.core.model.redaction import Dsn, Secret
-from loom.core.sql.config import SqlConnectionConfig
+from loom.core.stores.sql.config import SqlConnectionConfig
 
 _REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[3]
 
@@ -254,7 +254,7 @@ def _card(
     base_url: str = _BASE_URL,
 ) -> Mapping[str, object]:
     """Build a card from ``plan`` under the given authentication mechanism."""
-    return build_agent_card(plan or _plan(), _config(base_url), mechanism=mechanism)
+    return AgentCard(plan or _plan(), _config(base_url), mechanism).document
 
 
 def _capability_named(card: Mapping[str, object], key: str) -> object:
@@ -274,11 +274,11 @@ def _only_skill(card: Mapping[str, object]) -> Mapping[str, object]:
 
 
 def _project(events: Sequence[AgentEvent], *, max_steps: int = _MAX_STEPS) -> list[Any]:
-    """Project a sequence of agent events through a single projector."""
-    projector = A2AEventProjector(task_id=_TASK_ID, context_id=_CONTEXT_ID, max_steps=max_steps)
+    """Project a sequence of agent events through a single projection."""
+    projection = A2ARunProjection(task_id=_TASK_ID, context_id=_CONTEXT_ID, max_steps=max_steps)
     projected: list[Any] = []
     for event in events:
-        projected.extend(projector.project(event))
+        projected.extend(projection.project(event))
     return projected
 
 
@@ -358,7 +358,7 @@ class TestCardProjection:
         assert _card()["url"] == f"{_BASE_URL}{DEFAULT_A2A_PREFIX}/{_AGENT_NAME}"
 
     def test_card_declares_the_exact_transport_capabilities(self) -> None:
-        """The advertised transport capabilities match what the runtime serves (FR-039b)."""
+        """The advertised transport capabilities match what the host serves (FR-039b)."""
         assert _card()["capabilities"] == {
             "streaming": True,
             "pushNotifications": False,

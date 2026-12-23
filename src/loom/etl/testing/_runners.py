@@ -3,38 +3,38 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeAlias
 
 import polars as pl
 
 from loom.core.config import ConfigContext
-from loom.etl.backends._predicate import predicate_to_sql
-from loom.etl.backends.polars._dtype import loom_type_to_polars
-from loom.etl.backends.polars._reader import (
-    _apply_source_schema,
-    _finalize_source_frame,
-    execute_sql,
-)
-from loom.etl.backends.polars._writer import _check_null_dtype_columns_lazy
-from loom.etl.checkpoint import CheckpointScope, CheckpointStore
-from loom.etl.checkpoint._backends._memory import _InMemoryCheckpointBackend
+from loom.core.errors import InvalidUse, InvalidValue
+from loom.etl._run_attempt import RunAttempt
 from loom.etl.compiler import ETLCompiler
+from loom.etl.declarative.expr._sql_dialect import SqlPredicateDialect
 from loom.etl.declarative.source import FileSourceSpec, SourceSpec, TableSourceSpec
 from loom.etl.declarative.target import TargetSpec
-from loom.etl.declarative.target._table import ReplaceWhereSpec
+from loom.etl.declarative.target._table import ReplacePartitionValuesSpec, ReplaceWhereSpec
 from loom.etl.declarative.target._temp import TempFanInSpec, TempSpec
+from loom.etl.engines.polars._declared_read import PolarsDeclaredRead
+from loom.etl.engines.polars._frame_schema import PolarsFrameSchema
+from loom.etl.engines.polars._reader import execute_sql
+from loom.etl.engines.polars.dtype import frame_type_to_polars
 from loom.etl.executor import ETLExecutor
-from loom.etl.lineage._records import RunContext
-from loom.etl.runtime.contracts import SourceReader, TargetWriter
-from loom.etl.schema._schema import ColumnSchema, LoomType, SchemaError
+from loom.etl.ports import SourceReader, TargetWriter
+from loom.etl.schema._schema import ColumnSchema, FrameType, SchemaError
+from loom.etl.temp import TempScope, TempStore
 from loom.etl.testing._delta import _DeltaRoot
+from loom.etl.testing._model_rows import ModelRows
 from loom.etl.testing._result import StepResult
+from loom.etl.testing._temp import InMemoryTempIO
 
 if TYPE_CHECKING:
     from loom.etl.testing._scenario import ETLScenario
 
-SeedSchema = Mapping[str, LoomType]
+SeedSchema = Mapping[str, FrameType]
 """Loom types of some or all seeded columns."""
 
 TempData: TypeAlias = "Sequence[tuple[Any, ...]] | pl.DataFrame | pl.LazyFrame"
@@ -90,7 +90,7 @@ class _PolarsStubReader:
         key = table_ref.ref if table_ref is not None else spec.alias
         frame = self._frames[key]
         if isinstance(spec, (TableSourceSpec, FileSourceSpec)):
-            return _finalize_source_frame(frame, spec, params_instance)
+            return PolarsDeclaredRead.of(spec, params_instance).apply(frame)
         return frame
 
     def read_streaming(
@@ -105,63 +105,50 @@ class _PolarsStubReader:
         return execute_sql(frames, query)
 
 
-def _build_lazy_frame(
-    data: Sequence[tuple[Any, ...]],
-    columns: Sequence[str],
-    *,
-    schema: SeedSchema | None = None,
-) -> pl.LazyFrame:
-    _require_known_columns(columns, schema)
-    declared = schema or {}
-    frame_schema = [
-        (name, loom_type_to_polars(declared[name]) if name in declared else None)
-        for name in columns
-    ]
-    return pl.DataFrame(
-        list(data), schema=frame_schema, orient="row", infer_schema_length=None
-    ).lazy()
+@dataclass(frozen=True, slots=True)
+class SeedTypes:
+    """The column types a test declares for seeded data, applied to its frame."""
 
+    schema: SeedSchema | None = None
 
-def _require_known_columns(columns: Sequence[str], schema: SeedSchema | None) -> None:
-    unknown = sorted(set(schema or ()) - set(columns))
-    if unknown:
-        raise ValueError(f"schema names columns that are not seeded: {unknown}")
+    def frame_of(self, data: Sequence[tuple[Any, ...]], columns: Sequence[str]) -> pl.LazyFrame:
+        """Build the lazy frame for row tuples, typing the declared columns."""
+        self._require_known(columns)
+        declared = self.schema or {}
+        frame_schema = [
+            (name, frame_type_to_polars(declared[name]) if name in declared else None)
+            for name in columns
+        ]
+        return pl.DataFrame(
+            list(data), schema=frame_schema, orient="row", infer_schema_length=None
+        ).lazy()
 
+    def temp_frame(self, data: TempData, columns: Sequence[str] | None) -> pl.LazyFrame:
+        """Return the lazy frame for a temp seed given as a frame or as row tuples."""
+        if isinstance(data, pl.DataFrame):
+            data = data.lazy()
+        if isinstance(data, pl.LazyFrame):
+            return self.cast(data)
+        if columns is None:
+            raise InvalidValue("seed_temp with row tuples needs columns=.")
+        return self.frame_of(data, columns)
 
-def _temp_frame(
-    data: TempData,
-    columns: Sequence[str] | None,
-    schema: SeedSchema | None,
-) -> pl.LazyFrame:
-    if isinstance(data, pl.DataFrame):
-        data = data.lazy()
-    if isinstance(data, pl.LazyFrame):
-        return _cast(data, schema)
-    if columns is None:
-        raise ValueError("seed_temp with row tuples needs columns=.")
-    return _build_lazy_frame(data, columns, schema=schema)
+    def cast(self, frame: pl.LazyFrame) -> pl.LazyFrame:
+        """Cast the declared columns of *frame*, or return it untouched without a schema."""
+        if not self.schema:
+            return frame
+        self._require_known(frame.collect_schema().names())
+        columns = tuple(ColumnSchema(name, dtype) for name, dtype in self.schema.items())
+        return PolarsDeclaredRead(schema=columns).apply(frame)
 
-
-def _cast(frame: pl.LazyFrame, schema: SeedSchema | None) -> pl.LazyFrame:
-    if not schema:
-        return frame
-    _require_known_columns(frame.collect_schema().names(), schema)
-    columns = tuple(ColumnSchema(name, dtype) for name, dtype in schema.items())
-    return _apply_source_schema(frame, columns)
-
-
-def _require_typed_columns(ref: str, frame: pl.LazyFrame) -> None:
-    try:
-        _check_null_dtype_columns_lazy(frame)
-    except SchemaError as exc:
-        raise SchemaError(
-            f"seed({ref!r}) has columns without dtype because they are empty or all null; "
-            f"declare their types with schema=.\n{exc}"
-        ) from exc
+    def _require_known(self, columns: Sequence[str]) -> None:
+        unknown = sorted(set(self.schema or ()) - set(columns))
+        if unknown:
+            raise InvalidValue(f"schema names columns that are not seeded: {unknown}")
 
 
 class PolarsStepRunner:
-    """Test harness for Polars :class:`~loom.etl.ETLStep` subclasses.
+    """Test harness for Polars :class:`~loom.etl.pipeline.ETLStep` subclasses.
 
     Seeds are plain Python tuples — no Polars dependency at definition time.
     Internally, each seed is converted to a ``polars.LazyFrame`` so
@@ -170,7 +157,7 @@ class PolarsStepRunner:
     and declared schemas and ``parse_json`` columns are applied.
 
     Temps (``FromTemp``/``IntoTemp``) live in memory in a real
-    :class:`~loom.etl.checkpoint.CheckpointStore`, keyed by ``temp_name``, and
+    :class:`~loom.etl.temp.TempStore`, keyed by ``temp_name``, and
     persist across :meth:`run` calls of the same runner, which keeps one run
     context for its whole life.
 
@@ -202,9 +189,9 @@ class PolarsStepRunner:
 
     def __init__(self, *scenarios: ETLScenario, delta_root: str | Path | None = None) -> None:
         self._tables: dict[str, pl.LazyFrame] = {}
-        self._temp_backend = _InMemoryCheckpointBackend()
-        self._temps = CheckpointStore(_TEMP_ROOT, backend=self._temp_backend)
-        self._context = RunContext(run_id="step-runner-run", correlation_id="step-runner")
+        self._temp_backend = InMemoryTempIO()
+        self._temps = TempStore(_TEMP_ROOT, backend=self._temp_backend)
+        self._attempt = RunAttempt.first(run_key="step-runner")
         self._writer = _CapturingWriter()
         self._config_context: ConfigContext | None = None
         self._delta = _DeltaRoot(delta_root) if delta_root is not None else None
@@ -237,12 +224,44 @@ class PolarsStepRunner:
             SchemaError: With ``delta_root``, when a column has no dtype because
                 it is empty or all null and *schema* does not declare it.
         """
-        frame = _build_lazy_frame(data, columns, schema=schema)
+        frame = SeedTypes(schema).frame_of(data, columns)
         if self._delta is not None:
-            _require_typed_columns(ref, frame)
+            try:
+                PolarsFrameSchema.of(frame).require_storable()
+            except SchemaError as exc:
+                raise SchemaError(
+                    f"seed({ref!r}) has columns without dtype because they are empty or all null; "
+                    f"declare their types with schema=.\n{exc}"
+                ) from exc
             self._delta.seed(ref, frame)
         else:
             self._tables[ref] = frame
+        return self
+
+    def seed_rows(self, *instances: Any) -> PolarsStepRunner:
+        """Seed the table of each model with its instances, typed by the model.
+
+        Instances are grouped by model class and written under the model's
+        ``__tablename__`` with the model's lake types, never inferred ones, so
+        an empty or all-null column keeps its type.  A model seeded twice is
+        replaced, as :meth:`seed` replaces a table.
+
+        Args:
+            *instances: Model instances, usually built with ``loom.testing.make``.
+
+        Returns:
+            ``self`` for fluent chaining.
+
+        Raises:
+            InvalidValue: When two instances of a model share a conflict key.
+        """
+        for seed in ModelRows.seeds_of(instances):
+            self.seed(
+                seed.table.name,
+                seed.values,
+                seed.table.column_names,
+                schema=seed.table.column_types,
+            )
         return self
 
     def seed_temp(
@@ -263,9 +282,9 @@ class PolarsStepRunner:
           step, seeded under the temp name that step wrote.
 
         ``FromTemp`` reads temps by ``temp_name``, not by its alias.  The temp
-        is seeded in RUN scope.  ``FromTemp`` looks in RUN scope before
-        CORRELATION scope, as in production, so a seeded temp hides one that a
-        step writes with ``IntoTemp(scope=CORRELATION)`` under the same name.
+        is seeded in ATTEMPT scope.  ``FromTemp`` looks there before RUN_KEY
+        scope, as in production, so a seeded temp hides one that a step writes
+        with ``IntoTemp(scope=RUN_KEY)`` under the same name.
         The result of that step's :meth:`run` is still the temp it wrote.
 
         Args:
@@ -278,24 +297,23 @@ class PolarsStepRunner:
             ``self`` for fluent chaining.
 
         Raises:
-            ValueError: When the result is not from an ``IntoTemp`` step, a
+            InvalidValue: When the result is not from an ``IntoTemp`` step, a
                 name comes without data, or row tuples come without *columns*.
         """
         if isinstance(name, StepResult):
             if name.temp_name is None:
-                raise ValueError(
+                raise InvalidValue(
                     "seed_temp needs a temp name: this StepResult is not from an IntoTemp step."
                 )
             data = name.to_polars()
             name = name.temp_name
         if data is None:
-            raise ValueError(f"seed_temp({name!r}) needs data.")
+            raise InvalidValue(f"seed_temp({name!r}) needs data.")
         self._temps.put(
             name,
-            run_id=self._context.run_id,
-            correlation_id=self._context.correlation_id,
-            scope=CheckpointScope.RUN,
-            data=_temp_frame(data, columns, schema),
+            attempt=self._attempt,
+            scope=TempScope.ATTEMPT,
+            data=SeedTypes(schema).temp_frame(data, columns),
         )
         return self
 
@@ -318,7 +336,7 @@ class PolarsStepRunner:
         """Compile and execute *step_cls* against the seeded tables and temps.
 
         Args:
-            step_cls: :class:`~loom.etl.ETLStep` subclass to execute.
+            step_cls: :class:`~loom.etl.pipeline.ETLStep` subclass to execute.
             params:   Concrete params instance for this run.
 
         Returns:
@@ -331,16 +349,16 @@ class PolarsStepRunner:
             FileNotFoundError: When a ``FromTemp`` temp was neither seeded nor written.
             ETLCompilationError: When a ``FromConfig`` key is not in
                 :meth:`with_config`.
-            RuntimeError: When the step produced no output.
+            InvalidUse: When the step produced no output.
         """
         plan = ETLCompiler(config_context=self._config_context).compile_step(step_cls)
         reader, self._writer = self._io()
         ETLExecutor(
             reader,
             self._writer,
-            checkpoint_store=self._temps,
+            temp_store=self._temps,
             config_context=self._config_context,
-        ).run_step(plan, params, self._context)
+        ).run_step(plan, params, self._attempt)
         if self._writer.frame is not None:
             merged = self._delta.last_merge if self._delta is not None else None
             return StepResult(self._writer.frame, target=self._writer.spec, merge_metrics=merged)
@@ -348,7 +366,7 @@ class PolarsStepRunner:
         written = self._temp_backend.probe_last()
         if isinstance(spec, (TempSpec, TempFanInSpec)) and written is not None:
             return StepResult(written.collect(), target=spec)
-        raise RuntimeError("Step produced no output — check that target is declared.")
+        raise InvalidUse("Step produced no output — check that target is declared.")
 
     def table(self, ref: str) -> StepResult:
         """Return the current content of the Delta table *ref*.
@@ -357,10 +375,10 @@ class PolarsStepRunner:
         upsert's ``delete_flag`` are gone and the flag column is not stored.
 
         Raises:
-            RuntimeError: When the runner was built without ``delta_root``.
+            InvalidUse: When the runner was built without ``delta_root``.
         """
         if self._delta is None:
-            raise RuntimeError("table() needs PolarsStepRunner(delta_root=...).")
+            raise InvalidUse("table() needs PolarsStepRunner(delta_root=...).")
         return StepResult(self._delta.read(ref))
 
     @property
@@ -368,10 +386,10 @@ class PolarsStepRunner:
         """Target spec from the last :meth:`run` call.
 
         Raises:
-            RuntimeError: When :meth:`run` has not been called yet.
+            InvalidUse: When :meth:`run` has not been called yet.
         """
         if self._writer.spec is None:
-            raise RuntimeError("No spec — call run() first.")
+            raise InvalidUse("No spec — call run() first.")
         return self._writer.spec
 
     @property
@@ -380,10 +398,15 @@ class PolarsStepRunner:
 
         Returns ``None`` when the write mode has no predicate.
         """
-        spec = self._writer.spec
-        if not isinstance(spec, ReplaceWhereSpec):
-            return None
-        return predicate_to_sql(spec.replace_predicate, self._writer._last_params)
+        params_instance = self._writer._last_params
+        match self._writer.spec:
+            case ReplaceWhereSpec() as spec:
+                return SqlPredicateDialect(params_instance).render(spec.replace_predicate)
+            case ReplacePartitionValuesSpec() as spec:
+                row = spec.partition_row(params_instance)
+                return SqlPredicateDialect.matching_rows([row], tuple(row))
+            case _:
+                return None
 
     def _io(self) -> tuple[SourceReader, _CapturingWriter]:
         if self._delta is None:

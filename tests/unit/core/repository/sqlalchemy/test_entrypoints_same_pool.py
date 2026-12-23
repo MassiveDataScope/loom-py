@@ -7,83 +7,28 @@ from typing import Any
 import pytest
 
 from loom.core.config import ConfigContext
-from loom.core.model import LoomStruct
-from loom.core.persistence.database import load_database_config
-from loom.core.persistence.profile import SERVER_PROFILE, STREAMING_PROFILE
-from loom.core.persistence.stores import DEFAULT_STORE, load_catalog
-from loom.core.repository.sqlalchemy.backend import SQLAlchemyBackend
-from loom.core.repository.sqlalchemy.session_manager import SessionManager, build_session_manager
-from loom.streaming.nodes._table import IntoTable
-from loom.streaming.nodes._table.config import resolve_sqlalchemy_table_config
-from tests.helpers.composition import composition_source, uow_factory
-from tests.helpers.persistence import build_backend
+from loom.core.stores.database import DatabaseConfig
+
+from .conftest import PoolManagerAt, PoolSettings
 
 _POSTGRES = "postgresql+asyncpg://app:secret@db.invalid/app"
 _FULL_POOL = {"size": 3, "max_overflow": 1, "timeout": 4, "recycle": 60, "pre_ping": False}
 
 
-class _Row(LoomStruct):
-    id: int
-
-
-def _pool_settings(manager: SessionManager) -> tuple[Any, ...]:
-    pool: Any = manager.engine.sync_engine.pool
-    return (pool.size(), pool._max_overflow, pool._timeout, pool._recycle, pool._pre_ping)
-
-
-def _api_manager(database: dict[str, Any]) -> SessionManager:
-    ctx = ConfigContext.from_dict(
-        {
-            "stores": {"default": {"backend": "sqlalchemy", **database}},
-            "persistence": {"cursors": {"signing": "ephemeral"}},
-        }
-    )
-    wiring = build_backend(SQLAlchemyBackend(), ctx, (), SERVER_PROFILE)
-    factory: Any = wiring.uow_factory
-    return factory._session_manager
-
-
-def _worker_manager(database: dict[str, Any]) -> SessionManager:
-    pytest.importorskip("celery")
-    from loom.celery.adapter import CeleryAdapter
-    from loom.composition import AppConfig, compose_application
-    from loom.core.job.job import Job
-
-    class _PingJob(Job[int]):
-        def execute(self) -> int:
-            return 1
-
-    celery = {"broker_url": "memory://", "result_backend": "cache+memory://"}
-    source = composition_source(
-        ConfigContext.from_dict(
-            {"stores": {"default": {"backend": "sqlalchemy", **database}}, "celery": celery}
-        ),
-        app=AppConfig(name="worker"),
-    )
-    factory: Any = uow_factory(compose_application(source, CeleryAdapter(jobs=[_PingJob])))
-    return factory._session_manager
-
-
-def _streaming_manager(database: dict[str, Any]) -> SessionManager:
-    ctx = ConfigContext.from_dict(
-        {
-            "stores": {"warehouse": {"backend": "sqlalchemy", **database}},
-            "streaming": {"sinks": {"orders_sink": {"store": "warehouse"}}},
-        }
-    )
-    node = IntoTable(payload=_Row, table="orders", name="orders_sink")
-    resolved = resolve_sqlalchemy_table_config(node, ctx, load_catalog(ctx))
-    return build_session_manager(resolved.database, STREAMING_PROFILE, database=DEFAULT_STORE)
-
-
 class TestEntrypointsSamePool:
-    def test_a_fully_declared_pool_is_identical_in_every_entry_point(self) -> None:
+    def test_a_fully_declared_pool_is_identical_in_every_entry_point(
+        self,
+        pool_settings: PoolSettings,
+        api_manager: PoolManagerAt,
+        worker_manager: PoolManagerAt,
+        streaming_manager: PoolManagerAt,
+    ) -> None:
         database = {"url": _POSTGRES, "pool": _FULL_POOL}
 
         settings = {
-            _pool_settings(_api_manager(database)),
-            _pool_settings(_worker_manager(database)),
-            _pool_settings(_streaming_manager(database)),
+            pool_settings(api_manager(database)),
+            pool_settings(worker_manager(database)),
+            pool_settings(streaming_manager(database)),
         }
 
         assert settings == {(3, 1, 4, 60, False)}
@@ -93,20 +38,30 @@ class TestEntrypointsSamePool:
         store = {"backend": "sqlalchemy", **database}
         ctx = ConfigContext.from_dict({"stores": {"default": store, "warehouse": store}})
 
-        assert load_database_config(ctx, "default") == load_database_config(ctx, "warehouse")
+        assert DatabaseConfig.load(ctx, "default") == DatabaseConfig.load(ctx, "warehouse")
 
-    def test_without_a_pool_the_api_takes_the_server_profile(self) -> None:
-        assert _pool_settings(_api_manager({"url": _POSTGRES})) == (5, 5, 10, 1800, True)
+    def test_without_a_pool_the_api_takes_the_server_profile(
+        self, pool_settings: PoolSettings, api_manager: PoolManagerAt
+    ) -> None:
+        assert pool_settings(api_manager({"url": _POSTGRES})) == (5, 5, 10, 1800, True)
 
-    def test_without_a_pool_the_worker_takes_the_worker_profile(self) -> None:
+    def test_without_a_pool_the_worker_takes_the_worker_profile(
+        self, pool_settings: PoolSettings, worker_manager: PoolManagerAt
+    ) -> None:
         # SC-003: a prefork worker of 8 processes opens at most 8 x (2 + 0) = 16 connections.
-        assert _pool_settings(_worker_manager({"url": _POSTGRES})) == (2, 0, 30, 1800, True)
+        assert pool_settings(worker_manager({"url": _POSTGRES})) == (2, 0, 30, 1800, True)
 
     @pytest.mark.parametrize(
-        ("build", "expected"),
-        [(_api_manager, (1, 5, 10, 1800, True)), (_worker_manager, (1, 0, 30, 1800, True))],
+        ("manager_fixture", "expected"),
+        [("api_manager", (1, 5, 10, 1800, True)), ("worker_manager", (1, 0, 30, 1800, True))],
+        ids=["api", "worker"],
     )
     def test_one_declared_key_changes_only_that_key(
-        self, build: Any, expected: tuple[Any, ...]
+        self,
+        request: pytest.FixtureRequest,
+        pool_settings: PoolSettings,
+        manager_fixture: str,
+        expected: tuple[Any, ...],
     ) -> None:
-        assert _pool_settings(build({"url": _POSTGRES, "pool": {"size": 1}})) == expected
+        build: PoolManagerAt = request.getfixturevalue(manager_fixture)
+        assert pool_settings(build({"url": _POSTGRES, "pool": {"size": 1}})) == expected

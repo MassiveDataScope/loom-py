@@ -1,53 +1,61 @@
-"""The ordered phases that compose an application, and :func:`compose_application` running them.
+"""The objects :meth:`~loom.composition.project.Project.compose` composes an application with.
 
-The order: :func:`plan` takes the adapter's recipe; :func:`build_stores` builds
-every store before any registration; :func:`register` fills the container and
-builds the kernel; :meth:`Recipe.analysed` analyses the dependency graph;
-:func:`wire_ai` builds the optional agent runtime; :func:`seal` seals the
-container. Nothing registers after :func:`register`.
+:class:`Composition` runs the phases after the runtime's recipe is taken;
+:class:`PhaseClock` times each of them; :class:`Stores` holds what the store
+phase builds; :class:`ResourceRoster` gathers the application's resources.
 """
 
 from __future__ import annotations
 
+import asyncio
+import functools
 import time
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import TypeVar
+from typing import TYPE_CHECKING, TypeVar
 
-from loom.composition._ai import AiWiring, MarkerDeclarations
+from loom.composition._ai import AiWiring
+from loom.composition._closed_store import ClosedStore
 from loom.composition._jobs import configure_job_service
 from loom.composition._reserved import reserved_keys
-from loom.composition._sql import SqlWiring, register_sql_collaborators, resolve_sql
+from loom.composition._sql import SqlWiring
 from loom.composition.application import Application
 from loom.composition.errors import ReservedBindingError
-from loom.composition.recipe import Adapter, Recipe
-from loom.composition.resources import Resource, ResourceKind, closing
-from loom.composition.source import CompositionSource
+from loom.composition.recipe import Recipe
+from loom.connections.aws import AwsClients
 from loom.core.authz.elevation import ElevationSink
-from loom.core.bootstrap import BootstrapError, KernelRuntime
-from loom.core.bootstrap.kernel import KernelRecipe, seeded_container
-from loom.core.cache.wiring import CacheGateways, cache_module_for
-from loom.core.checks import enforce_deploy_checks
-from loom.core.config import ConfigError, ConfigKey
+from loom.core.bootstrap import BootstrapError, Kernel
+from loom.core.bootstrap.kernel import ContainerRecipe, KernelRecipe
+from loom.core.cache.wiring import CacheGateways, CacheRegistration
+from loom.core.config import ConfigError, ConfigSection
 from loom.core.di.container import LoomContainer, ResolutionError
 from loom.core.di.graph import GraphAnalysis
+from loom.core.di.installer import Installer
+from loom.core.engine.declared_observers import build_execution_observers
+from loom.core.engine.execution_observer import FanOutExecutionObserver
 from loom.core.environment import Environment
-from loom.core.identity import DEFAULT_MAX_DELEGATION_SECONDS, configure_delegation
+from loom.core.identity import DEFAULT_MAX_DELEGATION_SECONDS, IdentityContext
 from loom.core.job.config import JobSettings
-from loom.core.logger import LoggerPort, get_logger
-from loom.core.observability.runtime import ObservabilityRuntime
-from loom.core.persistence import BackendRuntime, PersistenceWiring
-from loom.core.persistence.elevation import ScopedElevationSink
-from loom.core.persistence.stores import (
+from loom.core.model import BaseModel
+from loom.core.observability.observability import Observability
+from loom.core.resources import Resource, ResourceKind, closing
+from loom.core.stores import StorePluginContext, StoreWiring
+from loom.core.stores.catalog import (
     DEFAULT_STORE,
     DEFAULT_STORE_PATH,
     StoreCatalog,
     StoreKey,
+    StoreSetting,
 )
-from loom.core.uow.abc import UnitOfWorkFactory
-from loom.core.uow.coordinator import ROLLBACK_TIMEOUT_S, OrderedCommits
+from loom.core.stores.elevation import ScopedElevationSink
+from loom.core.stores.repository import CursorCodec, RepositoryCatalog
+from loom.core.stores.uow.abc import UnitOfWorkFactory
+from loom.core.stores.uow.coordinator import ROLLBACK_TIMEOUT_S, OrderedCommits
 from loom.core.use_case.factory import ModelRead
 from loom.core.use_case.kinds import AGENT, MCP
+
+if TYPE_CHECKING:
+    from loom.composition.project import Project
 
 T = TypeVar("T")
 
@@ -86,13 +94,77 @@ class Stores:
 
     Args:
         job_settings: Each discovered job's settings.
-        backends: The name of the backend each store's wiring was built by.
+        store_plugins: The name of the store plugin each store's wiring was built by.
+        models: The models each store serves.
         wirings: Each store's wiring, its models prepared.
+        catalog: The declared stores, those the entry point does not open marked so.
     """
 
+    catalog: StoreCatalog
     job_settings: JobSettings
-    backends: dict[StoreKey, str]
-    wirings: dict[StoreKey, PersistenceWiring]
+    store_plugins: dict[StoreKey, str]
+    models: dict[StoreKey, tuple[type[BaseModel], ...]]
+    wirings: dict[StoreKey, StoreWiring]
+
+    @classmethod
+    def build(cls, project: Project, recipe: Recipe) -> Stores:
+        """Read each job's settings, then build and prepare every store the discovered models use.
+
+        The stores share one cursor codec, built only when
+        ``stores.settings.cursors`` is configured. A declared store the recipe
+        does not open is wired closed: its section is not read.
+
+        Args:
+            project: What the application composes from.
+            recipe: What it composes; its AWS clients are the store backends' own.
+
+        Returns:
+            The job settings and the stores.
+
+        Raises:
+            ConfigError: When a job's settings, a store section or, for a store
+                ``stores.settings.cursors`` is invalid, or a
+                store is named after the default store's backend.
+        """
+        ctx, discovered = project.config, recipe.discovered
+        catalog = recipe.stores_in(project.catalog)
+        job_settings = JobSettings.from_config(ctx, discovered.jobs)
+        stores = catalog.models_by_store(discovered.models)
+        backends = {
+            key: catalog.resolve_plugin(key, default=recipe.default_store_plugin) for key in stores
+        }
+        default_label = backends[DEFAULT_STORE].name
+        if default_label in stores:
+            raise ConfigError(
+                f"{ConfigSection.STORES}.{default_label} would report its readiness under the "
+                f"key of {DEFAULT_STORE_PATH}, named after its backend; rename the store"
+            )
+        opened = any(map(catalog.opens, stores))
+        cursor_codec = recipe.build_cursor_codec(ctx) if opened else CursorCodec.disabled()
+        wirings: dict[StoreKey, StoreWiring] = {}
+        for key, models in stores.items():
+            spec = catalog.specs.get(key)
+            if spec is not None and not spec.opened:
+                wirings[key] = ClosedStore(key, backends[key]).wiring(models)
+                continue
+            context = StorePluginContext(
+                recipe.profile,
+                pool_metrics=recipe.pool_metrics,
+                connection_only=recipe.connection_only,
+                catalog=catalog,
+                store=key,
+                cursor_codec=cursor_codec,
+                aws=recipe.aws,
+            )
+            wiring = wirings[key] = backends[key].build(ctx, models, context)
+            wiring.prepare_models(models)
+        return cls(
+            catalog=catalog,
+            job_settings=job_settings,
+            store_plugins={key: backends[key].name for key in stores},
+            models=stores,
+            wirings=wirings,
+        )
 
     @property
     def factories(self) -> dict[StoreKey, UnitOfWorkFactory]:
@@ -109,363 +181,278 @@ class Stores:
                 manager=wiring.lifespan_init,
                 check=wiring.startup_checks,
                 readiness=wiring.readiness,
-                readiness_key=self.backends[key] if key == DEFAULT_STORE else key,
+                readiness_key=self.store_plugins[key] if key == DEFAULT_STORE else key,
             )
             for key, wiring in self.wirings.items()
         )
 
-
-def compose_application(
-    source: CompositionSource,
-    adapter: Adapter[object],
-    *,
-    modules: Sequence[Callable[[LoomContainer], None]] = (),
-) -> Application:
-    """Compose the application *adapter* asks for from an already loaded *source*.
-
-    :func:`~loom.composition.build_application` loads the source from files; a
-    test or a host that holds its configuration in memory calls this directly.
-    Logs one ``loom.composition.composed`` info event with the milliseconds of
-    each phase.
-
-    Args:
-        source: Configuration, environment and code of the application.
-        adapter: Whose recipe to compose.
-        modules: DI modules run before repositories are registered; see
-            :func:`~loom.composition.create_app`.
-
-    Returns:
-        The composed, closed application.
-
-    Raises:
-        ConfigError: When a model belongs to a store the catalog does not
-            serve, or the store section is invalid, or a job backend cannot be built.
-        JoinedAutocommitStore: When a use case declares ``Joined`` on a store
-            that cannot roll back.
-        UncomposedWriteStore: When a use case or job writes to a store with
-            no unit of work.
-        DeployCheckError: When a deploy check of level error fails in a
-            deployed environment.
-        ReservedBindingError: When a module binds a framework-owned key.
-    """
-    logger = get_logger(__name__)
-    clock = PhaseClock()
-    recipe = clock.lap("plan", plan(source, adapter))
-    stores = clock.lap("build_stores", build_stores(source, recipe))
-    kernel, sql, job_resources = clock.lap(
-        "register", register(source, recipe, stores, modules=modules, logger=logger)
-    )
-    analysis = clock.lap("analysed", recipe.analysed(kernel.factory.graph))
-    ai = clock.lap("wire_ai", wire_ai(source, recipe, kernel, analysis, sql))
-    seal(kernel, analysis, recipe, catalog=source.catalog, factories=stores.factories)
-    clock.lap("seal", None)
-    gateways = kernel.container.resolve_or_none(CacheGateways)
-    cache = () if gateways is None else gateways.named()
-    discovered = recipe.discovered
-    application = Application(
-        kernel=kernel,
-        config=source.config,
-        environment=source.environment,
-        code_path=source.code_path,
-        discovered=discovered,
-        observability=source.observability,
-        sql=sql,
-        ai=ai,
-        job_settings=stores.job_settings,
-        resources=(
-            *job_resources,
-            *(
-                Resource(kind=ResourceKind.CACHE, name=name, manager=closing(gateway.close))
-                for name, gateway in cache
-            ),
-            *(resource for resource in (sql.resource, ai.resource) if resource is not None),
-            *stores.resources,
-        ),
-    )
-    logger.info(
-        "loom.composition.composed",
-        adapter=type(adapter).__qualname__,
-        use_cases=len(discovered.use_cases),
-        jobs=len(discovered.jobs),
-        backends=stores.backends,
-        keys=len(kernel.container.bindings()),
-        modules=len(modules),
-        overrides=len(recipe.overrides),
-        agents=len(ai.plans),
-        mcp_servers=len(ai.mcp_servers),
-        phase_ms=clock.ms,
-        duration_ms=clock.total_ms,
-    )
-    return application
-
-
-def plan(source: CompositionSource, adapter: Adapter[object]) -> Recipe:
-    """Ask *adapter* for its recipe, then refuse a failing deploy check.
-
-    A lenient recipe runs no deploy check.
-
-    Args:
-        source: What the application composes from.
-        adapter: Whose recipe to take.
-
-    Returns:
-        The recipe.
-
-    Raises:
-        DeployCheckError: When a deploy check of level error fails in a
-            deployed environment.
-    """
-    recipe = adapter.recipe(source)
-    if not recipe.lenient:
-        enforce_deploy_checks(source.config, source.environment, skip=recipe.skip_checks)
-    return recipe
-
-
-def build_stores(source: CompositionSource, recipe: Recipe) -> Stores:
-    """Read each job's settings, then build and prepare every store the discovered models use.
-
-    Args:
-        source: What the application composes from.
-        recipe: What it composes.
-
-    Returns:
-        The job settings and the stores.
-
-    Raises:
-        ConfigError: When a job's settings, ``persistence.cursors`` or a
-            store section is invalid, or a store is named after the default
-            store's backend.
-    """
-    ctx, discovered, catalog = source.config, recipe.discovered, source.catalog
-    job_settings = JobSettings.from_config(ctx, discovered.jobs)
-    stores = catalog.models_by_store(discovered.models)
-    backends = {key: source.backend(key, default=recipe.default_backend) for key in stores}
-    default_label = backends[DEFAULT_STORE].name
-    if default_label in stores:
-        raise ConfigError(
-            f"{ConfigKey.STORES}.{default_label} would report its readiness under the "
-            f"key of {DEFAULT_STORE_PATH}, named after its backend; rename the store"
-        )
-    cursor_codec = recipe.cursor_codec(ctx)
-    wirings: dict[StoreKey, PersistenceWiring] = {}
-    for key, models in stores.items():
-        runtime = BackendRuntime(
-            recipe.profile,
-            pool_metrics=recipe.pool_metrics,
-            connection_only=recipe.connection_only,
-            catalog=catalog,
-            store=key,
-            cursor_codec=cursor_codec,
-        )
-        wiring = wirings[key] = backends[key].build(ctx, models, runtime)
-        wiring.prepare_models(models)
-    return Stores(
-        job_settings=job_settings,
-        backends={key: backends[key].name for key in stores},
-        wirings=wirings,
-    )
-
-
-def register(
-    source: CompositionSource,
-    recipe: Recipe,
-    stores: Stores,
-    *,
-    modules: Sequence[Callable[[LoomContainer], None]],
-    logger: LoggerPort,
-) -> tuple[KernelRuntime, SqlWiring, tuple[Resource, ...]]:
-    """Fill a container and build the kernel on it, then register the job service and SQL.
-
-    The order: the seed keys (the application's ``AppConfig``,
-    ``Environment``, ``ObservabilityRuntime`` and ``StoreCatalog``); the
-    caller's modules; the recipe's overrides; each store's repositories; the
-    cache module; the framework's keys, among them the kernel, whose
-    construction compiles the discovered use cases; the job service; the SQL
-    collaborators. The caller's modules and the overrides run first, so the
-    framework's defaults leave what they bound alone; either one binding a
-    key the framework owns fails right after it runs. The container is
-    validated when the application is sealed.
-
-    Args:
-        source: What the application composes from.
-        recipe: What it composes.
-        stores: The stores, whose repositories and units of work it registers.
-        modules: The caller's DI modules.
-        logger: Where the container and the compilation log.
-
-    Returns:
-        The kernel, the SQL wiring and the job backends' resources.
-
-    Raises:
-        ConfigError: When the ``cache`` section, an elevation,
-            ``persistence.rollback_timeout``,
-            ``identity.max_delegation_seconds`` or the ``sql`` section is
-            invalid. Raised as is.
-        ReservedBindingError: When a caller module or an override binds or
-            replaces a framework-owned key.
-        BootstrapError: Wrapping any other failure of a module or of a use
-            case's compilation.
-        JobBackendError: When the job backend is unknown or its extra is
-            missing. Raised as is.
-        SQSQueueConfigError: When SQS serves a job it cannot route. Raised as is.
-    """
-    ctx, catalog, observability = source.config, source.catalog, source.observability
-    cache = cache_module_for(ctx)
-    configure_delegation(
-        ctx.positive_seconds("identity.max_delegation_seconds", DEFAULT_MAX_DELEGATION_SECONDS)
-    )
-    sink = ScopedElevationSink.of(stores.wirings)
-    factories = stores.factories
-    coordinator = (
-        OrderedCommits(
-            factories,
-            rollback_timeout=ctx.positive_seconds(
-                "persistence.rollback_timeout", ROLLBACK_TIMEOUT_S
-            ),
-        )
-        if factories
-        else None
-    )
-    seeds = {
-        type(source.app): source.app,
-        Environment: source.environment,
-        ObservabilityRuntime: observability,
-        StoreCatalog: catalog,
-    }
-    with seeded_container(
-        KernelRecipe.container(),
-        seeds,
-        modules=(*modules, *recipe.overrides),
-        logger=logger,
-        reserved=reserved_keys(catalog.specs),
-        error=ReservedBindingError.for_key,
-    ) as container:
-        for wiring in stores.wirings.values():
+    def register_repositories(self, container: LoomContainer) -> None:
+        """Register each store's repositories, then the ``RepositoryCatalog`` over them."""
+        for wiring in self.wirings.values():
             wiring.repo_registration_module(container)
-        cache(container)
-        if sink is not None:
-            container.register_instance(ElevationSink, sink)
-        kernel = KernelRecipe(
-            recipe.discovered.use_cases,
-            logger,
-            metrics=recipe.metrics,
-            coordinator=coordinator,
-        ).install(container)
-    job_resources = configure_job_service(
-        ctx,
-        kernel,
-        observability,
-        backend=source.app.job_service,
-        jobs=recipe.discovered.jobs,
-        settings=stores.job_settings,
-    )
-    sql = resolve_sql(ctx)
-    register_sql_collaborators(kernel.container, sql, observability)
-    return kernel, sql, job_resources
+        container.register_instance(RepositoryCatalog, RepositoryCatalog(container, self.models))
 
 
-def wire_ai(
-    source: CompositionSource,
-    recipe: Recipe,
-    kernel: KernelRuntime,
-    analysis: GraphAnalysis,
-    sql: SqlWiring,
-) -> AiWiring:
-    """Build the agent runtime when the entry point hosts it, else nothing.
+class ResourceRoster:
+    """The resources of an application, each owner's, unique by label and by readiness key."""
 
-    Every ``Agent()`` and ``Mcp()`` declaration the analysed graph reaches
-    counts, in a use case's ``execute()`` or on an adapter it is built
-    with; the graph is walked once, here. An entry point that does not host
-    agents still refuses, at start-up, any such declaration. One that
-    serves no agent endpoints builds only the agents a declaration names. A
-    lenient recipe that hosts no agents refuses none and walks nothing.
+    def __init__(self) -> None:
+        self._resources: list[Resource] = []
+        self._label_owners: dict[str, str] = {}
+        self._readiness_owners: dict[str, str] = {}
 
-    Args:
-        source: What the application composes from.
-        recipe: What it composes.
-        kernel: The kernel whose executor resolves the markers.
-        analysis: The analysed dependency graph.
-        sql: The SQL wiring, whose configuration the runtime reads.
+    @property
+    def resources(self) -> tuple[Resource, ...]:
+        """Every resource added, in the order added."""
+        return tuple(self._resources)
 
-    Returns:
-        The wiring, :attr:`AiWiring.ABSENT` when no runtime is built.
+    def add(self, owner: str, resources: Iterable[Resource]) -> None:
+        """Add *resources* as *owner*'s.
 
-    Raises:
-        ConfigError: When the manifest declares ``AGENTS`` and there is no
-            ``ai:`` section.
-        AgentCompilationError: When a declaration cannot be satisfied.
-    """
-    if not recipe.agents and recipe.lenient:
-        return AiWiring.ABSENT
-    declared = MarkerDeclarations.of(analysis, kernel.compiler, kernel.registry)
-    if not recipe.agents:
-        declared.mcp_grants({})
-        declared.verify({})
-        return AiWiring.ABSENT
-    ai = AiWiring.build(
-        source.config,
-        kernel=kernel,
-        sql_cfg=sql.config,
-        code_path=source.code_path,
-        manifest_agent_specs=recipe.discovered.agent_specs,
-        declared=declared,
-        names=(
-            None
-            if recipe.agent_endpoints
-            else frozenset(found.binding.declaration.name for _, found in declared.agents)
-        ),
-    )
-    declared.verify({agent.name: agent for agent in ai.plans})
-    ai.bind_resolvers(kernel)
-    return ai
+        Raises:
+            ConfigError: When a resource has the label or the readiness key of
+                one already added; the message names both owners.
+        """
+        for resource in resources:
+            self._claim(self._label_owners, resource.label, owner, "resource")
+            if resource.answers_health_probe:
+                self._claim(self._readiness_owners, resource.readiness_key, owner, "readiness key")
+            self._resources.append(resource)
+
+    @staticmethod
+    def _claim(owners: dict[str, str], name: str, owner: str, what: str) -> None:
+        if name in owners:
+            raise ConfigError(
+                f"{owner} declares the {what} {name!r}, which {owners[name]} already declares"
+            )
+        owners[name] = owner
 
 
-def seal(
-    kernel: KernelRuntime,
-    analysis: GraphAnalysis,
-    recipe: Recipe,
-    *,
-    catalog: StoreCatalog,
-    factories: Collection[StoreKey],
-) -> None:
-    """Seal the container and build its singletons; refuse an unservable store; verify use cases.
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Composition:
+    """The application one project composes from one recipe, phase after phase.
 
-    The container refuses a singleton the analysed graph reaches that
-    declares a kind no resolver is bound for. A lenient recipe defers the
-    agent and MCP kinds (such a singleton is not built and fails at its first
-    resolve) and stops after building the singletons. The model
-    reads verified are those of the use cases; a job's are not.
+    The phases after the recipe is taken, in order: :meth:`Stores.build`
+    builds every store before any registration; the registration fills the
+    container and builds the kernel; :meth:`Recipe.analysed` analyses the
+    dependency graph; :meth:`AiWiring.build` builds the optional agent host;
+    the seal seals the container. Nothing registers after the registration.
 
     Args:
-        kernel: The kernel to seal.
-        analysis: The analysed dependency graph.
-        recipe: What the application composes.
-        catalog: The stores the application declares.
-        factories: The stores that have a unit of work.
-
-    Raises:
-        BootstrapError: Wrapping the refusal of such a singleton, with its
-            path, or the failure of an ``APPLICATION`` binding's
-            instantiation, cause chained.
-        CompilationError: When a use case or job does not compile.
-        UncomposedWriteStore: See :meth:`~loom.core.engine.plan.ExecutionPlan.refuse_unservable`.
-        JoinedAutocommitStore: See :meth:`~loom.core.engine.plan.ExecutionPlan.refuse_unservable`.
-        ResolutionError: When a use case's dependency or marker read cannot be served.
+        project: What the application composes from.
+        recipe: What it composes, the runtime's.
+        clock: The clock each phase ends a lap of.
     """
-    try:
-        kernel.container.seal(
-            analysis, deferred=(AGENT, MCP) if recipe.lenient else (), strict=not recipe.lenient
+
+    project: Project
+    recipe: Recipe
+    clock: PhaseClock
+
+    def application(self) -> Application:
+        """Run each phase in order and gather the composed application's resources.
+
+        Every record logged from the first phase on names the recipe's runtime.
+
+        Returns:
+            The composed, closed application.
+
+        Raises:
+            ConfigError: When a store section, a job transport or a resource
+                is invalid, or two resources share a ``kind:name`` or a
+                readiness key.
+            ReservedBindingError: When an installer or an override binds a
+                framework-owned key.
+            BootstrapError: Wrapping a failure of a module, of a use case's
+                compilation or of the seal.
+            AgentCompilationError: When an ``Agent()`` or ``Mcp()``
+                declaration cannot be satisfied.
+        """
+        self.project.observability.running_as(self.recipe.log_runtime)
+        project, recipe, clock = self.project, self.recipe, self.clock
+        stores = clock.lap("build_stores", Stores.build(project, recipe))
+        installers = recipe.discovered.build_installers(project.config)
+        kernel, sql, job_resources = clock.lap("register", self._register(stores, installers))
+        analysis = clock.lap("analysed", recipe.analysed(kernel.factory.graph))
+        ai = clock.lap("wire_ai", AiWiring.build(project, recipe, kernel, analysis, sql.config))
+        self._seal(kernel, analysis, stores)
+        if recipe.after_seal is not None:
+            recipe.after_seal(kernel.container)
+        clock.lap("seal", None)
+        gateways = kernel.container.resolve_or_none(CacheGateways)
+        cache = () if gateways is None else gateways.named()
+        roster = ResourceRoster()
+        roster.add(
+            "loom",
+            (
+                Resource(
+                    kind=ResourceKind.AWS,
+                    name="clients",
+                    manager=closing(functools.partial(asyncio.to_thread, recipe.aws.close)),
+                ),
+                *job_resources,
+                *(
+                    Resource(kind=ResourceKind.CACHE, name=name, manager=closing(gateway.close))
+                    for name, gateway in cache
+                ),
+                *(resource for resource in (sql.resource, ai.resource) if resource is not None),
+                *stores.resources,
+            ),
         )
-    except ResolutionError as exc:
-        raise BootstrapError(f"Bootstrap failed: {exc}") from exc
-    if recipe.lenient:
-        return
-    discovered = recipe.discovered
-    use_cases = frozenset(discovered.use_cases)
-    reads: list[ModelRead] = []
-    for component in (*discovered.use_cases, *discovered.jobs):
-        compiled = kernel.compiler.compile(component)
-        compiled.refuse_unservable(catalog, factories)
-        if component in use_cases:
+        for installer in installers:
+            roster.add(type(installer).__qualname__, installer.resources(kernel.container))
+        return Application(
+            kernel=kernel,
+            config=project.config,
+            environment=project.environment,
+            code_path=project.code_path,
+            discovered=recipe.discovered,
+            observability=project.observability,
+            sql=sql,
+            ai=ai,
+            job_settings=stores.job_settings,
+            resources=roster.resources,
+        )
+
+    def _register(
+        self, stores: Stores, installers: tuple[Installer, ...]
+    ) -> tuple[Kernel, SqlWiring, tuple[Resource, ...]]:
+        """Fill a container and build the kernel on it, then register the job service and SQL.
+
+        The order: the seed keys (the application's ``AppConfig``,
+        ``Environment``, ``Observability``, ``StoreCatalog`` and the recipe's
+        ``AwsClients``, which the job transports and the stores share); the
+        discovered installers; the recipe's overrides; each store's repositories and the
+        ``RepositoryCatalog`` over them; the cache module; the framework's keys,
+        among them the kernel, whose construction compiles the discovered use
+        cases; the job service; the SQL collaborators. The installers and
+        the overrides run first, so the framework's defaults leave what they bound
+        alone; either one binding a key the framework owns fails right after it
+        runs. The container is validated when the application is sealed.
+
+        Args:
+            stores: The stores, whose repositories and units of work it registers.
+            installers: The discovered installers, built by
+                :meth:`~loom.core.discovery.base.AppComponents.build_installers`.
+
+        Returns:
+            The kernel, the SQL wiring and the job transports' resources.
+
+        Raises:
+            ConfigError: When an entry of ``observability.execution_observers`` is not a
+                buildable execution observer, a ``ConfiguredInstaller`` section, the ``cache``
+                section, an elevation,
+                ``stores.settings.rollback_timeout``,
+                ``identity.max_delegation_seconds`` or the ``sql`` section is
+                invalid. Raised as is.
+            ReservedBindingError: When a caller module or an override binds or
+                replaces a framework-owned key.
+            BootstrapError: Wrapping any other failure of a module or of a use
+                case's compilation.
+            TypeError: When the authorization entry supplies a value that is not an AuthzPolicy.
+            JobTransportError: When the job transport is unknown or its extra is
+                missing. Raised as is.
+            SQSQueueConfigError: When SQS serves a job it cannot route. Raised as is.
+        """
+        project, recipe = self.project, self.recipe
+        ctx, catalog, observability = project.config, stores.catalog, project.observability
+        cache = CacheRegistration.from_context(ctx)
+        IdentityContext.limit_delegation_to(
+            ctx.positive_seconds("identity.max_delegation_seconds", DEFAULT_MAX_DELEGATION_SECONDS)
+        )
+        policy = project.authz_policy
+        sink = ScopedElevationSink.from_wirings(stores.wirings, policy)
+        factories = stores.factories
+        coordinator = (
+            OrderedCommits(
+                factories,
+                rollback_timeout=ctx.positive_seconds(
+                    StoreSetting.ROLLBACK_TIMEOUT.path, ROLLBACK_TIMEOUT_S
+                ),
+            )
+            if factories
+            else None
+        )
+        execution_observer = FanOutExecutionObserver.combine(
+            recipe.execution_observer,
+            build_execution_observers(project.observability_config.execution_observers),
+        )
+        seeds: dict[object, object] = {
+            type(project.app): project.app,
+            Environment: project.environment,
+            Observability: observability,
+            StoreCatalog: catalog,
+            AwsClients: recipe.aws,
+        }
+        filling = ContainerRecipe(
+            seeds=seeds,
+            modules=(*(installer.install for installer in installers), *recipe.overrides),
+            reserved=reserved_keys(catalog.specs),
+            error=ReservedBindingError.for_key,
+            authz_policy=policy,
+        )
+        with filling.fill() as container:
+            stores.register_repositories(container)
+            cache(container)
+            if sink is not None:
+                container.register_instance(ElevationSink, sink)
+            kernel = KernelRecipe(
+                recipe.discovered.compilables,
+                execution_observer=execution_observer,
+                coordinator=coordinator,
+            ).install(container)
+        job_resources = configure_job_service(
+            ctx,
+            kernel,
+            observability,
+            transport=project.app.job_service,
+            jobs=recipe.discovered.jobs,
+            callbacks=recipe.discovered.callbacks,
+            settings=stores.job_settings,
+            aws=recipe.aws,
+            can_wait_in_process=recipe.profile.can_wait_in_process,
+        )
+        sql = SqlWiring.from_config(project.sql_config)
+        sql.register(kernel.container, observability)
+        return kernel, sql, job_resources
+
+    def _seal(self, kernel: Kernel, analysis: GraphAnalysis, stores: Stores) -> None:
+        """Seal the container, build its singletons, refuse an unservable store, verify use cases.
+
+        The container refuses a singleton the analysed graph reaches that
+        declares a kind no resolver is bound for. A lenient recipe defers the
+        agent and MCP kinds (such a singleton is not built and fails at its first
+        resolve) and stops after building the singletons. The model
+        reads of every use case and job are verified, in every composition.
+
+        Args:
+            kernel: The kernel to seal.
+            analysis: The analysed dependency graph.
+            stores: The stores; those with a unit of work can serve a write.
+
+        Raises:
+            BootstrapError: Wrapping the refusal of such a singleton, with its
+                path, or the failure of an ``APPLICATION`` binding's
+                instantiation, cause chained.
+            CompilationError: When a use case or job does not compile.
+            UncomposedWriteStore: See
+                :meth:`~loom.core.engine.plan.ExecutionPlan.refuse_unservable`.
+            JoinedAutocommitStore: See
+                :meth:`~loom.core.engine.plan.ExecutionPlan.refuse_unservable`.
+            ResolutionError: When a use case's dependency or marker read cannot be served.
+        """
+        lenient = self.recipe.lenient
+        try:
+            kernel.container.seal(
+                analysis, deferred=(AGENT, MCP) if lenient else (), strict=not lenient
+            )
+        except ResolutionError as exc:
+            raise BootstrapError(f"Bootstrap failed: {exc}") from exc
+        if lenient:
+            return
+        catalog, factories = stores.catalog, stores.factories
+        reads: list[ModelRead] = []
+        for component in self.recipe.discovered.compilables:
+            compiled = kernel.compiler.compile(component)
+            compiled.refuse_unservable(catalog, factories)
             reads.extend(compiled.model_reads())
-    kernel.factory.verify(reads=reads)
+        kernel.factory.verify(reads=reads)

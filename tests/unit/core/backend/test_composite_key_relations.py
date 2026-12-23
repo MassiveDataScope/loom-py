@@ -7,7 +7,6 @@ from typing import Any
 
 import pytest
 
-from loom.core.backend.sqlalchemy import compile_all, get_compiled, reset_registry
 from loom.core.model import (
     BaseModel,
     Cardinality,
@@ -16,6 +15,7 @@ from loom.core.model import (
     ProjectionField,
     RelationField,
 )
+from loom.stores.sqlalchemy.schema import compile_all, get_compiled, reset_registry
 
 
 class _CustomerOut(LoomStruct):
@@ -50,7 +50,7 @@ class AcmeCompositeParent(BaseModel):
     account_id: int = ColumnField(primary_key=True)
     id: int = ColumnField(primary_key=True, unique=True)
     children: list[dict[str, object]] = RelationField(
-        foreign_key="parent_id", cardinality=Cardinality.ONE_TO_MANY, profiles=("kids",)
+        foreign_key="ck_children.parent_id", cardinality=Cardinality.ONE_TO_MANY, profiles=("kids",)
     )
 
 
@@ -83,7 +83,7 @@ class _Author(BaseModel):
     __tablename__ = "ck_authors"
     id: int = ColumnField(primary_key=True)
     books: list[dict[str, object]] = RelationField(
-        foreign_key="author_id", cardinality=Cardinality.ONE_TO_MANY
+        foreign_key="ck_books.author_id", cardinality=Cardinality.ONE_TO_MANY
     )
 
 

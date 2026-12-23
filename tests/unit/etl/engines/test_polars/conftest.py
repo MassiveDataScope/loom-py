@@ -1,0 +1,174 @@
+"""Fixtures for ETL Polars integration tests.
+
+Requires ``polars>=1.0`` and ``deltalake>=0.25`` to be installed.
+The entire package is skipped automatically when either is absent.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+# Skip the entire module when polars / deltalake are not installed.
+pytest.importorskip("polars")
+pytest.importorskip("deltalake")
+
+import polars as pl  # noqa: E402 — import after importorskip guard
+from deltalake import write_deltalake  # noqa: E402
+
+from loom.etl.declarative.expr._refs import TableRef  # noqa: E402
+from loom.etl.declarative.source import JsonColumnSpec, SourceSpec  # noqa: E402
+from loom.etl.declarative.target import TargetSpec  # noqa: E402
+from loom.etl.declarative.target._table import ReplaceSpec  # noqa: E402
+from loom.etl.engines.polars._declared_read import PolarsDeclaredRead  # noqa: E402
+from loom.etl.schema import FrameType, JsonMismatch  # noqa: E402
+from loom.etl.schema._schema import ColumnSchema  # noqa: E402
+from loom.etl.testing import InMemoryCatalog  # noqa: E402
+from loom.testing import make  # noqa: E402
+from tests.unit.etl.engines.doubles import table_path  # noqa: E402
+from tests.unit.etl.engines.stored_polars_types import polars_to_frame_type  # noqa: E402
+
+
+@pytest.fixture
+def delta_root(tmp_path: Path) -> Path:
+    """Temporary root directory for Delta tables.
+
+    No teardown is performed here; the directory is removed by pytest's
+    own ``tmp_path`` teardown.
+    """
+    return tmp_path
+
+
+@pytest.fixture
+def delta_catalog() -> InMemoryCatalog:
+    """Fresh in-memory catalog for each test."""
+    return InMemoryCatalog()
+
+
+@pytest.fixture
+def seed_table(
+    delta_root: Path,
+    delta_catalog: InMemoryCatalog,
+) -> Callable[[str | TableRef, pl.DataFrame], Path]:
+    """Factory fixture that writes a :class:`polars.DataFrame` as a real
+    Delta table and registers its schema in the catalog.
+
+    Returns:
+        ``seed(ref, data) -> Path`` — call once per source table needed
+        by the test.  ``ref`` accepts either a dotted string like
+        ``"raw.orders"`` or a :class:`~loom.etl.declarative.expr.TableRef`.
+    """
+
+    def _seed(ref: str | TableRef, data: pl.DataFrame) -> Path:
+        table_ref = TableRef(ref) if isinstance(ref, str) else ref
+        path = table_path(delta_root, table_ref)
+        path.mkdir(parents=True, exist_ok=True)
+        # Use deltalake directly to avoid polars<->deltalake version skew
+        write_deltalake(str(path), data, mode="overwrite")
+        schema = tuple(
+            ColumnSchema(name=col, dtype=polars_to_frame_type(dt))
+            for col, dt in zip(data.columns, data.dtypes, strict=True)
+        )
+        delta_catalog.update_schema(table_ref, schema)
+        return path
+
+    return _seed
+
+
+class MinimalPolarsSourceReader:
+    """Minimal :class:`~loom.etl._io.SourceReader` backed by ``pl.scan_delta()``.
+
+    No predicate pushdown — reads the full table as a lazy frame.
+    Intended only for use in tests until the full ``PolarsSourceReader``
+    (sprint 5) is introduced.
+
+    Args:
+        root: Catalog root directory.  Table paths are resolved as
+              ``root/<schema>/<table>``.
+    """
+
+    def __init__(self, root: Path) -> None:
+        self._root = root
+
+    def read(self, spec: SourceSpec, params_instance: Any) -> pl.LazyFrame:
+        """Return a lazy scan of the Delta table referenced by *spec*.
+
+        Uses ``pl.scan_delta()`` to avoid requiring a local ``pyarrow``
+        dependency in test environments.
+        """
+        _ = params_instance
+        assert spec.table_ref is not None, f"expected TABLE source, got {spec}"
+        path = table_path(self._root, spec.table_ref)
+        return pl.scan_delta(str(path))
+
+    def read_streaming(self, spec: SourceSpec, params_instance: Any) -> pl.LazyFrame:
+        """Streaming path: a lazy ``scan_delta`` is already memory-bounded."""
+        return self.read(spec, params_instance)
+
+
+class MinimalPolarsTargetWriter:
+    """Minimal :class:`~loom.etl._io.TargetWriter` backed by ``write_delta()``.
+
+    Supports ``REPLACE`` (overwrite) and ``APPEND`` write modes.
+    Intended only for use in tests until the full ``PolarsTargetWriter``
+    (sprint 5) is introduced.
+
+    Args:
+        root: Catalog root directory.
+    """
+
+    def __init__(self, root: Path) -> None:
+        self._root = root
+
+    def write(
+        self,
+        frame: pl.LazyFrame,
+        spec: TargetSpec,
+        params_instance: Any,
+        *,
+        streaming: bool = False,
+        write_ctx: Any = None,
+    ) -> None:
+        """Collect *frame* and write it to the Delta table referenced by *spec*."""
+        _ = (params_instance, write_ctx)
+        assert hasattr(spec, "table_ref") and spec.table_ref is not None, (
+            f"expected TABLE target, got {spec}"
+        )  # type: ignore[union-attr]
+        path = table_path(self._root, spec.table_ref)  # type: ignore[union-attr]
+        path.mkdir(parents=True, exist_ok=True)
+        delta_mode = "overwrite" if isinstance(spec, ReplaceSpec) else "append"
+        write_deltalake(str(path), frame.collect(), mode=delta_mode)
+
+
+@pytest.fixture
+def polars_reader(delta_root: Path) -> MinimalPolarsSourceReader:
+    """Pre-sprint-5 Polars + Delta source reader for integration tests."""
+    return MinimalPolarsSourceReader(delta_root)
+
+
+@pytest.fixture
+def polars_writer(delta_root: Path) -> MinimalPolarsTargetWriter:
+    """Pre-sprint-5 Polars + Delta target writer for integration tests."""
+    return MinimalPolarsTargetWriter(delta_root)
+
+
+DecodeJson = Callable[..., pl.Series]
+
+
+@pytest.fixture
+def decode_json() -> DecodeJson:
+    """Decode a series of JSON texts as one declared column, as a read applies it."""
+
+    def decode(
+        frame_type: FrameType, texts: pl.Series, on_mismatch: JsonMismatch = JsonMismatch.FAIL
+    ) -> pl.Series:
+        column = make(
+            JsonColumnSpec, column="payload", frame_type=frame_type, on_mismatch=on_mismatch
+        )
+        read = make(PolarsDeclaredRead, json_columns=(column,))
+        return read.apply(texts.alias("payload").to_frame())["payload"]
+
+    return decode

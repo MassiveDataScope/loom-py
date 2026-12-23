@@ -1,6 +1,6 @@
 """ETL process and pipeline base types.
 
-An :class:`ETLProcess` is an ordered set of :class:`~loom.etl.ETLStep`
+An :class:`ETLProcess` is an ordered set of :class:`~loom.etl.pipeline.ETLStep`
 types; a nested list marks a parallel group whose steps run concurrently.
 An :class:`ETLPipeline` is the top-level entry point for compilation and
 execution.  It declares an ordered set of :class:`ETLProcess` types with the
@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from typing import Any, ClassVar, Generic, TypeVar
 
+from loom.core.errors import InvalidType
 from loom.etl.pipeline._generics import _extract_generic_arg
 
 ParamsT = TypeVar("ParamsT")
@@ -60,7 +61,7 @@ class ETLProcess(Generic[ParamsT]):
         super().__init_subclass__(**kwargs)
         cls._params_type = _extract_generic_arg(cls, ETLProcess)
         if not isinstance(cls.__dict__.get("steps", []), list):
-            raise TypeError(
+            raise InvalidType(
                 f"{cls.__qualname__}: 'steps' must be a list, "
                 f"got {type(cls.__dict__['steps']).__name__}"
             )
@@ -69,7 +70,7 @@ class ETLProcess(Generic[ParamsT]):
 class ETLPipeline(Generic[ParamsT]):
     """Top-level ETL orchestration unit.
 
-    Declares an ordered list of :class:`~loom.etl.ETLProcess` types.
+    Declares an ordered list of :class:`~loom.etl.pipeline.ETLProcess` types.
     A nested list within :attr:`processes` declares a parallel group.
 
     The pipeline is the entry point for :class:`~loom.etl.compiler.ETLCompiler`
@@ -97,7 +98,7 @@ class ETLPipeline(Generic[ParamsT]):
         super().__init_subclass__(**kwargs)
         cls._params_type = _extract_generic_arg(cls, ETLPipeline)
         if not isinstance(cls.__dict__.get("processes", []), list):
-            raise TypeError(
+            raise InvalidType(
                 f"{cls.__qualname__}: 'processes' must be a list, "
                 f"got {type(cls.__dict__['processes']).__name__}"
             )

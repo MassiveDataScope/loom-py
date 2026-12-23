@@ -6,34 +6,30 @@ import time
 from typing import Any, cast
 from unittest.mock import AsyncMock
 
-from loom.core.authz import Decision, Grant, Permission, Role, RoleCatalog, Scope
-from loom.core.authz.elevation import elevate_scope, elevated_scopes
+from loom.core.authz import Decision, ElevableScope, Grant, Permission, Role, RoleCatalog, Scope
+from loom.core.authz.elevation import ElevationFrame
 from loom.core.command import Command
 from loom.core.di.container import LoomContainer
 from loom.core.di.scope import Scope as DiScope
-from loom.core.engine.events import EventKind, RuntimeEvent
-from loom.core.engine.executor import RuntimeExecutor
-from loom.core.engine.post_commit import active_channel
-from loom.core.execution import (
-    ExecutionContext,
-    current_execution,
-    execution_identity,
-    per_execution,
-)
-from loom.core.identity import Identity, current_caller, current_identity
+from loom.core.engine.events import EventKind, ExecutionEvent
+from loom.core.engine.executor import UseCaseExecutor
+from loom.core.engine.post_commit import PostCommitChannel
+from loom.core.execution import ExecutionContext
+from loom.core.identity import Identity, IdentityContext
 from loom.core.job.job import Job
 from loom.core.model import BaseModel, ColumnField
-from loom.core.persistence.stores import DEFAULT_STORE, StoreKey
-from loom.core.repository.abc import RepoFor
-from loom.core.repository.registration import classify_key
-from loom.core.uow.abc import UnitOfWork
-from loom.core.uow.coordinator import Participant
-from loom.core.uow.scope import Frame, InvocationScope, current_scope
+from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
+from loom.core.stores.repository import RepoFor
+from loom.core.stores.repository.registration import classify_key
+from loom.core.stores.uow.abc import UnitOfWork
+from loom.core.stores.uow.coordinator import Participant
+from loom.core.stores.uow.scope import Frame, InvocationScope
 from loom.core.use_case import Joined
 from loom.core.use_case.factory import UseCaseFactory, main_repository
-from loom.core.use_case.kinds import declare_kinds
+from loom.core.use_case.kinds import UseCaseKinds
 from loom.core.use_case.markers import Agent, Caller, Exists, Input, Load, LoadById, Mcp, OnMissing
 from loom.core.use_case.use_case import UseCase
+from loom.testing import make
 
 from ...uow._coordinator_fakes import Ledger, NonTransactionalStore, PhasedStore
 from .._lifecycle_doubles import Body, Run
@@ -42,10 +38,10 @@ from .._lifecycle_doubles import Body, Run
 # Callers
 # ---------------------------------------------------------------------------
 
-ALICE = Identity(subject="acme-alice", mechanism="test")
-ANA = Identity(subject="acme-ana", mechanism="test")
-BOB = Identity(subject="acme-bob", mechanism="test")
-PROMOTED_ALICE = Identity(subject="acme-alice", mechanism="test", roles=("admin",))
+ALICE = make(Identity, subject="acme-alice", mechanism="test")
+ANA = make(Identity, subject="acme-ana", mechanism="test")
+BOB = make(Identity, subject="acme-bob", mechanism="test")
+PROMOTED_ALICE = make(Identity, subject="acme-alice", mechanism="test", roles=("admin",))
 """Alice with other roles: the same subject."""
 
 
@@ -54,64 +50,13 @@ PROMOTED_ALICE = Identity(subject="acme-alice", mechanism="test", roles=("admin"
 # ---------------------------------------------------------------------------
 
 
-class AcmeRecordingLogger:
-    """A logger keeping every line it is given, with its fields."""
-
-    def __init__(self) -> None:
-        self.calls: list[tuple[str, dict[str, Any]]] = []
-
-    @property
-    def messages(self) -> list[str]:
-        return [event for event, _ in self.calls]
-
-    def bind(self, **fields: Any) -> AcmeRecordingLogger:
-        return self
-
-    def debug(self, event: str, **fields: Any) -> None:
-        self.calls.append((event, fields))
-
-    def info(self, event: str, **fields: Any) -> None:
-        self.calls.append((event, fields))
-
-    def warning(self, event: str, **fields: Any) -> None:
-        self.calls.append((event, fields))
-
-    def error(self, event: str, **fields: Any) -> None:
-        self.calls.append((event, fields))
-
-    def exception(self, event: str, **fields: Any) -> None:
-        self.calls.append((event, fields))
-
-
-class AcmeErrorRecorder:
-    """A logger keeping each error line it is given, with its fields."""
-
-    def __init__(self) -> None:
-        self.errors: list[tuple[str, dict[str, Any]]] = []
-
-    def bind(self, **fields: Any) -> AcmeErrorRecorder:
-        return self
-
-    def debug(self, event: str, **fields: Any) -> None: ...
-
-    def info(self, event: str, **fields: Any) -> None: ...
-
-    def warning(self, event: str, **fields: Any) -> None: ...
-
-    def error(self, event: str, **fields: Any) -> None:
-        self.errors.append((event, fields))
-
-    def exception(self, event: str, **fields: Any) -> None:
-        self.errors.append((event, fields))
-
-
 class AcmeJournal:
     """What happened, in order: constructors, executions and runtime events."""
 
     def __init__(self) -> None:
         self.entries: list[str] = []
 
-    def on_event(self, event: RuntimeEvent) -> None:
+    def on_event(self, event: ExecutionEvent) -> None:
         self.entries.append(event.kind.name)
 
 
@@ -126,7 +71,7 @@ class AcmeSlowStart:
     def __init__(self) -> None:
         self.done_ms: float | None = None
 
-    def on_event(self, event: RuntimeEvent) -> None:
+    def on_event(self, event: ExecutionEvent) -> None:
         if event.kind is EventKind.EXEC_START:
             time.sleep(self.DELAY_S)
         elif event.kind is EventKind.EXEC_DONE:
@@ -143,7 +88,7 @@ class AcmeSession:
 
     def __init__(self, caller: Identity = Caller()) -> None:
         self.caller = caller
-        self.execution = current_execution()
+        self.execution = ExecutionContext.find_current()
 
 
 class AcmeProbe(UseCase[Any, "AcmeProbe"]):
@@ -152,12 +97,12 @@ class AcmeProbe(UseCase[Any, "AcmeProbe"]):
     def __init__(self, session: AcmeSession) -> None:
         JOURNAL.entries.append("built")
         self.session = session
-        self.built_in: ExecutionContext | None = current_execution()
-        self.built_as = current_identity()
+        self.built_in: ExecutionContext | None = ExecutionContext.find_current()
+        self.built_as = IdentityContext.current().effective
         self.ran_in: ExecutionContext | None = None
 
     async def execute(self) -> AcmeProbe:
-        self.ran_in = current_execution()
+        self.ran_in = ExecutionContext.find_current()
         return self
 
 
@@ -171,23 +116,27 @@ class AcmeBroken(UseCase[Any, None]):
         return None
 
 
+class AcmeUnrecoverableError(LookupError):
+    is_retryable = False
+
+
 class AcmeBrokenJob(Job[None]):
-    """Its constructor fails."""
+    """Its constructor fails, for good."""
 
     def __init__(self) -> None:
-        raise LookupError("acme job constructor failed")
+        raise AcmeUnrecoverableError("acme job constructor failed")
 
     async def execute(self) -> None:
         return None
 
 
 class AcmeOnFailure:
-    """A job failure callback recording each message it is given."""
+    """A job failure callback recording the type and code of each failure it is given."""
 
-    calls: list[str] = []
+    calls: list[tuple[str, str | None]] = []
 
-    def on_failure(self, job_id: str, exc_type: str, exc_msg: str, **context: Any) -> None:
-        self.calls.append(exc_msg)
+    def on_failure(self, job_id: str, exc_type: str, exc_code: str | None, **context: Any) -> None:
+        self.calls.append((exc_type, exc_code))
 
 
 def serves_session(container: LoomContainer) -> None:
@@ -198,7 +147,7 @@ def serves_session(container: LoomContainer) -> None:
 def session_factory() -> UseCaseFactory:
     """A factory whose container serves :class:`AcmeSession` per execution."""
     container = LoomContainer(classify_key=classify_key, implicit=main_repository)
-    declare_kinds(container.kinds)
+    UseCaseKinds(container.kinds).declare()
     serves_session(container)
     built = UseCaseFactory(container)
     for use_case in (AcmeProbe, AcmeBroken, AcmeBrokenJob):
@@ -226,7 +175,7 @@ class AcmeAssistant(UseCase[Any, ExecutionContext | None]):
         docs: Any = Mcp("acme-docs", include=["search"]),
     ) -> ExecutionContext | None:
         assert agent == docs
-        return current_execution()
+        return ExecutionContext.find_current()
 
 
 # ---------------------------------------------------------------------------
@@ -238,8 +187,8 @@ Seen = tuple[Identity | None, Identity, Identity | None]
 
 def seen(caller: Identity | None) -> Seen:
     """The caller received, the acting identity and the caller, read inside an execution."""
-    assert current_execution() is not None
-    return caller, current_identity(), current_caller()
+    assert ExecutionContext.find_current() is not None
+    return caller, IdentityContext.current().effective, IdentityContext.current().caller
 
 
 class AcmeWho(UseCase[Any, Seen]):
@@ -255,7 +204,7 @@ class AcmeAnyone(UseCase[Any, Seen]):
 class AcmeNests(UseCase[Any, Seen]):
     """Runs ``inner`` nested, as ``identity`` (``None`` to inherit)."""
 
-    def __init__(self, executor: RuntimeExecutor, inner: UseCase[Any, Seen], identity: Any) -> None:
+    def __init__(self, executor: UseCaseExecutor, inner: UseCase[Any, Seen], identity: Any) -> None:
         self.executor, self.inner, self.identity = executor, inner, identity
 
     async def execute(self) -> Seen:
@@ -274,7 +223,7 @@ class AcmeTicket:
     """A per-execution value."""
 
 
-TICKET = per_execution(AcmeTicket, AcmeTicket)
+TICKET = ExecutionContext.per_execution(AcmeTicket, AcmeTicket)
 
 
 class AcmeAsCaller(UseCase[Any, Any]):
@@ -284,7 +233,7 @@ class AcmeAsCaller(UseCase[Any, Any]):
         self._ticket = TICKET()
 
     async def execute(self) -> Any:
-        return execution_identity(), self._ticket, current_scope()
+        return ExecutionContext.identity(), self._ticket, InvocationScope.find_current()
 
 
 class AcmeBuilding:
@@ -298,15 +247,15 @@ BUILDING = cast(UseCaseFactory, AcmeBuilding())
 
 
 async def identity_now() -> Any:
-    return execution_identity()
+    return ExecutionContext.identity()
 
 
 async def ambient_now() -> Any:
-    return current_identity()
+    return IdentityContext.current().effective
 
 
 async def channel_now() -> Any:
-    return active_channel()
+    return PostCommitChannel.active_channel()
 
 
 def done(value: Any = "ok") -> Body:
@@ -347,7 +296,7 @@ class AcmeNonTransactionalStores:
 
 
 def scope_now() -> InvocationScope:
-    scope = current_scope()
+    scope = InvocationScope.find_current()
     assert scope is not None
     return scope
 
@@ -395,14 +344,19 @@ class AcmeAudited(Run):
 
 WRITE = Permission("rows.write")
 CATALOG = RoleCatalog((WRITE,), (Role("editor", (WRITE,)),))
-BOUNDARY = Scope.of("b1")
-DECISION = Decision(allowed=True, grant=Grant(subject="ana", role="editor", scope=BOUNDARY))
+BOUNDARY = Scope.from_segments("b1")
+DECISION = make(
+    Decision, is_allowed=True, grant=make(Grant, subject="ana", role="editor", scope=BOUNDARY)
+)
 
 
 class AcmeElevating(UseCase[Any, list[str]]):
+    def __init__(self, editor: ElevableScope) -> None:
+        self.editor = editor
+
     async def execute(self, value: str) -> list[str]:
-        await elevate_scope("editor", DECISION, at=BOUNDARY, permission=WRITE, catalog=CATALOG)
-        return sorted(elevated_scopes())
+        await self.editor.elevate(DECISION, at=BOUNDARY, catalog=CATALOG)
+        return sorted(ElevationFrame.active_scopes())
 
 
 class AcmeSeesElevation(PhasedStore):
@@ -417,11 +371,11 @@ class AcmeSeesElevation(PhasedStore):
         self.seen: dict[str, list[str]] = {}
 
     async def flush(self) -> None:
-        self.seen["flush"] = sorted(elevated_scopes())
+        self.seen["flush"] = sorted(ElevationFrame.active_scopes())
         await super().flush()
 
     async def commit(self) -> None:
-        self.seen["commit"] = sorted(elevated_scopes())
+        self.seen["commit"] = sorted(ElevationFrame.active_scopes())
         await super().commit()
 
 
@@ -596,7 +550,7 @@ class AcmeEveryInputUseCase(UseCase[Any, tuple[Any, ...]]):
         order_exists: bool = Exists(AcmeOrder, from_param="order_id", against="id"),
         caller: Identity = Caller(),
     ) -> tuple[Any, ...]:
-        scope = current_scope()
+        scope = InvocationScope.find_current()
         assert scope is not None
         return user_id, cmd.email, user, order_exists, caller, scope.read_only
 
@@ -623,7 +577,7 @@ def mcp_resolver(calls: McpCalls) -> Any:
             server, include, identity = (
                 declaration.server,
                 declaration.include,
-                execution_identity(),
+                ExecutionContext.identity(),
             )
             calls.append((server, include, identity))
             return AcmeMcpHandle(server, include, identity)

@@ -3,7 +3,7 @@
 The repository (a ``mongo`` store), the ETL sources (``storage.mongo``) and
 the change-stream sources (``mongo.source`` / ``mongo.sources.<name>``) declare
 :class:`MongoConnection` or a subclass of it, and build their clients through
-:mod:`loom.core.connections.mongo.client`. Unset bounds keep the driver's
+:mod:`loom.connections.mongo.client`. Unset bounds keep the driver's
 defaults.
 """
 
@@ -19,7 +19,6 @@ from loom.core.connections._base import (
     ConnectionPool,
     ConnectionSettings,
     omit_none,
-    require_text,
 )
 from loom.core.model.redaction import Dsn, Secret
 from loom.core.model.types import PositiveInt
@@ -80,8 +79,15 @@ class MongoConnection(ConnectionSettings, frozen=True, kw_only=True, forbid_unkn
     server_api_version: str | None = None
 
     def __post_init__(self) -> None:
-        require_text(self.url, "url")
-        require_text(self.database, "database")
+        self.require_text("url")
+        self.require_text("database")
+
+    def reserved_context_names(
+        self, built: Mapping[str, Any], extra: Mapping[str, Any]
+    ) -> set[str]:
+        """Return the original context names that collide with Mongo options case-insensitively."""
+        taken = {str.lower(name) for name in self.reserved_option_names(built)}
+        return {name for name in extra if str.lower(name) in taken}
 
     def client_options(self) -> dict[str, Any]:
         """Return the ``MongoClient`` keyword options, the URL as ``host``, timeouts in ms.

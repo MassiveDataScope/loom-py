@@ -7,7 +7,8 @@ Two lines declare a complete CRUD surface — no boilerplate use cases needed.
 
 ```python
 from loom.core.model import ColumnField, TimestampedModel
-from loom.rest.model import PaginationMode, RestInterface
+from loom.core.stores.repository import PaginationMode
+from loom.rest.model import RestInterface
 
 
 class Product(TimestampedModel):
@@ -23,7 +24,7 @@ class Product(TimestampedModel):
 class ProductInterface(RestInterface[Product]):
     prefix = "/products"
     tags = ("Products",)
-    auto = True                                  # ← one flag, full CRUD
+    auto = True  # ← one flag, full CRUD
     pagination_mode = PaginationMode.CURSOR
 ```
 
@@ -48,11 +49,55 @@ class ProductInterface(RestInterface[Product]):
     prefix = "/products"
     tags = ("Products",)
     auto = True
-    include = ("get", "list", "update")   # skips create and delete
+    include = ("get", "list", "update")  # skips create and delete
     pagination_mode = PaginationMode.CURSOR
 ```
 
 Valid values: `"get"`, `"list"`, `"create"`, `"update"`, `"delete"`.
+
+Each generated use case declares its repository capability. Strict startup
+fails, in every composition, if the model's repository cannot serve an
+operation. `include` is the only remedy: on DynamoDB use
+`include = ("get", "create", "update", "delete")`. Disabling the route in
+`app.rest.disable_routes` only hides it; its use case is still composed and
+checked.
+
+## Share defaults with a template
+
+An interface that leaves the model as a type variable is a template: it holds
+what several interfaces share and is never served itself. Each specialisation
+names its model and gets its own CRUD routes.
+
+```python
+from typing import TypeVar
+
+T = TypeVar("T")
+
+
+class StaffCrud(RestInterface[T]):
+    auto = True
+    requires_roles = ("staff",)
+
+
+class ProductInterface(StaffCrud[Product]):
+    prefix = "/products"
+```
+
+`ProductInterface.model` is `Product` and `StaffCrud.is_template` is `True`.
+A subclass of `ProductInterface`, or a second template built on `StaffCrud`,
+reads the model the same way.
+
+A second template built on the first subscripts it with a type variable,
+`class ReadOnlyStaffCrud(StaffCrud[T])`, and is not served either. Write it
+that way, not `class ReadOnlyStaffCrud(StaffCrud, Generic[T])`: a class that
+inherits from a template without subscripting it
+(`class ProductInterface(StaffCrud)`) is refused at start-up, naming the
+template to subscript. When an interface has several bases, the first that
+names a model wins, also over a base that leaves it as a type variable.
+
+A template is never served, even when it declares a prefix and routes: drop
+the type variable from a class that is meant to be served as it is.
+Passing a template explicitly to route composition raises `InterfaceCompilationError`.
 
 ## Filter and sort list routes
 
@@ -105,7 +150,7 @@ column, a JSON, array or text-search column, and a field reference rooted at
 another model fail compilation. An enum mixed with a scalar type, such as a
 `StrEnum` or `IntEnum`, is a scalar column of that type; a plain `Enum` or a
 `Literal` needs a declared column type (e.g. `ColumnField(String(16))`), and
-a SQLAlchemy model refuses one without it. `ALL` (from `loom.rest`)
+a SQLAlchemy model refuses one without it. `ALL` (from `loom.rest.model`)
 declares every scalar column, those the response does not show included, and
 logs a warning naming the route at startup.
 
@@ -159,11 +204,12 @@ A `?profile=with_details` query parameter is accepted on `GET` and list routes.
 
 ## Mix auto-CRUD with custom routes
 
-Use `build_auto_routes()` to inject auto-generated routes alongside explicit ones:
+Use `GeneratedCrud(model).routes(include)` to inject auto-generated routes alongside explicit ones:
 
 ```python
-from loom.rest.autocrud import build_auto_routes
-from loom.rest.model import PaginationMode, RestInterface, RestRoute
+from loom.core.stores.repository import PaginationMode
+from loom.rest.autocrud import GeneratedCrud
+from loom.rest.model import RestInterface, RestRoute
 
 from app.product.model import Product
 from app.product.use_cases import ListLowStockProductsUseCase, DispatchRestockEmailUseCase
@@ -187,11 +233,11 @@ class ProductInterface(RestInterface[Product]):
             summary="Dispatch restock email job",
             status_code=202,
         ),
-        *build_auto_routes(Product, ()),   # ← full CRUD appended
+        *GeneratedCrud(Product).routes(()),  # ← full CRUD appended
     )
 ```
 
-`build_auto_routes(model, include)` accepts an `include` tuple to restrict generated
+`GeneratedCrud(model).routes(include)` accepts an `include` tuple to restrict generated
 routes — pass `()` for all five.
 
 ## Bootstrap
@@ -204,37 +250,30 @@ In `config/api.yaml`:
 app:
   name: my_store
   code_path: src
-  discovery:
-    mode: modules
-    modules:
-      include:
-        - app.product.model
-        - app.product.interface
+  packages: [app]
   rest:
-    backend: fastapi
     title: My Store API
     version: 0.1.0
 
-persistence:
-  cursors:
-    signing: ephemeral
-
 stores:
+  settings:
+    cursors:
+      signing: ephemeral
   default:
     backend: sqlalchemy
     url: ${oc.env:DATABASE_URL,sqlite+aiosqlite:///store.db}
 ```
 
-`signing: ephemeral` is for `development.yaml` only; `production.yaml` configures keys.
+`signing: ephemeral` is for `local.yaml` only; `production.yaml` configures keys.
 
 ```python
 # main.py
-from loom.rest.fastapi.auto import create_app
+from loom.http.fastapi.app import create_app
 
 app = create_app("config/api.yaml")
 ```
 
-Run it with `LOOM_ENV=development`. Without it loom starts as production, runs
+Run it with `LOOM_ENV=local`. Without it loom starts as production, runs
 the deploy checks, and refuses an API that authenticates nobody
 (`loom.rest.E001`). See
 [Environments, configuration and deploy checks](../getting-started/environments.md).

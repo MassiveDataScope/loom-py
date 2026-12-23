@@ -6,83 +6,29 @@ The audit client's command listener sees every command sent through it.
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncIterator
-from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
-from uuid import uuid4
 
 import pytest
 from pymongo import AsyncMongoClient
-from pymongo.monitoring import (
-    CommandFailedEvent,
-    CommandListener,
-    CommandStartedEvent,
-    CommandSucceededEvent,
-)
 
 from loom.core.errors import ForeignSessionError, UndeclaredStoreWrite
-from loom.core.persistence.stores import DEFAULT_STORE, StoreKey
-from loom.core.repository.abc import CursorCodec
-from loom.core.repository.mongo.repository import RepositoryMongo
-from loom.core.repository.mongo.uow import MongoSessions, MongoUnitOfWorkFactory
-from loom.core.uow.coordinator import InvocationOutcome, OrderedCommits, RolledBack, StoreOutcome
-from loom.core.uow.scope import Frame, invocation
-from tests.unit.core.repository.contract.conftest import AcmeContractOrder, CreateOrder, OrderStatus
+from loom.core.stores.catalog import DEFAULT_STORE
+from loom.core.stores.uow.abc import UowEvent
+from loom.core.stores.uow.coordinator import (
+    InvocationOutcome,
+    OrderedCommits,
+    RolledBack,
+    StoreOutcome,
+)
+from loom.core.stores.uow.scope import Frame, InvocationScope
+from loom.stores.mongo.uow import MongoSessions, MongoUnitOfWorkFactory
+from loom.testing import make
+from tests.unit.core.repository.contract._doubles import CreateOrder, OrderStatus
+
+from ._doubles import AUDIT, _Audit
 
 pytestmark = [pytest.mark.integration, pytest.mark.mongo, pytest.mark.timeout(60)]
-
-AUDIT = StoreKey("audit")
-
-
-class _Commands(CommandListener):
-    """Names of the commands a client started, in order."""
-
-    def __init__(self) -> None:
-        self.names: list[str] = []
-
-    def started(self, event: CommandStartedEvent) -> None:
-        self.names.append(event.command_name)
-
-    def succeeded(self, event: CommandSucceededEvent) -> None:
-        del event
-
-    def failed(self, event: CommandFailedEvent) -> None:
-        del event
-
-
-@dataclass
-class _Audit:
-    client: AsyncMongoClient[Any]
-    commands: _Commands
-    orders: RepositoryMongo[AcmeContractOrder, int]
-
-
-@pytest.fixture
-async def audit(mongo_database: Any) -> AsyncIterator[_Audit]:
-    if mongo_database.skip_reason is not None:
-        pytest.skip(mongo_database.skip_reason)
-    commands = _Commands()
-    client: AsyncMongoClient[Any] = AsyncMongoClient(
-        mongo_database.uri,
-        tz_aware=True,
-        serverSelectionTimeoutMS=2_000,
-        event_listeners=[commands],
-    )
-    collection = client[mongo_database.name][f"audit_{uuid4().hex}"]
-    # A transaction cannot create the collection implicitly on 4.2.
-    await collection.database.create_collection(collection.name)
-    orders = RepositoryMongo(
-        AcmeContractOrder,
-        collection,
-        session_provider=MongoSessions(client, AUDIT),
-        cursor_codec=CursorCodec(signing="ephemeral"),
-    )
-    commands.names.clear()
-    try:
-        yield _Audit(client, commands, orders)
-    finally:
-        await client.close()
 
 
 def _coordinator(default: AsyncMongoClient[Any], audit: _Audit) -> OrderedCommits:
@@ -95,7 +41,8 @@ def _coordinator(default: AsyncMongoClient[Any], audit: _Audit) -> OrderedCommit
 
 
 def _order() -> CreateOrder:
-    return CreateOrder(
+    return make(
+        CreateOrder,
         id=1,
         customer="c",
         amount=1,
@@ -110,7 +57,7 @@ class TestUndeclaredWrite:
     ) -> None:
         order = _order()
         async with (
-            invocation(_coordinator(mongo_client, audit)) as scope,
+            InvocationScope.open(_coordinator(mongo_client, audit)) as scope,
             scope.frame(Frame(DEFAULT_STORE)),
         ):
             with pytest.raises(UndeclaredStoreWrite, match="store 'audit'"):
@@ -122,7 +69,7 @@ class TestUndeclaredWrite:
         self, mongo_client: AsyncMongoClient[Any], audit: _Audit
     ) -> None:
         async with (
-            invocation(_coordinator(mongo_client, audit)) as scope,
+            InvocationScope.open(_coordinator(mongo_client, audit)) as scope,
             scope.frame(Frame(DEFAULT_STORE, frozenset({AUDIT}))),
         ):
             await audit.orders.create(_order())
@@ -134,7 +81,7 @@ class TestUndeclaredWrite:
         self, mongo_client: AsyncMongoClient[Any], audit: _Audit
     ) -> None:
         async with (
-            invocation(_coordinator(mongo_client, audit)) as scope,
+            InvocationScope.open(_coordinator(mongo_client, audit)) as scope,
             scope.frame(Frame(DEFAULT_STORE, frozenset({AUDIT}))),
         ):
             default = MongoSessions(mongo_client, store=DEFAULT_STORE).active_session
@@ -150,7 +97,7 @@ class TestUndeclaredWrite:
     async def test_a_commit_the_server_refuses_sends_no_abort(
         self, mongo_client: AsyncMongoClient[Any], audit: _Audit, caplog: pytest.LogCaptureFixture
     ) -> None:
-        async with invocation(_audit_only(audit)) as scope:
+        async with InvocationScope.open(_audit_only(audit)) as scope:
             async with scope.frame(Frame(AUDIT)):
                 await audit.orders.create(_order())
                 await mongo_client.admin.command({"killSessions": [_lsid(audit)]})
@@ -160,7 +107,7 @@ class TestUndeclaredWrite:
         assert _outcome_types(outcome) == [RolledBack]
         assert audit.commands.names[-1] == "commitTransaction"
         assert "abortTransaction" not in audit.commands.names
-        assert "UoWRollbackFailed" not in caplog.text
+        assert UowEvent.ROLLBACK_FAILED not in caplog.text
         assert await audit.orders.count() == 0
 
 

@@ -9,89 +9,38 @@ from ``loom.prefect.deploy``; the only cross-package edge is deploy → flow.
 
 from __future__ import annotations
 
-import re
-from typing import Any
+from typing import Any, Self
 
 from loom.core.environment import Environment
+from loom.core.errors import InvalidValue
 from loom.core.model import LoomFrozenStruct
+from loom.etl.deployment._identity import DeploymentIdentity
 
 LOOM_ETL_META_ATTR = "__loom_etl_meta__"
 
 DEFAULT_STORAGE_CONFIG_PATH = "/app/config.yaml"
 
-_KEY_SEPARATOR = "__"
-_GROUPED_NAME = re.compile(r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*")
 
+class FlowIdentity(DeploymentIdentity, frozen=True, kw_only=True):
+    """A deployment's identity with the names Prefect needs of it.
 
-def flow_attribute_name(name: str) -> str:
-    """Derive the Python attribute name a flow body carries for *name*.
-
-    Args:
-        name: Logical flow name, free-form (hyphens allowed).
-
-    Returns:
-        *name* with hyphens replaced by underscores.
+    A grouped name cannot hold ``--`` or end in a hyphen, so :attr:`attribute`
+    maps back to one identity. :meth:`of_upstream` reads another deployment,
+    perhaps not loom's, by Prefect's rules only.
     """
-    return name.replace("-", "_")
-
-
-class FlowIdentity(LoomFrozenStruct, frozen=True, kw_only=True):
-    """The Prefect flow a deployment belongs to, and the deployment's name.
-
-    Several deployments may group under one flow, e.g. ``market-ads/daily``
-    and ``market-ads/replay-model-by-day``. A deployment that shares its
-    flow's name is the classic loom ETL, and every name derived from it is
-    the flow name alone, as before deployments could differ.
-
-    Building one directly checks only what Prefect needs of any name: not
-    empty and free of ``/``; it serves only to read or compare an identity.
-    To name a deployment of your own, use :meth:`named`, which adds loom's
-    rule for grouped deployments: names are words of letters and digits
-    joined by single hyphens. Without ``_`` they
-    cannot contain ``__``, the separator of :attr:`key`, and without ``--``
-    or a trailing hyphen the attribute maps back to one identity, so no two
-    grouped identities share a key or an attribute. Classic names keep the
-    looser rules they always had. :meth:`of_upstream` reads another
-    deployment, perhaps not loom's, by Prefect's rules only.
-
-    Args:
-        flow: Prefect flow name.
-        deployment: Prefect deployment name.
-
-    Raises:
-        ValueError: When a name is empty or contains ``/``, the separator of
-            ``<flow>/<deployment>``.
-    """
-
-    flow: str
-    deployment: str
-
-    def __post_init__(self) -> None:
-        for role, value in (("flow", self.flow), ("deployment", self.deployment)):
-            if not value or "/" in value:
-                raise ValueError(f"{role} name must be non-empty and free of '/', got {value!r}")
 
     @classmethod
-    def named(cls, flow: str, deployment: str | None = None) -> FlowIdentity:
+    def named(cls, flow: str, deployment: str | None = None) -> Self:
         """Return the identity of a deployment loom builds; it defaults to the flow's name.
 
         Raises:
-            ValueError: When a name is empty or contains ``/``, or, for a
-                grouped deployment, a name is not words of letters and digits
-                joined by single hyphens, or the flow name yields no Python
-                identifier.
+            ValueError: When the names break a rule of
+                :meth:`DeploymentIdentity.named`, or the flow name of a grouped
+                deployment yields no Python identifier.
         """
-        identity = cls(flow=flow, deployment=flow if deployment is None else deployment)
-        if identity.shares_name:
-            return identity
-        for role, value in (("flow", identity.flow), ("deployment", identity.deployment)):
-            if not _GROUPED_NAME.fullmatch(value):
-                raise ValueError(
-                    f"{role} name {value!r} of the grouped deployment {identity.label!r} must "
-                    "be words of letters and digits joined by single hyphens"
-                )
-        if not identity.attribute.isidentifier():
-            raise ValueError(
+        identity = super().named(flow, deployment)
+        if not identity.shares_name and not identity.attribute.isidentifier():
+            raise InvalidValue(
                 f"grouped deployment {identity.label!r} maps to attribute "
                 f"{identity.attribute!r}, which is not a Python identifier; start the flow "
                 "name with a letter"
@@ -109,46 +58,15 @@ class FlowIdentity(LoomFrozenStruct, frozen=True, kw_only=True):
             ValueError: When *text* has surrounding spaces, or a name is
                 empty or holds a second ``/``.
         """
-        if text != text.strip():
-            raise ValueError(f"surrounding spaces in {text!r}")
         flow, separator, deployment = text.partition("/")
+        if flow != flow.strip() or deployment != deployment.strip():
+            raise InvalidValue(f"surrounding spaces in {text!r}")
         return cls(flow=flow, deployment=deployment if separator else flow)
-
-    @property
-    def shares_name(self) -> bool:
-        """Whether the flow and the deployment have the same name."""
-        return self.flow == self.deployment
-
-    @property
-    def key(self) -> str:
-        """Prefix of the correlation id, the run id and the manifest key.
-
-        The flow name when the deployment shares it, otherwise
-        ``<flow>__<deployment>``, so two deployments of one flow never share
-        a manifest. A grouped key holds only letters, digits, hyphens and the
-        ``__`` separator; a classic key is the flow name as given.
-
-        Trap: a classic name containing ``__`` is not refused, so classic
-        ``market-ads__daily`` and grouped ``market-ads``/``daily`` share this
-        key and the attribute, and with them the manifests. YAML declarations
-        refuse the pair by attribute; ``flows_package=`` and ``deploy_flow``
-        do not. Keep ``_`` out of classic names to rule it out.
-        """
-        if self.shares_name:
-            return self.flow
-        return f"{self.flow}{_KEY_SEPARATOR}{self.deployment}"
 
     @property
     def attribute(self) -> str:
         """Module attribute the worker imports the flow from: :attr:`key` as an identifier."""
-        return flow_attribute_name(self.key)
-
-    @property
-    def label(self) -> str:
-        """Name shown to operators, in the ``<flow>/<deployment>`` form ``trigger.after`` takes."""
-        if self.shares_name:
-            return self.flow
-        return f"{self.flow}/{self.deployment}"
+        return self.key.replace("-", "_")
 
     @property
     def tags(self) -> tuple[str, ...]:
@@ -173,7 +91,7 @@ class FlowTrigger(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fi
 
     Raises:
         ValueError: When ``after`` breaks a rule of
-            :meth:`FlowIdentity.of_upstream`, e.g. ``market-ads/``, ``a/b/c``
+            :meth:`FlowIdentity.of_upstream`, e.g. ``orders-ledger/``, ``a/b/c``
             or `` x``.
     """
 
@@ -182,9 +100,9 @@ class FlowTrigger(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fi
 
     def __post_init__(self) -> None:
         try:
-            self.upstream  # noqa: B018 - building the identity is the validation
+            FlowIdentity.of_upstream(self.after)
         except ValueError as exc:
-            raise ValueError(
+            raise InvalidValue(
                 f"trigger.after: expected '<flow>/<deployment>' or a deployment name, "
                 f"got {self.after!r}: {exc}"
             ) from exc
@@ -213,8 +131,8 @@ class ETLFlowMeta(LoomFrozenStruct, frozen=True, kw_only=True):
         config_path: Resolved absolute path of the per-ETL YAML, or the cloud
             URI verbatim.
         source_file: Absolute path to the user's flow module (``__file__``).
-        correlation_field: Name of the parameter used as correlation
-            value, or ``None`` for random suffixes.
+        run_key_field: Name of the parameter whose value goes into the run
+            key, or ``None``.
         schedule: The ``schedule`` block from the YAML, or ``None``.
         raw_params: Default parameter mapping pre-bound at deploy time.
         pool_config: Per-environment work-pool overrides
@@ -229,7 +147,7 @@ class ETLFlowMeta(LoomFrozenStruct, frozen=True, kw_only=True):
     name: str
     config_path: str
     source_file: str
-    correlation_field: str | None
+    run_key_field: str | None
     schedule: dict[str, Any] | None
     raw_params: dict[str, Any]
     pool_config: dict[Environment, dict[str, Any]]
@@ -249,5 +167,4 @@ __all__ = [
     "ETLFlowMeta",
     "FlowIdentity",
     "FlowTrigger",
-    "flow_attribute_name",
 ]

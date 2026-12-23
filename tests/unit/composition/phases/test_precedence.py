@@ -22,7 +22,7 @@ from pathlib import Path
 import pytest
 
 from loom.ai.errors import AgentCompilationError
-from loom.composition import JobBackendError
+from loom.composition import JobTransportError
 from loom.composition.errors import ReservedBindingError
 from loom.core.checks import DeployCheckError
 from loom.core.config import ConfigError
@@ -49,7 +49,7 @@ _INVALID_SQL = {
 }
 _UNKNOWN_BACKEND = {"app": {"job_service": "rabbit"}}
 _INVALID_JOB_SECTION = {"jobs": {AcmeJob.__name__: {"unknown": 1}}}
-_INVALID_CURSORS = {"persistence": {"cursors": {"signing": "unknown"}}}
+_INVALID_CURSORS = {"stores": {"settings": {"cursors": {"signing": "unknown"}}}}
 _UNCOMPOSED_LEDGER = {"stores": {"ledger": {"backend": "none"}}}
 
 
@@ -94,18 +94,18 @@ _SCENARIOS: dict[str, _Precedence] = {
         ),
         DependencyGraphError,
     ),
-    # configure_job_service's JobBackendError before resolve_sql's ConfigError.
-    "job-backend-and-sql-section": _Precedence(
+    # configure_job_service's JobTransportError before the sql section's ConfigError.
+    "job-transport-and-sql-section": _Precedence(
         paths.Composition(config={**_UNKNOWN_BACKEND, **_INVALID_SQL}),
-        JobBackendError,
+        JobTransportError,
         # The HTTP adapters validate the sql section in their recipe, during plan.
         {"fastapi": ConfigError, "lambda_http": ConfigError},
         {"http": paths.HTTP},
     ),
-    # A caller module's ReservedBindingError (create_kernel) before configure_job_service's
-    # JobBackendError.
-    "reserved-binding-and-job-backend": _Precedence(
-        paths.Composition(modules=(binds_sql_service,), config=_UNKNOWN_BACKEND),
+    # A caller module's ReservedBindingError (Kernel.create) before configure_job_service's
+    # JobTransportError.
+    "reserved-binding-and-job-transport": _Precedence(
+        paths.Composition(overrides=(binds_sql_service,), config=_UNKNOWN_BACKEND),
         ReservedBindingError,
     ),
     # plan's DeployCheckError before build_stores's ConfigError (the cursor codec).
@@ -123,33 +123,16 @@ _SCENARIOS: dict[str, _Precedence] = {
 }
 
 
-_VALIDATED_AT_SEAL_AFTER = (
-    "job-backend",
-    "job-backend-celery-extra",
-    "job-backend-celery-section",
-    "sqs-queue",
-    "sql-invalid-section",
-    "agent-marker",
-    "mcp-marker",
-)
+_VALIDATED_AT_SEAL_AFTER: dict[str, tuple[str, ...]] = {
+    "job-transport": ("fastapi",),
+    "job-transport-celery-extra": ("fastapi",),
+    "job-transport-celery-section": ("fastapi",),
+    "sqs-queue": ("fastapi",),
+    "sql-invalid-section": ("lambda_jobs",),
+    "agent-marker": ("fastapi", "celery"),
+    "mcp-marker": ("fastapi", "celery"),
+}
 """Refusal families raised before seal on some path, each now ahead of a failing provider."""
-
-_VALIDATED_AT_PLAN = frozenset(
-    {("sql-invalid-section", "fastapi"), ("sql-invalid-section", "lambda_http")}
-)
-"""The HTTP adapters validate the sql section in their recipe, during plan: unchanged."""
-
-_AI_MARKERS_ON_CELERY = ("celery",)
-"""Celery hosts no agents and refuses a marker with nothing configured."""
-
-
-def _representatives(family: str) -> tuple[str, ...]:
-    """The first path where *family* now precedes seal, plus Celery where it refuses otherwise."""
-    paths_before_seal = [
-        path for path in REFUSALS[family].paths if (family, path) not in _VALIDATED_AT_PLAN
-    ]
-    markers = family in ("agent-marker", "mcp-marker")
-    return (paths_before_seal[0], *(_AI_MARKERS_ON_CELERY if markers else ()))
 
 
 class TestRefusalPrecedence:
@@ -159,7 +142,7 @@ class TestRefusalPrecedence:
     ) -> None:
         spec = _SCENARIOS[scenario]
         caught = {
-            path: paths.refusal(paths.COMPOSED, path, spec.composition, tmp_path)
+            path: spec.composition.refusal(paths.COMPOSED, path, tmp_path)
             for path in paths.COMPOSED
         }
 
@@ -182,11 +165,11 @@ class TestRefusalPrecedence:
     ) -> None:
         refusal = REFUSALS[family]
         composition = replace(
-            refusal.composition, modules=(*refusal.composition.modules, binds_unbuildable)
+            refusal.composition, overrides=(*refusal.composition.overrides, binds_unbuildable)
         )
         caught = {
-            path: paths.refusal(paths.COMPOSED, path, composition, tmp_path, refusal.prepare)
-            for path in _representatives(family)
+            path: composition.refusal(paths.COMPOSED, path, tmp_path, refusal.hidden_modules)
+            for path in _VALIDATED_AT_SEAL_AFTER[family]
         }
 
         unexpected = [

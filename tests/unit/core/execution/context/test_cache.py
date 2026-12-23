@@ -1,4 +1,4 @@
-"""``per_execution``: built once per execution, fresh outside one, never cached when closed."""
+"""Per-execution values are cached while the execution runs and fresh outside one."""
 
 from __future__ import annotations
 
@@ -9,7 +9,6 @@ from concurrent.futures import ThreadPoolExecutor, wait
 import pytest
 
 from loom.core.execution import ExecutionContext, ExecutionScope
-from loom.core.execution.context import per_execution
 from loom.core.identity import ANONYMOUS
 from tests.unit.core.execution.context.doubles import AcmeBuiltSession
 
@@ -19,12 +18,12 @@ TIMEOUT_S = 5.0
 
 class TestPerExecutionCache:
     def test_outside_an_execution_each_call_builds(self) -> None:
-        session = per_execution(AcmeBuiltSession, AcmeBuiltSession)
+        session = ExecutionContext.per_execution(AcmeBuiltSession, AcmeBuiltSession)
 
         assert session() is not session()
 
     def test_inside_an_execution_the_first_value_is_kept(self) -> None:
-        session = per_execution(AcmeBuiltSession, AcmeBuiltSession)
+        session = ExecutionContext.per_execution(AcmeBuiltSession, AcmeBuiltSession)
 
         with ExecutionScope(ANONYMOUS):
             first, second = session(), session()
@@ -35,14 +34,14 @@ class TestPerExecutionCache:
         assert third is not first
 
     def test_two_keys_keep_two_values(self) -> None:
-        first = per_execution(AcmeBuiltSession, AcmeBuiltSession)
-        other = per_execution(object(), AcmeBuiltSession)
+        first = ExecutionContext.per_execution(AcmeBuiltSession, AcmeBuiltSession)
+        other = ExecutionContext.per_execution(object(), AcmeBuiltSession)
 
         with ExecutionScope(ANONYMOUS):
             assert first() is not other()
 
     def test_a_closed_context_caches_nothing(self) -> None:
-        session = per_execution(AcmeBuiltSession, AcmeBuiltSession)
+        session = ExecutionContext.per_execution(AcmeBuiltSession, AcmeBuiltSession)
 
         def closed() -> tuple[object, object]:
             token = ExecutionContext.entered(ANONYMOUS)
@@ -64,7 +63,7 @@ class TestPerExecutionCache:
             built.append(AcmeBuiltSession())
             return built[-1]
 
-        session = per_execution(AcmeBuiltSession, build)
+        session = ExecutionContext.per_execution(AcmeBuiltSession, build)
 
         def resolve() -> object:
             start.wait()
@@ -82,8 +81,8 @@ class TestPerExecutionCache:
         assert len(built) == 1
 
     def test_a_value_may_need_another_on_the_same_thread(self) -> None:
-        inner = per_execution(object(), AcmeBuiltSession)
-        outer = per_execution(AcmeBuiltSession, lambda: (inner(), inner()))
+        inner = ExecutionContext.per_execution(object(), AcmeBuiltSession)
+        outer = ExecutionContext.per_execution(AcmeBuiltSession, lambda: (inner(), inner()))
 
         with ExecutionScope(ANONYMOUS):
             first, second = outer()  # type: ignore[misc]
@@ -99,7 +98,7 @@ class TestPerExecutionCache:
                 raise RuntimeError("acme backend down")
             return AcmeBuiltSession()
 
-        session = per_execution(AcmeBuiltSession, build)
+        session = ExecutionContext.per_execution(AcmeBuiltSession, build)
         with ExecutionScope(ANONYMOUS):
             with pytest.raises(RuntimeError):
                 session()

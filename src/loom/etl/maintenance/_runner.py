@@ -2,33 +2,36 @@
 
 from __future__ import annotations
 
+import logging
 import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
-from loom.core.logger import get_logger
+from loom.core.config import ConfigError
+from loom.core.errors import InvalidUse, InvalidValue
 
 if TYPE_CHECKING:
-    from loom.etl.maintenance._protocol import DeltaTableMaintainer, OptimizeResult, VacuumResult
+    from loom.etl.maintenance._protocol import DeltaTableMaintainer, OpResult
     from loom.etl.maintenance._step import MaintenanceStep
     from loom.etl.storage._config import StorageConfig
-    from loom.etl.storage._locator import TableLocation, TableLocator
 
 from loom.etl.declarative.expr._refs import TableRef
-from loom.etl.maintenance._builder import _expand_for_schemas
-from loom.etl.maintenance._ops import CompactSpec, MaintenanceSpec, VacuumSpec, ZOrderSpec
+from loom.etl.event import ETLEvent, ETLKey
+from loom.etl.maintenance._errors import MaintenanceError
+from loom.etl.maintenance._ops import (
+    BuiltInOp,
+    CheckpointSpec,
+    CleanLogSpec,
+    CompactSpec,
+    DeclaredOps,
+    MaintenanceSpec,
+    VacuumSpec,
+    ZOrderSpec,
+)
 from loom.etl.maintenance._protocol import TableMaintenanceResult
+from loom.etl.storage import PathLocation, StorageEngine, StorageLocator, UnplacedTableError
 
-_log = get_logger(__name__)
-
-
-class MaintenanceError(Exception):
-    """Raised by :meth:`MaintenanceReport.raise_if_errors` when any table failed."""
-
-    def __init__(self, failed: list[TableMaintenanceResult]) -> None:
-        self.failed = failed
-        refs = [r.table_ref for r in failed]
-        super().__init__(f"Maintenance failed for {len(failed)} table(s): {refs}")
+_log = logging.getLogger(__name__)
 
 
 @dataclass
@@ -68,26 +71,27 @@ class MaintenanceRunner:
         report = runner.run(NightlyMaintenance)
         report.raise_if_errors()
 
+    Tables are located through :class:`~loom.etl.storage.StorageLocator` for
+    the engine of *config*. Maintenance opens path tables with delta-rs; a
+    table the locator places in a catalog by name is not one it can open.
+
     Args:
         maintainer: Backend implementation (default: :class:`DeltaRsMaintainer`).
-        locator: Resolves logical table refs to physical ``TableLocation``.
-        config: Full storage config (needed by :class:`MaintainSchema` expansion
-            and :meth:`run_from_config`).
-        missing_table_policy: ``"skip"`` silently omits tables not present in
-            *config* (or not yet initialized as Delta tables); ``"error"``
-            raises immediately.
+        config: Full storage config: where tables live, the
+            :class:`MaintainSchema` expansion and :meth:`run_from_config`.
+        missing_table_policy: ``"skip"`` logs and omits a table it cannot
+            locate or that lives in a catalog by name; ``"error"`` raises.
     """
 
     def __init__(
         self,
         maintainer: DeltaTableMaintainer,
-        locator: TableLocator,
         config: StorageConfig,
         *,
         missing_table_policy: Literal["skip", "error"] = "skip",
     ) -> None:
         self._maintainer = maintainer
-        self._locator = locator
+        self._locator = StorageLocator.from_config(config, StorageEngine(config.engine))
         self._config = config
         self._missing_table_policy: Literal["skip", "error"] = missing_table_policy
 
@@ -101,23 +105,13 @@ class MaintenanceRunner:
         """Build a :class:`MaintenanceRunner` from a :class:`StorageConfig`.
 
         Uses delta-rs (``deltalake`` package) as the only backend.
-        Calls :meth:`~loom.etl.storage._config.StorageConfig.to_path_locator`
-        which reuses the same ``PrefixLocator`` / ``MappingLocator`` logic as
-        the Polars ETL backend — no private helpers crossed.
 
         Raises:
-            ValueError: If *config* has no path routes configured
-                (only catalog/UC refs, which delta-rs cannot resolve directly).
+            ConfigError: A Polars catalog entry of *config* cannot be placed.
         """
         from loom.etl.maintenance.backends._delta_rs import DeltaRsMaintainer  # noqa: PLC0415
 
-        locator = config.to_path_locator()
-        return cls(
-            DeltaRsMaintainer(),
-            locator,
-            config,
-            missing_table_policy=missing_table_policy,
-        )
+        return cls(DeltaRsMaintainer(), config, missing_table_policy=missing_table_policy)
 
     def run(
         self,
@@ -144,15 +138,17 @@ class MaintenanceRunner:
         """Execute maintenance using the ``maintenance`` block in StorageConfig.
 
         Discovers all tables listed under the configured schema prefixes and
-        applies the vacuum / compact / z-order settings from
-        ``StorageConfig.maintenance``.
+        applies the vacuum / compact / z-order / checkpoint / clean-log
+        settings from ``StorageConfig.maintenance``, in that order.
 
         Returns an empty :class:`MaintenanceReport` when no ``maintenance``
         config is defined or no matching tables are found.
         """
         mc = self._config.maintenance
-        if not mc.schemas and not mc.vacuum and not mc.compact and not mc.z_order_by:
-            _log.debug("run_from_config: no maintenance config — skipping")
+        if not (
+            mc.schemas or mc.vacuum or mc.compact or mc.z_order_by or mc.checkpoint or mc.clean_log
+        ):
+            _log.debug(ETLEvent.MAINTENANCE_NOT_CONFIGURED)
             return MaintenanceReport()
 
         vacuum_spec = (
@@ -169,15 +165,21 @@ class MaintenanceRunner:
             ZOrderSpec(columns=list(mc.z_order_by)) if mc.z_order_by else None
         )
 
-        if compact_spec is not None and z_order_spec is not None:
-            raise ValueError(
-                "StorageConfig.maintenance: compact and z_order_by are mutually exclusive"
-            )
-
-        ops: tuple[VacuumSpec | CompactSpec | ZOrderSpec, ...] = tuple(
-            s for s in [vacuum_spec, compact_spec, z_order_spec] if s is not None
-        )
-        specs = _expand_for_schemas(self._config.tables, mc.schemas, ops)
+        checkpoint_spec = CheckpointSpec() if mc.checkpoint else None
+        clean_log_spec = CleanLogSpec() if mc.clean_log else None
+        declared: list[BuiltInOp | None] = [
+            vacuum_spec,
+            compact_spec,
+            z_order_spec,
+            checkpoint_spec,
+            clean_log_spec,
+        ]
+        ops = DeclaredOps(tuple(op for op in declared if op is not None))
+        try:
+            ops.check("StorageConfig.maintenance")
+        except InvalidValue as exc:
+            raise ConfigError(str(exc)) from exc
+        specs = ops.specs_for(self._config.tables, mc.schemas)
         return MaintenanceReport(results=[self._run_one(spec) for spec in specs])
 
     def _resolve_specs(
@@ -187,36 +189,46 @@ class MaintenanceRunner:
             spec for op in step_cls().operations_for(params) for spec in op.resolve(self._config)
         ]
 
-    def _resolve_location(self, table_ref: str) -> TableLocation | None:
-        """Resolve *table_ref* to a TableLocation, applying missing_table_policy.
+    def _locate_path(self, table_ref: str) -> PathLocation | None:
+        """The path *table_ref* lives at, applying the missing-table policy.
 
-        Returns ``None`` when the table is absent and policy is ``"skip"``.
-        Raises the underlying exception when policy is ``"error"``.
+        Returns:
+            ``None`` when nothing places the table or it is a catalog table
+            opened by name, and the policy is ``"skip"``.
+
+        Raises:
+            InvalidUse: The table is a catalog table and the policy is ``"error"``.
+            UnplacedTableError: Nothing places the table and the policy is ``"error"``.
+            ConfigError: The table's catalog declares no credentials, whatever the policy.
         """
         try:
-            return self._locator.locate(TableRef(table_ref))
-        except Exception as exc:
+            return self._locator.locate_path(TableRef(table_ref))
+        except (InvalidUse, UnplacedTableError) as exc:
             if self._missing_table_policy == "skip":
-                _log.warning("maintenance skip", table=table_ref, reason=repr(exc))
+                _log.warning(
+                    ETLEvent.MAINTENANCE_TABLE_SKIPPED,
+                    extra={ETLKey.TABLE: table_ref},
+                    exc_info=exc,
+                )
                 return None
             raise
 
     def _run_one(self, spec: MaintenanceSpec) -> TableMaintenanceResult:
         """Execute all ops for one table, catching errors per table."""
-        location = self._resolve_location(spec.table_ref)
+        location = self._locate_path(spec.table_ref)
         if location is None:
             return TableMaintenanceResult(table_ref=spec.table_ref)
 
         t0 = time.monotonic()
-        op_results: dict[str, VacuumResult | OptimizeResult] = {}
+        op_results: dict[str, OpResult] = {}
         error: Exception | None = None
 
         try:
             for op in spec.ops:
-                op_results[op.name] = op.execute(self._maintainer, location.uri, location)
+                op_results[op.name] = op.execute(self._maintainer, location)
         except Exception as exc:
             error = exc
-            _log.exception("maintenance failed", table=spec.table_ref)
+            _log.exception(ETLEvent.MAINTENANCE_FAILED, extra={ETLKey.TABLE: spec.table_ref})
 
         return TableMaintenanceResult(
             table_ref=spec.table_ref,

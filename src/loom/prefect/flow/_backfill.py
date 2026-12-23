@@ -8,14 +8,14 @@ from typing import Any
 
 import msgspec
 
-from loom.etl.compiler import ETLCompiler
+from loom.etl.deployment import DeploymentRunCoordinator, RunProgressStore
+from loom.etl.deployment._stages import validate_stage_names
 from loom.etl.pipeline import ETLPipeline
 from loom.prefect._meta import FlowIdentity
-from loom.prefect.flow._assemble import assemble_flow, load_flow_settings
-from loom.prefect.flow._backfill_body import BackfillChunk, build_backfill_body
+from loom.prefect.flow._assemble import FlowSettings
+from loom.prefect.flow._backfill_body import BackfillBody, BackfillChunk
+from loom.prefect.flow._kind import FlowKind
 from loom.prefect.flow._signature import synthesise_flow_signature
-from loom.prefect.flow._stages import known_stage_names, validate_stage_names
-from loom.prefect.manifest import ManifestStore
 
 
 def backfill_flow(
@@ -31,7 +31,7 @@ def backfill_flow(
     window_end_field: str,
     chunk: BackfillChunk = "day",
     storage_config_path: str = "/app/config.yaml",
-    manifest_store: ManifestStore | None = None,
+    progress_store: RunProgressStore | None = None,
     deployment: str | None = None,
 ) -> Any:
     """Build a Prefect flow that backfills a pipeline one chunk at a time.
@@ -69,14 +69,14 @@ def backfill_flow(
             see :data:`~loom.prefect.BackfillChunk`.
         storage_config_path: Path to the loom storage YAML read at runtime.
             Overridable via ``LOOM_STORAGE_CONFIG_PATH``.
-        manifest_store: Optional manifest backend, for observability only.
-            Each chunk gets its own correlation id so manifests never leak
-            across chunks. Completed steps are NOT skipped on re-runs — the
+        progress_store: Optional store of the run progress, for observability only.
+            Each chunk saves its own, under its own run key. Every chunk starts
+            from its first step, also after a failure: the
             only resume mechanism is ``start_from``, at chunk granularity.
         deployment: Prefect deployment name, for a backfill grouped under the
             flow ``name`` next to its daily deployment. ``None`` names it
-            ``name``. Chunk correlation ids start with the identity's key, so
-            a backfill never shares a manifest with another deployment.
+            ``name``. Chunk run keys start with the identity's key, so
+            a backfill never shares its progress with another deployment.
 
     Returns:
         A ``@prefect.flow``-decorated callable with ``__loom_etl_meta__``
@@ -90,30 +90,39 @@ def backfill_flow(
         ``LOOM_ENV`` and a run whose ``env`` differs fails.
 
     Raises:
+        ConfigError: When the YAML sets ``retry`` or ``run_key_field``, which a
+            backfill does not take.
         TypeError: When a process list is not ``list[str]``.
         ValueError: When a process/step name does not exist in *pipeline*, when
             ``name`` and ``deployment`` break a rule of
             :class:`~loom.prefect.FlowIdentity`, and at run
             time when ``start_from`` resolves to neither a datetime nor a date.
     """
-    settings = load_flow_settings(config_path)
+    settings = FlowSettings.from_yaml(config_path, FlowKind.BACKFILL)
     identity = FlowIdentity.named(name, deployment)
 
-    known = known_stage_names(ETLCompiler().compile(pipeline))
+    coordinator = DeploymentRunCoordinator(
+        identity=identity,
+        pipeline=pipeline,
+        params_type=params_type,
+        run_key_field=None,
+        storage_config_path=storage_config_path,
+        progress_store=progress_store,
+        resume=False,
+    )
+    known = coordinator.plan.stage_names
     validate_stage_names(per_chunk_processes, known, field="per_chunk_processes")
     validate_stage_names(finalize_processes, known, field="finalize_processes")
 
-    flow_body = build_backfill_body(
+    flow_body = BackfillBody(
         identity=identity,
-        pipeline=pipeline,
+        coordinator=coordinator,
         params_type=params_type,
         per_chunk_processes=per_chunk_processes,
         finalize_processes=finalize_processes,
         chunk=chunk,
         window_start_field=window_start_field,
         window_end_field=window_end_field,
-        storage_config_path=storage_config_path,
-        manifest_store=manifest_store,
     )
     signature = synthesise_flow_signature(
         params_type,
@@ -126,12 +135,11 @@ def backfill_flow(
             ),
         ],
     )
-    return assemble_flow(
+    return settings.assemble(
         identity=identity,
-        body=flow_body,
+        body=flow_body.run,
         signature=signature,
         params_type=params_type,
-        settings=settings,
         config_path=config_path,
         source_file=source_file,
     )

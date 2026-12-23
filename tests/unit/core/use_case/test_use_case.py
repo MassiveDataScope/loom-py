@@ -4,6 +4,8 @@ from typing import Any
 
 import pytest
 
+from loom.core.model import LoomStruct
+from loom.core.stores.repository import RepoFor
 from loom.core.use_case.use_case import UseCase
 
 # ---------------------------------------------------------------------------
@@ -39,6 +41,24 @@ class _WithPipelineUseCase(UseCase[Any, None]):
 
     async def execute(self, **kwargs: Any) -> None:
         pass
+
+
+class _Draft(LoomStruct):
+    title: str
+
+
+class _CheckDraft(UseCase[_Draft, bool]):
+    async def execute(self, **kwargs: Any) -> bool:
+        return True
+
+
+class _CheckDraftAgain(_CheckDraft):
+    """Inherits the model of its parent."""
+
+
+class _CheckStoredDraft(UseCase[_Draft, bool, RepoFor[_Draft]]):
+    async def execute(self, **kwargs: Any) -> bool:
+        return True
 
 
 # ---------------------------------------------------------------------------
@@ -91,6 +111,22 @@ class TestUseCaseClassVars:
 # ---------------------------------------------------------------------------
 # execute is async and callable
 # ---------------------------------------------------------------------------
+
+
+class TestMainRepoModel:
+    @pytest.mark.parametrize(
+        ("use_case", "model"),
+        [
+            pytest.param(_CheckDraft, _Draft, id="declared"),
+            pytest.param(_CheckDraftAgain, _Draft, id="inherited"),
+            pytest.param(_CheckStoredDraft, _Draft, id="with-repository"),
+            pytest.param(_MinimalUseCase, None, id="any"),
+        ],
+    )
+    def test_is_the_model_the_use_case_declares(
+        self, use_case: type[UseCase[Any, Any]], model: type[LoomStruct] | None
+    ) -> None:
+        assert use_case.main_repo_model() is model
 
 
 class TestUseCaseExecute:

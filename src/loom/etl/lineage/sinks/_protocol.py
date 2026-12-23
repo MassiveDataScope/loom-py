@@ -26,7 +26,7 @@ class LineageWriter(Protocol):
 class RecordFrameTargetWriter(Protocol):
     """Target-writer capability required to persist lineage records."""
 
-    def to_frame(self, records: Sequence[LineageRecord], /) -> Any:
+    def build_lineage_frame(self, records: Sequence[LineageRecord], /) -> Any:
         """Convert lineage records into backend frame type."""
 
     def append(

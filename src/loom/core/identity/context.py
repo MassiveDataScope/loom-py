@@ -1,6 +1,6 @@
 """The acting identity: who the work in progress acts as, until when, and for which work.
 
-One carrier, a ``contextvars.ContextVar``, holds :class:`Acting`. A task, a
+One carrier, a ``contextvars.ContextVar``, holds :class:`IdentityContext`. A task, a
 thread started with ``asyncio.to_thread`` and anything else that copies the
 context inherits it, for its whole life: the identity of a request governs
 everything that request causes, including work that outlives it.
@@ -8,56 +8,77 @@ everything that request causes, including work that outlives it.
 Rules:
     - A caller always has a deadline: the end of its delegation, ``now +
       identity.max_delegation_seconds`` from where it started
-      (:meth:`Acting.delegated`). The window is set with
-      :func:`configure_delegation`.
-    - A transport installs the caller it verified with :func:`set_identity`
+      (:meth:`IdentityContext.delegated`). The window is set with
+      :meth:`IdentityContext.limit_delegation_to`.
+    - A transport installs the caller it verified with :meth:`IdentityContext.as_transport_caller`
       (the HTTP request starts a delegation; a job envelope or a queued
-      dispatch resumes one) and restores the previous one with
-      :func:`reset_identity`.
+      dispatch resumes one). Exiting the block restores the previous caller.
     - Work pins it: :meth:`~loom.core.execution.ExecutionContext.entered` installs
-      :meth:`Acting.pinned_for`. Inside work :func:`set_identity` raises
-      :class:`IdentityFixed`. The execution layer also writes the carrier
+      :meth:`IdentityContext.pinned_for`. Inside work,
+      :meth:`IdentityContext.as_transport_caller` raises :class:`IdentityFixed`.
+      The execution layer also writes the carrier
       (``_acting``) to enter and leave an execution, for ``NoExecution`` and
       to close a context after a token misuse; ``tests/unit/test_layers.py``
       lists the modules that may.
-    - Expiry is checked where work starts (:meth:`Acting.pinned_for`), at
+    - Expiry is checked where work starts (:meth:`IdentityContext.pinned_for`), at
       the start of every SQLAlchemy transaction, when a task whose execution
       ended reads its caller and at every AI call
-      (:meth:`Acting.refuse_expired`), never by :func:`current_identity`.
+      (:meth:`IdentityContext.refuse_expired`), never when reading the effective identity.
     - Every explicit switch (``executor.run(..., identity=X)``,
       ``invoker.for_identity(X)``, ``ExecutionScope(X)``, a transport
       replacing the caller) and every refusal past a deadline is reported
-      here: an ``identity_switched`` or ``delegation_expired`` warning, and
-      span attributes for a switch.
+      here: an ``loom.identity.caller_switched`` or ``loom.identity.delegation_expired`` warning.
     - This module imports nothing from the execution, the engine, the
       container or the use cases.
 """
 
 from __future__ import annotations
 
+import logging
 import math
 import time
+from collections.abc import Generator
+from contextlib import AbstractContextManager, contextmanager
 from contextvars import ContextVar, Token
+from types import TracebackType
 
 import msgspec
 
 from loom.core.config.errors import ConfigError
 from loom.core.errors import DelegationExpired, IdentityFixed
 from loom.core.identity.identity import ANONYMOUS, Identity
-from loom.core.identity.wire import NO_DELEGATION, Delegation
-from loom.core.logger import get_logger
+from loom.core.identity.wire import Delegation
+from loom.core.log_names import LogEvent, LogField, LogKey, ValueKind
+from loom.core.logger.subject import SubjectHasher
 from loom.core.model.types import PositiveSeconds
-from loom.core.tracing import get_trace_id
+from loom.core.tracing import active_trace_id
 
-_log = get_logger(__name__)
+_log = logging.getLogger(__name__)
 
 
-class Acting(msgspec.Struct, frozen=True, gc=False):
-    """The value of the acting identity: who acts, until when, and for which work.
+class IdentityEvent(LogEvent):
+    """What the acting identity logs."""
+
+    DELEGATION_EXPIRED = "loom.identity.delegation_expired"
+    CALLER_SWITCHED = "loom.identity.caller_switched"
+
+
+class IdentityKey(LogKey):
+    """The fields of an identity record."""
+
+    PREVIOUS_USER_HASH = "loom.identity.previous_user.hash"
+    ROLES_FROM = "loom.identity.roles_from", ValueKind.ARRAY
+    ROLES_TO = "loom.identity.roles_to", ValueKind.ARRAY
+    ATTRIBUTES_CHANGED = "loom.identity.attributes_changed", ValueKind.BOOLEAN
+
+
+class IdentityContext(msgspec.Struct, frozen=True, gc=False):
+    """Hold the acting identity, its delegation deadline, and the work it is pinned to.
 
     Attributes:
         effective: The caller, or ``ANONYMOUS`` for no caller.
-        caller: The acting identity, ``None`` for no caller.
+        caller: The acting identity, or ``None`` when no caller was installed. An
+            explicitly anonymous caller is ``ANONYMOUS``.
         deadline: The end of the caller's delegation (a :func:`time.time`
             value): finite while a caller acts, ``inf`` with none.
         work: The work that pinned the identity, opaque here; ``None`` at
@@ -72,7 +93,7 @@ class Acting(msgspec.Struct, frozen=True, gc=False):
     @classmethod
     def delegated(
         cls, caller: Identity | None, *, until: float | None = None, work: object | None = None
-    ) -> Acting:
+    ) -> IdentityContext:
         """Return *caller* acting within a delegation: the one deadline rule.
 
         Args:
@@ -92,11 +113,97 @@ class Acting(msgspec.Struct, frozen=True, gc=False):
         return cls(caller, caller, deadline, work)
 
     @classmethod
-    def current(cls) -> Acting:
-        """Return the acting identity of the current context."""
+    def current(cls) -> IdentityContext:
+        """Return the acting identity of the current context.
+
+        Read ``effective`` for an identity that always resolves to a value,
+        falling back to ``ANONYMOUS``. Read ``caller`` to distinguish an
+        unset caller (``None``) from an explicitly anonymous one.
+
+        An HTTP request's caller becomes current when its use case runs.
+        Middleware and custom routes can instead use
+        ``await RequestCaller.from_scope(scope).identity()``
+        (:class:`~loom.http.auth.middleware.RequestCaller`).
+        """
         return _acting.get()
 
-    def pinned_for(self, identity: Identity | None, work: object, what: str) -> Acting:
+    @property
+    def delegation(self) -> Delegation:
+        """Return the caller and deadline that dispatched work carries.
+
+        An absent or unauthenticated caller carries neither a caller nor a
+        deadline. Reading the delegation does not check expiry.
+        """
+        return Delegation.from_caller(self.caller, self.deadline)
+
+    @classmethod
+    def as_transport_caller(
+        cls, identity: Identity | None, *, until: float | None = None
+    ) -> AbstractContextManager[None]:
+        """Install the verified caller for the block, then restore the previous context.
+
+        Replacing a different caller is logged as ``loom.identity.caller_switched``.
+        A failure while reporting the switch restores the previous context
+        before the failure propagates.
+
+        Args:
+            identity: The verified identity, or ``None`` to install no caller.
+            until: The resumed deadline, clamped to the configured window from
+                now. An omitted deadline starts a new window.
+
+        Raises:
+            IdentityFixed: Inside work, including a task that outlived it.
+
+        Example::
+
+            with IdentityContext.as_transport_caller(identity):
+                await handle_request()
+        """
+        return _TransportCaller(cls, identity, until)
+
+    @classmethod
+    def limit_delegation_to(cls, seconds: float) -> None:
+        """Set ``identity.max_delegation_seconds`` for the process.
+
+        Args:
+            seconds: How long work a request causes may act as its caller.
+
+        Raises:
+            ConfigError: When *seconds* is not a finite number above zero.
+        """
+        global _max_delegation_seconds
+        try:
+            _max_delegation_seconds = msgspec.convert(seconds, PositiveSeconds)
+        except msgspec.ValidationError as error:
+            raise ConfigError(
+                f"identity.max_delegation_seconds must be a finite number above zero, got {seconds}"
+            ) from error
+
+    @classmethod
+    @contextmanager
+    def as_dispatcher(
+        cls, delegation: Delegation, trace_id: str | None
+    ) -> Generator[Identity | None]:
+        """Act as the dispatcher's identity until its deadline, in *trace_id*, then restore both.
+
+        A caller with no deadline gets ``now + identity.max_delegation_seconds``.
+        A deadline already past refuses the execution.
+
+        Args:
+            delegation: The dispatcher and the deadline carried by the message.
+            trace_id: The dispatch's trace. An empty or absent value leaves the
+                current trace in place.
+
+        Yields:
+            The dispatcher, or ``None`` for a dispatch without a caller.
+        """
+        with (
+            cls.as_transport_caller(delegation.caller, until=delegation.until),
+            active_trace_id(trace_id or None),
+        ):
+            yield delegation.caller
+
+    def pinned_for(self, identity: Identity | None, work: object, what: str) -> IdentityContext:
         """Return *identity* pinned for *work* over this caller and deadline: the rule of a switch.
 
         - The same subject as the caller acting keeps its deadline, and is
@@ -115,52 +222,22 @@ class Acting(msgspec.Struct, frozen=True, gc=False):
             The value the work installs.
 
         Raises:
-            DelegationExpired: Acting as the subject acting past its deadline.
+            DelegationExpired: When acting as the subject acting past its deadline.
         """
         caller = self.caller
         if identity is None or caller is None or identity.subject != caller.subject:
-            pinned = Acting.delegated(identity, work=work)
+            pinned = IdentityContext.delegated(identity, work=work)
         else:
             in_time = time.time() <= self.deadline
             if not in_time:
                 self.refuse_expired()
-            pinned = Acting(identity, identity, self.deadline, work)
+            pinned = IdentityContext(identity, identity, self.deadline, work)
         if identity is not caller and (caller is not None or self.work is not None):
             self.report_switch(identity, what)
         return pinned
 
-    def resumed(self, delegation: Delegation) -> Delegation | None:
-        """Return what queued work installs here to resume *delegation*, or ``None`` for nothing.
-
-        - No caller: none installed, or no caller over an authenticated one.
-        - Another caller than this one: *delegation* as is.
-        - This caller, inside work: nothing, the work's delegation governing.
-        - This caller, outside work: *delegation* ending at this caller's
-          deadline when that comes first.
-
-        Args:
-            delegation: The dispatcher's caller and deadline.
-
-        Returns:
-            The delegation to install, or ``None``.
-
-        Raises:
-            DelegationExpired: Inside work acting as the dispatcher, past the
-                captured deadline.
-        """
-        caller, until = delegation
-        if caller is None:
-            return NO_DELEGATION if self.effective.is_authenticated else None
-        if caller != self.caller:
-            return delegation
-        if self.work is not None:
-            if until is not None and until < self.deadline:
-                Acting(caller, caller, until, self.work).refuse_expired()
-            return None
-        return Delegation.of(caller, self.deadline if until is None else min(until, self.deadline))
-
     def refuse_expired(self) -> None:
-        """Refuse acting as this caller past its deadline, logging ``delegation_expired``.
+        """Refuse acting as this caller past its deadline, logging the expiry.
 
         Raises:
             DelegationExpired: When a caller acts past its deadline.
@@ -168,15 +245,16 @@ class Acting(msgspec.Struct, frozen=True, gc=False):
         in_time = time.time() <= self.deadline
         if not in_time:
             error = DelegationExpired()
-            _log.warning("delegation_expired", guidance=str(error))
+            _log.warning(IdentityEvent.DELEGATION_EXPIRED)
             raise error
 
     def report_switch(self, identity: Identity | None, what: str) -> None:
-        """Log that *what* acts as *identity* instead of this caller, and record it on the span.
+        """Log that *what* acts as *identity* instead of this caller.
 
-        Nothing is reported when *identity* equals this caller. Subjects and
-        roles only, never an identity's attributes or credentials:
-        ``attributes_changed`` flags two callers whose attributes differ.
+        Nothing is reported when *identity* equals this caller. The record names
+        both callers by their ``user.hash`` and their roles, never by subject,
+        attributes or credentials: ``attributes_changed`` flags two callers whose
+        attributes differ. The span is not annotated: spans never carry who acts.
 
         Args:
             identity: The identity acting from it on; ``None`` for no caller.
@@ -186,146 +264,70 @@ class Acting(msgspec.Struct, frozen=True, gc=False):
         previous = self.caller
         if identity == previous:
             return
-        from loom.core.observability.span import annotate_current_span
-
         from_subject = getattr(previous, "subject", None)
         to_subject = getattr(identity, "subject", None)
+        hasher = SubjectHasher.installed()
         _log.warning(
-            "identity_switched",
-            from_subject=from_subject,
-            to_subject=to_subject,
-            from_roles=getattr(previous, "roles", None),
-            to_roles=getattr(identity, "roles", None),
-            attributes_changed=(
-                previous is not None
+            IdentityEvent.CALLER_SWITCHED,
+            extra={
+                **hasher.fields(from_subject, IdentityKey.PREVIOUS_USER_HASH),
+                **hasher.fields(to_subject),
+                IdentityKey.ROLES_FROM: getattr(previous, "roles", None),
+                IdentityKey.ROLES_TO: getattr(identity, "roles", None),
+                IdentityKey.ATTRIBUTES_CHANGED: previous is not None
                 and identity is not None
-                and previous.attributes != identity.attributes
-            ),
-            use_case=what,
-            trace_id=get_trace_id(),
+                and previous.attributes != identity.attributes,
+                LogField.USE_CASE: what,
+            },
         )
-        annotate_current_span(
-            {
-                "loom.identity.switched_from": from_subject or "",
-                "loom.identity.switched_to": to_subject or "",
-            }
-        )
+
+
+class _TransportCaller:
+    """Own the caller installation and restore it if reporting or the body raises."""
+
+    __slots__ = ("_context_type", "_identity", "_token", "_until")
+
+    def __init__(
+        self, context_type: type[IdentityContext], identity: Identity | None, until: float | None
+    ) -> None:
+        self._context_type = context_type
+        self._identity = identity
+        self._until = until
+        self._token: Token[IdentityContext] | None = None
+
+    def __enter__(self) -> None:
+        if self._token is not None:
+            raise RuntimeError("This transport caller is already installed")
+        identity = self._identity
+        token = _acting.set(self._context_type.delegated(identity, until=self._until))
+        self._token = token
+        try:
+            previous = token.old_value
+            if previous is not Token.MISSING:
+                if previous.work is not None:
+                    raise IdentityFixed()
+                if previous.caller is not None and previous.caller is not identity:
+                    previous.report_switch(identity, "transport")
+        except BaseException:
+            _acting.reset(token)
+            self._token = None
+            raise
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        token = self._token
+        if token is not None:
+            _acting.reset(token)
+            self._token = None
 
 
 DEFAULT_MAX_DELEGATION_SECONDS = 3600.0
 """Default of ``identity.max_delegation_seconds``: one hour of delegated work per request."""
 
-_NO_ONE = Acting(ANONYMOUS, None, math.inf, None)
-_acting: ContextVar[Acting] = ContextVar("loom_acting_identity", default=_NO_ONE)
+_NO_ONE = IdentityContext(ANONYMOUS, None, math.inf, None)
+_acting: ContextVar[IdentityContext] = ContextVar("loom_acting_identity", default=_NO_ONE)
 _max_delegation_seconds = DEFAULT_MAX_DELEGATION_SECONDS
-
-
-def configure_delegation(seconds: float) -> None:
-    """Set ``identity.max_delegation_seconds`` for the process.
-
-    Args:
-        seconds: How long work a request causes may act as its caller.
-
-    Raises:
-        ConfigError: When *seconds* is not a finite number above zero.
-    """
-    global _max_delegation_seconds
-    try:
-        _max_delegation_seconds = msgspec.convert(seconds, PositiveSeconds)
-    except msgspec.ValidationError as error:
-        raise ConfigError(
-            f"identity.max_delegation_seconds must be a finite number above zero, got {seconds}"
-        ) from error
-
-
-def current_identity() -> Identity:
-    """Return the acting identity, or :data:`~loom.core.identity.identity.ANONYMOUS`.
-
-    Never returns ``None``: with no caller it yields ``ANONYMOUS``, so
-    consumers cannot accidentally treat "unknown" as "authorized".
-
-    Returns:
-        The acting identity, or the anonymous one.
-    """
-    return _acting.get().effective
-
-
-def current_caller() -> Identity | None:
-    """Return the acting identity, or ``None`` when no caller acts.
-
-    ``None`` (no caller) differs from
-    :data:`~loom.core.identity.identity.ANONYMOUS` (an explicit anonymous
-    caller).
-
-    Returns:
-        The acting identity, or ``None``.
-    """
-    return _acting.get().caller
-
-
-def set_identity(identity: Identity | None, *, until: float | None = None) -> Token[Acting]:
-    """Install the caller a transport verified, for the current context.
-
-    Replacing a different caller is a switch, logged
-    (``identity_switched``).
-
-    Args:
-        identity: Verified identity produced by an authentication mechanism;
-            ``None`` installs no caller.
-        until: The deadline of the delegation it resumes (a job envelope, a
-            queued dispatch), clamped to ``now +
-            identity.max_delegation_seconds``; none starts one of that
-            length (a request).
-
-    Returns:
-        A :class:`~contextvars.Token` that must be passed to
-        :func:`reset_identity` in a ``finally`` block.
-
-    Raises:
-        IdentityFixed: Inside work, including a task that outlived it.
-
-    Example::
-
-        token = set_identity(identity)
-        try:
-            await handle_request()
-        finally:
-            reset_identity(token)
-    """
-    token = _acting.set(Acting.delegated(identity, until=until))
-    previous = token.old_value
-    if previous is Token.MISSING:
-        return token
-    if previous.work is not None:
-        _acting.reset(token)
-        raise IdentityFixed()
-    if previous.caller is not None and previous.caller is not identity:
-        try:
-            previous.report_switch(identity, "transport")
-        except BaseException:
-            _acting.reset(token)
-            raise
-    return token
-
-
-def reset_identity(token: Token[Acting]) -> None:
-    """Restore the identity active before the matching :func:`set_identity`.
-
-    Args:
-        token: Token returned by the corresponding :func:`set_identity` call.
-    """
-    _acting.reset(token)
-
-
-def captured_delegation() -> Delegation:
-    """Return the caller acting and its deadline, as work dispatched now captures them.
-
-    A plain read. An unauthenticated caller (``ANONYMOUS``) is captured as no
-    caller, the job wire's policy, in every backend.
-
-    Returns:
-        The authenticated caller and its deadline, or no caller and no
-        deadline.
-    """
-    acting = _acting.get()
-    return Delegation.of(acting.caller, acting.deadline)

@@ -7,9 +7,9 @@ backends.
 ## What it covers
 
 - Polars and Spark pipeline declarations
-- Delta Lake read/write modes (`replace`, `upsert`, `replace_partitions`)
+- Delta Lake read/write modes (`replace`, `upsert`, `replace_partitions`, `replace_by`)
 - Cloud storage configuration (S3, GCS, Azure) via `fsspec`
-- File aliases with `FromFile.alias` / `IntoFile.alias`
+- File aliases with `FromFile.from_alias` / `IntoFile.from_alias`
 - Observability and run sinks
 - Integration tests with `PolarsStepRunner` and `SparkTestSession`
 

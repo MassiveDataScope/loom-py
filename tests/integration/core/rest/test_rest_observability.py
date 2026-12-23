@@ -6,11 +6,11 @@ Verifies that:
   - A missing header causes the middleware to generate a valid trace-id.
   - Error response bodies carry the same ``trace_id`` that was set by the
     middleware (end-to-end correlation).
-  - ``ObservabilityRuntime.span()`` emits START → END/ERROR events to every
+  - ``Observability.span()`` emits START → END/ERROR events to every
     observer wired into the REST layer.
 
 Infrastructure:
-    - Full ``create_fastapi_app`` stack with ``TraceIdMiddleware``
+    - FastAPI request stack with ``TraceIdMiddleware``
     - ``HttpTestHarness`` for repository injection
     - ``InMemoryRepository`` (zero-dependency)
     - In-process ``_RecordingObserver`` for span event assertions
@@ -18,26 +18,9 @@ Infrastructure:
 
 from __future__ import annotations
 
-from fastapi.testclient import TestClient
-
-from loom.core.bootstrap.bootstrap import bootstrap_app
 from loom.core.errors import NotFound
 from loom.core.observability.event import EventKind, LifecycleEvent, Scope
-from loom.core.observability.runtime import ObservabilityRuntime
-from loom.rest.compiler import RouteSources
-from loom.rest.fastapi.app import create_fastapi_app
-from loom.rest.middleware import TraceIdMiddleware
-from loom.testing import HttpTestHarness, InMemoryRepository
-from tests.integration.fake_repo.product.interface import ProductRestInterface
-from tests.integration.fake_repo.product.model import Product
-from tests.integration.fake_repo.product.use_cases import (
-    CreateProductUseCase,
-    DeleteProductUseCase,
-    FindProductByNameUseCase,
-    GetProductUseCase,
-    ListProductsUseCase,
-    UpdateProductUseCase,
-)
+from tests.integration.core.rest.doubles import ObservedClient
 
 
 class _RecordingObserver:
@@ -48,49 +31,11 @@ class _RecordingObserver:
         self.events.append(event)
 
 
-def _build_full_stack_client(
-    repo: InMemoryRepository[Product] | None = None,
-    error_on: tuple[str, Exception] | None = None,
-    observer: _RecordingObserver | None = None,
-) -> TestClient:
-    """Build a TestClient with TraceIdMiddleware and optional observability."""
-    harness = HttpTestHarness()
-    harness.inject_repo(Product, repo or InMemoryRepository(Product))
-    if error_on is not None:
-        method, exc = error_on
-        harness.force_error(Product, method, exc)
-
-    use_cases = [
-        CreateProductUseCase,
-        GetProductUseCase,
-        UpdateProductUseCase,
-        DeleteProductUseCase,
-        ListProductsUseCase,
-        FindProductByNameUseCase,
-    ]
-    result = bootstrap_app(
-        config=object(),
-        use_cases=use_cases,
-        modules=[harness._build_module()],
-    )
-    runtime = ObservabilityRuntime([observer]) if observer else ObservabilityRuntime.noop()
-    app = create_fastapi_app(
-        result,
-        RouteSources(python=[ProductRestInterface]),
-        observability_runtime=runtime,
-        middleware=[TraceIdMiddleware],
-    )
-    return TestClient(app, raise_server_exceptions=False)
-
-
-# ---------------------------------------------------------------------------
-# Trace-id header propagation
-# ---------------------------------------------------------------------------
-
-
 class TestTraceIdPropagation:
-    def test_client_trace_id_echoed_in_response_header(self) -> None:
-        client = _build_full_stack_client()
+    def test_client_trace_id_echoed_in_response_header(
+        self, observed_client: ObservedClient
+    ) -> None:
+        client = observed_client()
 
         resp = client.post(
             "/products/",
@@ -101,8 +46,10 @@ class TestTraceIdPropagation:
         assert resp.status_code == 201
         assert resp.headers.get("x-request-id") == "my-trace-123"
 
-    def test_missing_header_generates_trace_id_in_response(self) -> None:
-        client = _build_full_stack_client()
+    def test_missing_header_generates_trace_id_in_response(
+        self, observed_client: ObservedClient
+    ) -> None:
+        client = observed_client()
 
         resp = client.post("/products/", json={"name": "Widget", "price": 10.0})
 
@@ -111,8 +58,8 @@ class TestTraceIdPropagation:
         assert trace_id is not None
         assert len(trace_id) > 0
 
-    def test_each_request_gets_distinct_trace_id(self) -> None:
-        client = _build_full_stack_client()
+    def test_each_request_gets_distinct_trace_id(self, observed_client: ObservedClient) -> None:
+        client = observed_client()
 
         resp1 = client.post("/products/", json={"name": "A", "price": 1.0})
         resp2 = client.post("/products/", json={"name": "B", "price": 2.0})
@@ -126,8 +73,8 @@ class TestTraceIdPropagation:
 
 
 class TestTraceIdInErrorBody:
-    def test_error_body_carries_propagated_trace_id(self) -> None:
-        client = _build_full_stack_client(error_on=("get_by_id", NotFound("Product", id=1)))
+    def test_error_body_carries_propagated_trace_id(self, observed_client: ObservedClient) -> None:
+        client = observed_client(read_error=NotFound("Product", id=1))
 
         resp = client.get(
             "/products/1",
@@ -138,8 +85,10 @@ class TestTraceIdInErrorBody:
         detail = resp.json()["detail"]
         assert detail["trace_id"] == "error-trace-xyz"
 
-    def test_error_body_has_non_null_trace_id_without_header(self) -> None:
-        client = _build_full_stack_client(error_on=("get_by_id", NotFound("Product", id=99)))
+    def test_error_body_has_non_null_trace_id_without_header(
+        self, observed_client: ObservedClient
+    ) -> None:
+        client = observed_client(read_error=NotFound("Product", id=99))
 
         resp = client.get("/products/99")
 
@@ -149,14 +98,14 @@ class TestTraceIdInErrorBody:
 
 
 # ---------------------------------------------------------------------------
-# ObservabilityRuntime span events through REST layer
+# Observability span events through REST layer
 # ---------------------------------------------------------------------------
 
 
 class TestSpanEventsFromRESTLayer:
-    def test_successful_request_emits_start_then_end(self) -> None:
+    def test_successful_request_emits_start_then_end(self, observed_client: ObservedClient) -> None:
         observer = _RecordingObserver()
-        client = _build_full_stack_client(observer=observer)
+        client = observed_client(observer=observer)
 
         resp = client.post("/products/", json={"name": "Widget", "price": 10.0})
 
@@ -166,10 +115,10 @@ class TestSpanEventsFromRESTLayer:
         assert EventKind.END in kinds
         assert EventKind.ERROR not in kinds
 
-    def test_failed_request_emits_start_then_error(self) -> None:
+    def test_failed_request_emits_start_then_error(self, observed_client: ObservedClient) -> None:
         observer = _RecordingObserver()
-        client = _build_full_stack_client(
-            error_on=("get_by_id", NotFound("Product", id=1)),
+        client = observed_client(
+            read_error=NotFound("Product", id=1),
             observer=observer,
         )
 
@@ -180,17 +129,17 @@ class TestSpanEventsFromRESTLayer:
         assert EventKind.START in kinds
         assert EventKind.ERROR in kinds
 
-    def test_span_scope_is_use_case(self) -> None:
+    def test_span_scope_is_use_case(self, observed_client: ObservedClient) -> None:
         observer = _RecordingObserver()
-        client = _build_full_stack_client(observer=observer)
+        client = observed_client(observer=observer)
 
         client.post("/products/", json={"name": "Widget", "price": 10.0})
 
         assert all(e.scope == Scope.USE_CASE for e in observer.events)
 
-    def test_end_event_has_positive_duration_ms(self) -> None:
+    def test_end_event_has_positive_duration_ms(self, observed_client: ObservedClient) -> None:
         observer = _RecordingObserver()
-        client = _build_full_stack_client(observer=observer)
+        client = observed_client(observer=observer)
 
         client.post("/products/", json={"name": "Widget", "price": 10.0})
 
@@ -199,40 +148,20 @@ class TestSpanEventsFromRESTLayer:
         assert end_events[0].duration_ms is not None
         assert end_events[0].duration_ms >= 0
 
-    def test_span_name_matches_use_case_class(self) -> None:
+    def test_span_name_matches_use_case_class(self, observed_client: ObservedClient) -> None:
         observer = _RecordingObserver()
-        client = _build_full_stack_client(observer=observer)
+        client = observed_client(observer=observer)
 
         client.post("/products/", json={"name": "Widget", "price": 10.0})
 
         assert all(e.name == "CreateProductUseCase" for e in observer.events)
 
-    def test_broken_observer_does_not_break_request(self) -> None:
+    def test_broken_observer_does_not_break_request(self, observed_client: ObservedClient) -> None:
         class _BrokenObserver:
             def on_event(self, event: LifecycleEvent) -> None:
                 raise RuntimeError("observer crash")
 
-        harness = HttpTestHarness()
-        harness.inject_repo(Product, InMemoryRepository(Product))
-        use_cases = [
-            CreateProductUseCase,
-            GetProductUseCase,
-            UpdateProductUseCase,
-            DeleteProductUseCase,
-            ListProductsUseCase,
-            FindProductByNameUseCase,
-        ]
-        result = bootstrap_app(
-            config=object(), use_cases=use_cases, modules=[harness._build_module()]
-        )
-        runtime = ObservabilityRuntime([_BrokenObserver()])
-        app = create_fastapi_app(
-            result,
-            RouteSources(python=[ProductRestInterface]),
-            observability_runtime=runtime,
-            middleware=[TraceIdMiddleware],
-        )
-        client = TestClient(app, raise_server_exceptions=False)
+        client = observed_client(observer=_BrokenObserver())
 
         resp = client.post("/products/", json={"name": "Widget", "price": 10.0})
 

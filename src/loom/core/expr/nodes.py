@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from typing import Any, TypeAlias
 
 from loom.core.model import LoomFrozenStruct
@@ -20,6 +21,38 @@ class BoolOps:
 
     def __invert__(self) -> NotExpr:
         return NotExpr(operand=self)
+
+
+class CompareOps(BoolOps):
+    """Comparison and membership operators for a reference that builds expression nodes.
+
+    A subclass defines ``__hash__``, because ``__eq__`` builds a node instead of comparing.
+    """
+
+    def __eq__(self, other: object) -> EqExpr:  # type: ignore[override]  # ty: ignore[incompatible-method-override]
+        return EqExpr(left=self, right=other)
+
+    def __ne__(self, other: object) -> NeExpr:  # type: ignore[override]  # ty: ignore[incompatible-method-override]
+        return NeExpr(left=self, right=other)
+
+    def __gt__(self, other: object) -> GtExpr:
+        return GtExpr(left=self, right=other)
+
+    def __ge__(self, other: object) -> GeExpr:
+        return GeExpr(left=self, right=other)
+
+    def __lt__(self, other: object) -> LtExpr:
+        return LtExpr(left=self, right=other)
+
+    def __le__(self, other: object) -> LeExpr:
+        return LeExpr(left=self, right=other)
+
+    def isin(self, values: Any) -> InExpr:
+        """Return the membership expression ``ref IN values``.
+
+        A one-shot iterator is read once here, so every reader of the node sees the same values.
+        """
+        return InExpr(ref=self, values=tuple(values) if isinstance(values, Iterator) else values)
 
 
 class EqExpr(LoomFrozenStruct, BoolOps, frozen=True):
@@ -118,6 +151,7 @@ __all__ = [
     "AndExpr",
     "BetweenExpr",
     "BoolOps",
+    "CompareOps",
     "EqExpr",
     "ExprNode",
     "GeExpr",

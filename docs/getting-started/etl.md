@@ -24,15 +24,10 @@ the Python version; on Python 3.13 or later these extras resolve without Spark.
 from datetime import date
 
 import polars as pl
-from loom.etl import (
-    ETLParams,
-    ETLStep,
-    ETLProcess,
-    ETLPipeline,
-    ETLRunner,
-    FromTable,
-    IntoTable,
-)
+from loom.etl.declarative.source import FromTable
+from loom.etl.declarative.target import IntoTable
+from loom.etl.pipeline import ETLParams, ETLStep, ETLProcess, ETLPipeline
+from loom.etl.runner import ETLRunner
 
 
 class DailyParams(ETLParams):
@@ -72,8 +67,9 @@ Every `IntoTable` target declares exactly one write mode by chaining a method.
 |------|--------------|---------|
 | `append` | Add rows to the table | `IntoTable("staging.orders").append()` |
 | `replace` | Full overwrite | `IntoTable("staging.orders").replace()` |
-| `replace_partitions` | Overwrite only partitions present in the batch | `IntoTable("staging.orders").replace_partitions("year", "month")` |
-| `replace_partition` | Overwrite a single known partition | `IntoTable("staging.orders").replace_partition(year=params.run_date.year)` |
+| `replace_partitions` | Overwrite the physical partitions present in the batch | `IntoTable("staging.orders").replace_partitions("year", "month")` |
+| `replace_partitions` | Overwrite a single known physical partition | `IntoTable("staging.orders").replace_partitions(values={"year": params.run_date.year})` |
+| `replace_by` | Overwrite the rows whose column values appear in the batch | `IntoTable("staging.orders").replace_by("day")` |
 | `replace_where` | Overwrite rows matching a predicate | `IntoTable("staging.orders").replace_where(col("date") == params.run_date)` |
 | `upsert` | Merge on key columns | `IntoTable("staging.orders").upsert(keys=("order_id",))` |
 | `update` | Update matching rows only — never inserts | `IntoTable("staging.orders").update(keys=("order_id",))` |
@@ -109,7 +105,7 @@ observability:
 ```
 
 ```python
-from loom.etl import ETLRunner
+from loom.etl.runner import ETLRunner
 
 runner = ETLRunner.from_yaml("config/etl.yaml")
 ```
@@ -130,11 +126,15 @@ storage:
 ```
 
 ```python
-from loom.etl import ETLStep, FromFile, IntoFile, Format
+from loom.etl.declarative import Format
+from loom.etl.declarative.source import FromFile
+from loom.etl.declarative.target import IntoFile
+from loom.etl.pipeline import ETLStep
+
 
 class LoadEvents(ETLStep[DailyParams]):
-    events = FromFile.alias("events_raw", format=Format.CSV)
-    target = IntoFile.alias("exports_daily", format=Format.PARQUET)
+    events = FromFile.from_alias("events_raw", format=Format.CSV)
+    target = IntoFile.from_alias("exports_daily", format=Format.PARQUET)
 
     def execute(self, params: DailyParams, *, events: pl.LazyFrame) -> pl.LazyFrame:
         return events

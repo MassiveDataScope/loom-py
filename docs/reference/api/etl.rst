@@ -8,8 +8,10 @@ Entrypoints and Runtime Contracts
    :toctree: generated
 
    loom.etl.runner
+   loom.etl.deployment
    loom.etl.compiler
-   loom.etl.runtime
+   loom.etl.executor
+   loom.etl.ports
 
 Declarative Authoring
 ---------------------
@@ -18,6 +20,9 @@ Declarative Authoring
    :toctree: generated
 
    loom.etl.declarative
+   loom.etl.declarative.source
+   loom.etl.declarative.target
+   loom.etl.declarative.expr
    loom.etl.pipeline
    loom.etl.schema
 
@@ -28,8 +33,10 @@ Execution Infrastructure
    :toctree: generated
 
    loom.etl.storage
-   loom.etl.checkpoint
+   loom.etl.temp
    loom.etl.lineage
+   loom.etl.lineage.sinks
+   loom.etl.event
    loom.etl.maintenance
 
 Backends
@@ -38,9 +45,10 @@ Backends
 .. autosummary::
    :toctree: generated
 
-   loom.etl.backends._historify
-   loom.etl.backends.polars
-   loom.etl.backends.spark
+   loom.etl.engines.polars.engine
+   loom.etl.engines.polars.dtype
+   loom.etl.engines.spark.engine
+   loom.etl.engines.spark.dtype
 
 Testing
 -------

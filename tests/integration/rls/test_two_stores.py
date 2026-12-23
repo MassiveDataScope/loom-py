@@ -22,28 +22,28 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.pool import QueuePool
 
-from loom.core.authz import Scope
-from loom.core.authz.elevation import ElevationSink, elevated_scopes, elevation_scope
+from loom.core.authz import AuthzPolicy, ElevableScope, Scope
+from loom.core.authz.elevation import ElevationFrame, ElevationSink
 from loom.core.config import ConfigContext, ConfigError
 from loom.core.di.container import LoomContainer
 from loom.core.errors import UndeclaredStoreWrite
-from loom.core.identity import Identity, current_identity, reset_identity, set_identity
+from loom.core.identity import Identity, IdentityContext
 from loom.core.identity.identity import ANONYMOUS
-from loom.core.persistence import PersistenceWiring
-from loom.core.persistence.elevation import (
+from loom.core.stores import StoreWiring
+from loom.core.stores.catalog import DEFAULT_STORE, StoreKey, store_binding
+from loom.core.stores.elevation import (
     ElevableScopeInSeveralStores,
     ScopedElevationSink,
     StoreElevation,
 )
-from loom.core.persistence.stores import DEFAULT_STORE, StoreKey, store_binding
-from loom.core.repository.abc import CursorCodec
-from loom.core.repository.sqlalchemy.backend import SQLAlchemyBackend
-from loom.core.repository.sqlalchemy.repository import RepositorySQLAlchemy
-from loom.core.repository.sqlalchemy.rls import elevate
-from loom.core.repository.sqlalchemy.session_manager import SessionManager
-from loom.core.uow.abc import UnitOfWork
-from loom.core.uow.coordinator import OrderedCommits
-from loom.core.uow.scope import Frame, current_scope, invocation
+from loom.core.stores.repository import CursorCodec
+from loom.core.stores.uow.abc import UnitOfWork
+from loom.core.stores.uow.coordinator import OrderedCommits
+from loom.core.stores.uow.scope import Frame, InvocationScope
+from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin
+from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
+from loom.stores.sqlalchemy.session_manager import SessionManager
+from loom.testing import make
 from tests.helpers.persistence import build_backend
 from tests.integration.agnosticism import notes
 from tests.integration.rls.conftest import (
@@ -55,8 +55,6 @@ from tests.integration.rls.conftest import (
     U2,
     ScopedDatabase,
     StoreFactory,
-    execute,
-    scalar,
     store_section,
 )
 
@@ -100,17 +98,19 @@ class TwoServers:
             {
                 "app": {"name": "two_stores"},
                 "stores": {
-                    key: _section(database, urls.get(key), external=key not in unscoped)
-                    for key, database in self.databases.items()
+                    **{
+                        key: _section(database, urls.get(key), external=key not in unscoped)
+                        for key, database in self.databases.items()
+                    },
+                    "settings": {"cursors": {"signing": "ephemeral"}},
                 },
-                "persistence": {"cursors": {"signing": "ephemeral"}},
             }
         )
 
     async def row_counts(self) -> dict[StoreKey, int]:
         """Every store's row count, read through its bypass user."""
         return {
-            key: await scalar(database.bypass, f"SELECT count(*) FROM {database.schema}.notes")
+            key: await database.bypass_user.scalar(f"SELECT count(*) FROM {database.schema}.notes")
             for key, database in self.databases.items()
         }
 
@@ -134,10 +134,31 @@ async def two_servers(create_store: StoreFactory) -> TwoServers:
             for owner, bodies in SEEDS[key].items()
             for body in bodies
         )
-        await execute(
-            database.bypass, f"INSERT INTO {schema}.notes (owner_id, editor, body) VALUES {rows}"
+        await database.bypass_user.execute(
+            f"INSERT INTO {schema}.notes (owner_id, editor, body) VALUES {rows}"
         )
     return TwoServers(databases)
+
+
+class _AuditNote(notes.Note):
+    __tablename__ = notes.Note.__tablename__
+    __store__ = AUDIT
+
+
+class _AuditNoteItem(notes.NoteItem):
+    __tablename__ = notes.NoteItem.__tablename__
+    __store__ = AUDIT
+
+
+class _AuditNoteEvent(notes.NoteEvent):
+    __tablename__ = notes.NoteEvent.__tablename__
+    __store__ = AUDIT
+
+
+_STORE_MODELS = {
+    DEFAULT_STORE: notes.MODELS,
+    AUDIT: (_AuditNote, _AuditNoteItem, _AuditNoteEvent),
+}
 
 
 @dataclass(frozen=True)
@@ -145,10 +166,31 @@ class Store:
     """One store as its backend wires it: the wiring, its session manager and a repository."""
 
     key: StoreKey
-    wiring: PersistenceWiring
+    wiring: StoreWiring
     manager: SessionManager
-    notes: RepositorySQLAlchemy
+    notes: SQLAlchemyRepository
     elevation: StoreElevation | None
+
+    @classmethod
+    def from_config(
+        cls, ctx: ConfigContext, key: StoreKey, note_model: type[notes.Note], *related_models: type
+    ) -> Store:
+        models = (note_model, *related_models)
+        wiring = build_backend(SQLAlchemyStorePlugin(), ctx, models, store=key)
+        wiring.prepare_models(models)
+        container = LoomContainer()
+        wiring.repo_registration_module(container)
+        manager = container.resolve(store_binding(SessionManager, key))
+        repository = SQLAlchemyRepository(
+            manager, note_model, cursor_codec=container.resolve(CursorCodec)
+        )
+        return cls(
+            key=key,
+            wiring=wiring,
+            manager=manager,
+            notes=repository,
+            elevation=wiring.elevation,
+        )
 
     def unit_of_work(self) -> UnitOfWork:
         factory = self.wiring.uow_factory
@@ -156,12 +198,11 @@ class Store:
             raise RuntimeError(f"store {self.key!r} serves no unit of work")
         return factory.create()
 
-    @property
-    def sink(self) -> ElevationSink:
+    def sink(self, policy: AuthzPolicy | None) -> ElevationSink:
         """The composition's sink over this store alone, from the elevation its wiring exposes."""
         if self.elevation is None:
             raise RuntimeError(f"store {self.key!r} exposes no elevation")
-        return ScopedElevationSink({self.key: self.elevation})
+        return ScopedElevationSink({self.key: self.elevation}, policy)
 
     def checked_out(self) -> int:
         pool = self.manager.engine.sync_engine.pool
@@ -170,33 +211,15 @@ class Store:
         return pool.checkedout()
 
 
-def _build(ctx: ConfigContext, key: StoreKey) -> Store:
-    wiring = build_backend(SQLAlchemyBackend(), ctx, notes.MODELS, store=key)
-    wiring.prepare_models(notes.MODELS)
-    container = LoomContainer()
-    wiring.repo_registration_module(container)
-    manager = container.resolve(store_binding(SessionManager, key))
-    repository = RepositorySQLAlchemy(
-        manager, notes.Note, cursor_codec=container.resolve(CursorCodec)
-    )
-    return Store(
-        key=key,
-        wiring=wiring,
-        manager=manager,
-        notes=repository,
-        elevation=wiring.elevation,
-    )
-
-
 @asynccontextmanager
 async def _wired(ctx: ConfigContext) -> AsyncIterator[dict[StoreKey, Store]]:
     """Both stores built from one catalog, not started; their engines disposed after."""
-    stores = {key: _build(ctx, key) for key in STORES}
+    stores = {key: Store.from_config(ctx, key, *_STORE_MODELS[key]) for key in STORES}
     try:
         yield stores
     finally:
         for store in stores.values():
-            await store.manager.dispose()
+            await store.manager.close()
 
 
 @asynccontextmanager
@@ -213,11 +236,8 @@ async def _as(subject: str | None, call: Callable[[], Awaitable[T]]) -> T:
     """Run *call* as *subject*, anonymous when ``None``."""
     if subject is None:
         return await call()
-    token = set_identity(Identity(subject=subject))
-    try:
+    with IdentityContext.as_transport_caller(make(Identity, subject=subject)):
         return await call()
-    finally:
-        reset_identity(token)
 
 
 def _active(store: Store) -> AsyncSession:
@@ -278,8 +298,7 @@ async def _write_both(outer: Store, inner: Store) -> None:
 async def _force_row_security(database: ScopedDatabase, *, force: bool) -> None:
     """Force or unforce row-level security on the notes table, past the guard's event trigger."""
     schema = database.schema
-    await execute(
-        database.superuser,
+    await database.superuser_user.execute(
         f"ALTER EVENT TRIGGER loom_guard_{schema}_ddl DISABLE",
         f"ALTER TABLE {schema}.notes {'' if force else 'NO '}FORCE ROW LEVEL SECURITY",
         f"ALTER EVENT TRIGGER loom_guard_{schema}_ddl ENABLE ALWAYS",
@@ -295,43 +314,6 @@ def _both(stores: Mapping[StoreKey, Store]) -> OrderedCommits:
     """One coordinator over both stores, as the composition builds it."""
     factories = {key: store.wiring.uow_factory for key, store in stores.items()}
     return OrderedCommits({key: f for key, f in factories.items() if f is not None})
-
-
-async def _flags_after_elevating(stores: Mapping[StoreKey, Store], elevated: StoreKey) -> Any:
-    """Elevate ``editor`` with *elevated*'s wired sink once both stores' transactions began.
-
-    Both transactions are open before ``elevate()``, so the flag can reach
-    them only through the sink, never through the session-settings provider.
-    """
-    async with (
-        invocation(_both(stores)) as scope,
-        scope.frame(Frame(DEFAULT_STORE, frozenset({AUDIT}))),
-    ):
-        for store in stores.values():
-            await _active(store).execute(OWNER)
-        async with elevation_scope(owns_transaction=True, sink=stores[elevated].sink):
-            await elevate("editor", DECISION, at=Scope.of(U1))
-            return {
-                key: (await _active(store).execute(EDITOR_FLAG)).scalar_one()
-                for key, store in stores.items()
-            }
-
-
-async def _provider_flag_after_elevating(
-    stores: Mapping[StoreKey, Store], elevated: StoreKey
-) -> str:
-    """Elevate ``editor`` before *elevated*'s transaction begins; read its flag.
-
-    No transaction is open at ``elevate()``, so the sink sets nothing and the
-    flag can only come from the session-settings provider when it begins.
-    """
-    async with (
-        invocation(_both(stores)) as scope,
-        scope.frame(Frame(elevated)),
-        elevation_scope(owns_transaction=True, sink=stores[elevated].sink),
-    ):
-        await elevate("editor", DECISION, at=Scope.of(U1))
-        return str((await _active(stores[elevated]).execute(EDITOR_FLAG)).scalar_one())
 
 
 async def _session_setting_left_behind(store: Store) -> tuple[int, str]:
@@ -444,8 +426,7 @@ class TestTwoStores:
         async with _started(two_servers.context()) as stores:
             names = {key: store.manager.engine.url.database for key, store in stores.items()}
             foreign = {
-                key: await scalar(
-                    two_servers.databases[key].write,
+                key: await two_servers.databases[key].write_user.scalar(
                     "SELECT count(*) FROM pg_database WHERE datname = :name",
                     name=names[OTHER[key]],
                 )
@@ -467,7 +448,7 @@ class TestTwoStores:
             }
             checked_out = {key: store.checked_out() for key, store in stores.items()}
             residue = {key: await _residue(store) for key, store in stores.items()}
-            context = (current_scope(), current_identity())
+            context = (InvocationScope.find_current(), IdentityContext.current().effective)
 
         assert names[DEFAULT_STORE] != names[AUDIT]
         assert foreign == {DEFAULT_STORE: 0, AUDIT: 0}
@@ -476,7 +457,7 @@ class TestTwoStores:
         assert checked_out == {DEFAULT_STORE: 0, AUDIT: 0}
         assert residue == {DEFAULT_STORE: "", AUDIT: ""}
         assert context == (None, ANONYMOUS)
-        assert elevated_scopes() == frozenset()
+        assert ElevationFrame.active_scopes() == frozenset()
 
     async def test_concurrent_invocations_with_different_identities_share_no_settings_or_sessions(
         self,
@@ -534,12 +515,61 @@ class TestTwoStores:
         assert await two_servers.row_counts() == before
         assert before == {key: sum(map(len, SEEDS[key].values())) for key in STORES}
 
+    async def _flags_after_elevating(
+        self,
+        stores: Mapping[StoreKey, Store],
+        elevated: StoreKey,
+        notes_editor_scope: ElevableScope,
+    ) -> Any:
+        """Elevate ``editor`` with *elevated*'s wired sink once both stores' transactions began.
+
+        Both transactions are open before ``ElevableScope.elevate()``, so the flag can reach
+        them only through the sink, never through the session-settings provider.
+        """
+        async with (
+            InvocationScope.open(_both(stores)) as scope,
+            scope.frame(Frame(DEFAULT_STORE, frozenset({AUDIT}))),
+        ):
+            for store in stores.values():
+                await _active(store).execute(OWNER)
+            async with ElevationFrame.open(
+                owns_transaction=True, sink=stores[elevated].sink(notes_editor_scope.policy)
+            ):
+                await notes_editor_scope.elevate(DECISION, at=Scope.from_segments(U1))
+                return {
+                    key: (await _active(store).execute(EDITOR_FLAG)).scalar_one()
+                    for key, store in stores.items()
+                }
+
+    async def _provider_flag_after_elevating(
+        self,
+        stores: Mapping[StoreKey, Store],
+        elevated: StoreKey,
+        notes_editor_scope: ElevableScope,
+    ) -> str:
+        """Elevate ``editor`` before *elevated*'s transaction begins; read its flag.
+
+        No transaction is open at ``ElevableScope.elevate()``, so the sink sets nothing and the
+        flag can only come from the session-settings provider when it begins.
+        """
+        async with (
+            InvocationScope.open(_both(stores)) as scope,
+            scope.frame(Frame(elevated)),
+            ElevationFrame.open(
+                owns_transaction=True, sink=stores[elevated].sink(notes_editor_scope.policy)
+            ),
+        ):
+            await notes_editor_scope.elevate(DECISION, at=Scope.from_segments(U1))
+            return str((await _active(stores[elevated]).execute(EDITOR_FLAG)).scalar_one())
+
     @pytest.mark.parametrize("elevated", STORES)
     async def test_an_elevation_flag_is_set_on_its_own_store_s_session_only(
-        self, two_servers: TwoServers, elevated: StoreKey
+        self, two_servers: TwoServers, elevated: StoreKey, notes_editor_scope: ElevableScope
     ) -> None:
         async with _started(two_servers.context()) as stores:
-            flags = await _as(U1, lambda: _flags_after_elevating(stores, elevated))
+            flags = await _as(
+                U1, lambda: self._flags_after_elevating(stores, elevated, notes_editor_scope)
+            )
             residue = {key: await _residue(store) for key, store in stores.items()}
 
         assert flags == {elevated: "on", OTHER[elevated]: ""}
@@ -547,10 +577,13 @@ class TestTwoStores:
 
     @pytest.mark.parametrize("elevated", STORES)
     async def test_an_elevation_before_the_transaction_arrives_through_the_provider(
-        self, two_servers: TwoServers, elevated: StoreKey
+        self, two_servers: TwoServers, elevated: StoreKey, notes_editor_scope: ElevableScope
     ) -> None:
         async with _started(two_servers.context()) as stores:
-            flag = await _as(U1, lambda: _provider_flag_after_elevating(stores, elevated))
+            flag = await _as(
+                U1,
+                lambda: self._provider_flag_after_elevating(stores, elevated, notes_editor_scope),
+            )
 
         assert flag == "on"
 
@@ -562,7 +595,7 @@ class TestTwoStores:
             elevations = {k: s.elevation for k, s in stores.items() if s.elevation is not None}
             assert elevations.keys() == set(STORES)
             with pytest.raises(ElevableScopeInSeveralStores, match="stores audit, default"):
-                ScopedElevationSink(elevations)
+                ScopedElevationSink(elevations, None)
 
     @pytest.mark.parametrize("key", STORES)
     def test_the_pool_hands_the_same_connection_back(

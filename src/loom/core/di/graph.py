@@ -91,7 +91,7 @@ class DependencyPath:
             return ResolutionError(f"No binding registered for: {describe_key(key)}")
         return DependencyGraphError(f"{self}: no binding is registered for it")
 
-    def revisits(self) -> bool:
+    def has_revisit(self) -> bool:
         """Whether the end of this path is held earlier, since its last call edge.
 
         A call edge runs its target in another execution, so a loop through one builds.
@@ -119,152 +119,8 @@ class GraphAnalysis:
     graph: DependencyGraph
 
 
-Refusal = Callable[[Node, DependencyPath, "DependencyGraph"], str | None]
-"""One structural refusal: why the node ending the path is refused, or ``None``.
-
-A refusal reads the path only through whether a singleton holds its end and
-which nodes are on it.
-"""
-
-
-def _refuse_missing_binding(node: Node, path: DependencyPath, graph: DependencyGraph) -> str | None:
-    """A key reached from a root has no binding; a class never misses one."""
-    match node:
-        case KeyNode() if graph.scope(node) is None:
-            return "no binding is registered for it"
-    return None
-
-
-def _refuse_cycle(node: Node, path: DependencyPath, graph: DependencyGraph) -> str | None:
-    """The construction since the last call edge reaches a node it already holds."""
-    return "dependency cycle" if path.revisits() else None
-
-
-def _refuse_captive(node: Node, path: DependencyPath, graph: DependencyGraph) -> str | None:
-    """A singleton holds a binding built per execution."""
-    scope = graph.scope(node)
-    if scope is not None and scope.per_execution and graph.held_by_singleton(path):
-        return "an APPLICATION binding cannot hold a per-execution one"
-    return None
-
-
-def _refuse_unsafe_kind(node: Node, path: DependencyPath, graph: DependencyGraph) -> str | None:
-    """A singleton holds a kind whose value belongs to one execution."""
-    for name, dependency in graph.constructor(node):
-        match dependency:
-            case ExecutionBinding(kind=kind) if not kind.singleton_safe:
-                if graph.held_by_singleton(path):
-                    return f"{name}: an APPLICATION binding cannot hold a {kind.name!r} value"
-    return None
-
-
-def _refuse_declaration(node: Node, path: DependencyPath, graph: DependencyGraph) -> str | None:
-    """A constructor declares what only ``execute()`` may."""
-    for name, dependency in graph.constructor(node):
-        match dependency:
-            case RefusedDependency(reason):
-                return f"{name}: {reason}"
-    return None
-
-
-def _refuse_unresolvable(node: Node, path: DependencyPath, graph: DependencyGraph) -> str | None:
-    """A required parameter of a class loom builds names nothing the container serves."""
-    return next(graph.unresolvable(node), None)
-
-
-def _refuse_unresolvable_root(
-    node: Node, path: DependencyPath, graph: DependencyGraph
-) -> str | None:
-    """A required parameter names nothing the container serves, at a root only."""
-    return None if path.edges else _refuse_unresolvable(node, path, graph)
-
-
-def refuse_unmapped_repository(nodes: Collection[Node]) -> Refusal:
-    """Refuse a constructor of one of *nodes* that asks for an unmapped model's repository.
-
-    Only *nodes* are checked, so a caller that reports an unmapped repository
-    of its own classes later keeps its error.
-
-    Args:
-        nodes: The nodes checked.
-
-    Returns:
-        The refusal.
-    """
-
-    def refuse(node: Node, path: DependencyPath, graph: DependencyGraph) -> str | None:
-        if node not in nodes:
-            return None
-        unmapped = (
-            f"{name}: no repository mapping is registered for {dependency.model.__qualname__}"
-            for name, dependency in graph.constructor(node)
-            if isinstance(dependency, RepoDependency) and graph.repository(dependency.model) is None
-        )
-        return next(unmapped, None)
-
-    return refuse
-
-
-def refuse_unbound(kinds: ExecutionKinds, skip: Collection[Kind] = ()) -> Refusal:
-    """Refuse a singleton that declares a kind of *kinds* no resolver is bound for.
-
-    Only ``APPLICATION`` bindings: seal builds them, while a per-execution
-    adapter fails at its first build, as an ``execute()`` marker does.
-
-    Args:
-        kinds: The execution kinds whose resolvers are checked.
-        skip: Kinds left to the first build too.
-
-    Returns:
-        The refusal.
-    """
-
-    def refuse(node: Node, path: DependencyPath, graph: DependencyGraph) -> str | None:
-        if graph.scope(node) is not Scope.APPLICATION:
-            return None
-        unbound = (
-            f"{name}: {UnboundKind(dependency.kind)}"
-            for name, dependency in graph.constructor(node)
-            if isinstance(dependency, ExecutionBinding)
-            and dependency.kind not in skip
-            and not kinds.is_bound(dependency.kind)
-        )
-        return next(unbound, None)
-
-    return refuse
-
-
-def _refuse_ungranted_kind(node: Node, path: DependencyPath, graph: DependencyGraph) -> str | None:
-    """A binding no root reaches declares a kind: nothing granted what it would resolve."""
-    for name, dependency in graph.constructor(node):
-        match dependency:
-            case ExecutionBinding(kind=kind):
-                return f"{name}: declares a {kind.name!r} dependency no root reaches"
-    return None
-
-
-_CONSTRUCTION_REFUSALS: tuple[Refusal, ...] = (
-    _refuse_cycle,
-    _refuse_captive,
-    _refuse_unsafe_kind,
-    _refuse_declaration,
-)
-
-LENIENT_REFUSALS: tuple[Refusal, ...] = (*_CONSTRUCTION_REFUSALS, _refuse_unresolvable_root)
-"""What a lenient composition refuses: no missing binding, unresolvable parameters at roots."""
-
-UNREACHED_REFUSALS: tuple[Refusal, ...] = (*_CONSTRUCTION_REFUSALS, _refuse_ungranted_kind)
-"""Why seal leaves unbuilt a singleton no root reaches: a construction refusal, or a kind."""
-
-BINDING_REFUSALS: tuple[Refusal, ...] = (_refuse_missing_binding, _refuse_cycle)
-"""A key with no binding, a main repository's capability included, or a cycle."""
-
-REFUSALS: tuple[Refusal, ...] = (
-    _refuse_missing_binding,
-    *_CONSTRUCTION_REFUSALS,
-    _refuse_unresolvable,
-)
-"""The structural refusals, in the order they win; unresolvable parameters on every class."""
+Refusal = Callable[["DependencyGraph", DependencyPath], str | None]
+"""Explain why the traversed graph refuses the end of a path, or return ``None``."""
 
 
 class DependencyGraph:
@@ -306,7 +162,7 @@ class DependencyGraph:
     def edges(self, node: Node) -> tuple[Edge, ...]:
         """The one source of edges, derived once per node; an unmapped repository gives none.
 
-        :func:`refuse_unmapped_repository` refuses the nodes whose unmapped repository
+        :meth:`refuse_unmapped_repository` refuses the nodes whose unmapped repository
         nothing else reports.
         """
         edges = self._edges.get(node)
@@ -326,8 +182,11 @@ class DependencyGraph:
                     constructor = self.reader.built_by_loom(cls)
                 case KeyNode(key):
                     binding = self.binding(key)
-                    provider = None if binding is None else binding.provider
-                    constructor = self.reader.dependencies(provider)
+                    if binding is not None and binding.target is not None:
+                        constructor = (("target", KeyDependency(binding.target)),)
+                    else:
+                        provider = None if binding is None else binding.provider
+                        constructor = self.reader.dependencies(provider)
             self._constructors[node] = constructor
         return constructor
 
@@ -341,11 +200,15 @@ class DependencyGraph:
                     yield f"{name}: {annotation!r} names nothing the container can serve"
 
     def scope(self, node: Node) -> Scope | None:
-        """The scope of *node*'s binding; ``None`` for a class or an unbound key."""
+        """The scope of *node*'s binding, taking an alias's from its target; ``None`` if none."""
         match node:
             case KeyNode(key):
                 binding = self.binding(key)
-                return None if binding is None else binding.scope
+                if binding is None:
+                    return None
+                if binding.target is not None:
+                    return self.scope(KeyNode(binding.target))
+                return binding.scope
         return None
 
     def binding(self, key: object) -> _Binding | None:
@@ -355,6 +218,16 @@ class DependencyGraph:
     def repository(self, model: type[Any]) -> object | None:
         """The key *model*'s repository is mapped to; ``None`` when no mapping is."""
         return self._repo_bindings.get(model)
+
+    def is_alias_of(self, key: object, target: object) -> bool:
+        """Return whether *key* aliases *target* directly."""
+        binding = self.binding(key)
+        return binding is not None and binding.target == target
+
+    def repository_serves(self, model: type[Any], contract: object) -> bool:
+        """Return whether *contract* aliases the mapped repository of *model*."""
+        repository = self.repository(model)
+        return repository is not None and self.is_alias_of(contract, repository)
 
     def held_by_singleton(self, path: DependencyPath) -> bool:
         """Whether an ``APPLICATION`` binding holds the end of *path*; a call edge stops the search.
@@ -368,8 +241,169 @@ class DependencyGraph:
                 return False
         return self.scope(path.root) is Scope.APPLICATION
 
+    @property
+    def _construction_refusals(self) -> tuple[Refusal, ...]:
+        """Checks common to the strict, lenient and unreached walks."""
+        return (
+            DependencyGraph._refuse_cycle,
+            DependencyGraph._refuse_captive,
+            DependencyGraph._refuse_unsafe_kind,
+            DependencyGraph._refuse_declaration,
+        )
+
+    @property
+    def lenient_refusals(self) -> tuple[Refusal, ...]:
+        """Construction checks and unresolvable parameters at roots."""
+        return (*self._construction_refusals, DependencyGraph._refuse_unresolvable_root)
+
+    @property
+    def unreached_refusals(self) -> tuple[Refusal, ...]:
+        """Construction checks and execution kinds that no root grants."""
+        return (*self._construction_refusals, DependencyGraph._refuse_ungranted_kind)
+
+    @property
+    def binding_refusals(self) -> tuple[Refusal, ...]:
+        """Missing bindings, construction cycles and unserved repository contracts."""
+        return (
+            DependencyGraph._refuse_missing_binding,
+            DependencyGraph._refuse_cycle,
+            DependencyGraph._refuse_unserved_contract,
+        )
+
+    @property
+    def refusals(self) -> tuple[Refusal, ...]:
+        """Structural refusals in the order they win."""
+        return (
+            DependencyGraph._refuse_missing_binding,
+            *self._construction_refusals,
+            DependencyGraph._refuse_unresolvable,
+            DependencyGraph._refuse_unserved_contract,
+        )
+
+    def _refuse_missing_binding(self, path: DependencyPath) -> str | None:
+        """A key reached from a root has no binding; a class never misses one."""
+        match path.end:
+            case KeyNode() if self.scope(path.end) is None:
+                return "no binding is registered for it"
+        return None
+
+    def _refuse_cycle(self, path: DependencyPath) -> str | None:
+        """The construction since the last call edge reaches a node it already holds."""
+        return "dependency cycle" if path.has_revisit() else None
+
+    def _refuse_captive(self, path: DependencyPath) -> str | None:
+        """A singleton holds a binding built per execution."""
+        scope = self.scope(path.end)
+        if scope is not None and scope.is_per_execution and self.held_by_singleton(path):
+            return "an APPLICATION binding cannot hold a per-execution one"
+        return None
+
+    def _refuse_unsafe_kind(self, path: DependencyPath) -> str | None:
+        """A singleton holds a kind whose value belongs to one execution."""
+        for name, dependency in self.constructor(path.end):
+            match dependency:
+                case ExecutionBinding(kind=kind) if not kind.singleton_safe:
+                    if self.held_by_singleton(path):
+                        return f"{name}: an APPLICATION binding cannot hold a {kind.name!r} value"
+        return None
+
+    def _refuse_declaration(self, path: DependencyPath) -> str | None:
+        """A constructor declares what only ``execute()`` may."""
+        for name, dependency in self.constructor(path.end):
+            match dependency:
+                case RefusedDependency(reason):
+                    return f"{name}: {reason}"
+        return None
+
+    def _refuse_unresolvable(self, path: DependencyPath) -> str | None:
+        """A required parameter of a class loom builds names nothing the container serves."""
+        return next(self.unresolvable(path.end), None)
+
+    def _refuse_unresolvable_root(self, path: DependencyPath) -> str | None:
+        """A required parameter names nothing the container serves, at a root only."""
+        return None if path.edges else self._refuse_unresolvable(path)
+
+    @staticmethod
+    def refuse_unmapped_repository(nodes: Collection[Node]) -> Refusal:
+        """Refuse a constructor of one of *nodes* that asks for an unmapped model's repository.
+
+        Only *nodes* are checked, so a caller that reports an unmapped repository
+        of its own classes later keeps its error.
+
+        Args:
+            nodes: The nodes checked.
+
+        Returns:
+            The refusal.
+        """
+
+        def refuse(graph: DependencyGraph, path: DependencyPath) -> str | None:
+            if path.end not in nodes:
+                return None
+            unmapped = (
+                f"{name}: no repository mapping is registered for {dependency.model.__qualname__}"
+                for name, dependency in graph.constructor(path.end)
+                if isinstance(dependency, RepoDependency)
+                and graph.repository(dependency.model) is None
+            )
+            return next(unmapped, None)
+
+        return refuse
+
+    @staticmethod
+    def refuse_unbound(kinds: ExecutionKinds, skip: Collection[Kind] = ()) -> Refusal:
+        """Refuse a singleton that declares a kind of *kinds* no resolver is bound for.
+
+        Only ``APPLICATION`` bindings: seal builds them, while a per-execution
+        adapter fails at its first build, as an ``execute()`` marker does.
+
+        Args:
+            kinds: The execution kinds whose resolvers are checked.
+            skip: Kinds left to the first build too.
+
+        Returns:
+            The refusal.
+        """
+
+        def refuse(graph: DependencyGraph, path: DependencyPath) -> str | None:
+            if graph.scope(path.end) is not Scope.APPLICATION:
+                return None
+            unbound = (
+                f"{name}: {UnboundKind(dependency.kind)}"
+                for name, dependency in graph.constructor(path.end)
+                if isinstance(dependency, ExecutionBinding)
+                and dependency.kind not in skip
+                and not kinds.is_bound(dependency.kind)
+            )
+            return next(unbound, None)
+
+        return refuse
+
+    def _refuse_ungranted_kind(self, path: DependencyPath) -> str | None:
+        """A binding no root reaches declares a kind: nothing granted what it would resolve."""
+        for name, dependency in self.constructor(path.end):
+            match dependency:
+                case ExecutionBinding(kind=kind):
+                    return f"{name}: declares a {kind.name!r} dependency no root reaches"
+        return None
+
+    def _refuse_unserved_contract(self, path: DependencyPath) -> str | None:
+        """A mapped main repository does not serve the constructor's declared contract."""
+        for name, dependency in self.constructor(path.end):
+            match dependency:
+                case RepoDependency(model, contract) if (
+                    contract is not None
+                    and self.repository(model) is not None
+                    and not self.repository_serves(model, contract)
+                ):
+                    return (
+                        f"{name}: {describe_key(contract)} is not served by "
+                        f"the repository of {model.__qualname__}"
+                    )
+        return None
+
     def analyse(
-        self, roots: Iterable[Node], refusals: tuple[Refusal, ...] = REFUSALS
+        self, roots: Iterable[Node], refusals: tuple[Refusal, ...] | None = None
     ) -> GraphAnalysis:
         """Walk the graph from each of *roots* and run *refusals* on every node reached.
 
@@ -377,12 +411,13 @@ class DependencyGraph:
         by a singleton or not. What follows a call edge depends on nothing before
         it, so a loop back to a call target still being walked stops there.
         Bindings no root reaches are not analysed. Under refusals that refuse an
-        unresolvable parameter at roots only (:data:`LENIENT_REFUSALS`), one of a
+        unresolvable parameter at roots only (:attr:`lenient_refusals`), one of a
         reached binding is a warning instead.
 
         Args:
             roots: The nodes the walk starts from.
-            refusals: The refusals run on each node reached.
+            refusals: The checks called with this graph and each path, defaulting to
+                :attr:`refusals`.
 
         Returns:
             The roots, what they reach and the warnings.
@@ -390,6 +425,7 @@ class DependencyGraph:
         Raises:
             DependencyGraphError: The first refusal, with its path.
         """
+        checks = self.refusals if refusals is None else refusals
         roots = tuple(dict.fromkeys(roots))
         reachable: dict[Node, None] = {}
         checked: set[tuple[Node, bool, bool]] = set()
@@ -399,8 +435,8 @@ class DependencyGraph:
             state = (node, self.held_by_singleton(path), not path.edges)
             if state in checked:
                 return
-            for refusal in refusals:
-                reason = refusal(node, path, self)
+            for refusal in checks:
+                reason = refusal(self, path)
                 if reason is not None:
                     raise DependencyGraphError(f"{path}: {reason}")
             if state in entered and path.edges[-1].call_edge:
@@ -413,10 +449,11 @@ class DependencyGraph:
 
         for root in roots:
             visit(root, DependencyPath(root))
+        root_set = frozenset(roots)
         warnings = tuple(
             DependencyUnresolvable(f"{node} -> {reason}")
             for node in reachable
-            if node not in roots
+            if node not in root_set
             for reason in self.unresolvable(node)
         )
         return GraphAnalysis(
@@ -428,12 +465,10 @@ class DependencyGraph:
             match dependency:
                 case KeyDependency(key):
                     yield Edge(KeyNode(key), name)
-                case RepoDependency(model, contract):
+                case RepoDependency(model):
                     repository = self.repository(model)
                     if repository is not None:
                         yield Edge(KeyNode(repository), name)
-                    if contract is not None:
-                        yield Edge(KeyNode(contract), name)
                 case ExecutionBinding(kind=kind, annotation=annotation):
                     calls = kind.called_classes(annotation)
                     yield from (Edge(ClassNode(cls), name, True) for cls in calls)

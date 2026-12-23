@@ -1,5 +1,11 @@
 # Bytewax Runtime
 
+```{admonition} Provisional API
+:class: important
+
+Provisional API: `loom.streaming` may change within the 12.x line. Pin your loom version if you depend on it.
+```
+
 `loom.streaming.bytewax` is the production adapter that turns a declarative
 `StreamFlow` into a real Bytewax dataflow.
 
@@ -66,15 +72,16 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, ClassVar
 
+
 @dataclass(frozen=True)
 class IntoJsonl:
     payload: type[IncidentEvent]
-    name: str = "incidents"          # the key under streaming.sinks
+    name: str = "incidents"  # the key under streaming.sinks
     router_branch_safe: ClassVar[bool] = True
 
     def build_partition(
         self,
-        config: Any,                 # your own resolved section
+        config: Any,  # your own resolved section
         worker_index: int,
         worker_count: int,
         bridge: Any = None,
@@ -88,13 +95,13 @@ class JsonlPartition:
         self._path, self._buffer = path, []
 
     def write_batch(self, items: Sequence[IncidentEvent]) -> int:
-        self._buffer.extend(items)   # once per Bytewax epoch
-        return 0                     # buffered, nothing durable yet
+        self._buffer.extend(items)  # once per Bytewax epoch
+        return 0  # buffered, nothing durable yet
 
     def close(self) -> int:
-        flush(self._path, self._buffer)   # must be idempotent
+        flush(self._path, self._buffer)  # must be idempotent
         flushed, self._buffer = len(self._buffer), []
-        return flushed               # how many buffered events are now durable
+        return flushed  # how many buffered events are now durable
 ```
 
 `Process(IntoJsonl(payload=IncidentEvent))` type-checks under `mypy --strict`:
@@ -111,17 +118,21 @@ events, so a crash before the flush consumes them again.
 
 `StreamingRunner.from_yaml(flow, path)` loads the config and builds the runner;
 `run(config_path=...)` does the same load on an existing runner. Both register
-loom's built-in AWS resolvers, `secrets` (Secrets Manager) and `ssm` (SSM
-Parameter Store), by default, so a flow booted through the factory reads a
-secret with no code beyond the factory call:
+loom's built-in `secrets` resolver by default, which reads a secret declared
+under `secrets` from Secrets Manager or SSM Parameter Store, so a flow booted
+through the factory reads a secret with no code beyond the factory call:
 
 In `config/streaming.yaml`:
 
 ```yaml
+secrets:
+  kafka_broker: {ssm: /prod/incidents/kafka-broker}
+  kafka_password: {secretsmanager: /prod/incidents/kafka-password}
+
 kafka:
   consumer:
     brokers:
-      - ${ssm:/prod/incidents/kafka-broker}
+      - ${secrets:kafka_broker}
     group_id: incidents-service
     topics: ["incidents.in"]
     delivery: at_most_once
@@ -129,7 +140,7 @@ kafka:
       protocol: SASL_SSL
       sasl_mechanism: SCRAM-SHA-512
       sasl_username: incidents
-      sasl_password: "${secrets:/prod/incidents/kafka-password}"
+      sasl_password: "${secrets:kafka_password}"
 ```
 
 ```python
@@ -141,9 +152,9 @@ runner.run()
 
 The built-in resolvers use boto3's default region and credential chain, and
 create their client only when a placeholder resolves: a YAML with no
-`${secrets:...}` or `${ssm:...}` never touches AWS and boots without boto3.
+`${secrets:<name>}` never touches AWS and boots without boto3.
 When a placeholder does resolve and boto3 is missing, the error names the extra
-to install, `loom-kernel[config-ssm]`.
+to install, `loom-kernel[aws]`.
 
 `resolvers=` adds your own prefixes or overrides a built-in by name, on
 `from_yaml` and on `run(config_path=...)`. Any object with a `name` and a
@@ -156,6 +167,7 @@ class VaultResolver:
     def resolve(self, key: str) -> str:
         return read_vault_secret(key)
 
+
 runner = StreamingRunner.from_yaml(
     incident_flow, "config/streaming.yaml", resolvers=[VaultResolver()]
 )
@@ -163,7 +175,7 @@ runner = StreamingRunner.from_yaml(
 
 A resolver you pass with the same name as a built-in wins; a built-in default
 never replaces a resolver already registered earlier in the process, so
-calling the factory more than once is safe. `load_config` registers no
+calling the factory more than once is safe. `ConfigContext.from_yaml` registers no
 defaults, and resolvers passed to it explicitly replace an earlier registration
 of the same name.
 

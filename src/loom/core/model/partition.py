@@ -12,78 +12,120 @@ from __future__ import annotations
 
 import datetime as dt
 from dataclasses import dataclass
-from typing import Final, Literal
+from enum import StrEnum
+from typing import Self
 
+from loom.core.errors import InvalidValue
 from loom.core.schema_names import MAX_IDENTIFIER_LENGTH
 
-Interval = Literal["day", "month", "year"]
-_INTERVALS: Final[dict[str, Interval]] = {"day": "day", "month": "month", "year": "year"}
-_SUFFIX: Final[dict[str, str]] = {"day": "%Y%m%d", "month": "%Y%m", "year": "%Y"}
+
+class PartitionInterval(StrEnum):
+    """The calendar period a partition covers."""
+
+    DAY = "day"
+    MONTH = "month"
+    YEAR = "year"
+
+    @classmethod
+    def parse(cls, text: str) -> Self:
+        """Read a supported interval or raise InvalidValue listing the valid names."""
+        try:
+            hash(text)
+            return cls(text)
+        except (TypeError, ValueError):
+            raise InvalidValue(f"interval is not one of {tuple(map(str, cls))}") from None
+
+    def floor(self, day: dt.date) -> dt.date:
+        """Return the first day of the period containing day."""
+        if self is PartitionInterval.YEAR:
+            return day.replace(month=1, day=1)
+        if self is PartitionInterval.MONTH:
+            return day.replace(day=1)
+        return day
+
+    def _following(self, period: dt.date) -> dt.date:
+        """Advance from a period start to the next period start."""
+        if self is PartitionInterval.YEAR:
+            return period.replace(year=period.year + 1)
+        if self is PartitionInterval.MONTH:
+            carry, month = divmod(period.month, 12)
+            return period.replace(year=period.year + carry, month=month + 1)
+        return period + dt.timedelta(days=1)
+
+    @property
+    def suffix(self) -> str:
+        """Return the strftime pattern used for this interval's partition names."""
+        if self is PartitionInterval.DAY:
+            return "%Y%m%d"
+        if self is PartitionInterval.MONTH:
+            return "%Y%m"
+        return "%Y"
 
 
 @dataclass(frozen=True, slots=True)
 class RangePartition:
-    """A table partitioned by range over ``column``."""
+    """A table partitioned by range over its declared column."""
 
     column: str
 
 
 @dataclass(frozen=True, slots=True)
 class PartitionRange:
-    """One partition: its name and the half-open range ``[lower, upper)`` it holds."""
+    """One named partition with half-open bounds [lower, upper)."""
 
     name: str
     lower: str
     upper: str
 
+    @classmethod
+    def from_date_range(
+        cls,
+        table: str,
+        start: dt.date | str,
+        end: dt.date | str,
+        interval: PartitionInterval | str = PartitionInterval.MONTH,
+    ) -> tuple[Self, ...]:
+        """Build partitions from the period holding start up to end, exclusive.
 
-def range_partitions(
-    table: str, start: dt.date, end: dt.date, interval: Interval = "month"
-) -> tuple[PartitionRange, ...]:
-    """The partitions of ``table`` covering ``[start, end)``, from the period holding ``start``.
+        Raises:
+            InvalidValue: If the interval is unknown or a partition name exceeds
+                the Postgres identifier length.
+        """
+        start_date = as_date(start)
+        interval = PartitionInterval.parse(interval)
+        period = interval.floor(start_date)
+        stop = as_date(end)
+        partitions: list[Self] = []
+        while period < stop:
+            following = interval._following(period)
+            partitions.append(cls._from_bounds(table, period, following, interval))
+            period = following
+        return tuple(partitions)
 
-    A ``datetime`` bound is read as its date.
+    @classmethod
+    def _from_bounds(
+        cls, table: str, lower: dt.date, upper: dt.date, interval: PartitionInterval
+    ) -> Self:
+        return cls(cls.name_for(table, lower, interval), cls._bound(lower), cls._bound(upper))
 
-    Raises:
-        ValueError: When ``interval`` is unknown or a partition name would be
-            longer than Postgres keeps.
-    """
-    period = _floor(as_date(start), validate_interval(interval))
-    stop = as_date(end)
-    partitions: list[PartitionRange] = []
-    while period < stop:
-        following = _next(period, interval)
-        name = partition_name(table, period, interval)
-        partitions.append(PartitionRange(name, _bound(period), _bound(following)))
-        period = following
-    return tuple(partitions)
+    @staticmethod
+    def name_for(table: str, period: dt.date, interval: PartitionInterval) -> str:
+        """Return the partition name without computing its bounds.
 
+        Raises:
+            InvalidValue: If the name exceeds the Postgres identifier length.
+        """
+        name = f"{table}_p{period.strftime(interval.suffix)}"
+        if len(name.encode()) > MAX_IDENTIFIER_LENGTH:
+            raise InvalidValue(
+                f"a partition name is longer than the {MAX_IDENTIFIER_LENGTH} bytes "
+                "Postgres keeps; shorten the table name"
+            )
+        return name
 
-def partition_name(table: str, period: dt.date, interval: Interval) -> str:
-    """The name of the partition of ``table`` holding the period that starts on ``period``.
-
-    Raises:
-        ValueError: When the name would be longer than Postgres keeps.
-    """
-    name = f"{table}_p{period.strftime(_SUFFIX[interval])}"
-    if len(name.encode()) > MAX_IDENTIFIER_LENGTH:
-        raise ValueError(
-            f"partition name {name!r} is longer than the {MAX_IDENTIFIER_LENGTH} bytes "
-            "Postgres keeps; shorten the table name"
-        )
-    return name
-
-
-def validate_interval(interval: str) -> Interval:
-    """Return ``interval`` when it is one partitions are created by.
-
-    Raises:
-        ValueError: When it is not ``day``, ``month`` or ``year``.
-    """
-    known = _INTERVALS.get(interval)
-    if known is None:
-        raise ValueError(f"interval {interval!r} is not one of {tuple(_INTERVALS)}")
-    return known
+    @staticmethod
+    def _bound(day: dt.date) -> str:
+        return f"{day.isoformat()} 00:00:00+00"
 
 
 def as_date(value: dt.date | str) -> dt.date:
@@ -91,24 +133,3 @@ def as_date(value: dt.date | str) -> dt.date:
     if isinstance(value, str):
         return dt.date.fromisoformat(value)
     return value.date() if isinstance(value, dt.datetime) else value
-
-
-def _floor(day: dt.date, interval: Interval) -> dt.date:
-    if interval == "year":
-        return day.replace(month=1, day=1)
-    if interval == "month":
-        return day.replace(day=1)
-    return day
-
-
-def _next(period: dt.date, interval: Interval) -> dt.date:
-    if interval == "year":
-        return period.replace(year=period.year + 1)
-    if interval == "month":
-        carry, month = divmod(period.month, 12)
-        return period.replace(year=period.year + carry, month=month + 1)
-    return period + dt.timedelta(days=1)
-
-
-def _bound(day: dt.date) -> str:
-    return f"{day.isoformat()} 00:00:00+00"

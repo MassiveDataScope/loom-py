@@ -7,15 +7,7 @@ from typing import Any
 
 import pytest
 
-from loom.etl import (
-    ETLParams,
-    ETLPipeline,
-    ETLProcess,
-    ETLStep,
-    FromTable,
-    IntoTable,
-    Sources,
-)
+from loom.core.schema import SchemaMode
 from loom.etl.compiler import (
     ETLCompilationError,
     ETLCompiler,
@@ -23,8 +15,12 @@ from loom.etl.compiler import (
     ParallelProcessGroup,
     ParallelStepGroup,
 )
-from loom.etl.declarative.target import SchemaMode
-from loom.etl.testing import StubCatalog
+from loom.etl.declarative.source import FromTable, Sources
+from loom.etl.declarative.target import IntoTable
+from loom.etl.event import ETLEvent, ETLKey
+from loom.etl.pipeline import ETLParams, ETLPipeline, ETLProcess, ETLStep
+from loom.etl.testing import InMemoryCatalog
+from tests.helpers.loggers import CapturedLog
 from tests.unit.etl.doubles import RunDateCountriesParams, RunDateIgnoredParams
 
 
@@ -207,7 +203,7 @@ class ParallelMixedProcess(ETLProcess[RunDateCountriesParams]):
 
 
 class CreateStep(ETLStep[RunDateCountriesParams]):
-    target = IntoTable("staging.new").replace(schema=SchemaMode.OVERWRITE)
+    target = IntoTable("staging.new").replace(schema_mode=SchemaMode.OVERWRITE)
 
     def execute(self, params: RunDateCountriesParams) -> Any:  # type: ignore[override]
         return None
@@ -257,7 +253,7 @@ class NonOverwritePipeline(ETLPipeline[RunDateCountriesParams]):
 
 
 class ParallelCreate(ETLStep[RunDateCountriesParams]):
-    target = IntoTable("staging.parallel_new").replace(schema=SchemaMode.OVERWRITE)
+    target = IntoTable("staging.parallel_new").replace(schema_mode=SchemaMode.OVERWRITE)
 
     def execute(self, params: RunDateCountriesParams) -> Any:  # type: ignore[override]
         return None
@@ -279,14 +275,14 @@ class PipelineParallelCreateConsume(ETLPipeline[RunDateCountriesParams]):
 
 
 class ParallelNewA(ETLStep[RunDateCountriesParams]):
-    target = IntoTable("staging.pa").replace(schema=SchemaMode.OVERWRITE)
+    target = IntoTable("staging.pa").replace(schema_mode=SchemaMode.OVERWRITE)
 
     def execute(self, params: RunDateCountriesParams) -> Any:  # type: ignore[override]
         return None
 
 
 class ParallelNewB(ETLStep[RunDateCountriesParams]):
-    target = IntoTable("staging.pb").replace(schema=SchemaMode.OVERWRITE)
+    target = IntoTable("staging.pb").replace(schema_mode=SchemaMode.OVERWRITE)
 
     def execute(self, params: RunDateCountriesParams) -> Any:  # type: ignore[override]
         return None
@@ -339,24 +335,23 @@ class TestCompileStep:
     def test_compile_step_emits_warning_for_append_target(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
-        with caplog.at_level(logging.WARNING, logger="loom.etl.compiler._compiler"):
+        with caplog.at_level(logging.WARNING, logger="loom.etl.compiler"):
             ETLCompiler().compile_step(AppendWarningStep)
-        assert (
-            "compile append target step=AppendWarningStep table=staging.append_warn" in caplog.text
+        [fields] = CapturedLog(caplog).named(ETLEvent.APPEND_TARGET_COMPILED)
+        assert (fields[ETLKey.STEP], fields[ETLKey.TABLE]) == (
+            "AppendWarningStep",
+            "staging.append_warn",
         )
 
     def test_compile_step_cached_append_warning_is_logged_once(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
         compiler = ETLCompiler()
-        with caplog.at_level(logging.WARNING, logger="loom.etl.compiler._compiler"):
+        with caplog.at_level(logging.WARNING, logger="loom.etl.compiler"):
             compiler.compile_step(AppendWarningStep)
             compiler.compile_step(AppendWarningStep)
 
-        messages = [
-            r.getMessage() for r in caplog.records if "compile append target" in r.getMessage()
-        ]
-        assert len(messages) == 1
+        assert CapturedLog(caplog).messages.count(ETLEvent.APPEND_TARGET_COMPILED) == 1
 
     @pytest.mark.parametrize(
         "step_type,error,code",
@@ -503,7 +498,7 @@ class TestCatalogValidation:
         catalog_tables: dict[str, tuple[str, ...]],
         error: str | None,
     ) -> None:
-        compiler = ETLCompiler(StubCatalog(tables=catalog_tables))
+        compiler = ETLCompiler(catalog=InMemoryCatalog(tables=catalog_tables))
         if error is None:
             compiler.compile(pipeline_type)
             return

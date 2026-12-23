@@ -12,33 +12,25 @@ below.
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from dataclasses import replace
 from typing import Any
 
 import pytest
 
-from loom.composition import Application, phases
 from loom.composition.errors import ReservedBindingError
-from loom.composition.source import CompositionSource
+from loom.composition.project import Project
 from loom.core.bootstrap import BootstrapError
 from loom.core.di import ContainerSealed
 from loom.core.di.container import ResolutionError
-from loom.core.logger import get_logger
 from tests.helpers.composition import Serving
-from tests.unit.composition.phases.components import (
-    AcmeJob,
-    AcmePing,
-    AcmeRecord,
-    binds_unbuildable,
-    raises_at_registration,
-)
+from tests.unit.composition.phases.components import MODULE_FAILURE, AcmeRecord, binds_unbuildable
+from tests.unit.composition.phases.conftest import CapturedContainer, Overridden
 from tests.unit.composition.phases.snapshot import SNAPSHOTS, path_recordings
 from tests.unit.composition.phases.test_refusals import REFUSALS
 
 _WRAPPED = {
     "failing-module": "RuntimeError",
     "use-case-compilation": "CompilationError",
+    "job-compilation": "CompilationError",
     "store-beside-main-model": "CompilationError",
     "failing-application-provider": "ResolutionError",
     "unbound-dependency": "DependencyGraphError",
@@ -52,9 +44,9 @@ _WRAPPED = {
 
 _RAW = {
     "reserved-binding": "ReservedBindingError",
-    "job-backend": "JobBackendError",
-    "job-backend-celery-extra": "JobBackendError",
-    "job-backend-celery-section": "JobBackendError",
+    "job-transport": "JobTransportError",
+    "job-transport-celery-extra": "JobTransportError",
+    "job-transport-celery-section": "JobTransportError",
     "sqs-queue": "SQSQueueConfigError",
     "sql-invalid-section": "ConfigError",
     "sql-retired-key": "ConfigError",
@@ -68,109 +60,60 @@ _RAW = {
 }
 """Refusals raised as is on every path, with their type."""
 
-_JOB_COMPILATION_WRAPPED = {"celery", "lambda_jobs", "lambda_events"}
-"""The paths compiling jobs inside the wrapper; the others raise ``CompilationError`` as is."""
-
-
-def _recorded(refusal: str) -> list[tuple[str, dict[str, Any]]]:
-    """What each path of *refusal* records, by path."""
-    spec = REFUSALS[refusal]
-    return path_recordings(f"refusals/{refusal}", spec.paths, spec.variants)
-
 
 def _type(qualified: str) -> str:
     return qualified.rsplit(".", 1)[1]
 
 
-def _failing_repositories(monkeypatch: pytest.MonkeyPatch) -> None:
-    build_stores = phases.build_stores
-
-    def failing(*args: Any) -> phases.Stores:
-        stores = build_stores(*args)
-        wirings = {
-            key: replace(wiring, repo_registration_module=raises_at_registration)
-            for key, wiring in stores.wirings.items()
-        }
-        return replace(stores, wirings=wirings)
-
-    monkeypatch.setattr(phases, "build_stores", failing)
-
-
-def _failing_cache(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(phases, "cache_module_for", lambda ctx: raises_at_registration)
-
-
-def _unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
-    del monkeypatch
-
-
 class TestStartupErrors:
+    def _recorded(self, refusal: str) -> list[tuple[str, dict[str, Any]]]:
+        spec = REFUSALS[refusal]
+        return path_recordings(f"refusals/{refusal}", spec.paths, spec.variants)
+
     def test_the_recordings_cover_every_refusal(self) -> None:
         recorded = {path.name.split(".")[0] for path in (SNAPSHOTS / "refusals").iterdir()}
-        assert recorded == {*_WRAPPED, *_RAW, "job-compilation"}
+        assert recorded == {*_WRAPPED, *_RAW}
 
     @pytest.mark.parametrize("refusal", list(_WRAPPED))
     def test_a_wrapped_refusal_chains_its_cause(self, refusal: str) -> None:
-        for path, recorded in _recorded(refusal):
+        for path, recorded in self._recorded(refusal):
             cause = recorded["cause"]
             assert recorded["wrapped"], path
             assert _type(cause["type"]) == _WRAPPED[refusal], path
-            assert recorded["message"] == f"Bootstrap failed: {cause['message']}", path
+            assert recorded["message"].startswith("Bootstrap failed"), path
+            if not cause["type"].startswith("loom."):
+                assert cause["message"] not in recorded["message"], path
 
     @pytest.mark.parametrize("refusal", list(_RAW))
     def test_a_raw_refusal_keeps_its_type(self, refusal: str) -> None:
-        for path, recorded in _recorded(refusal):
+        for path, recorded in self._recorded(refusal):
             assert not recorded["wrapped"], path
             assert _type(recorded["type"]) == _RAW[refusal], path
 
     def test_a_bootstrap_error_subclass_passes_through_unwrapped(self) -> None:
         assert issubclass(ReservedBindingError, BootstrapError)
-        assert all(recorded["cause"] is None for _, recorded in _recorded("reserved-binding"))
+        assert all(recorded["cause"] is None for _, recorded in self._recorded("reserved-binding"))
 
-    def test_a_job_compilation_error_keeps_its_type_per_path(self) -> None:
-        for path, recorded in _recorded("job-compilation"):
-            assert recorded["wrapped"] == (path in _JOB_COMPILATION_WRAPPED), path
-            compilation = recorded["cause"] if recorded["wrapped"] else recorded
-            assert _type(compilation["type"]) == "CompilationError", path
-
-    @pytest.mark.parametrize(
-        ("overrides", "setup"),
-        [
-            ((raises_at_registration,), _unchanged),
-            ((), _failing_repositories),
-            ((), _failing_cache),
-        ],
-        ids=["override", "repository-module", "cache-module"],
-    )
     def test_a_failing_registration_module_is_wrapped(
-        self,
-        overrides: tuple[Callable[..., None], ...],
-        setup: Callable[[pytest.MonkeyPatch], None],
-        overridden: Callable[..., Application],
-        monkeypatch: pytest.MonkeyPatch,
+        self, registration_failure: tuple[Project, Serving, str]
     ) -> None:
-        setup(monkeypatch)
+        project, runtime, message = registration_failure
 
-        with pytest.raises(BootstrapError, match="Bootstrap failed: acme module failed") as caught:
-            overridden(*overrides)
+        with pytest.raises(BootstrapError) as caught:
+            project.compose(runtime)
 
         assert type(caught.value) is BootstrapError
+        assert str(caught.value) == f"Bootstrap {message}: RuntimeError"
         assert isinstance(caught.value.__cause__, RuntimeError)
+        assert str(caught.value.__cause__) == MODULE_FAILURE
 
-    def test_seal_validates_the_container_it_seals(self, source: CompositionSource) -> None:
-        adapter = Serving(AcmeRecord, use_cases=(AcmePing,), jobs=(AcmeJob,))
-        recipe = phases.plan(source, adapter)
-        stores = phases.build_stores(source, recipe)
-        kernel, _sql, _jobs = phases.register(
-            source, recipe, stores, modules=(binds_unbuildable,), logger=get_logger("tests.acme")
-        )
-        analysis = recipe.analysed(kernel.factory.graph)
-
+    def test_seal_validates_the_container_it_seals(
+        self, overridden: Overridden, captured_container: CapturedContainer
+    ) -> None:
         with pytest.raises(BootstrapError, match="AcmeUnbuildable") as caught:
-            phases.seal(
-                kernel, analysis, recipe, catalog=source.catalog, factories=stores.factories
-            )
+            overridden(binds_unbuildable, captured_container.install)
 
         assert isinstance(caught.value.__cause__, ResolutionError)
+        (registered,) = captured_container.containers
         with pytest.raises(ContainerSealed):
-            kernel.container.register(AcmeRecord, AcmeRecord)
+            registered.register(AcmeRecord, AcmeRecord)

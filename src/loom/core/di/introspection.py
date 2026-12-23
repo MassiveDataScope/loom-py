@@ -16,7 +16,7 @@ from types import FunctionType
 from typing import Any
 
 from loom.core.execution import ExecutionBinding, ExecutionKinds
-from loom.core.model.introspection import resolve_type_hints
+from loom.core.model.inference import resolve_type_hints
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,11 +110,10 @@ class SignatureReader:
         """
         if isinstance(built, FunctionType):
             init, first = built, 0
-        elif (
-            inspect.isclass(built)
-            and type(built).__call__ is type.__call__
-            and built.__new__ is object.__new__
-        ):
+        elif inspect.isclass(built) and type(built).__call__ is type.__call__:
+            new: object = built.__new__
+            if new is not object.__new__:
+                return ()
             init, first = built.__init__, 1
         else:
             return ()

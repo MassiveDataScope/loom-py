@@ -10,9 +10,11 @@ from loom.core.model.redaction import Dsn
 from loom.etl.maintenance._ops import CompactSpec, VacuumSpec, ZOrderSpec
 from loom.etl.maintenance._protocol import (
     DeltaTableMaintainer,
+    LogResult,
     OptimizeResult,
     VacuumResult,
 )
+from loom.etl.storage import PathLocation
 from loom.etl.storage._config import (
     MaintenanceConfig,
     MaintenanceVacuumConfig,
@@ -21,7 +23,6 @@ from loom.etl.storage._config import (
     TablePathConfig,
     TableRoute,
 )
-from loom.etl.storage._locator import TableLocation
 
 
 class StubMaintainer:
@@ -32,24 +33,38 @@ class StubMaintainer:
         self.vacuum_calls: list[dict[str, Any]] = []
         self.compact_calls: list[dict[str, Any]] = []
         self.z_order_calls: list[dict[str, Any]] = []
+        self.checkpoint_calls: list[PathLocation] = []
+        self.clean_log_calls: list[PathLocation] = []
 
-    def vacuum(self, uri: str, spec: VacuumSpec, location: TableLocation) -> VacuumResult:
-        self.vacuum_calls.append({"uri": uri, "spec": spec, "location": location})
-        if uri in self.raise_on:
-            raise RuntimeError(f"stub error on vacuum uri={uri}")
+    def vacuum(self, location: PathLocation, spec: VacuumSpec) -> VacuumResult:
+        self.vacuum_calls.append({"location": location, "spec": spec})
+        if location.uri in self.raise_on:
+            raise RuntimeError(f"stub error on vacuum uri={location.uri}")
         return VacuumResult(files_deleted=["old_file.parquet"])
 
-    def compact(self, uri: str, spec: CompactSpec, location: TableLocation) -> OptimizeResult:
-        self.compact_calls.append({"uri": uri, "spec": spec, "location": location})
-        if uri in self.raise_on:
-            raise RuntimeError(f"stub error on compact uri={uri}")
+    def compact(self, location: PathLocation, spec: CompactSpec) -> OptimizeResult:
+        self.compact_calls.append({"location": location, "spec": spec})
+        if location.uri in self.raise_on:
+            raise RuntimeError(f"stub error on compact uri={location.uri}")
         return OptimizeResult(num_files_added=1, num_files_removed=3)
 
-    def z_order(self, uri: str, spec: ZOrderSpec, location: TableLocation) -> OptimizeResult:
-        self.z_order_calls.append({"uri": uri, "spec": spec, "location": location})
-        if uri in self.raise_on:
-            raise RuntimeError(f"stub error on z_order uri={uri}")
+    def z_order(self, location: PathLocation, spec: ZOrderSpec) -> OptimizeResult:
+        self.z_order_calls.append({"location": location, "spec": spec})
+        if location.uri in self.raise_on:
+            raise RuntimeError(f"stub error on z_order uri={location.uri}")
         return OptimizeResult(num_files_added=2, num_files_removed=5)
+
+    def checkpoint(self, location: PathLocation) -> LogResult:
+        self.checkpoint_calls.append(location)
+        if location.uri in self.raise_on:
+            raise RuntimeError(f"stub error on checkpoint uri={location.uri}")
+        return LogResult(version=7)
+
+    def clean_log(self, location: PathLocation) -> LogResult:
+        self.clean_log_calls.append(location)
+        if location.uri in self.raise_on:
+            raise RuntimeError(f"stub error on clean_log uri={location.uri}")
+        return LogResult(version=7)
 
 
 assert isinstance(StubMaintainer(), DeltaTableMaintainer), (
@@ -64,7 +79,7 @@ def stub_maintainer() -> StubMaintainer:
 
 @pytest.fixture
 def simple_config(tmp_path: Any) -> StorageConfig:
-    """StorageConfig with a PrefixLocator rooted at a tmp dir."""
+    """StorageConfig placing every table under a tmp dir."""
     return StorageConfig(
         defaults=StorageDefaults(table_path=TablePathConfig(uri=Dsn(str(tmp_path) + "/")))
     )

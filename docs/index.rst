@@ -7,8 +7,8 @@ loom-kernel documentation
      <img src="_static/logo-transparent.png" alt="loom-kernel logo" />
    </div>
    <p align="center" style="margin:0.5rem 0 1.5rem;">
-     <a href="https://github.com/MassiveDataScope/loom-py/actions/workflows/ci-main.yml">
-       <img src="https://img.shields.io/github/actions/workflow/status/MassiveDataScope/loom-py/ci-main.yml?branch=master&label=ci" alt="CI" />
+     <a href="https://github.com/MassiveDataScope/loom-py/actions/workflows/ci-pr.yml">
+       <img src="https://img.shields.io/github/actions/workflow/status/MassiveDataScope/loom-py/ci-pr.yml?branch=master&label=ci" alt="CI" />
      </a>
      &nbsp;
      <a href="https://github.com/MassiveDataScope/loom-py/actions/workflows/docs.yml">
@@ -31,7 +31,7 @@ loom-kernel documentation
        <img src="https://img.shields.io/pypi/v/loom-kernel" alt="PyPI" />
      </a>
      &nbsp;
-     <img src="https://img.shields.io/badge/python-3.11%2B-blue" alt="Python" />
+     <img src="https://img.shields.io/badge/python-3.12%2B-blue" alt="Python" />
    </p>
 
 Framework-agnostic toolkit to build backend applications with typed use cases,
@@ -65,6 +65,9 @@ Companion demo application:
    :caption: Guides
 
    guides/ports-and-adapters
+   guides/business-keys
+   guides/etl-models
+   guides/logging
 
 .. toctree::
    :maxdepth: 2
@@ -77,7 +80,8 @@ Companion demo application:
    rest/postgres-rls
    rest/celery
    rest/sql
-   rest/persistence-backends
+   rest/stores
+   rest/secrets
    rest/cache
    rest/examples
    rest/testing
@@ -109,6 +113,12 @@ Companion demo application:
    ai/a2a
    ai/mcp
    ai/observability
+
+.. toctree::
+   :maxdepth: 2
+   :caption: Upgrading
+
+   migration/12.0
 
 .. toctree::
    :maxdepth: 2

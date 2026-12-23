@@ -15,7 +15,8 @@ import asyncpg
 import pytest
 from sqlalchemy.engine import make_url
 
-from tests.integration.rls.conftest import BootstrapFactory, ScopedDatabase, execute, scalar
+from loom.stores.sqlalchemy.rls.schema_guard import GUARD_SQLSTATE
+from tests.integration.rls.conftest import BootstrapFactory, ScopedDatabase
 
 pytestmark = pytest.mark.integration
 
@@ -66,8 +67,7 @@ async def _guarded(scoped_database: BootstrapFactory) -> ScopedDatabase:
 
 async def _drop_event_triggers(database: ScopedDatabase) -> None:
     guard = f"loom_guard_{database.schema}"
-    await execute(
-        database.superuser,
+    await database.superuser_user.execute(
         f"DROP EVENT TRIGGER IF EXISTS {guard}_ddl",
         f"DROP EVENT TRIGGER IF EXISTS {guard}_drop",
     )
@@ -82,15 +82,14 @@ class TestGuardDrops:
         schema = database.schema
 
         state, message = await _outcome(database.migrator, f"DROP POLICY loom_select ON {schema}.t")
-        policies = await scalar(
-            database.migrator,
+        policies = await database.migrator_user.scalar(
             "SELECT count(*) FROM pg_policy WHERE polrelid = CAST(:t AS regclass) AND polname = :p",
             t=f"{schema}.t",
             p="loom_select",
         )
         await _drop_event_triggers(database)
 
-        assert state == "LG002"
+        assert state == GUARD_SQLSTATE
         assert "policy set differs from the registered canonical set" in message
         assert policies == 1
 
@@ -105,7 +104,7 @@ class TestGuardDrops:
         )
         await _drop_event_triggers(database)
 
-        assert state == "LG002"
+        assert state == GUARD_SQLSTATE
         assert "owner trigger missing" in message
 
     async def test_dropping_a_plain_index_outside_the_hatch_is_allowed(
@@ -133,5 +132,5 @@ class TestGuardDrops:
         )
         await _drop_event_triggers(database)
 
-        assert state == "LG002"
+        assert state == GUARD_SQLSTATE
         assert "policy set differs from the registered canonical set" in message

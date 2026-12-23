@@ -8,24 +8,31 @@ fake repository; the standalone ones take the use cases and modules directly.
 
 from __future__ import annotations
 
-import sys
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from importlib.util import find_spec
 from pathlib import Path
-from types import ModuleType
 from typing import Any, cast
 
 import pytest
 
-from loom.composition import AppConfig, Application, compose_application
-from loom.composition.recipe import Adapter
-from loom.core.bootstrap import bootstrap_app, create_kernel
+from loom.composition import AppConfig, Application, Project, Recipe
+from loom.composition.recipe import Runtime
+from loom.core.bootstrap import Kernel
 from loom.core.config import ConfigContext
 from loom.core.di.container import LoomContainer
+from loom.core.engine.execution_observer import ExecutionObserver, FanOutExecutionObserver
 from loom.core.environment import Environment
+from loom.serverless.aws.lambda_ import LambdaRuntime
+from loom.testing import make
 from loom.testing.in_memory import InMemoryRepository
-from tests.helpers.composition import composition_source
+from tests.helpers.call_counts import CallCounter
+from tests.helpers.composition import composition_project
+from tests.helpers.extras import without_extra
 from tests.helpers.jobs import BROKER
+from tests.helpers.lambda_jobs import jobs_queue, jobs_trigger
+from tests.helpers.lambda_services import lambda_service
+from tests.helpers.package_writer import ScannedPackages
 from tests.unit.composition.phases.components import (
     AcmeInterface,
     AcmeJob,
@@ -33,7 +40,18 @@ from tests.unit.composition.phases.components import (
     AcmeRecord,
 )
 
-MANIFEST = "acme_pipeline_manifest"
+if find_spec("fastapi") is not None:
+    from loom.http.fastapi import runtime as fastapi_runtime
+    from loom.testing import http_harness
+else:
+    fastapi_runtime = None
+    http_harness = None
+
+if find_spec("celery") is not None:
+    from loom.celery import runtime as celery_runtime
+else:
+    celery_runtime = None
+
 SQLITE = {"backend": "sqlalchemy", "url": "sqlite+aiosqlite:///:memory:"}
 _WORKER = "worker"
 _EVENTS = "events"
@@ -60,149 +78,149 @@ class Composition:
     use_cases: tuple[type[Any], ...] = (AcmePing,)
     jobs: tuple[type[Any], ...] = (AcmeJob,)
     interfaces: tuple[type[Any], ...] = (AcmeInterface,)
-    modules: tuple[Module, ...] = ()
+    overrides: tuple[Module, ...] = ()
     config: Mapping[str, Any] = field(default_factory=dict)
     environment: Environment = Environment.TEST
+
+    observers: tuple[ExecutionObserver, ...] = ()
+    wrap_runtime: tuple[Callable[[Runtime[object]], Runtime[object]], ...] = ()
+
+    def fastapi(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> LoomContainer:
+        if fastapi_runtime is None:
+            pytest.skip("FastAPI is required")
+        runtime = fastapi_runtime.FastAPIRuntime()
+        return self._composed({}, None, runtime, tmp_path, monkeypatch)
+
+    def lambda_http(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> LoomContainer:
+        pytest.importorskip("mangum")
+        return self._composed({}, None, LambdaRuntime(), tmp_path, monkeypatch)
+
+    def lambda_jobs(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> LoomContainer:
+        document = {
+            **jobs_queue(),
+            "services": {_WORKER: lambda_service(jobs_trigger(), stores=self._stores)},
+        }
+        return self._composed(document, _WORKER, LambdaRuntime(), tmp_path, monkeypatch)
+
+    def lambda_events(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> LoomContainer:
+        trigger = {"source": "eventbridge", "job": AcmeJob.__qualname__, "identity": _SYSTEM}
+        document = {"services": {_EVENTS: lambda_service(trigger, stores=self._stores)}}
+        return self._composed(document, _EVENTS, LambdaRuntime(), tmp_path, monkeypatch)
+
+    def celery(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> LoomContainer:
+        if celery_runtime is None:
+            pytest.skip("Celery is required")
+        runtime = celery_runtime.CeleryRuntime()
+        document = {"app": {"job_service": "celery"}, "celery": BROKER}
+        return self._composed(document, None, runtime, tmp_path, monkeypatch)
+
+    def harness(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> LoomContainer:
+        """Serve the composition's interfaces over a fake repository."""
+        del tmp_path, monkeypatch
+        if http_harness is None:
+            pytest.skip("FastAPI is required")
+        built = http_harness.HttpTestHarness()
+        built.inject_repo(AcmeRecord, InMemoryRepository(AcmeRecord))
+        with CallCounter(Project.compose.__code__) as calls:
+            built.build_app(
+                interfaces=self.interfaces,
+                execution_observer=FanOutExecutionObserver.combine(None, self.observers),
+            )
+        assert len(calls.receivers) == 1
+        return built.application.kernel.container
+
+    def standalone_kernel(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> LoomContainer:
+        del tmp_path, monkeypatch
+        kernel = Kernel.create(
+            config=make(AppConfig, name="acme"),
+            use_cases=self.use_cases,
+            modules=self.overrides,
+            environment=self.environment,
+            execution_observer=FanOutExecutionObserver.combine(None, self.observers),
+        )
+        return kernel.container
+
+    @property
+    def _stores(self) -> list[str]:
+        """Every store the composition declares, so a service opens what the other paths do."""
+        declared = {"default", *self.config.get("stores", {})}
+        return sorted(declared - {"settings"})
+
+    def _composed(
+        self,
+        document: dict[str, Any],
+        entry: str | None,
+        adapter: Runtime[object],
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> LoomContainer:
+        classes = (*self.models, *self.use_cases, *self.jobs, *self.interfaces)
+        scan = ScannedPackages(monkeypatch)
+        packages = [
+            scan(*(cls for cls in classes if cls.__module__ == module))
+            for module in dict.fromkeys(cls.__module__ for cls in classes)
+        ]
+        base = {
+            "app": {"name": "acme", "entry": entry, "job_service": "inline", "packages": packages},
+            "stores": {"default": SQLITE, "settings": {"cursors": {"signing": "ephemeral"}}},
+        }
+        written = _merged(_merged(base, document), self.config)
+        project = composition_project(
+            ConfigContext.from_dict(written),
+            environment=self.environment,
+            code_path=tmp_path,
+            config_root=tmp_path,
+        )
+        runtime: Runtime[object] = _OverridesAdapter(adapter, self.overrides, self.observers)
+        for wrap in self.wrap_runtime:
+            runtime = wrap(runtime)
+        return project.compose(runtime).kernel.container
+
+    def refusal(
+        self,
+        paths: Mapping[str, StartupPath],
+        path: str,
+        tmp_path: Path,
+        hidden_modules: tuple[str, ...] = (),
+    ) -> BaseException:
+        """What *path* raises with *hidden_modules* unavailable."""
+        directory = tmp_path / path
+        directory.mkdir()
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            without_extra(monkeypatch, hidden_modules, ())
+            try:
+                paths[path](self, directory, monkeypatch)
+            except Exception as error:  # noqa: BLE001 - the refusal is what the caller records
+                return error
+        pytest.fail(f"{path} composed without refusing")
 
 
 StartupPath = Callable[[Composition, Path, pytest.MonkeyPatch], LoomContainer]
 
 
-def fastapi(
-    composition: Composition, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> LoomContainer:
-    pytest.importorskip("fastapi")
-    from loom.rest.fastapi.adapter import FastAPIAdapter
+class _OverridesAdapter:
+    def __init__(
+        self,
+        adapter: Runtime[object],
+        overrides: tuple[Module, ...],
+        observers: tuple[ExecutionObserver, ...],
+    ) -> None:
+        self._adapter = adapter
+        self._overrides = overrides
+        self._observers = observers
 
-    return _composed(composition, {}, None, FastAPIAdapter(), tmp_path, monkeypatch)
+    def recipe(self, project: Project) -> Recipe:
+        recipe = self._adapter.recipe(project)
+        return replace(
+            recipe,
+            overrides=(*recipe.overrides, *self._overrides),
+            execution_observer=FanOutExecutionObserver.combine(
+                recipe.execution_observer, self._observers
+            ),
+        )
 
-
-def lambda_http(
-    composition: Composition, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> LoomContainer:
-    pytest.importorskip("mangum")
-    from loom.serverless.aws.lambda_ import LambdaAdapter
-
-    return _composed(composition, {}, None, LambdaAdapter(), tmp_path, monkeypatch)
-
-
-def lambda_jobs(
-    composition: Composition, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> LoomContainer:
-    from loom.serverless.aws.lambda_ import LambdaAdapter
-
-    document = {"lambda": {"functions": {_WORKER: {"trigger": {"source": "jobs"}}}}}
-    return _composed(composition, document, _WORKER, LambdaAdapter(), tmp_path, monkeypatch)
-
-
-def lambda_events(
-    composition: Composition, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> LoomContainer:
-    from loom.serverless.aws.lambda_ import LambdaAdapter
-
-    trigger = {"source": "eventbridge", "job": AcmeJob.__qualname__, "identity": _SYSTEM}
-    document = {"lambda": {"functions": {_EVENTS: {"trigger": trigger}}}}
-    return _composed(composition, document, _EVENTS, LambdaAdapter(), tmp_path, monkeypatch)
-
-
-def celery(
-    composition: Composition, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> LoomContainer:
-    pytest.importorskip("celery")
-    from loom.celery.adapter import CeleryAdapter
-
-    document = {"app": {"job_service": "celery"}, "celery": BROKER}
-    return _composed(composition, document, None, CeleryAdapter(), tmp_path, monkeypatch)
-
-
-def harness(
-    composition: Composition, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> LoomContainer:
-    """``HttpTestHarness.build_app`` serving *composition*'s interfaces over a fake repository.
-
-    The harness keeps its composed application to itself: the path captures it.
-    """
-    del tmp_path
-    pytest.importorskip("fastapi")
-    from loom.testing import http_harness
-
-    applications: list[Application] = []
-
-    def captured(*args: Any, **kwargs: Any) -> Application:
-        application = compose_application(*args, **kwargs)
-        applications.append(application)
-        return application
-
-    monkeypatch.setattr(http_harness, "compose_application", captured)
-    built = http_harness.HttpTestHarness()
-    built.inject_repo(AcmeRecord, InMemoryRepository(AcmeRecord))
-    built.build_app(interfaces=list(composition.interfaces))
-    (application,) = applications
-    return application.kernel.container
-
-
-def standalone_kernel(
-    composition: Composition, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> LoomContainer:
-    del tmp_path, monkeypatch
-    kernel = create_kernel(
-        config=AppConfig(name="acme"),
-        use_cases=composition.use_cases,
-        modules=composition.modules,
-        environment=composition.environment,
-    )
-    return kernel.container
-
-
-def standalone_bootstrap(
-    composition: Composition, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> LoomContainer:
-    del tmp_path, monkeypatch
-    result = bootstrap_app(
-        config=AppConfig(name="acme"),
-        use_cases=composition.use_cases,
-        modules=composition.modules,
-        environment=composition.environment,
-    )
-    return result.container
-
-
-def _composed(
-    composition: Composition,
-    document: dict[str, Any],
-    entry: str | None,
-    adapter: object,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> LoomContainer:
-    manifest = ModuleType(MANIFEST)
-    manifest.MODELS = list(composition.models)  # type: ignore[attr-defined]
-    manifest.USE_CASES = list(composition.use_cases)  # type: ignore[attr-defined]
-    manifest.JOBS = list(composition.jobs)  # type: ignore[attr-defined]
-    manifest.INTERFACES = list(composition.interfaces)  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, MANIFEST, manifest)
-    app = {
-        "name": "acme",
-        "entry": entry,
-        "job_service": "inline",
-        "discovery": {"mode": "manifest", "manifest": {"module": MANIFEST}},
-    }
-    base = {
-        "app": app,
-        "stores": {"default": SQLITE},
-        "persistence": {"cursors": {"signing": "ephemeral"}},
-    }
-    written = _merged(_merged(base, document), composition.config)
-    source = composition_source(
-        ConfigContext.from_dict(written),
-        environment=composition.environment,
-        code_path=tmp_path,
-        config_root=tmp_path,
-    )
-    application = compose_application(
-        source, cast(Adapter[object], adapter), modules=composition.modules
-    )
-    return application.kernel.container
+    def mount(self, application: Application) -> object:
+        return self._adapter.mount(application)
 
 
 def _merged(base: Mapping[str, Any], over: Mapping[str, Any]) -> dict[str, Any]:
@@ -217,42 +235,18 @@ def _merged(base: Mapping[str, Any], over: Mapping[str, Any]) -> dict[str, Any]:
 
 
 COMPOSED: dict[str, StartupPath] = {
-    "fastapi": fastapi,
-    "lambda_http": lambda_http,
-    "lambda_jobs": lambda_jobs,
-    "lambda_events": lambda_events,
-    "celery": celery,
+    "fastapi": Composition.fastapi,
+    "lambda_http": Composition.lambda_http,
+    "lambda_jobs": Composition.lambda_jobs,
+    "lambda_events": Composition.lambda_events,
+    "celery": Composition.celery,
 }
-"""The paths through ``compose_application``, by name."""
+"""The paths through ``Project.compose``, by name."""
 
 STANDALONE: dict[str, StartupPath] = {
-    "create_kernel": standalone_kernel,
-    "bootstrap_app": standalone_bootstrap,
+    "kernel_create": Composition.standalone_kernel,
 }
 """The paths calling the kernel directly, by name."""
 
-UNCOMPOSED: dict[str, StartupPath] = {"harness": harness, **STANDALONE}
-"""The paths that do not go through ``compose_application``, by name."""
-
 HTTP = ("fastapi", "lambda_http")
 """The paths serving HTTP, where some refusals read differently: see each variant."""
-
-
-def refusal(
-    paths: Mapping[str, StartupPath],
-    path: str,
-    composition: Composition,
-    tmp_path: Path,
-    prepare: Callable[[pytest.MonkeyPatch], None] | None = None,
-) -> BaseException:
-    """What *path* raises composing *composition*, in ``tmp_path / path`` and its own patches."""
-    directory = tmp_path / path
-    directory.mkdir()
-    with pytest.MonkeyPatch.context() as monkeypatch:
-        if prepare is not None:
-            prepare(monkeypatch)
-        try:
-            paths[path](composition, directory, monkeypatch)
-        except Exception as error:  # noqa: BLE001 - the refusal is what the caller records
-            return error
-    pytest.fail(f"{path} composed without refusing")

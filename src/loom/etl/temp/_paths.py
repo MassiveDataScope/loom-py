@@ -1,0 +1,60 @@
+"""Folder layout of the temps under their root."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from loom.core.errors import InvalidValue
+from loom.etl._folder_name import FolderName
+from loom.etl._run_attempt import RunAttempt, _RunKey
+from loom.etl._uri import join_uri
+from loom.etl.declarative._temp_scope import TempScope
+
+
+@dataclass(frozen=True, slots=True)
+class TempRoot:
+    """The root the temps are stored under.
+
+    Args:
+        uri: Cloud URI or local path of the root.
+    """
+
+    uri: str
+
+    def folders(self, attempt: RunAttempt) -> dict[TempScope, str]:
+        """The folder of each scope *attempt* can use, its own first.
+
+        Raises:
+            InvalidValue: When an id of *attempt* cannot name a folder.
+        """
+        folders = {TempScope.ATTEMPT: self._child("attempts", attempt.attempt_id)}
+        if attempt.run_key is not None:
+            folders[TempScope.RUN_KEY] = self.run_key(attempt.run_key)
+        return folders
+
+    def folder(self, scope: TempScope, attempt: RunAttempt) -> str:
+        """The folder *attempt* keeps its temps of *scope* in.
+
+        Raises:
+            InvalidValue: When *attempt* has no id for *scope*, such as ``RUN_KEY``
+                without a run key, or the id cannot name a folder.
+        """
+        folder = self.folders(attempt).get(scope)
+        if folder is None:
+            raise InvalidValue(
+                f"TempScope.{scope.name} needs an id that this attempt does not have. "
+                "For a run key, pass attempt=RunAttempt.first(run_key=...) to ETLRunner.run()."
+            )
+        return folder
+
+    def run_key(self, run_key: str) -> str:
+        """The folder shared by every attempt of *run_key*.
+
+        Raises:
+            InvalidValue: When *run_key* breaks the rule of a run key.
+        """
+        return self._child("run-keys", _RunKey(run_key))
+
+    def _child(self, parent: str, name: str) -> str:
+        """The folder *name* of *parent*, refusing a name that could open another folder."""
+        return join_uri(self.uri, parent, FolderName(name))

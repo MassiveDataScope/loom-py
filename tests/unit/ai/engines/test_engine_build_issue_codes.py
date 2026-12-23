@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import pytest
 
-from loom.ai.compiler import CompiledMcpCapability
-from loom.ai.compiler._plan import CompiledUsecaseCapability
+from loom.ai.compiler import CompiledMcpCapability, CompiledUsecaseCapability
+from loom.ai.engines.pydantic_ai._a2a import send_to_remote_agent
 from loom.ai.engines.pydantic_ai._capabilities import build_toolsets
 from loom.ai.engines.pydantic_ai._mcp import SharedMcpToolsets
 from loom.ai.engines.pydantic_ai._schemas import reject_unusable_names
 from loom.ai.errors import AgentCompilationError, AgentErrorCode
 from loom.core.di import LoomContainer
-from tests.integration.ai.conftest import make_plan
+from tests.helpers.agents import scripted_plan
 
 _AGENT = "searcher"
 
@@ -55,7 +55,7 @@ class TestEngineBuildIssueCodes:
         class _NeverCompiled:
             __execution_plan__ = None
 
-        plan = make_plan(
+        plan = scripted_plan(
             _AGENT,
             capabilities=(
                 CompiledUsecaseCapability(
@@ -68,7 +68,7 @@ class TestEngineBuildIssueCodes:
         mcp = SharedMcpToolsets()
 
         with pytest.raises(AgentCompilationError) as failure:
-            build_toolsets(plan, container, mcp=mcp)
+            build_toolsets(plan, container, mcp=mcp, remote_sender=send_to_remote_agent)
 
         assert _only_issue(failure) == (
             AgentErrorCode.USECASE_NOT_COMPILED,
@@ -94,4 +94,4 @@ class TestEngineBuildIssueCodes:
 
         code, message = _only_issue(failure)
         assert code is AgentErrorCode.MCP_CONNECTION_NOT_OPENED
-        assert message.startswith("searcher: the runtime never opened mcp server 'orders'")
+        assert message.startswith("searcher: the host never opened mcp server 'orders'")

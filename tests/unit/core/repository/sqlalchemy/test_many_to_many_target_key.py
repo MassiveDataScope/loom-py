@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import pytest
 
-from loom.core.backend.sqlalchemy import compile_all
 from loom.core.command import Command
 from loom.core.model import BaseModel, Cardinality, ColumnField, RelationField
-from loom.core.repository.abc import CursorCodec
-from loom.core.repository.sqlalchemy.repository import RepositorySQLAlchemy
-from loom.core.repository.sqlalchemy.session_manager import SessionManager
+from loom.core.stores.repository import CursorCodec
+from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
+from loom.stores.sqlalchemy.schema import compile_all
+from loom.stores.sqlalchemy.session_manager import SessionManager
 from tests.unit.core.conftest import SessionManagerFactory
 
 
@@ -61,21 +61,22 @@ class TestManyToManyTargetKey:
     async def test_a_composite_key_target_is_joined_on_the_referenced_column(
         self,
         session_manager: SessionManager,
+        ephemeral_cursor_codec: CursorCodec,
     ) -> None:
-        devices = RepositorySQLAlchemy(
+        devices = SQLAlchemyRepository(
             session_manager=session_manager,
             model=_Device,
-            cursor_codec=CursorCodec(signing="ephemeral"),
+            cursor_codec=ephemeral_cursor_codec,
         )
-        tags = RepositorySQLAlchemy(
+        tags = SQLAlchemyRepository(
             session_manager=session_manager,
             model=_Tag,
-            cursor_codec=CursorCodec(signing="ephemeral"),
+            cursor_codec=ephemeral_cursor_codec,
         )
-        links = RepositorySQLAlchemy(
+        links = SQLAlchemyRepository(
             session_manager=session_manager,
             model=_TagDevice,
-            cursor_codec=CursorCodec(signing="ephemeral"),
+            cursor_codec=ephemeral_cursor_codec,
         )
         # Device "A" is (account 1, id 7) and "B" is (account 7, id 1): joining on the
         # first key column, account_id, would pick "B" for the link to device id 7.

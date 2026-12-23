@@ -6,11 +6,7 @@ from typing import Any, Protocol, TypeGuard, TypeVar
 
 import msgspec
 
-from loom.core.model.introspection import (
-    extract_model_from_hint,
-    get_relations,
-    resolve_type_hints,
-)
+from loom.core.errors import InvalidType
 
 _MISSING = object()
 
@@ -18,9 +14,7 @@ _MISSING = object()
 def _related_values(obj: Any, relation: str) -> list[Any]:
     related = getattr(obj, relation, _MISSING)
     if related is _MISSING:
-        raise RuntimeError(
-            f"Relation loader requires relation '{relation}' on {type(obj).__name__}"
-        )
+        raise InvalidType(f"Relation loader requires relation '{relation}' on {type(obj).__name__}")
     if related is msgspec.UNSET:
         return []
     if related is None:
@@ -266,52 +260,3 @@ class _MemoryJoinFieldsLoader:
             {field_name: getattr(row, field_name, None) for field_name in self.value_columns}
             for row in rows
         ]
-
-
-def make_memory_loader(loader: Any, rel_name: str) -> Any:
-    """Convert a public loader descriptor to its memory-path counterpart.
-
-    Args:
-        loader: A projection loader descriptor, or any custom loader.
-        rel_name: The relation attribute name to read from the object.
-
-    Returns:
-        The memory-path loader built by the descriptor, or ``loader`` unchanged
-        when it is not a registered descriptor.
-    """
-    if is_projection_descriptor(loader):
-        return loader.build_memory_loader(rel_name)
-    return loader
-
-
-def find_relation_name_for_loader(loader: Any, parent_model: type) -> str | None:
-    """Find the relation attribute on ``parent_model`` that matches ``loader.model``.
-
-    If ``loader.via`` is set it is returned directly. Otherwise, the model's
-    type hints are scanned for a relation attribute whose annotation resolves
-    to ``loader.model`` (unwrapping ``list[X]``, ``X | UnsetType``, etc.).
-
-    Args:
-        loader: A projection loader descriptor, or any custom loader.
-        parent_model: The domain model class that owns the projection.
-
-    Returns:
-        The relation attribute name, or ``None`` if no match is found.
-    """
-    if not is_projection_descriptor(loader):
-        return None
-    if loader.via is not None:
-        return loader.via
-
-    hints = resolve_type_hints(parent_model)
-    if not hints:
-        return None
-
-    target_model = loader.model
-    for rel_name in get_relations(parent_model):
-        hint = hints.get(rel_name)
-        if hint is None:
-            continue
-        if extract_model_from_hint(hint) is target_model:
-            return rel_name
-    return None

@@ -20,9 +20,11 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.usage import RequestUsage
 
 from loom.ai import AgentResult, AiConfig, InferenceTarget, ModelPrice
-from loom.ai.engines.pydantic_ai import PydanticAIEngineProvider
+from loom.ai.engines.pydantic_ai import PydanticAIEnginePlugin
 from loom.ai.etl import PolarsAgentRunner
-from loom.ai.runtime import AgentRuntime
+from loom.ai.event import AiEvent
+from loom.ai.execution import AgentHost
+from tests.helpers.loggers import CapturedLog
 from tests.unit.ai.etl._types import Reply
 
 _AGENT = """\
@@ -49,14 +51,14 @@ class _Crash(Exception):
 
 @pytest.fixture
 def crash_on_prompt(monkeypatch: pytest.MonkeyPatch) -> None:
-    original = AgentRuntime.run
+    original = AgentHost.run
 
-    async def run(self: AgentRuntime, name: str, prompt: str, **options: Any) -> AgentResult:
+    async def run(self: AgentHost, name: str, prompt: str, **options: Any) -> AgentResult:
         if prompt == "crash":
-            raise _Crash("the runtime broke")
+            raise _Crash("the host broke")
         return await original(self, name, prompt, **options)
 
-    monkeypatch.setattr(AgentRuntime, "run", run)
+    monkeypatch.setattr(AgentHost, "run", run)
 
 
 def _prompt_of(messages: list[ModelMessage]) -> str:
@@ -125,11 +127,11 @@ def _runner(
     )
     built = [] if providers_built is None else providers_built
 
-    def provider() -> PydanticAIEngineProvider:
+    def provider() -> PydanticAIEnginePlugin:
         built.append(object())
-        return PydanticAIEngineProvider(model_resolver=lambda _: model())
+        return PydanticAIEnginePlugin(model_resolver=lambda _: model())
 
-    return PolarsAgentRunner(config, root=tmp_path, engine_provider=provider)
+    return PolarsAgentRunner(config, root=tmp_path, engine_plugin=provider)
 
 
 def _messages(*texts: str | None) -> pl.DataFrame:
@@ -146,16 +148,16 @@ def _map(
 
 class TestRows:
     def test_every_input_row_gets_its_answer_in_order(self, tmp_path: Path) -> None:
-        out = _map(_runner(tmp_path), _messages("hola", "adios", "vale"))
+        out = _map(_runner(tmp_path), _messages("hello", "goodbye", "fine"))
 
         assert out["id"].to_list() == [0, 1, 2]
-        assert out["answer"].to_list() == ["HOLA", "ADIOS", "VALE"]
+        assert out["answer"].to_list() == ["HELLO", "GOODBYE", "FINE"]
         assert out["agent_status"].to_list() == ["ok", "ok", "ok"]
 
     def test_metadata_columns_carry_version_tokens_and_cost(self, tmp_path: Path) -> None:
         runner = _runner(tmp_path)
 
-        out = _map(runner, _messages("hola"))
+        out = _map(runner, _messages("hello"))
 
         row = out.row(0, named=True)
         assert row["agent_version"] == runner.version("seller_reply")
@@ -165,20 +167,23 @@ class TestRows:
         assert row["agent_cost_usd"] == _ROW_COST
 
     def test_a_failed_row_is_returned_as_an_error_row(self, tmp_path: Path) -> None:
-        out = _map(_runner(tmp_path), _messages("hola", "boom", "vale"))
+        out = _map(_runner(tmp_path), _messages("hello", "boom", "fine"))
 
         assert out["agent_status"].to_list() == ["ok", "error", "ok"]
         assert out["agent_error"].to_list() == [None, "PROVIDER_UNAVAILABLE", None]
-        assert out["answer"].to_list() == ["HOLA", None, "VALE"]
+        assert out["answer"].to_list() == ["HELLO", None, "FINE"]
 
     @pytest.mark.usefixtures("crash_on_prompt")
-    def test_an_unexpected_exception_is_an_error_row(self, tmp_path: Path) -> None:
-        out = _map(_runner(tmp_path), _messages("hola", "crash", "vale"))
+    def test_an_unexpected_exception_is_an_error_row(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        out = _map(_runner(tmp_path), _messages("hello", "crash", "fine"))
 
         assert out["agent_status"].to_list() == ["ok", "error", "ok"]
         assert out["agent_error"].to_list() == [None, "UNEXPECTED_ERROR", None]
-        assert out["answer"].to_list() == ["HOLA", None, "VALE"]
+        assert out["answer"].to_list() == ["HELLO", None, "FINE"]
         assert out["agent_input_tokens"].to_list() == [10, 0, 10]
+        assert CapturedLog(caplog).exception_types(AiEvent.ROW_FAILED) == [_Crash]
 
     @pytest.mark.usefixtures("crash_on_prompt")
     def test_an_unexpected_exception_keeps_its_reservation_spent(self, tmp_path: Path) -> None:
@@ -191,7 +196,7 @@ class TestRows:
         assert out["agent_error"].to_list() == ["UNEXPECTED_ERROR", None, "BUDGET_EXHAUSTED"]
 
     def test_a_row_without_prompt_is_not_sent(self, tmp_path: Path) -> None:
-        out = _map(_runner(tmp_path), _messages("hola", None))
+        out = _map(_runner(tmp_path), _messages("hello", None))
 
         assert out["agent_error"].to_list() == [None, "PROMPT_MISSING"]
         assert out["agent_input_tokens"].to_list() == [10, 0]
@@ -199,14 +204,14 @@ class TestRows:
     def test_a_lazy_frame_and_an_expression_prompt_are_accepted(self, tmp_path: Path) -> None:
         out = _runner(tmp_path).map(
             "seller_reply",
-            _messages("hola").lazy(),
+            _messages("hello").lazy(),
             keys=("id",),
             prompt=pl.format("{}!", pl.col("text")),
             output_type=Reply,
             max_usd=None,
         )
 
-        assert out["answer"].to_list() == ["HOLA!"]
+        assert out["answer"].to_list() == ["HELLO!"]
 
     def test_an_empty_frame_returns_an_empty_frame_with_every_column(self, tmp_path: Path) -> None:
         out = _map(_runner(tmp_path), _messages().cast({"text": pl.String}))
@@ -224,10 +229,10 @@ class TestRows:
 class TestColumns:
     @pytest.mark.parametrize("key", ["answer", "agent_version"])
     def test_a_key_named_like_an_answer_column_is_refused(self, tmp_path: Path, key: str) -> None:
-        frame = pl.DataFrame({key: ["k"], "text": ["hola"]})
+        frame = pl.DataFrame({key: ["k"], "text": ["hello"]})
         runner = _runner(tmp_path)
 
-        with pytest.raises(ValueError, match=key):
+        with pytest.raises(ValueError, match="key columns share"):
             runner.map(
                 "seller_reply", frame, keys=(key,), prompt="text", output_type=Reply, max_usd=None
             )
@@ -247,9 +252,9 @@ class TestConcurrency:
         assert probe.peak <= 3
 
     async def test_map_works_from_inside_a_running_event_loop(self, tmp_path: Path) -> None:
-        out = _map(_runner(tmp_path), _messages("hola"))
+        out = _map(_runner(tmp_path), _messages("hello"))
 
-        assert out["answer"].to_list() == ["HOLA"]
+        assert out["answer"].to_list() == ["HELLO"]
 
     async def test_the_runs_see_the_context_of_the_caller(self, tmp_path: Path) -> None:
         def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
@@ -257,7 +262,7 @@ class TestConcurrency:
 
         _TENANT.set("acme")
 
-        out = _map(_runner(tmp_path, lambda: FunctionModel(respond)), _messages("hola"))
+        out = _map(_runner(tmp_path, lambda: FunctionModel(respond)), _messages("hello"))
 
         assert out["answer"].to_list() == ["ACME"]
 
@@ -332,7 +337,7 @@ class TestBudget:
 
     def test_a_step_budget_without_a_run_cap_is_refused(self, tmp_path: Path) -> None:
         runner = _runner(tmp_path, agent=_AGENT.replace(", max_usd: 0.01", ""))
-        frame = _messages("hola")
+        frame = _messages("hello")
         budget = Decimal("1")
 
         with pytest.raises(ValueError, match="policies.max_usd"):
@@ -373,8 +378,8 @@ class TestPrices:
     def test_a_configured_price_wins_over_the_engine_price_of_a_known_model(
         self, tmp_path: Path
     ) -> None:
-        own = _map(_runner(tmp_path, _gpt_4o), _messages("hola"))["agent_cost_usd"][0]
-        engine = _map(_runner(tmp_path / "engine", _gpt_4o, prices={}), _messages("hola"))[
+        own = _map(_runner(tmp_path, _gpt_4o), _messages("hello"))["agent_cost_usd"][0]
+        engine = _map(_runner(tmp_path / "engine", _gpt_4o, prices={}), _messages("hello"))[
             "agent_cost_usd"
         ][0]
 
@@ -399,7 +404,7 @@ class TestVersion:
             _AGENT.replace("classify the reply", "classify the seller reply")
         )
 
-        out = _map(runner, _messages("hola"))
+        out = _map(runner, _messages("hello"))
 
         assert out["agent_version"].to_list() == [runner.version("seller_reply")]
         assert runner.version("seller_reply") != before

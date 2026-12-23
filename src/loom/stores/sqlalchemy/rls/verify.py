@@ -1,0 +1,290 @@
+"""Verify what the guard's assertion cannot require: presence, not only absence.
+
+The assertion forbids excess at every DDL; ``StoreSchema.verify`` additionally requires
+that every group, bypass user and global table holds exactly what the model
+and the declaration say, that memberships match each user's access and no
+undeclared role is a member of a group, that every scoped model table is
+registered and protected canonically, and that the guard installed in the
+database is one this release of loom shipped: same catalogue, owners, grants
+and settings, and the configuration the declaration describes.
+
+The audit log, when it exists, must be readable by the auditor role alone,
+its audited tables and exclusions must be the model's, this month's and the
+next month's partitions must exist, and only declared operators may be
+members of the auditor role. Partitions past the retention are listed in
+:attr:`Report.expired_audit_partitions`; they are not drift.
+"""
+
+from __future__ import annotations
+
+import json
+from collections import defaultdict
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Final
+
+from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.ext.asyncio import AsyncConnection
+
+from loom.stores.sqlalchemy.engine import StoreEngine
+from loom.stores.sqlalchemy.rls.audit_verify import SchemaPrivileges
+from loom.stores.sqlalchemy.rls.config import BootstrapConfig
+from loom.stores.sqlalchemy.rls.findings import Finding, diff
+from loom.stores.sqlalchemy.rls.integrity import AuditLog, GuardCatalog
+from loom.stores.sqlalchemy.rls.registry import GuardRegistry
+from loom.stores.sqlalchemy.scoped_ddl import GuardSearchPath
+
+if TYPE_CHECKING:
+    from loom.stores.sqlalchemy.alembic import StoreSchema
+
+GUARD_CONFIG: Final = (
+    "SELECT app_schema, owner_role, migrator_role, readers_role, writers_role, version_table, "
+    "data_version_table, installer, users::text AS users, "
+    "to_jsonb(config) -> 'auditor_role' AS auditor_role, "
+    "to_jsonb(config) -> 'retention_months' AS retention_months FROM config"
+)
+MEMBERS: Final = (
+    "SELECT m.rolname AS member, r.rolname AS role, r.rolbypassrls, m.rolsuper, "
+    "COALESCE((to_jsonb(am) ->> 'inherit_option')::boolean, m.rolinherit) AS inherits "
+    "FROM pg_auth_members am JOIN pg_roles m ON m.oid = am.member "
+    "JOIN pg_roles r ON r.oid = am.roleid"
+)
+_GUARD_CONFIG: Final = text(GUARD_CONFIG)
+_MEMBERS: Final = text(MEMBERS)
+
+
+@dataclass(frozen=True, slots=True)
+class Report:
+    """The outcome of ``StoreSchema.verify``; ``ok`` when nothing differs.
+
+    ``expired_audit_partitions`` names the audit log's partitions past the
+    configured retention, which ``loom schema audit drop-expired`` may drop.
+    """
+
+    ok: bool
+    findings: tuple[Finding, ...]
+    expired_audit_partitions: tuple[str, ...] = ()
+
+    @property
+    def failed_checks(self) -> frozenset[str]:
+        """The names of the checks that found a difference."""
+        return frozenset(finding.check for finding in self.findings)
+
+
+@dataclass(frozen=True, slots=True)
+class _StoreVerifier:
+    """Compare a connected store with its declaration and bootstrap policy."""
+
+    connection: AsyncConnection
+    schema: StoreSchema
+    bootstrap: BootstrapConfig
+    path: GuardSearchPath
+
+    @classmethod
+    async def verify(cls, url: str, schema: StoreSchema) -> Report:
+        """Compare the database with the application's declaration.
+
+        The privileged reader's URL uses the store's driver arguments.
+
+        Raises:
+            ConfigError: When the URL does not fit the store section.
+        """
+        bootstrap = schema.bootstrap
+        if bootstrap is None:
+            return Report(ok=True, findings=())
+        path = GuardSearchPath.from_bootstrap(bootstrap)
+        database = schema.database_at(url, source="url")
+        async with StoreEngine(database).connect() as connection:
+            return await cls(connection, schema, bootstrap, path)._inspect()
+
+    async def _inspect(self) -> Report:
+        await self.connection.run_sync(self.path.put_guard_first)
+        row = (await self.connection.execute(_GUARD_CONFIG)).one_or_none()
+        catalog = await GuardCatalog.read(self.connection, self.bootstrap.names.guard)
+        findings = self._guard_integrity(row, catalog)
+        log = AuditLog.on(self.connection, schema=self.bootstrap.schema)
+        audit = await log.state(self.bootstrap.names.guard)
+        findings += audit.findings(self.schema.recording_audit_tables)
+        if audit.relations or self.schema.audited:
+            findings += await log.shape_findings()
+        findings += await self._registry()
+        findings += await self._protection(catalog)
+        findings += await self._assertion()
+        await self.connection.run_sync(self.path.put_guard_first)
+        privileges = await SchemaPrivileges.read(self.connection, self.bootstrap)
+        findings += privileges.group_findings(self.schema.scoped)
+        findings += await privileges.sequence_findings(self.connection, self.schema.scoped)
+        findings += privileges.audit_findings(audit)
+        findings += privileges.bypass_findings(audit.relations)
+        findings += privileges.global_findings(self.schema.models)
+        findings += await privileges.global_parent_findings(self.connection, self.schema.scoped)
+        memberships = await _RoleMemberships.read(self.connection, self.bootstrap)
+        findings += memberships.findings()
+        return Report(
+            ok=not findings, findings=tuple(findings), expired_audit_partitions=audit.expired
+        )
+
+    def _guard_integrity(self, row: Any, catalog: GuardCatalog) -> list[Finding]:
+        installer = None if row is None else str(row.installer)
+        problems = catalog.problems(owner=self.bootstrap.roles.owner, installer=installer)
+        return [Finding.from_problem(problem) for problem in problems] + self._config_findings(row)
+
+    def _config_findings(self, row: Any) -> list[Finding]:
+        names = self.bootstrap.names
+        expected = (
+            self.bootstrap.schema,
+            self.bootstrap.roles.owner,
+            self.bootstrap.roles.migrator,
+            names.readers,
+            names.writers,
+            names.version_table,
+            names.data_version_table,
+            _users(self.bootstrap.document()["users"]),
+        )
+        actual = None if row is None else (*row[:7], _users(json.loads(row.users)))
+        findings: list[Finding] = []
+        if actual != expected:
+            findings.append(Finding(None, "guard.config", str(expected), str(actual)))
+        return findings + self._audit_config_findings(row)
+
+    def _audit_config_findings(self, row: Any) -> list[Finding]:
+        """The guard's auditor role and retention are the declared ones; nothing without a row."""
+        if row is None:
+            return []
+        audit = (self.bootstrap.auditor_role, self.bootstrap.audit_retention_months)
+        held = (row.auditor_role, row.retention_months)
+        if held == audit:
+            return []
+        return [Finding(None, "guard.audit_config", str(audit), str(held))]
+
+    async def _registry(self) -> list[Finding]:
+        """Every scoped model table is registered, and nothing else but their partitions.
+
+        A partition is not in the model: it counts when its parent is a
+        partitioned scoped table of the model, and must carry its parent's scopes
+        and privileges.
+        """
+        registry = await self.connection.run_sync(GuardRegistry.read, schema=self.bootstrap.schema)
+        drift = registry.drift(self.schema.scoped)
+        findings = [
+            Finding(table.name, "partition.registration", f"scopes of {table.parent}", "different")
+            for table in registry.tables
+            if table.name not in drift.registered and not table.as_parent
+        ]
+        if drift:
+            findings.append(
+                diff(None, "registry", "registered tables", drift.expected, drift.registered)
+            )
+        return findings
+
+    async def _protection(self, catalog: GuardCatalog) -> list[Finding]:
+        problems = await catalog.table_problems(
+            self.connection, schema=self.bootstrap.schema, scoped=self.schema.scoped
+        )
+        return [Finding.from_problem(problem, table=problem.subject) for problem in problems]
+
+    async def _assertion(self) -> list[Finding]:
+        try:
+            await self.connection.run_sync(self.path.assert_schema)
+        except DBAPIError as exc:
+            await self.connection.rollback()
+            return [Finding(None, "assertion", "passes", str(exc.orig))]
+        return []
+
+
+@dataclass(frozen=True, slots=True)
+class _RoleMemberships:
+    """Role memberships and inheritance compared against one bootstrap policy."""
+
+    rows: list[Any]
+    roles_by_member: dict[str, set[str]]
+    inheritance: dict[tuple[str, str], bool]
+    bypass_roles: set[str]
+    bootstrap: BootstrapConfig
+
+    @classmethod
+    async def read(
+        cls, connection: AsyncConnection, bootstrap: BootstrapConfig
+    ) -> _RoleMemberships:
+        rows = list(await connection.execute(_MEMBERS))
+        roles_by_member: dict[str, set[str]] = defaultdict(set)
+        inheritance: dict[tuple[str, str], bool] = {}
+        for row in rows:
+            member, role = str(row.member), str(row.role)
+            roles_by_member[member].add(role)
+            inheritance[member, role] = bool(row.inherits)
+        bypass_roles = {str(row.role) for row in rows if row.rolbypassrls}
+        return cls(rows, roles_by_member, inheritance, bypass_roles, bootstrap)
+
+    def findings(self) -> list[Finding]:
+        """Report access, undeclared roles, inheritance, bypass and auditor drift in order."""
+        return (
+            self._access_memberships()
+            + self._undeclared_members()
+            + self._migrator_inherits()
+            + self._privileged_bypass()
+            + self._auditor_members()
+        )
+
+    def _access_memberships(self) -> list[Finding]:
+        readers, writers = self.bootstrap.names.readers, self.bootstrap.names.writers
+        by_access = {"read": {readers}, "write": {readers, writers}, "bypass": set()}
+        findings: list[Finding] = []
+        for user, spec in self.bootstrap.database_users.items():
+            wanted = by_access[spec.access]
+            actual = self.roles_by_member[user] & {readers, writers}
+            if actual != wanted:
+                findings.append(diff(None, "membership.access", user, wanted, actual))
+        return findings
+
+    def _undeclared_members(self) -> list[Finding]:
+        groups = {self.bootstrap.names.readers, self.bootstrap.names.writers}
+        declared = {
+            user for user, spec in self.bootstrap.database_users.items() if spec.access != "bypass"
+        }
+        undeclared = {
+            f"{row.member} in {row.role}"
+            for row in self.rows
+            if str(row.role) in groups and str(row.member) not in declared and not row.rolsuper
+        }
+        if undeclared:
+            return [diff(None, "membership.undeclared", "group members", set(), undeclared)]
+        return []
+
+    def _migrator_inherits(self) -> list[Finding]:
+        """The migrator acts as the schema's owner only through SET ROLE, never by inheritance."""
+        owner, migrator = self.bootstrap.roles.owner, self.bootstrap.roles.migrator
+        if not self.inheritance.get((migrator, owner), False):
+            return []
+        return [
+            Finding(
+                None, "migrator.inherit", f"{migrator} inherits nothing from {owner}", "inherits"
+            )
+        ]
+
+    def _privileged_bypass(self) -> list[Finding]:
+        """Neither the schema's owner nor the migrator belongs to a role that bypasses RLS."""
+        return [
+            diff(None, "bypass.membership", role, set(), held)
+            for role in (self.bootstrap.roles.owner, self.bootstrap.roles.migrator)
+            if (held := self.roles_by_member[role] & self.bypass_roles)
+        ]
+
+    def _auditor_members(self) -> list[Finding]:
+        """No login the application or the deploy uses can read the audit log."""
+        auditor = self.bootstrap.auditor_role
+        forbidden = {
+            self.bootstrap.roles.owner,
+            self.bootstrap.roles.migrator,
+            *self.bootstrap.database_users,
+        }
+        members = {
+            member for member, roles in self.roles_by_member.items() if auditor in roles
+        } & forbidden
+        if not members:
+            return []
+        return [diff(None, "auditor.membership", auditor, set(), members)]
+
+
+def _users(users: Any) -> list[tuple[str, bool, str]]:
+    return sorted((str(u["name"]), bool(u["login"]), str(u["access"])) for u in users)

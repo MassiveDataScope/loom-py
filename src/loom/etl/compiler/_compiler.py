@@ -25,6 +25,7 @@ Static validation
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable
 from typing import Any, cast
 
 from loom.core.config import ConfigContext
@@ -44,28 +45,17 @@ from loom.etl.compiler._plan import (
     ProcessStepNode,
     StepPlan,
 )
-from loom.etl.compiler._validators import (
-    validate_params_compat,
-    validate_plan_catalog,
-    validate_plan_temps,
-    validate_process_catalog,
-    validate_step_catalog,
-)
 from loom.etl.compiler._validators_agents import (
     validate_plan_agents,
     validate_process_agents,
     validate_step_agents,
 )
-from loom.etl.compiler._validators_config import (
-    validate_plan_config,
-    validate_process_config,
-    validate_step_config,
-)
-from loom.etl.compiler._validators_step import StepCompilationContext, validate_step
-from loom.etl.declarative.target import AppendSpec
+from loom.etl.compiler._validators_plan import CatalogTables, WrittenTemps
+from loom.etl.compiler._validators_step import StepCompilationContext, validate_params_compat
+from loom.etl.event import ETLEvent, ETLKey
 from loom.etl.pipeline._pipeline import ETLPipeline, ETLProcess
 from loom.etl.pipeline._step import ETLStep
-from loom.etl.runtime.contracts import AgentBatchRunner, TableDiscovery
+from loom.etl.ports import AgentBatchRunner, TableDiscovery
 
 _log = logging.getLogger(__name__)
 
@@ -74,7 +64,7 @@ class ETLCompiler:
     """Compiles ETL declarations into immutable execution plans.
 
     Compilation is idempotent per class — results are cached.  Call
-    :meth:`compile` with the top-level :class:`~loom.etl.ETLPipeline`
+    :meth:`compile` with the top-level :class:`~loom.etl.pipeline.ETLPipeline`
     subclass to obtain a :class:`~loom.etl.compiler._plan.PipelinePlan`.
 
     Args:
@@ -96,6 +86,7 @@ class ETLCompiler:
 
     def __init__(
         self,
+        *,
         catalog: TableDiscovery | None = None,
         config_context: ConfigContext | None = None,
         agents: AgentBatchRunner | None = None,
@@ -110,7 +101,7 @@ class ETLCompiler:
         """Compile a pipeline and return its immutable plan.
 
         Args:
-            pipeline_type: Concrete :class:`~loom.etl.ETLPipeline` subclass.
+            pipeline_type: Concrete :class:`~loom.etl.pipeline.ETLPipeline` subclass.
 
         Returns:
             Fully validated :class:`~loom.etl.compiler._plan.PipelinePlan`.
@@ -121,28 +112,27 @@ class ETLCompiler:
                 or a ``WithAgent`` cannot be served.
         """
         params_type = _require_params_type(pipeline_type, "ETLPipeline")
-        _log.debug(
-            "compile pipeline=%s processes=%d", pipeline_type.__name__, len(pipeline_type.processes)
-        )
         nodes = tuple(
             self._compile_pipeline_item(item, pipeline_type, params_type)
             for item in pipeline_type.processes
         )
-        plan = PipelinePlan(pipeline_type=pipeline_type, params_type=params_type, nodes=nodes)
-        validate_plan_temps(plan)
+        plan = WrittenTemps().add_pipeline(
+            PipelinePlan(pipeline_type=pipeline_type, params_type=params_type, nodes=nodes)
+        )
         if self._catalog is not None:
-            validate_plan_catalog(plan, self._catalog)
+            CatalogTables(self._catalog).add_pipeline(plan)
         if self._config_context is not None:
-            validate_plan_config(plan, self._config_context)
+            self._check_config_values(plan.steps, self._config_context)
         if self._validates_agents:
             validate_plan_agents(plan, self._agents)
+        _log.debug(ETLEvent.PIPELINE_COMPILED, extra={ETLKey.PIPELINE: pipeline_type.__name__})
         return plan
 
     def compile_process(self, process_type: type[ETLProcess[Any]]) -> ProcessPlan:
         """Compile a single process.
 
         Args:
-            process_type: Concrete :class:`~loom.etl.ETLProcess` subclass.
+            process_type: Concrete :class:`~loom.etl.pipeline.ETLProcess` subclass.
 
         Returns:
             Validated :class:`~loom.etl.compiler._plan.ProcessPlan`.
@@ -154,9 +144,9 @@ class ETLCompiler:
         """
         plan = self._get_or_build_process(process_type)
         if self._catalog is not None:
-            validate_process_catalog(plan, self._catalog)
+            CatalogTables(self._catalog).add_process(plan)
         if self._config_context is not None:
-            validate_process_config(plan, self._config_context)
+            self._check_config_values(plan.steps, self._config_context)
         if self._validates_agents:
             validate_process_agents(plan, self._agents)
         return plan
@@ -165,7 +155,7 @@ class ETLCompiler:
         """Compile a single step.
 
         Args:
-            step_type: Concrete :class:`~loom.etl.ETLStep` subclass.
+            step_type: Concrete :class:`~loom.etl.pipeline.ETLStep` subclass.
 
         Returns:
             Validated :class:`~loom.etl.compiler._plan.StepPlan`.
@@ -177,12 +167,24 @@ class ETLCompiler:
         """
         plan = self._get_or_build_step(step_type)
         if self._catalog is not None:
-            validate_step_catalog(plan, self._catalog)
+            CatalogTables(self._catalog).add_step(plan)
         if self._config_context is not None:
-            validate_step_config(plan, self._config_context)
+            self._check_config_values((plan,), self._config_context)
         if self._validates_agents:
             validate_step_agents(plan, self._agents)
         return plan
+
+    def _check_config_values(self, steps: Iterable[StepPlan], context: ConfigContext) -> None:
+        """Refuse the first ``FromConfig`` of *steps* that *context* cannot supply."""
+        for step in steps:
+            for binding in step.config_bindings:
+                failure = binding.failure(context)
+                if failure is not None:
+                    raise ETLCompilationError.from_issue(
+                        ETLErrorCode.UNRESOLVED_CONFIG_VALUE.issue(
+                            component=step.step_type, alias=binding.alias, reason=str(failure)
+                        )
+                    )
 
     @property
     def _validates_agents(self) -> bool:
@@ -260,22 +262,17 @@ class ETLCompiler:
         target_binding = resolve_target_binding(step_type)
         config_bindings = resolve_config_bindings(step_type)
         agent_bindings = resolve_agent_bindings(step_type)
-        _log.debug(
-            "compile step=%s sources=%d",
-            step_type.__name__,
-            len(source_bindings),
+        context = StepCompilationContext(
+            step_type=step_type,
+            params_type=params_type,
+            source_bindings=source_bindings,
+            target_binding=target_binding,
+            config_bindings=config_bindings,
+            agent_bindings=agent_bindings,
         )
-        validate_step(
-            StepCompilationContext(
-                step_type=step_type,
-                params_type=params_type,
-                source_bindings=source_bindings,
-                target_binding=target_binding,
-                config_bindings=config_bindings,
-                agent_bindings=agent_bindings,
-            )
-        )
-        _warn_append_target(step_type, target_binding.spec)
+        context.validate()
+        context.warn_append_target()
+        _log.debug(ETLEvent.STEP_COMPILED, extra={ETLKey.STEP: step_type.__name__})
         return StepPlan(
             step_type=step_type,
             params_type=params_type,
@@ -288,7 +285,7 @@ class ETLCompiler:
 
     def _get_or_build_process(self, process_type: type[ETLProcess[Any]]) -> ProcessPlan:
         if process_type in self._process_cache:
-            _log.debug("compile cache hit process=%s", process_type.__name__)
+            _log.debug(ETLEvent.COMPILE_CACHE_HIT, extra={ETLKey.PROCESS: process_type.__name__})
             return self._process_cache[process_type]
         plan = self._build_process_plan(process_type)
         self._process_cache[process_type] = plan
@@ -296,7 +293,7 @@ class ETLCompiler:
 
     def _get_or_build_step(self, step_type: type[ETLStep[Any]]) -> StepPlan:
         if step_type in self._step_cache:
-            _log.debug("compile cache hit step=%s", step_type.__name__)
+            _log.debug(ETLEvent.COMPILE_CACHE_HIT, extra={ETLKey.STEP: step_type.__name__})
             return self._step_cache[step_type]
         plan = self._build_step_plan(step_type)
         self._step_cache[step_type] = plan
@@ -310,13 +307,3 @@ def _require_params_type(cls: type[Any], kind: str) -> type[Any]:
             ETLErrorCode.MISSING_GENERIC_PARAM.issue(component=cls, kind=kind)
         )
     return cast(type[Any], pt)
-
-
-def _warn_append_target(step_type: type[Any], spec: object) -> None:
-    if isinstance(spec, AppendSpec):
-        _log.warning(
-            "compile append target step=%s table=%s schema_mode=%s",
-            step_type.__name__,
-            spec.table_ref.ref,
-            spec.schema_mode.value,
-        )

@@ -11,15 +11,16 @@ from tests.helpers.source_tree import parsed
 
 SRC = Path(__file__).resolve().parents[2] / "src"
 LOOM = SRC / "loom"
-SQLALCHEMY = LOOM / "core" / "repository" / "sqlalchemy"
+SQLALCHEMY = LOOM / "stores" / "sqlalchemy"
 SCANNED_PACKAGES = (SQLALCHEMY / "rls", SQLALCHEMY / "migrations", LOOM / "cli")
 SCANNED_MODULES = (
-    LOOM / "core" / "backend" / "scoped_ddl.py",
-    LOOM / "core" / "backend" / "sqlalchemy.py",
+    SQLALCHEMY / "scoped_ddl.py",
+    SQLALCHEMY / "schema.py",
+    SQLALCHEMY / "alembic.py",
     LOOM / "core" / "locator.py",
     LOOM / "core" / "schema_names.py",
     SQLALCHEMY / "__init__.py",
-    SQLALCHEMY / "backend.py",
+    SQLALCHEMY / "plugin.py",
     SQLALCHEMY / "session_manager.py",
     SQLALCHEMY / "session_settings.py",
 )
@@ -42,7 +43,7 @@ SQL_KEYWORDS = frozenset({"statement", "text", "query", "sql", "sqltext", "claus
 PINNED_LOADERS = frozenset({"revision.sql()", "preflight_sql()"})
 PLACEHOLDER = re.compile(r"\{[A-Za-z_]\w*\}")
 # The only SQL loom takes from outside its own source: the DDL fragments a product
-# declares on its models (``__checks__`` expressions, ``__partial_unique__``
+# declares on its models (``__checks__`` expressions, partial index
 # predicates). They are product code with the trust of a hand-written Alembic
 # revision and must be static literals with no runtime input; loom checks only that
 # each is a non-empty string, so that is the product's responsibility. Each entry names
@@ -54,9 +55,13 @@ PLACEHOLDER = re.compile(r"\{[A-Za-z_]\w*\}")
 # column of the model.
 DECLARED_DDL_FRAGMENTS = frozenset(
     {
-        ("loom/core/backend/sqlalchemy.py", "_partial_unique_index", "text(partial.where)"),
         (
-            "loom/core/backend/sqlalchemy.py",
+            "loom/stores/sqlalchemy/schema.py",
+            "_partial_index_of",
+            "text(partial.where)",
+        ),
+        (
+            "loom/stores/sqlalchemy/schema.py",
             "_check_constraint",
             "CheckConstraint(expression, name=rule, info={_RULE_KEY: ('__checks__', rule)})",
         ),
@@ -139,6 +144,7 @@ class _Module:
     def __init__(self, tree: ast.Module, root: Path, cache: dict[Path, frozenset[str]]) -> None:
         self.aliases = _sink_aliases(tree)
         self.finals: set[str] = set(_imported_finals(tree, root, cache))
+        self.literals: set[str] = set()
         bindings = _module_bindings(tree)
         for node in tree.body:
             if self._is_final_sql(node, bindings):
@@ -176,9 +182,23 @@ class _Module:
         ):
             return False
         value = node.value
-        if isinstance(value, ast.Constant):
-            return isinstance(value.value, str)
+        if self._is_literal(value):
+            self.literals.add(node.target.id)
+            return True
         return isinstance(value, ast.Call) and self.accepts(value)
+
+    def _is_literal(self, node: ast.expr) -> bool:
+        """A string constant, or a ``+`` of them and of this module's literal finals."""
+        if isinstance(node, ast.Constant):
+            return isinstance(node.value, str)
+        if isinstance(node, ast.Name):
+            return node.id in self.literals
+        return (
+            isinstance(node, ast.BinOp)
+            and isinstance(node.op, ast.Add)
+            and self._is_literal(node.left)
+            and self._is_literal(node.right)
+        )
 
 
 def _imported_finals(
@@ -260,6 +280,11 @@ NOT_FINAL = "SELECT 1"
 REASSIGNED: Final = "SELECT 1"
 REASSIGNED = "SELECT 2"
 run_sql = text
+KEY: Final = "1"
+JOINED: Final = "SELECT " + KEY
+JOINED_AT_RUNTIME: Final = "SELECT " + NOT_FINAL
+JOINED_TO_A_CLAUSE: Final = "SELECT " + CLAUSE
+FORMATTED: Final = f"SELECT {KEY}"
 """
 
 
@@ -317,6 +342,9 @@ class TestStaticSql:
             "conn.execute()",
             "conn.execute(NOT_FINAL)",
             "conn.execute(REASSIGNED)",
+            "conn.execute(JOINED_AT_RUNTIME)",
+            "conn.execute(JOINED_TO_A_CLAUSE)",
+            "conn.execute(FORMATTED)",
             "conn.execute(text(text(QUERY)))",
             "driver.executemany(query, parts)",
             "driver.fetch(query)",
@@ -339,6 +367,7 @@ class TestStaticSql:
             "conn.execute(QUERY, {'a': x})",
             "conn.execute(statement=QUERY, parameters=x)",
             "conn.execute(CLAUSE)",
+            "conn.execute(JOINED)",
             "conn.execute(text(QUERY))",
             "conn.execute(raw_text(QUERY))",
             "op.execute(sa.DDL(QUERY))",
@@ -392,7 +421,7 @@ class TestStaticSql:
     @pytest.mark.parametrize(
         ("function", "violations"),
         [
-            ("_partial_unique_index", ["3: CheckConstraint(expression, name=rule)"]),
+            ("_partial_index_of", ["3: CheckConstraint(expression, name=rule)"]),
             (
                 "anywhere_else",
                 ["2: text(partial.where)", "3: CheckConstraint(expression, name=rule)"],
@@ -402,7 +431,7 @@ class TestStaticSql:
     def test_a_declared_fragment_is_exempt_only_in_its_own_function(
         self, function: str, violations: list[str], tmp_path: Path
     ) -> None:
-        module = tmp_path / "loom" / "core" / "backend" / "sqlalchemy.py"
+        module = tmp_path / "loom" / "stores" / "sqlalchemy" / "schema.py"
         module.parent.mkdir(parents=True)
         module.write_text(
             f"def {function}(partial, expression, rule):\n"

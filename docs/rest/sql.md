@@ -118,7 +118,7 @@ at startup, never at request time:
 |------|-----|
 | A mounted endpoint with a non-empty `allowed_roles` requires `auth: identity` | It is the only mode carrying a verified identity to bind the roles to |
 | That endpoint also requires a mechanism that binds roles (for JWT, `app.rest.auth.jwt.roles_claim`) | Otherwise any authenticated caller could pick any allowlisted role |
-| `auth: identity` requires an authentication mechanism, `app.rest.auth.jwt.audience` when that mechanism is JWT, and the mounted path must not appear in the auth `exclude_paths` | An identity-bound role is worthless if tokens minted for another service are accepted, or if the path skips authentication altogether |
+| `auth: identity` requires an authentication mechanism, `app.rest.auth.jwt.audience` when that mechanism is JWT, and the mounted path verifies its caller before the body is read | An identity-bound role is worthless if tokens minted for another service are accepted, or if the path skips authentication altogether |
 
 ```{note}
 A connection's address, credentials and transport keys (`url`, `username`,
@@ -150,7 +150,7 @@ by the caller's own entitlements. It has no `roles` parameter in any form:
 
 ```python
 from loom.core.identity import Identity
-from loom.core.sql import CallerBoundSql
+from loom.core.stores.sql import CallerBoundSql
 from loom.core.use_case.markers import Caller
 from loom.core.use_case.use_case import UseCase
 
@@ -208,7 +208,7 @@ A connection mounts `POST /sql/{connection}` only with **double opt-in**:
 
 | `auth` value | Meaning |
 |--------------|---------|
-| `identity` | Requires a configured authentication mechanism — the built-in `app.rest.auth.jwt` section (with a validated `audience`) or `app.rest.auth.custom: true` with a `create_app(authenticator=...)` of your own; startup fails with `ConfigError` otherwise. The only mode that can bind roles to an identity |
+| `identity` | Requires a configured authentication mechanism — the built-in `app.rest.auth.jwt` section (with a validated `audience`) or `app.rest.auth.custom: true` with an `Authenticator` [bound by an installer](identity.md#a-mechanism-of-your-own); startup fails with `ConfigError` otherwise. The only mode that can bind roles to an identity |
 | `external` | Explicit acknowledgement that the operator provides authentication in front of the app. No identity the framework can read, therefore no allowlist: single-role endpoint only |
 
 `auth` decides **who gets in**; the authentication mechanism decides **what they may
@@ -278,12 +278,12 @@ Errors use the standard framework body (`detail.code`, `detail.message`,
 | 401 | Missing, expired or otherwise invalid token (emitted by the JWT middleware, before the endpoint) |
 | 404 | Unknown connection name |
 | 403 | The verified identity grants no allowed role, the body asks for a role the identity does not hold, or the role is outside the allowlist |
-| 422 | SQL rejected by the backend (sanitized first line, no host/DSN), well-formed body that does not fit the schema, or SQL larger than `max_sql_bytes` |
+| 422 | SQL rejected by the backend (its error code only), well-formed body that does not fit the schema, or SQL larger than `max_sql_bytes` |
 | 500 | Backend unreachable — generic message, no URL leaked |
 
 Every 403 caused by identity binding carries the same generic message on purpose (no
 oracle telling an attacker which part of their token failed); the precise reason —
-connection, subject and cause — is logged server-side at WARNING.
+connection, subject, mechanism and cause — is logged server-side at WARNING.
 
 ---
 
@@ -357,7 +357,7 @@ comma-joined value is read as a single role name and rejected with code 511.
 `clickhouse-connect` 0.15.1 (and upstream `main`) builds the request URL with
 `urlencode(params)` without `doseq=True`, so a sequence value would be sent as its
 Python repr. The driver boundary
-(`loom.core.sql.clickhouse._client`) rebinds that encoder to the `doseq=True` variant:
+(`loom.stores.clickhouse._client`) rebinds that encoder to the `doseq=True` variant:
 output is byte-identical for the scalar settings the driver builds today and only
 sequences change — and their current encoding is invalid anyway. A startup check
 (`ConfigError`) and a unit test pinning the patch point make sure the workaround can
@@ -391,18 +391,20 @@ mechanism changes nothing here: the endpoint sees an identity, not a token.
 
 **2. The unsafe shapes are unrepresentable.** A mounted endpoint with a non-empty
 allowlist and an auth mode other than `identity` fails at config parse; the same
-endpoint without a role-binding mechanism, without `audience` under JWT, or with a
-mounted path listed in the auth `exclude_paths`, fails at startup. There is no runtime
-path into the old behaviour.
+endpoint without a role-binding mechanism or without `audience` under JWT fails at
+startup. Every SQL endpoint of an authenticated application verifies its caller
+before it reads the body, whatever its path. There is no runtime path into the old
+behaviour.
 
 **3. `audience` is mandatory.** Without a validated `aud`, any token signed by the same
 key — including one minted for a different service, carrying its own idea of a roles
 claim — would be accepted and could name your ClickHouse roles.
 
 **4. Auditability.** Each request emits a span labelled with the effective `roles` and
-the caller `subject`; denials are logged at WARNING with connection, subject and cause.
+the `mechanism`; denials are security events, logged at WARNING with connection, subject,
+mechanism and cause (per OWASP). The spans are operational and never name the subject.
 `CallerBoundSql` opens a span of its own for every query it accepts, carrying the same
-`roles`, `subject` and `mechanism` labels. It is a different span from the endpoint's,
+`roles` and `mechanism` labels. It is a different span from the endpoint's,
 under a narrower scope and its own name, so a use case acting on behalf of a caller is
 auditable on the same terms rather than through the same record.
 
@@ -420,10 +422,11 @@ and the audience; it cannot tell whether your identity provider was right to put
 business authorization, and keep token lifetimes short — verification is stateless, so
 a role revoked at the IdP stays usable until the token expires.
 
-**2. There is still no per-route authorization.** `JwtAuthMiddleware` is mounted for the
-whole application. A valid token reaches every mounted SQL route; what it can *do*
-there is now bounded per route by that connection's allowlist ∩ the claim, but the
-authentication decision itself remains all-or-nothing.
+**2. Authentication is not authorization.** Each SQL route locks itself: it refuses a
+caller without valid credentials before it reads the body. A valid token reaches every
+mounted SQL route; what it can *do* there is bounded per route by that connection's
+allowlist ∩ the claim, but which callers may reach a connection at all is not decided
+per caller.
 
 **3. ClickHouse is the floor, not the ceiling.** The server rejects unknown roles (511
 `UNKNOWN_ROLE`) and non-granted roles (512 `SET_NON_GRANTED_ROLE`), which protects
@@ -473,9 +476,9 @@ unchanged in an application that also serves a multi-role one.
 ## Hardening
 
 - **Never expose the endpoint without authentication.** The `auth` field is
-  mandatory to mount; `external` is an explicit acknowledgement, not a bypass. Every
-  mounted endpoint emits a startup warning naming its path, connection, readonly flag,
-  auth mode, role count and the mechanism its roles are bound to.
+  mandatory to mount; `external` is an explicit acknowledgement, not a bypass. At
+  mount time the `loom.http.sql_endpoint_mounted` log record gives the route, the
+  connection name, and whether roles are bound to the caller.
 - **Keep the allowlist to the roles your IdP actually issues.** It is the ceiling of
   what any claim can unlock on that connection: a role nobody should reach through
   HTTP does not belong in it (see {ref}`sql-threat-model`).
@@ -489,12 +492,14 @@ unchanged in an application that also serves a multi-role one.
   query history.
 - **Keep `DEFAULT ROLE NONE`** on the connection user so a query without an applied
   role has no privileges.
-- **`readonly: true` is the default.** Disabling it while the endpoint is enabled
-  emits a startup warning, and the driver runs with `query_retries=0` to avoid
-  re-executing non-idempotent statements.
+- **`readonly: true` is the default.** Deploy check `loom.rest.W005` names
+  FastAPI connections with an enabled SQL endpoint over a writable connection.
+  Run `loom check --deploy` to inspect the written settings. For writable
+  connections the driver runs with `query_retries=0` to avoid re-executing
+  non-idempotent statements.
 - **Credentials via `${oc.env:...}` / SSM / Secrets Manager** — never inline. The
-  password is redacted from logs, reprs and errors; SQL is logged only at DEBUG
-  (truncated), parameters never.
+  password is redacted from logs, reprs and errors; SQL is never logged, nor
+  its parameters.
 - **Rate limiting is the operator's responsibility** (reverse proxy / API gateway).
 - Minimum versions: ClickHouse ≥ 24.4 and `clickhouse-connect` ≥ 0.9.2 — older
   combinations fail the startup probe.
@@ -504,7 +509,7 @@ unchanged in an application that also serves a multi-role one.
 ## Authentication
 
 `sql_endpoint.auth: identity` requires an authentication mechanism. Any
-{class}`~loom.rest.auth.Authenticator` satisfies it — see
+{class}`~loom.http.auth.abc.Authenticator` satisfies it — see
 {doc}`identity` for a non-JWT one. The batteries-included mechanism is the
 framework's native stateless JWT, configured under `app.rest.auth.jwt`:
 
@@ -513,32 +518,31 @@ app:
   rest:
     auth:
       jwt:
-        secret: ${secrets:/myapp/jwt}   # a Secret: no repr, log or dump shows it
+        secret: ${secrets:jwt}   # a Secret: no repr, log or dump shows it
         algorithms: [HS256]
-        audience: loom-api            # required in staging and production (loom.rest.E002)
-        issuer: https://idp.example.com  # required in staging and production (loom.rest.E003)
+        audience: loom-api            # required in a deployed environment (loom.rest.E002)
+        issuer: https://idp.example.com  # required in a deployed environment (loom.rest.E003)
         leeway_seconds: 0             # at most 300
         accepted_types: []            # e.g. [at+jwt] for an RFC 9068 identity provider
-        exclude_paths: [/docs, /redoc, /openapi.json, /metrics, /health]
         roles_claim: loom_sql_roles
 ```
 
 | Key | Meaning |
 |---|---|
-| `secret` | HS secret, resolved by a placeholder (`${file:...}`, `${secrets:...}`). `secret_path` is the released form. |
+| `secret` | HS secret, read by its name: `${secrets:<name>}`, kept in SSM, Secrets Manager or a `file`. |
 | `algorithms` | The one HS algorithm, or the algorithms shared by PEM-text public keys; `none` always rejected. |
 | `audience` | Required by any `sql_endpoint` with `auth: identity`. |
 | `issuer` | Checked against `iss` when set; a deployed API must set it (deploy check `loom.rest.E003`). |
 
 For RS*/PS*/ES*/EdDSA the alternative is one public key per key id, each with its own
-algorithm and no `algorithms` list: `public_keys: {"2026-08": {alg: EdDSA, pem: "${ssm:/myapp/jwt/2026-08}"}}`.
+algorithm and no `algorithms` list: `public_keys: {"2026-08": {alg: EdDSA, pem: "${secrets:jwt_2026_08}"}}`.
 
 - **Stateless** — signature, `exp` and `sub` (both required) plus `nbf`, and `aud`/`iss`
   when configured, are verified per request. No Redis or server-side session store is
   needed; early token revocation is out of scope.
 - **`sub` is mandatory.** A token without a subject carries no identity to authorize
   against, nor to audit afterwards, so it is rejected with 401.
-- Exactly one of `secret`, `secret_path` (HS*) or `public_keys` (RS*/PS*/ES*/EdDSA,
+- Exactly one of `secret` (HS*) or `public_keys` (RS*/PS*/ES*/EdDSA,
   keyed by key id) must be set, and each algorithm must fit its key — validated
   fail-fast at startup.
 - **`secret` is a `Secret`.** A repr, a log line and `dump_config` show `***`, and an
@@ -553,17 +557,15 @@ algorithm and no `algorithms` list: `public_keys: {"2026-08": {alg: EdDSA, pem: 
 - On success the verified claims are projected onto an
   {class}`~loom.core.identity.Identity` published for the request; on failure
   the response is a 401 with the standard error body, a `WWW-Authenticate` challenge
-  and no hint about the cryptographic reason. Read the caller anywhere with
-  `current_identity()` — the raw claims are deliberately not exposed.
+  and no hint about the cryptographic reason. Read the caller in a use case with
+  `Caller()` or `IdentityContext.current().effective`. Both expose the verified identity.
 - **The identity roles are consumed** by the SQL endpoints when `roles_claim` is set:
   that is where an authenticated caller becomes a set of ClickHouse roles
   ({ref}`sql-threat-model`).
-- `exclude_paths` bypasses authentication for exact paths (docs, scrape endpoints). A
-  mounted SQL path listed there aborts startup — it would serve SQL unauthenticated.
-- When the section is present, `create_app` mounts the middleware for the **whole
-  app** — authentication is all-or-nothing, there is no per-route authorization. A
-  missing `pyjwt` extra fails at startup with an install hint, so the API never starts
-  silently unauthenticated.
+- When the section is present, every route verifies its caller unless it is declared
+  public ([Where authentication is decided](identity.md#where-authentication-is-decided));
+  a SQL endpoint is never public. A missing `pyjwt` extra fails at startup with an
+  install hint, so the API never starts silently unauthenticated.
 - `audience` is **required** by any `sql_endpoint` with `auth: identity` (startup fails
   otherwise): without a validated `aud`, any token signed by the same key is accepted
   whatever it was issued for, and could carry the roles claim. Set `issuer` too when

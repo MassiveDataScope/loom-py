@@ -1,4 +1,4 @@
-"""Acme shipping over HTTP, on FastAPI and on the Lambda ``http`` function.
+"""Acme shipping over HTTP, on FastAPI and on the Lambda ``http`` service.
 
 H1 on both, the callers each refuses, H7 over concurrent FastAPI requests,
 H5/H6, the start-up refusal on every entry point, and the swap of the
@@ -8,66 +8,36 @@ tracking adapter, which changes only the composition root.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Iterator
-from typing import Any
+from collections.abc import Callable
 
 import httpx
 import pytest
-from fastapi.testclient import TestClient
 
 from loom.ai.errors import AgentCompilationError
 from loom.composition import Application
 from loom.core.identity import ANONYMOUS, Identity
-from loom.testing import LambdaTestClient
 from tests.integration.hexagonal.adapters import (
+    ANA,
+    BO,
+    KEY_HEADER,
     NOTICE_WRITER,
     TRACK_TOOL,
     TRACKING_SERVER,
+    AcmeKeys,
     http_root,
 )
 from tests.integration.hexagonal.conftest import (
-    ANA,
-    BO,
     CALLERS,
-    KEY_HEADER,
     PATH_TO_GATEWAY,
+    SECOND_SHIPMENT,
+    SHIPMENT,
     STATUS,
     TRANSPORTS,
     Compose,
     Seen,
     Stubs,
-    acted_as,
-    key_of,
-    report_for,
 )
 from tests.integration.hexagonal.shipping import TrackShipment
-
-HTTP_CLIENTS: dict[str, Callable[[Any], Any]] = {
-    "fastapi": TestClient,
-    "lambda-http": LambdaTestClient,
-}
-
-
-@pytest.fixture(params=list(HTTP_CLIENTS))
-def http_client(request: pytest.FixtureRequest, compose: Compose) -> Iterator[httpx.Client]:
-    """A client of acme shipping served by FastAPI, then by the Lambda ``http`` function."""
-    _, entry = compose(request.param)
-    with HTTP_CLIENTS[request.param](entry) as client:
-        yield client
-
-
-def _track(client: httpx.Client, headers: dict[str, str]) -> httpx.Response:
-    return client.get("/shipments/ACME-1", headers=headers)
-
-
-async def _served(application: Application, app: Any, headers: dict[str, str]) -> object:
-    async with (
-        application.running(),
-        httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url="http://acme.test"
-        ) as client,
-    ):
-        return (await client.get("/shipments/ACME-1", headers=headers)).json()
 
 
 class TestTrackShipmentOverHttp:
@@ -75,10 +45,10 @@ class TestTrackShipmentOverHttp:
     def test_answers_each_caller_through_adapters_acting_as_them(
         self, http_client: httpx.Client, stubs: Stubs, seen: Seen, caller: Identity
     ) -> None:
-        response = _track(http_client, key_of(caller))
+        response = http_client.get(SHIPMENT.path, headers=AcmeKeys.key_of(caller))
 
-        assert (response.status_code, response.json()) == (200, report_for(caller))
-        assert seen.calls == acted_as(caller)
+        assert (response.status_code, response.json()) == (200, SHIPMENT.report_for(caller))
+        assert seen.calls == SHIPMENT.acted_as(caller)
         assert [(d.server, d.include) for d in stubs.mcp.declarations] == [
             (TRACKING_SERVER, (TRACK_TOOL,))
         ]
@@ -92,17 +62,17 @@ class TestTrackShipmentOverHttp:
     def test_refuses_a_request_without_a_caller_before_reaching_an_adapter(
         self, http_client: httpx.Client, seen: Seen, headers: dict[str, str]
     ) -> None:
-        assert _track(http_client, headers).status_code == 401
+        assert http_client.get(SHIPMENT.path, headers=headers).status_code == 401
         assert seen.calls == []
 
     def test_refuses_an_anonymous_caller_at_the_first_handle(
         self, http_client: httpx.Client, seen: Seen
     ) -> None:
-        assert _track(http_client, key_of(ANONYMOUS)).is_error
+        assert http_client.get(SHIPMENT.path, headers=AcmeKeys.key_of(ANONYMOUS)).is_error
         assert seen.calls == []
 
     def test_answers_an_anonymous_caller_401(self, http_client: httpx.Client) -> None:
-        assert _track(http_client, key_of(ANONYMOUS)).status_code == 401
+        assert http_client.get(SHIPMENT.path, headers=AcmeKeys.key_of(ANONYMOUS)).status_code == 401
 
 
 class TestConcurrentRequests:
@@ -117,16 +87,16 @@ class TestConcurrentRequests:
             ) as client,
         ):
             ana, bo = await asyncio.gather(
-                client.get("/shipments/ACME-1", headers=key_of(ANA)),
-                client.get("/shipments/ACME-2", headers=key_of(BO)),
+                client.get(SHIPMENT.path, headers=AcmeKeys.key_of(ANA)),
+                client.get(SECOND_SHIPMENT.path, headers=AcmeKeys.key_of(BO)),
             )
 
-        assert ana.json() == report_for(ANA)
-        assert bo.json() == report_for(BO, "ACME-2")
-        assert sorted(seen.calls, key=repr) == sorted(acted_as(ANA, BO), key=repr)
+        assert ana.json() == SHIPMENT.report_for(ANA)
+        assert bo.json() == SECOND_SHIPMENT.report_for(BO)
+        assert sorted(seen.calls, key=repr) == sorted(SHIPMENT.acted_as(ANA, BO), key=repr)
 
 
-class TestStartupWithoutTheAgentRuntime:
+class TestStartupWithoutTheAgentHost:
     @pytest.mark.parametrize("transport", TRANSPORTS)
     def test_refuses_the_mcp_server_an_adapter_declares_naming_its_path(
         self, compose_strictly: Callable[..., Application], transport: str
@@ -151,9 +121,12 @@ class TestSwappingTheTrackingAdapter:
             assert {application.discovered.use_cases for application, _ in builds} == {
                 (TrackShipment,)
             }
-            replies = [await _served(application, app, key_of(ANA)) for application, app in builds]
+            replies = [
+                await SHIPMENT.served(application, app, AcmeKeys.key_of(ANA))
+                for application, app in builds
+            ]
 
-        assert replies == [report_for(ANA), report_for(ANA)]
+        assert replies == [SHIPMENT.report_for(ANA), SHIPMENT.report_for(ANA)]
         assert asked == ["/shipments/ACME-1"]
         assert len(stubs.mcp.declarations) == 1
         assert len(stubs.agent.declarations) == 2

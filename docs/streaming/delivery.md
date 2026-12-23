@@ -1,5 +1,11 @@
 # Delivery, Scaling, and Recovery
 
+```{admonition} Provisional API
+:class: important
+
+Provisional API: `loom.streaming` may change within the 12.x line. Pin your loom version if you depend on it.
+```
+
 How the partitioned Kafka source delivers messages, how a streaming service
 scales, and how offsets interact with Bytewax recovery.
 

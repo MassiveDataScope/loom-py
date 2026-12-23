@@ -7,7 +7,8 @@ Two lines declare a complete CRUD surface — no boilerplate use cases needed.
 
 ```python
 from loom.core.model import ColumnField, TimestampedModel
-from loom.rest.model import PaginationMode, RestInterface
+from loom.core.stores.repository import PaginationMode
+from loom.rest.model import RestInterface
 
 
 class Product(TimestampedModel):
@@ -23,7 +24,7 @@ class Product(TimestampedModel):
 class ProductInterface(RestInterface[Product]):
     prefix = "/products"
     tags = ("Products",)
-    auto = True                                  # ← one flag, full CRUD
+    auto = True  # ← one flag, full CRUD
     pagination_mode = PaginationMode.CURSOR
 ```
 
@@ -48,7 +49,7 @@ class ProductInterface(RestInterface[Product]):
     prefix = "/products"
     tags = ("Products",)
     auto = True
-    include = ("get", "list", "update")   # skips create and delete
+    include = ("get", "list", "update")  # skips create and delete
     pagination_mode = PaginationMode.CURSOR
 ```
 
@@ -73,11 +74,12 @@ A `?profile=with_details` query parameter is accepted on `GET` and list routes.
 
 ## Mix auto-CRUD with custom routes
 
-Use `build_auto_routes()` to inject auto-generated routes alongside explicit ones:
+Use `GeneratedCrud(model).routes(include)` to inject auto-generated routes alongside explicit ones:
 
 ```python
-from loom.rest.autocrud import build_auto_routes
-from loom.rest.model import PaginationMode, RestInterface, RestRoute
+from loom.core.stores.repository import PaginationMode
+from loom.rest.autocrud import GeneratedCrud
+from loom.rest.model import RestInterface, RestRoute
 
 from app.product.model import Product
 from app.product.use_cases import ListLowStockProductsUseCase, DispatchRestockEmailUseCase
@@ -101,59 +103,51 @@ class ProductInterface(RestInterface[Product]):
             summary="Dispatch restock email job",
             status_code=202,
         ),
-        *build_auto_routes(Product, ()),   # ← full CRUD appended
+        *GeneratedCrud(Product).routes(()),  # ← full CRUD appended
     )
 ```
 
-`build_auto_routes(model, include)` accepts an `include` tuple to restrict generated
+`GeneratedCrud(model).routes(include)` accepts an `include` tuple to restrict generated
 routes — pass `()` for all five.
 
 ## Bootstrap
 
 Wire the interface to FastAPI via the YAML config:
 
-In `config/api.yaml`:
+In `config/base.yaml`:
 
 ```yaml
 app:
   name: my_store
   code_path: src
-  discovery:
-    mode: modules
-    modules:
-      include:
-        - app.product.model
-        - app.product.interface
+  packages: [app]
   rest:
-    backend: fastapi
     title: My Store API
     version: 0.1.0
 
-persistence:
-  cursors:
-    signing: ephemeral
-
 stores:
+  settings:
+    cursors:
+      signing: ephemeral
   default:
     backend: sqlalchemy
     url: ${oc.env:DATABASE_URL,sqlite+aiosqlite:///store.db}
 ```
 
-`signing: ephemeral` is for `development.yaml` only; `production.yaml` configures keys.
+`signing: ephemeral` is for `local.yaml` only; `production.yaml` configures keys.
 
-```python
-# main.py
-from loom.rest.fastapi.auto import create_app
+Start it with no `main.py`. The factory reads `./config` by itself:
 
-app = create_app("config/api.yaml")
+```bash
+LOOM_ENV=local uvicorn --lifespan on --factory loom.http.fastapi.app:create_app
 ```
 
-Run it with `LOOM_ENV=development`. Without it loom starts as production, runs
+Without `LOOM_ENV` loom starts as production, runs
 the deploy checks, and refuses an API that authenticates nobody
 (`loom.rest.E001`). See
 [Environments, configuration and deploy checks](../getting-started/environments.md).
 
-Three lines of application code. The framework handles DB wiring, DI, and route mounting.
+No application code beyond the model. The framework handles DB wiring, DI, and route mounting.
 
 ## When to add explicit use cases
 

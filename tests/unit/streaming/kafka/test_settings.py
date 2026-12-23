@@ -10,8 +10,6 @@ from loom.streaming.kafka import (
     KafkaSecuritySettings,
     KafkaSettings,
     ProducerSettings,
-    resolve_consumer_topics,
-    resolve_producer_topic,
 )
 
 pytestmark = pytest.mark.kafka
@@ -232,10 +230,10 @@ class TestKafkaSettingsResolution:
     def test_kafka_settings_raise_when_no_specific_or_default_config_exists(self) -> None:
         settings = KafkaSettings()
 
-        with pytest.raises(KeyError, match="missing-output"):
+        with pytest.raises(KeyError, match="route not found"):
             settings.producer_for("missing-output")
 
-        with pytest.raises(KeyError, match="missing-input"):
+        with pytest.raises(KeyError, match="route not found"):
             settings.consumer_for("missing-input")
 
 
@@ -249,13 +247,10 @@ class TestTopicResolution:
             delivery="at_most_once",
         )
 
-        assert resolve_producer_topic(LogicalRef("logical-output"), producer) == "physical.out"
-        assert resolve_consumer_topics(LogicalRef("logical-input"), consumer) == ("physical.in",)
+        assert producer.topic_for(LogicalRef("logical-output")) == "physical.out"
+        assert consumer.topics_for(LogicalRef("logical-input")) == ("physical.in",)
         assert (
-            resolve_producer_topic(
-                LogicalRef("logical-output"),
-                ProducerSettings(brokers=("k1:9092",)),
-            )
+            ProducerSettings(brokers=("k1:9092",)).topic_for(LogicalRef("logical-output"))
             == "logical-output"
         )
 

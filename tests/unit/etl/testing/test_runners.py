@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any
@@ -9,21 +10,27 @@ from typing import Any
 import polars as pl
 import pytest
 
-from loom.etl import col
 from loom.etl.compiler import ETLCompiler
 from loom.etl.declarative._format import Format
+from loom.etl.declarative.expr import col
+from loom.etl.declarative.expr._params import params
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.source import FileSourceSpec, TableSourceSpec
-from loom.etl.declarative.target._table import ReplaceSpec, ReplaceWhereSpec
+from loom.etl.declarative.target._table import (
+    ReplacePartitionValuesSpec,
+    ReplaceSpec,
+    ReplaceWhereSpec,
+)
 from loom.etl.executor import ETLExecutor
 from loom.etl.schema._schema import LoomDtype
 from loom.etl.testing._result import StepResult
 from loom.etl.testing._runners import (
     PolarsStepRunner,
-    _build_lazy_frame,
+    SeedTypes,
     _CapturingWriter,
     _PolarsStubReader,
 )
+from loom.testing import make
 
 
 @dataclass
@@ -31,13 +38,16 @@ class _RunParams:
     run_day: int
 
 
+_DAY_IS_RUN_DAY = col("day") == params.run_day
+
+
 class TestPolarsRunnerInternals:
-    def test_build_lazy_frame_handles_empty_and_rows(self) -> None:
-        empty = _build_lazy_frame([], ["id", "amount"]).collect()
+    def test_seed_frame_handles_empty_and_rows(self) -> None:
+        empty = make(SeedTypes).frame_of([], ["id", "amount"]).collect()
         assert empty.is_empty()
         assert empty.columns == ["id", "amount"]
 
-        frame = _build_lazy_frame([(1, 10.0), (2, 20.0)], ["id", "amount"]).collect()
+        frame = make(SeedTypes).frame_of([(1, 10.0), (2, 20.0)], ["id", "amount"]).collect()
         assert frame.to_dict(as_series=False) == {"id": [1, 2], "amount": [10.0, 20.0]}
 
     def test_polars_capturing_writer_stores_last_call(self) -> None:
@@ -65,6 +75,15 @@ class TestPolarsRunnerInternals:
 
 
 class TestPolarsStepRunner:
+    def test_a_copied_runner_keeps_its_temps_apart(self) -> None:
+        runner = PolarsStepRunner()
+        twin = copy.deepcopy(runner)
+
+        twin.seed_temp("orders", [(1,)], ["id"])
+
+        assert twin._temp_backend.probe_last() is not None
+        assert runner._temp_backend.probe_last() is None
+
     def test_guards_before_run(self) -> None:
         runner = PolarsStepRunner()
 
@@ -73,9 +92,30 @@ class TestPolarsStepRunner:
 
         assert runner.resolved_predicate is None
 
+    @pytest.mark.parametrize(
+        ("spec", "predicate"),
+        [
+            pytest.param(
+                ReplaceWhereSpec(
+                    table_ref=TableRef("staging.out"), replace_predicate=_DAY_IS_RUN_DAY
+                ),
+                "day = 7",
+                id="where",
+            ),
+            pytest.param(
+                ReplacePartitionValuesSpec(
+                    table_ref=TableRef("staging.out"), values=(("day", params.run_day),)
+                ),
+                "(day = 7)",
+                id="partition-values",
+            ),
+        ],
+    )
     def test_run_returns_step_result_and_resolved_predicate(
         self,
         monkeypatch: pytest.MonkeyPatch,
+        spec: ReplaceWhereSpec | ReplacePartitionValuesSpec,
+        predicate: str,
     ) -> None:
         runner = PolarsStepRunner().seed("raw.orders", [(1, 10.0)], ["id", "amount"])
 
@@ -88,8 +128,6 @@ class TestPolarsStepRunner:
         def _fake_run_step(
             self: ETLExecutor, _plan: Any, params_instance: _RunParams, _ctx: Any = None
         ) -> None:
-            predicate = col("day") == params_instance.run_day
-            spec = ReplaceWhereSpec(table_ref=TableRef("staging.out"), replace_predicate=predicate)
             writer = self._writer
             writer.write(
                 pl.DataFrame({"id": [1], "amount": [20.0]}).lazy(),
@@ -102,11 +140,8 @@ class TestPolarsStepRunner:
 
         result = runner.run(type("DummyStep", (), {}), _RunParams(run_day=7))
         assert result.to_polars().shape == (1, 2)
-        assert isinstance(runner.target_spec, ReplaceWhereSpec)
-        resolved = runner.resolved_predicate
-        assert resolved is not None
-        assert "day" in resolved
-        assert "7" in resolved
+        assert runner.target_spec == spec
+        assert runner.resolved_predicate == predicate
 
     def test_run_raises_when_no_output(self, monkeypatch: pytest.MonkeyPatch) -> None:
         runner = PolarsStepRunner().seed("raw.orders", [(1, 10.0)], ["id", "amount"])

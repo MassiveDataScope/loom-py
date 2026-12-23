@@ -4,25 +4,24 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
-from loom.composition.resources import Resource, ResourceKind
-from loom.core.config import ConfigContext, ConfigKey
 from loom.core.di.container import LoomContainer
 from loom.core.di.scope import Scope
-from loom.core.observability.runtime import ObservabilityRuntime
-from loom.core.sql import (
+from loom.core.errors import UnknownKey
+from loom.core.observability.observability import Observability
+from loom.core.plugins.optional import import_optional
+from loom.core.resources import Resource, ResourceKind
+from loom.core.stores.sql import (
     CallerBoundSql,
     NullSqlQueryService,
     SqlConfig,
     SqlExecutor,
     SqlQueryService,
 )
-from loom.core.sql.config import reject_retired_sql_keys
-from loom.core.sql.loader import sql_island
 
 if TYPE_CHECKING:
-    from loom.core.sql.clickhouse import ClickHouseConnectionRegistry
+    from loom.stores.clickhouse import ClickHouseConnectionRegistry
 
 
 @dataclass(frozen=True)
@@ -40,6 +39,51 @@ class SqlWiring:
     config: SqlConfig | None
     registry: ClickHouseConnectionRegistry | None
     service: SqlQueryService
+
+    @classmethod
+    def from_config(cls, config: SqlConfig | None) -> SqlWiring:
+        """Build the registry and service of the decoded ``sql:`` section.
+
+        Absent section → no registry and the null service, keeping
+        ``SqlQueryService`` always resolvable with an actionable error.
+        Present section → a registry whose connections only open when the
+        application opens. Who serves the SQL endpoints checks their
+        authentication; this wiring knows no transport.
+
+        Raises:
+            MissingExtraError: When a section is declared and clickhouse-connect
+                is not installed.
+        """
+        if config is None:
+            return cls(config=None, registry=None, service=NullSqlQueryService())
+        island = import_optional("loom.stores.clickhouse", extra="clickhouse")
+        registry = cast(
+            "ClickHouseConnectionRegistry", island.ClickHouseConnectionRegistry(config=config)
+        )
+        executors = RegistryExecutors(registry, tuple(config.connections))
+        service = SqlQueryService(executors=executors, config=config)
+        return cls(config=config, registry=registry, service=service)
+
+    def register(self, container: LoomContainer, observability: Observability) -> None:
+        """Register both SQL collaborators (APPLICATION scope).
+
+        ``SqlQueryService`` is the unbound path, for system work with no caller;
+        ``CallerBoundSql`` derives the roles from the verified identity and is what
+        a use case acting on behalf of a caller injects. Both are always
+        resolvable, so neither choice depends on the config being present.
+
+        The runtime is handed to the bound path so its queries leave the same audit
+        trail as the REST endpoint: one span per query, labelled with the effective
+        roles and the caller subject.
+
+        Both keys are reserved: a caller's DI module binding either fails the
+        composition before this runs.
+        """
+        service = self.service
+        config = self.config if self.config is not None else SqlConfig(connections={})
+        caller_bound = CallerBoundSql(service, config, observability)
+        container.register(SqlQueryService, lambda: service, scope=Scope.APPLICATION)
+        container.register(CallerBoundSql, lambda: caller_bound, scope=Scope.APPLICATION)
 
     @property
     def resource(self) -> Resource | None:
@@ -69,7 +113,7 @@ class RegistryExecutors(Mapping[str, SqlExecutor]):
 
     def __getitem__(self, name: str) -> SqlExecutor:
         if name not in self._names:
-            raise KeyError(name)
+            raise UnknownKey("no ClickHouse connection is declared under that name")
         return self._registry.executor(name)
 
     def __contains__(self, name: object) -> bool:
@@ -80,51 +124,3 @@ class RegistryExecutors(Mapping[str, SqlExecutor]):
 
     def __len__(self) -> int:
         return len(self._names)
-
-
-def resolve_sql(ctx: ConfigContext) -> SqlWiring:
-    """Load the optional ``sql:`` section into its registry and service.
-
-    Absent section → no registry and the null service, keeping
-    ``SqlQueryService`` always resolvable with an actionable error.
-    Present section → a registry whose connections only open when the
-    application opens. Who serves the SQL endpoints checks their
-    authentication; this function knows no transport.
-    """
-    reject_retired_sql_keys(ctx.raw(ConfigKey.SQL))
-    sql_cfg = ctx.section_optional(ConfigKey.SQL, SqlConfig)
-    if sql_cfg is None:
-        return SqlWiring(config=None, registry=None, service=NullSqlQueryService())
-    registry = build_sql_registry(sql_cfg)
-    executors = RegistryExecutors(registry, tuple(sql_cfg.connections))
-    service = SqlQueryService(executors=executors, config=sql_cfg)
-    return SqlWiring(config=sql_cfg, registry=registry, service=service)
-
-
-def build_sql_registry(sql_cfg: SqlConfig) -> ClickHouseConnectionRegistry:
-    """Construct the ClickHouse registry — no connection is opened here."""
-    return sql_island().ClickHouseConnectionRegistry(config=sql_cfg)
-
-
-def register_sql_collaborators(
-    container: LoomContainer, sql: SqlWiring, observability: ObservabilityRuntime
-) -> None:
-    """Register both SQL collaborators (APPLICATION scope).
-
-    ``SqlQueryService`` is the unbound path, for system work with no caller;
-    ``CallerBoundSql`` derives the roles from the verified identity and is what
-    a use case acting on behalf of a caller injects. Both are always
-    resolvable, so neither choice depends on the config being present.
-
-    The runtime is handed to the bound path so its queries leave the same audit
-    trail as the REST endpoint: one span per query, labelled with the effective
-    roles and the caller subject.
-
-    Both keys are reserved: a caller's DI module binding either fails the
-    composition before this runs.
-    """
-    service = sql.service
-    config = sql.config if sql.config is not None else SqlConfig(connections={})
-    caller_bound = CallerBoundSql(service, config, observability)
-    container.register(SqlQueryService, lambda: service, scope=Scope.APPLICATION)
-    container.register(CallerBoundSql, lambda: caller_bound, scope=Scope.APPLICATION)

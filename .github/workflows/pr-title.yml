@@ -1,0 +1,91 @@
+name: pr-title
+
+# Squash merges use the pull request title as the commit on the branch, and
+# release-please reads that commit alone, so this workflow owns every rule on the
+# title. It runs again when the title or the labels change, not only on a push.
+# The merge queue has no title to read: there the job is skipped, which a
+# required check counts as passed. Every pull request, release-please's
+# included, meets the same rules.
+on:
+  pull_request:
+    branches: ["master", "release/**", "multifeature/hexagonal-arch"]
+    types: [opened, edited, synchronize, reopened, labeled, unlabeled]
+  merge_group:
+
+concurrency:
+  group: pr-title-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  pr-title:
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: src/loom
+
+      # The scope labels the line in the changelog, so a scope is the name of any
+      # public package under src/loom (core, config, authz, rls...) or one of
+      # OTHER_SCOPES: logging, the repository's own (ci, docs) and the ones
+      # dependabot writes (deps, deps-dev). release-please titles its pull
+      # requests `chore: release X.Y.Z` (release-please-config.json).
+      - name: The title is a Conventional Commit with a known scope
+        id: title
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+          OTHER_SCOPES: logging ci docs deps deps-dev
+        run: |
+          SCOPES="$OTHER_SCOPES"
+          while IFS= read -r init; do
+            package="${init%/__init__.py}"
+            [[ "$package" == src/loom ]] && continue
+            [[ "/${package#src/loom/}/" == */_* ]] && continue
+            SCOPES+=" ${package##*/}"
+          done < <(find src/loom -name __init__.py)
+          pattern='^(feat|fix|perf|refactor|docs|test|ci|build|chore|revert|style)(\(([a-z0-9_-]+(,[a-z0-9_-]+)*)\))?(!)?: .+'
+          if [[ ! "$TITLE" =~ $pattern ]]; then
+            echo "::error::PR title is not a Conventional Commit: $TITLE"
+            exit 1
+          fi
+          breaking="${BASH_REMATCH[5]}"
+          for scope in ${BASH_REMATCH[3]//,/ }; do
+            if [[ " $SCOPES " != *" $scope "* ]]; then
+              echo "::error::Unknown scope '$scope'. Known scopes: $SCOPES"
+              exit 1
+            fi
+          done
+          echo "breaking=${breaking:+true}" >> "${GITHUB_OUTPUT:-/dev/null}"
+
+      - name: A breaking change carries the major label
+        id: major
+        if: steps.title.outputs.breaking == 'true'
+        env:
+          HAS_MAJOR: ${{ contains(github.event.pull_request.labels.*.name, 'major') }}
+        run: |
+          if [ "$HAS_MAJOR" != "true" ]; then
+            echo "::error title=Breaking change without the major label::This would bump the major version. Drop the '!' from the title, or label the pull request 'major' if the team decided on a new major."
+            exit 1
+          fi
+
+      # The commit body is blank, so the upgrade guide is the only place that
+      # explains a breaking change.
+      - name: A breaking change updates the upgrade guide
+        id: guide
+        if: steps.title.outputs.breaking == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FILES_URL: repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files
+        run: |
+          files="$(gh api --paginate "$FILES_URL" --jq '.[].filename')"
+          if ! grep -q '^docs/migration/' <<< "$files"; then
+            echo "::error::A breaking change (!) must update its upgrade guide under docs/migration/."
+            exit 1
+          fi

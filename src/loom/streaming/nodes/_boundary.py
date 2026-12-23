@@ -5,8 +5,9 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import ClassVar, Generic, Protocol, TypeVar
 
+from loom.core.errors import InvalidValue
 from loom.core.model import LoomFrozenStruct, LoomStruct
-from loom.core.routing import LogicalRef, as_logical_ref
+from loom.core.routing import LogicalRef
 from loom.streaming.core._message import Message
 
 PayloadT = TypeVar("PayloadT", bound=LoomStruct | LoomFrozenStruct, contravariant=True)
@@ -31,7 +32,7 @@ class FromTopic(LoomFrozenStruct, Generic[PayloadT], frozen=True):
     @property
     def logical_ref(self) -> LogicalRef:
         """Logical input reference."""
-        return as_logical_ref(self.name)
+        return LogicalRef.of(self.name)
 
 
 class FromMultiTypeTopic(LoomFrozenStruct, Generic[MultiPayloadT], frozen=True):
@@ -44,9 +45,9 @@ class FromMultiTypeTopic(LoomFrozenStruct, Generic[MultiPayloadT], frozen=True):
     dedicated wire error message type for ``DecodeError`` payloads.
 
     Each type in ``payloads`` uses ``__loom_message_type__`` when present and
-    otherwise falls back to the fully qualified Python name
-    ``f"{type.__module__}.{type.__qualname__}"`` so the compiler can build the
-    dispatch table at compile time without requiring extra boilerplate.
+    otherwise falls back to the fully qualified Python name,
+    ``qualified_name(type)`` in the format ``module.QualName``, so the compiler can
+    build the dispatch table at compile time without requiring extra boilerplate.
     ``DecodeError`` is a special-case wire payload with its own explicit
     message type.
 
@@ -55,7 +56,7 @@ class FromMultiTypeTopic(LoomFrozenStruct, Generic[MultiPayloadT], frozen=True):
         payloads: Tuple of two or more expected payload types.
 
     Raises:
-        ValueError: When fewer than two payload types are declared.
+        InvalidValue: When fewer than two payload types are declared.
 
     Example:
         .. code-block:: python
@@ -71,7 +72,7 @@ class FromMultiTypeTopic(LoomFrozenStruct, Generic[MultiPayloadT], frozen=True):
 
     def __post_init__(self) -> None:
         if len(self.payloads) < 2:
-            raise ValueError(
+            raise InvalidValue(
                 "FromMultiTypeTopic requires at least two payload types. "
                 "Use FromTopic for a single-type source."
             )
@@ -79,7 +80,7 @@ class FromMultiTypeTopic(LoomFrozenStruct, Generic[MultiPayloadT], frozen=True):
     @property
     def logical_ref(self) -> LogicalRef:
         """Logical input reference."""
-        return as_logical_ref(self.name)
+        return LogicalRef.of(self.name)
 
 
 class IntoTopic(LoomFrozenStruct, Generic[PayloadT], frozen=True):
@@ -108,7 +109,7 @@ class IntoTopic(LoomFrozenStruct, Generic[PayloadT], frozen=True):
     @property
     def logical_ref(self) -> LogicalRef:
         """Logical output reference."""
-        return as_logical_ref(self.name)
+        return LogicalRef.of(self.name)
 
 
 class PartitionStrategy(Protocol[PayloadT]):

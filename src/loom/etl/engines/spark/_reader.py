@@ -1,0 +1,115 @@
+"""Spark source reader - direct implementation without layers."""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable
+from typing import Any
+
+from pyspark.sql import DataFrame, SparkSession
+
+from loom.core.errors import InvalidType, InvalidValue
+from loom.etl.declarative._format import Format
+from loom.etl.declarative._read_options import CsvReadOptions, JsonReadOptions
+from loom.etl.declarative.source import FileSourceSpec, SourceSpec, TableSourceSpec
+from loom.etl.engines._format_registry import resolve_format_handler
+from loom.etl.engines.spark._declared_read import SparkDeclaredRead
+from loom.etl.engines.spark._from_json import is_json_decode_failure
+from loom.etl.engines.spark._schema import SparkPhysicalTable
+from loom.etl.engines.spark._sql import execute_sql
+from loom.etl.ports import SourceReader
+from loom.etl.storage._file_locator import FileLocator, FileRoutes
+from loom.etl.storage._locator import StorageLocator
+
+_log = logging.getLogger(__name__)
+
+
+class SparkSourceReader(SourceReader):
+    """Spark source reader - reads Delta tables and files directly."""
+
+    def __init__(
+        self,
+        spark: SparkSession,
+        locator: StorageLocator,
+        *,
+        file_locator: FileLocator | None = None,
+    ) -> None:
+        self._spark = spark
+        self._locator = locator
+        self._files = FileRoutes(file_locator)
+
+    def is_json_decode_failure(self, error: Exception) -> bool:
+        """Whether *error* is a FAILFAST ``from_json`` rejecting a document."""
+        return is_json_decode_failure(error)
+
+    def read(self, spec: SourceSpec, params_instance: Any, /) -> DataFrame:
+        """Read source spec and return DataFrame."""
+        if isinstance(spec, TableSourceSpec):
+            return self._read_table(spec, params_instance)
+
+        if isinstance(spec, FileSourceSpec):
+            return self._read_file(spec, params_instance)
+
+        raise InvalidType(
+            f"SparkSourceReader does not support source kind {spec.kind!r}. "
+            "TEMP sources are handled by TempStore."
+        )
+
+    def execute_sql(self, frames: dict[str, Any], query: str) -> DataFrame:
+        """Execute SQL query against backend frames."""
+        return execute_sql(frames, query)
+
+    def _read_table(self, spec: TableSourceSpec, params: Any) -> DataFrame:
+        """Read Delta table."""
+        ref = spec.table_ref
+        df = SparkPhysicalTable(self._spark, ref, self._locator.locate_table(ref)).scan()
+        return SparkDeclaredRead.of(spec, params).apply(df)
+
+    def _read_file(self, spec: FileSourceSpec, params_instance: Any) -> DataFrame:
+        """Read file (CSV, JSON, Parquet), resolving alias if needed."""
+        path = self._files.uri(spec, params_instance)
+        df = self._read_file_by_format(path, spec.format, spec.read_options)
+        return SparkDeclaredRead.of(spec, params_instance).apply(df)
+
+    def _read_file_by_format(self, path: str, format: Any, options: Any) -> DataFrame:
+        """Dispatch to format-specific reader."""
+        readers: dict[Format, Callable[[str, Any], DataFrame]] = {
+            Format.DELTA: self._read_delta_file,
+            Format.CSV: self._read_csv_file,
+            Format.JSON: self._read_json_file,
+            Format.PARQUET: self._read_parquet_file,
+        }
+        reader = resolve_format_handler(format, readers)
+        return reader(path, options)
+
+    def _read_delta_file(self, path: str, _options: Any) -> DataFrame:
+        return self._spark.read.format("delta").load(path)
+
+    def _read_csv_file(self, path: str, options: Any) -> DataFrame:
+        csv_opts = options if isinstance(options, CsvReadOptions) else CsvReadOptions()
+        if csv_opts.skip_rows:
+            raise InvalidValue("Spark backend does not support skip_rows for CSV files.")
+        reader = (
+            self._spark.read.option("sep", csv_opts.separator)
+            .option("header", str(csv_opts.has_header).lower())
+            .option("encoding", csv_opts.encoding)
+            .option("inferSchema", "true")
+        )
+        if csv_opts.null_values:
+            reader = reader.option("nullValue", csv_opts.null_values[0])
+        if csv_opts.infer_schema_length is None:
+            reader = reader.option("samplingRatio", "1.0")
+        return reader.csv(path)
+
+    def _read_json_file(self, path: str, options: Any) -> DataFrame:
+        json_opts = options if isinstance(options, JsonReadOptions) else JsonReadOptions()
+        reader = self._spark.read.option("inferSchema", "true")
+        if json_opts.infer_schema_length is None:
+            reader = reader.option("samplingRatio", "1.0")
+        return reader.json(path)
+
+    def _read_parquet_file(self, path: str, _options: Any) -> DataFrame:
+        return self._spark.read.parquet(path)
+
+
+__all__ = ["SparkSourceReader"]

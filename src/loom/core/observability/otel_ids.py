@@ -1,4 +1,4 @@
-"""Make the Loom message trace id the OTEL trace id, and build the sampler.
+"""Make the Loom message trace id the OTEL trace id for root spans.
 
 A streaming message must be traceable from ingestion, through every node, to
 its death, under one trace id, continuous across services. The trace id that
@@ -26,20 +26,12 @@ generator **before** acquiring any tracer. This is pinned by
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
 
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.id_generator import IdGenerator, RandomIdGenerator
-from opentelemetry.sdk.trace.sampling import (
-    ALWAYS_OFF,
-    ALWAYS_ON,
-    ParentBased,
-    Sampler,
-    TraceIdRatioBased,
-)
 from opentelemetry.trace import INVALID_TRACE_ID
 
-from loom.core.config.observability import OtelConfig
+from loom.core.observability.diagnostic import ObservabilityEvent, ObservabilityKey
 from loom.core.tracing.context import get_trace_id
 
 _TRACE_ID_HEX_LEN = 32
@@ -146,52 +138,16 @@ def adopt_host_id_generator(provider: object) -> bool:
     """
     if not isinstance(provider, TracerProvider):
         _log.warning(
-            "otel_adopt_host_id_generator_unavailable",
-            extra={
-                "setting": "observability.otel.config.adopt_host_id_generator",
-                "provider": type(provider).__name__,
-                "consequence": (
-                    "streaming spans keep random trace ids, so a message cannot be "
-                    "followed end to end; install an opentelemetry-sdk TracerProvider "
-                    "before building the Loom runtime, or set an OTLP endpoint so Loom "
-                    "owns its own provider"
-                ),
-            },
+            ObservabilityEvent.HOST_ID_GENERATOR_UNAVAILABLE,
+            extra={ObservabilityKey.PROVIDER: type(provider).__name__},
         )
         return False
     provider.id_generator = LoomMessageIdGenerator(provider.id_generator)  # type: ignore[assignment]
     return True
 
 
-def build_sampler(config: OtelConfig) -> Sampler:
-    """Build the sampler for Loom's own tracer provider.
-
-    The ratio samplers decide on the low bits of the trace id, and the trace id
-    is the message's — stable from the Kafka header through every node to the
-    terminal span and across services. The decision is therefore identical at
-    every hop: complete traces for a sampled subset, never partial traces for
-    all.
-
-    Args:
-        config: Validated OTEL configuration.
-
-    Returns:
-        The sampler named by ``config.sampler``.
-    """
-    builders: dict[str, Callable[[float], Sampler]] = {
-        "always_on": lambda _: ALWAYS_ON,
-        "always_off": lambda _: ALWAYS_OFF,
-        "traceidratio": TraceIdRatioBased,
-        "parentbased_always_on": lambda _: ParentBased(ALWAYS_ON),
-        "parentbased_always_off": lambda _: ParentBased(ALWAYS_OFF),
-        "parentbased_traceidratio": lambda ratio: ParentBased(TraceIdRatioBased(ratio)),
-    }
-    return builders[config.sampler](config.sampler_ratio)
-
-
 __all__ = [
     "LoomMessageIdGenerator",
     "adopt_host_id_generator",
-    "build_sampler",
     "parse_otel_trace_id",
 ]

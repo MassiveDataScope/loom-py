@@ -1,6 +1,6 @@
-"""Span handles for the observability runtime.
+"""Span handles for observability.
 
-:meth:`~loom.core.observability.runtime.ObservabilityRuntime.span` covers the
+:meth:`~loom.core.observability.observability.Observability.span` covers the
 common case: a span that opens and closes inside one lexical scope, and can
 therefore be made *current* for its whole body.
 
@@ -12,14 +12,14 @@ swallowed by OTEL as a *"Failed to detach context"* log line, and in between
 frames leaks the span into whatever the consumer is doing. ``LoomSpan`` never
 attaches, so neither can happen.
 
-Only :class:`LoomSpan` is public here. ``SpanIdentity`` and
-``apply_terminal_state`` are internal to the observability package.
+Only :class:`LoomSpan` is public here. ``SpanIdentity`` is internal to the
+observability package.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
-from contextlib import AbstractContextManager
+from collections.abc import Callable, Generator, Mapping, Sequence
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, replace
 from time import perf_counter
 from typing import Self
@@ -29,13 +29,11 @@ from opentelemetry.trace import (
     Link,
     Span,
     SpanContext,
-    StatusCode,
     Tracer,
-    get_current_span,
     use_span,
 )
 
-from loom.core.observability.event import EventKind, LifecycleEvent, Scope
+from loom.core.observability.event import LifecycleEvent, Scope
 
 
 def elapsed_ms(started: float) -> float:
@@ -48,7 +46,7 @@ class SpanIdentity:
     """Everything the START and closing events of one span have in common.
 
     Internal to the observability package: it exists so that
-    ``ObservabilityRuntime.span`` and :class:`LoomSpan` cannot drift in the
+    ``Observability.span`` and :class:`LoomSpan` cannot drift in the
     events they emit for the same span.
     """
 
@@ -123,26 +121,9 @@ class SpanIdentity:
             correlation_id=self.correlation_id,
             id=self.event_id,
             duration_ms=duration_ms,
-            error=str(exc),
-            meta={**self.meta, "error_type": type(exc).__name__},
+            error=exc,
+            meta=self.meta,
         )
-
-
-def apply_terminal_state(span: Span, event: LifecycleEvent) -> None:
-    """Copy the outcome carried by a closing lifecycle event onto its span.
-
-    Internal to the observability package.
-
-    Args:
-        span: Span being closed.
-        event: ``END`` or ``ERROR`` event describing the outcome.
-    """
-    if event.duration_ms is not None:
-        span.set_attribute("duration_ms", event.duration_ms)
-    if event.kind is EventKind.ERROR:
-        span.set_status(StatusCode.ERROR, event.error or "")
-        return
-    span.set_status(StatusCode.OK)
 
 
 class LoomSpan:
@@ -155,7 +136,7 @@ class LoomSpan:
 
     Use :meth:`as_current` for an inner region that *is* lexically safe.
 
-    Prefer :meth:`~loom.core.observability.runtime.ObservabilityRuntime.span`
+    Prefer :meth:`~loom.core.observability.observability.Observability.span`
     whenever the span opens and closes in one scope.
 
     Example::
@@ -331,11 +312,37 @@ class LoomSpan:
         """
         if self._closed:
             return
-        self._span.record_exception(exc)
         self._close(
             self._closing_identity().error_event(exc, self._duration(duration_ms)),
             end_time_ns=end_time_ns,
         )
+
+    @contextmanager
+    def end_on_exit(self) -> Generator[None]:
+        """Close this span whatever ends the body, a client disconnect included.
+
+        A client that walks away from a stream ends the generator serving it
+        with ``CancelledError`` or ``GeneratorExit``, neither an
+        ``Exception``, so without this every abandoned stream would leave a
+        span that emitted ``START`` and nothing else. A disconnect closes the
+        span as a normal end: the run was not the thing that failed; an
+        ``Exception`` closes it as a failure.
+
+        Example::
+
+            with observability.open_span(Scope.AGENT, "agent_run").end_on_exit():
+                ...
+        """
+        try:
+            yield
+        except Exception as exc:
+            self.fail(exc)
+            raise
+        except BaseException:
+            self.end()
+            raise
+        else:
+            self.end()
 
     def _closing_identity(self) -> SpanIdentity:
         return self._identity.with_meta(self._closing)
@@ -358,7 +365,7 @@ class LoomSpan:
         if self._closed:
             return
         self._closed = True
-        apply_terminal_state(self._span, event)
+        event.stamp_outcome(self._span)
         self._apply_annotations(event)
         with use_span(
             self._span, end_on_exit=False, record_exception=False, set_status_on_exception=False
@@ -368,13 +375,4 @@ class LoomSpan:
         self._on_closed()
 
 
-def annotate_current_span(attributes: Mapping[str, str]) -> None:
-    """Set *attributes* on the span current in this context, if any.
-
-    The one way a layer under observability (the acting identity) marks the
-    span it runs in without importing OpenTelemetry itself.
-    """
-    get_current_span().set_attributes(attributes)
-
-
-__all__ = ["LoomSpan", "annotate_current_span"]
+__all__ = ["LoomSpan"]

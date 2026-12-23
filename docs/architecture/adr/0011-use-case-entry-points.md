@@ -14,7 +14,7 @@ function. It could not be served by a message trigger (SQS, EventBridge, the
 jobs worker) without a parallel `Job` class, it could not host agents or MCP
 on Lambda, and a message trigger had no declared place to send its result.
 
-Applications worked around this with inheritance: `SqsXUseCase(XUseCase)`
+Applications worked around this with inheritance: `SQSXUseCase(XUseCase)`
 overrides `execute` to persist its result. That repeats the compiled
 signature, puts the LLM call inside the write transaction, and puts the
 transport in the use case's name. `Job` already carries its transport as
@@ -33,7 +33,7 @@ could not survive a frozen process.
 2. **No transport inheritance.** No use case is subclassed per transport, and
    no transport setting is a class variable of a use case. Queue, timeout,
    identity, key, result and failure handling are fields of the entry point's
-   configuration (`lambda.functions.<f>.trigger`). The planned `sqs` trigger,
+   configuration (`services.<name>.trigger`). The planned `sqs` trigger,
    which runs a use case, is a struct of its own, not a subclass of
    `EventTrigger`, whose `job` is required.
 3. **Ports and adapters for entry points.** The planned

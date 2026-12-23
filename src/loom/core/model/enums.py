@@ -28,6 +28,7 @@ class Cardinality(StrEnum):
 class ServerDefault(StrEnum):
     NOW = "now"
     UUID4 = "uuid4"
+    OBJECT_ID = "object_id"
 
 
 class ServerOnUpdate(StrEnum):
@@ -45,3 +46,12 @@ class ServerOnUpdate(StrEnum):
             ``True`` for ``ServerOnUpdate.NOW`` or ``"now"`` in any case.
         """
         return isinstance(value, str) and value.strip().lower() == cls.NOW.value
+
+
+class StoreFill(StrEnum):
+    """A value supplied by a store for a particular operation."""
+
+    GENERATED_ID = "generated_id"
+    NOW = "now"
+    UUID4 = "uuid4"
+    OBJECT_ID = "object_id"

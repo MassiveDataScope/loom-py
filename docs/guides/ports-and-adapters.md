@@ -40,7 +40,7 @@ parameter with a default that is not a marker is left to Python.
 :pyobject: EmailInvoiceNotifier
 ```
 
-A module binds the port to the adapter, and the adapter's own dependencies:
+An installer binds the port to the adapter, and the adapter's own dependencies:
 
 ```{literalinclude} ../../tests/docs/examples/invoicing.py
 :language: python
@@ -54,17 +54,19 @@ works like a class: `container.register(Gateway, gateway)` resolves the
 function's required parameters from the container.
 
 A composed application takes its modules through
-`create_app(..., modules=[...])` or `compose_application(..., modules=...)`. A
-standalone kernel takes them through `create_kernel`:
+a discovered `Installer` in `app.packages`. A
+standalone kernel takes them through `Kernel.create`:
 
 ```{literalinclude} ../../tests/docs/examples/invoicing.py
 :language: python
 :pyobject: invoicing_kernel
 ```
 
-```{literalinclude} ../../tests/docs/examples/invoicing.py
-:language: python
-:pyobject: issue_as
+Bind the invoker to the caller's identity when invoking the use case.
+
+```python
+kernel = invoicing_kernel()
+await kernel.invoker.for_identity(caller).invoke(IssueInvoice, params={"invoice_id": "INV-1"})
 ```
 
 ## Adapters that declare agents and MCP servers
@@ -102,8 +104,8 @@ port.
   its recipe is lenient: then those declarations are not checked and fail
   when first used.
 - A standalone kernel takes the resolvers as
-  `create_kernel(agent_resolver=..., mcp_resolver=...)`, or later through
-  `RuntimeExecutor.bind_agent_resolver` and `bind_mcp_resolver`. A resolver is
+  `Kernel.create(agent_resolver=..., mcp_resolver=...)`, or later through
+  `UseCaseExecutor.bind_agent_resolver` and `bind_mcp_resolver`. A resolver is
   a `loom.core.execution.ExecutionResolver`: `resolve(declaration, annotation)`
   returns the handle, and the handle reads the identity at call time.
 
@@ -139,7 +141,7 @@ nothing reaches is not built: it warns with
 `loom.core.di.errors.DependencyWarning` and fails with the reason when first
 resolved.
 
-A standalone `create_kernel` validates its `APPLICATION` bindings and runs
+A standalone `Kernel.create` validates its `APPLICATION` bindings and runs
 `kernel.factory.verify()` over its use cases at start-up. Missing bindings and
 cycles therefore stop kernel creation:
 
@@ -148,7 +150,7 @@ cycles therefore stop kernel creation:
 :pyobject: ScheduleReminder
 ```
 
-`create_kernel` raises `BootstrapError` caused by
+`Kernel.create` raises `BootstrapError` caused by
 `DependencyGraphError: ScheduleReminder -> clock: ReminderClock: no binding is registered for it`.
 
 ## Overrides and reserved keys
@@ -156,12 +158,12 @@ cycles therefore stop kernel creation:
 The framework owns some keys. A module that binds one fails right after it
 runs:
 
-- `create_kernel` reserves `UseCaseFactory`, `RuntimeExecutor`,
+- `Kernel.create` reserves `UseCaseFactory`, `UseCaseExecutor`,
   `UseCaseRegistry` and `ApplicationInvoker`
   (`loom.core.bootstrap.kernel.KERNEL_KEYS`) and raises `BootstrapError`
   naming the module and the key.
 - A composed application also reserves `SqlQueryService`, `CallerBoundSql`,
-  `ObservabilityRuntime`, `StoreCatalog`, `ElevationSink` and each store's
+  `Observability`, `StoreCatalog`, `ElevationSink` and each store's
   `SessionManager` or `MongoSessions`, and raises
   `loom.composition.ReservedBindingError`.
 
@@ -177,37 +179,49 @@ under the key its store would bind it, so the double is what the use case
 gets. The caller's modules and the overrides run before the framework's
 defaults, which leave what they bound alone.
 
+When an installer supplies a hand-wired repository for typed use cases or generated CRUD,
+declare the repository class so the binding publishes its capability aliases.
+`RepositoryBindingSpec` and `RepositoryRegistration` are available from
+`loom.core.stores.repository.registration`.
+
+```python
+registration = RepositoryRegistration(model=Order, repository_type=SQLiteOrderRepository)
+RepositoryBindingSpec.serving(registration).bind(container, provide_order_repository)
+```
+
 A composed application's container is sealed once it has started:
 `register`, `register_default`, `register_instance` and `register_repo` on it
 raise `loom.core.di.ContainerSealed`, and so do declaring an execution kind on
 `container.kinds` and binding a resolver (`bind_agent_resolver`,
-`bind_mcp_resolver`). Bind every key in a module, and every resolver before the
-seal. The container `create_kernel` returns stays unsealed.
+`bind_mcp_resolver`). Bind every key in an installer, and every resolver before the
+seal. The container `Kernel.create` returns stays unsealed.
 
 ## The composition pipeline
 
-`compose_application(source, adapter, modules=...)` runs these phases in
-order; `create_app` and `build_application` load the source
-(`CompositionSource.load`) and call it. Nothing registers after `register`.
+`Project.compose(runtime)` runs these phases in
+order, each named as in the `loom.composition.application_composed` event; it takes the
+recipe itself and hands the rest to `loom.composition.phases.Composition`.
+`create_app` loads the project (`Project.load`) and calls
+`Project.serve`. Nothing registers after `register`.
 
-1. `plan`: the adapter returns its `Recipe`; failing deploy checks stop
+1. `plan`: the runtime returns its `Recipe`; failing deploy checks stop
    start-up in a deployed environment.
 2. `build_stores`: every store the discovered models use is built.
 3. `register`: the container is filled in this order: the seed keys
-   (`AppConfig`, `Environment`, `ObservabilityRuntime`, `StoreCatalog`), the
+   (`AppConfig`, `Environment`, `Observability`, `StoreCatalog`), the
    caller's modules, the overrides, each store's repositories, the cache
    module, the kernel (which compiles the use cases), the job service, the SQL
    collaborators.
 4. `analysed`: the dependency graph is analysed from the use cases, jobs and
    callbacks (the refusals above).
-5. `wire_ai`: the agent runtime is built when the entry point hosts agents,
+5. `wire_ai`: the agent host is built when the entry point hosts agents,
    every `Agent()` and `Mcp()` declaration is checked, and the resolvers are
    bound.
 6. `seal`: the container is sealed and its singletons built; each use case and
    job is checked against the stores it writes to; the factory verifies the
    use cases.
 
-The application logs one `loom.composition.composed` event with the
+The application logs one `loom.composition.application_composed` event with the
 milliseconds of each phase (`phase_ms`).
 
 ## Call-time identity
@@ -229,20 +243,29 @@ built:
 :pyobject: stamp_as
 ```
 
-- `execution_identity()` returns the identity the execution in progress acts
-  as. `live_execution_identity()` also refuses it past the delegation
-  deadline. `current_identity()` returns `ANONYMOUS` when no caller acts, and
-  `current_caller()` returns `None`.
+- `ExecutionContext.identity()` returns the identity the execution in progress acts
+  as. `ExecutionContext.live_identity()` also refuses it past the delegation
+  deadline. When no caller acts, `IdentityContext.current().effective` returns
+  `ANONYMOUS` and `IdentityContext.current().caller` returns `None`.
 - An execution given no identity acts as the identity acting: the enclosing
   execution's, the transport's, or the one a task inherited.
 - To act as someone else, switch explicitly:
   `executor.run(UseCase, identity=X)`, `invoker.for_identity(X)` or
   `ExecutionScope(X)`. Each switch is logged at `WARNING` as
-  `identity_switched`. `set_identity` inside an execution, or in a task it
-  started, raises `IdentityFixed`.
-- A custom transport installs the verified caller with
-  `set_identity(identity)` and restores it with `reset_identity(token)`. Code
-  that opens an execution by hand uses `ExecutionContext.entered(identity,
+  `loom.identity.caller_switched`. Entering
+  `IdentityContext.as_transport_caller(...)` inside an execution or a task it
+  started raises `IdentityFixed`.
+- A custom transport installs the verified caller for the handler and restores
+  the previous context when the block exits.
+
+  ```python
+  from loom.core.identity import IdentityContext
+
+  with IdentityContext.as_transport_caller(identity):
+      await handle_request()
+  ```
+
+  Code that opens an execution by hand uses `ExecutionContext.entered(identity,
   what=...)` and closes it with `close()` in a `finally` block, or uses
   `ExecutionScope`.
 
@@ -250,21 +273,23 @@ built:
 
 Work a request causes acts as its caller for at most
 `identity.max_delegation_seconds` (default 3600) from the request's start. The
-composition sets it for the process with `configure_delegation(seconds)`; a
-value that is not a finite number above zero is a `ConfigError`. A kernel built
-with `create_kernel` outside the composition uses the default.
+composition sets it for the process with
+`IdentityContext.limit_delegation_to(seconds)`. The setting requires a finite
+number above zero and raises `ConfigError` for invalid values. A kernel built
+with `Kernel.create` outside the composition uses the default.
 
 Expiry is checked where work starts (an execution, a job, a callback,
 `ExecutionScope`), at the start of every SQLAlchemy transaction, and by
-`execution_identity()` read from a task whose execution ended. It raises
-`DelegationExpired`, an `Unauthenticated`. `current_identity()` never checks
-it, so work started before the deadline may finish. Run long background work
+`ExecutionContext.identity()` read from a task whose execution ended. It raises
+`DelegationExpired`, an `Unauthenticated`. Reading
+`IdentityContext.current().effective` never checks expiry, so work started
+before the deadline may finish. Run long background work
 as a system identity, switching explicitly with
 `executor.run(UseCase, identity=...)`.
 
-A dispatched job carries the authenticated caller and its deadline,
-`captured_delegation()`, in every backend (inline, Celery, SQS). An anonymous
-caller is carried as no caller:
+A dispatched job carries the authenticated caller and its deadline from
+`IdentityContext.current().delegation` in every backend (inline, Celery, SQS).
+An anonymous caller is carried as no caller:
 
 ```{literalinclude} ../../tests/docs/examples/identity.py
 :language: python
@@ -273,7 +298,7 @@ caller is carried as no caller:
 
 ### Fail closed
 
-- `execution_identity()` outside any execution raises `ExecutionRequired`; in
+- `ExecutionContext.identity()` outside any execution raises `ExecutionRequired`; in
   an execution with no caller it raises `Unauthenticated`.
 - A use case declaring `Caller()`, `Agent()` or `Mcp()` run with no identity
   raises `MissingCaller`, an `Unauthenticated` naming the use case, the
@@ -325,10 +350,16 @@ you hold, so the test can inspect it.
 :pyobject: with_double
 ```
 
-`invoicing_kernel(with_double(notifier))` builds the kernel with the double;
-after `issue_as(kernel, ada, "INV-7")`, `notifier.issued` is
-`[("INV-7", "ada")]`. An `ExecutionResolver` double serves `Agent()` and
-`Mcp()` declarations the same way, passed to `create_kernel(agent_resolver=...,
+`invoicing_kernel(with_double(notifier))` builds the kernel with the double.
+
+```python
+kernel = invoicing_kernel(with_double(notifier))
+await kernel.invoker.for_identity(ada).invoke(IssueInvoice, params={"invoice_id": "INV-7"})
+```
+
+After the call, `notifier.issued` is `[("INV-7", "ada")]`. An
+`ExecutionResolver` double serves `Agent()` and
+`Mcp()` declarations the same way, passed to `Kernel.create(agent_resolver=...,
 mcp_resolver=...)`. For HTTP tests, `HttpTestHarness.inject_repo` binds a fake
 repository as an override (see [Testing](../rest/testing.md)).
 
@@ -345,35 +376,34 @@ separately.
   it: `loom.core` imports none of `loom.composition`, `loom.rest`,
   `loom.celery` and `loom.ai`, and `loom.composition` imports no transport.
 - **loom keeps the coupling a framework accepts.** msgspec is its model
-  language (models, commands, configuration). structlog and OpenTelemetry sit
-  behind `loom.core.logger` and `loom.core.observability`. contextvars and
+  language (models, commands, configuration). The standard `logging` module and
+  OpenTelemetry sit behind `loom.core.logger` and `loom.core.observability`. contextvars and
   asyncio are the Python runtime.
 
 Known debt:
 
-- Infrastructure adapters live inside `loom.core`: `core/repository`
-  (SQLAlchemy, MongoDB, DynamoDB), `core/connections`, `core/backend` and
-  `locator.py` import their drivers. Moving them out is planned with the
-  persistence boundary, with re-exports so it is not breaking.
+- Island clients under `loom.connections` (`aws`, `mongo`, `clickhouse`)
+  still import their drivers. The store adapters live in `loom.stores`.
 - The logger does not fit AWS Lambda. Its redesign is planned next.
 
 ## Migrating ports, DI and identity
 
 | Change | Before | After |
 |---|---|---|
-| REST adapter builds the use case | `LoomRestAdapter(executor)`; `await adapter.handle(CreateUser(repo=users), AdapterRequest(params=p, dependencies={User: users}))` | `LoomRestAdapter(kernel.executor, factory=kernel.factory)`; `await adapter.handle(CreateUser, AdapterRequest(params=p))`, with `users` bound in the container. `AdapterRequest.dependencies` is removed. |
-| Sealed container | `application.kernel.container.register(...)` after start-up | Bind the key in a module: `create_app(..., modules=[...])` or `compose_application(..., modules=...)`. A sealed container raises `ContainerSealed`. |
-| Kernel keys | A module binding `UseCaseFactory`, `RuntimeExecutor`, `UseCaseRegistry` or `ApplicationInvoker` was silently replaced | Drop the binding; `create_kernel` raises `BootstrapError`, a composed application `ReservedBindingError`. |
-| Acting as someone else | `set_identity(X)` then a call, inside a use case | `executor.run(UseCase, identity=X)` or `invoker.for_identity(X).invoke(...)`. `set_identity` inside work raises `IdentityFixed`. |
+| REST route builds the use case | `RestUseCaseDispatcher(executor)`; `await adapter.handle(CreateUser(repo=users), ExecutionRequest(params=p, dependencies={User: users}))` | A generated route builds the use case class inside its execution, with `users` bound in the container. The dispatcher, `ExecutionRequest` and `loom.core.transport` no longer exist. |
+| Sealed container | `application.kernel.container.register(...)` after start-up | Bind the key in a module: a discovered `Installer` in `app.packages`. A sealed container raises `ContainerSealed`. |
+| Kernel keys | A module binding `UseCaseFactory`, `UseCaseExecutor`, `UseCaseRegistry` or `ApplicationInvoker` was silently replaced | Drop the binding; `Kernel.create` raises `BootstrapError`, a composed application `ReservedBindingError`. |
+| Switching callers | Install a different caller before a nested call | `executor.run(UseCase, identity=X)` or `invoker.for_identity(X).invoke(...)`. `IdentityContext.as_transport_caller` inside work raises `IdentityFixed`. |
 | Long background work | Ran as the request's caller indefinitely | Runs as the caller for at most `identity.max_delegation_seconds`; switch to a system identity with `executor.run(UseCase, identity=...)`. |
-| Job wire | `encode_identity(identity)` only | `Delegation(caller, until).encoded()` and `Delegation.decoded(payload)` carry the deadline; `encode_job_message(..., identity=)` also takes a `Delegation`. Messages without `until` get a fresh window at the worker. |
+| Job wire | `encode_identity(identity)` only | `Delegation(caller, until).encoded()` and `Delegation.decoded(payload)` replace `encode_identity` and `decode_identity` (`Delegation.decoded(payload).caller` is the identity alone) and carry the deadline; `encode_job_message(..., identity=)` also takes a `Delegation`. Messages without `until` get a fresh window at the worker. |
 | Agent and MCP resolvers | `(name, identity)` and `(server, include, identity)` callables | Bind an `ExecutionResolver` with `resolve(declaration, annotation)`; positional callables raise `TypeError`. |
-| AI dependency bundle | Tools acted as the `identity` of the dependency bundle | The bundle needs only `container`; an `identity` or `invoker` on a custom bundle is not read. Tools act as `execution_identity()`. |
+| AI dependency bundle | Tools acted as the `identity` of the dependency bundle | The bundle needs only `container`; an `identity` or `invoker` on a custom bundle is not read. Tools act as `ExecutionContext.identity()`. |
 | Execution plan | `ExecutionPlan(agent_bindings=..., mcp_bindings=...)` | `ExecutionPlan(execution_bindings=...)` with `ExecutionBinding` entries; the two properties still read. |
 | `Scope.REQUEST` | A new instance per `resolve` | One instance per execution, shared by its tasks; a nested execution gets its own. |
 | Re-registering a key | Built instances kept | The key's built instance is dropped and every binding is recompiled at its next resolve. |
-| Deprecated bootstrap | `bootstrap_app(...)`; `UseCaseFactory(LoomContainer())` | `loom.composition.create_app(...)` or `create_kernel(...)`. Both old forms emit `DeprecationWarning`. |
-| Patch targets | `loom.composition.build.configure_job_service`, `.reject_manifest_agents_without_ai_section`, `.load_application_config`, `.add_code_path` | `loom.composition.phases.configure_job_service`, `loom.composition.source.load_application_config`, `loom.composition.source.add_code_path`. The manifest-agents check has no patch target: it runs inside the AI wiring and raises `ConfigError`. |
-| Runtime events | `RuntimeEvent(status="success")` | `RuntimeEvent(status=Status.SUCCESS)`, with `Phase` for `error_kind` (`loom.core.engine.events`). |
+| Kernel builder | `bootstrap_app(...)` returning `BootstrapResult`; `KernelRuntime`; `kernel.app` | `Kernel.create(...)` returning `Kernel`, the only builder; the invoker is `kernel.invoker`. `loom.composition.create_app(...)` composes a whole application. |
+| Bare factory | `UseCaseFactory(LoomContainer())` | `loom.composition.create_app(...)` or `Kernel.create(...)`; the bare form raises `InvalidUse`. |
+| Patch targets | `loom.composition.build.configure_job_service`, `.reject_manifest_agents_without_ai_section`, `.add_code_path` | None: compose through the seams the composition already takes (the runtime's `Recipe`, an override, an installed store plugin). The manifest-agents check runs inside the AI wiring and raises `ConfigError`. |
+| Runtime events | `ExecutionEvent(status="success")` | `ExecutionEvent(status=Status.SUCCESS)`, with `Phase` for `error_kind` (`loom.core.engine.events`). |
 | Compute and rule steps | Telling `ComputeStep` from `RuleStep` by type | Both are `CommandStep`; read the plan field holding them (`compute_steps`, `rule_steps`). |
 | Execution logs | `[EXEC] <use case>` start line; `[STEP]` lines; `[RULE]` warnings | One terminal `[DONE]` or `[FAIL]` line per execution; `steps` and `broken_rules` fields on it. |

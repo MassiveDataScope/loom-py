@@ -1,16 +1,16 @@
 """The real path, end to end, for the ``Mcp()`` marker (spec 015, T501).
 
 Every test here drives a real :class:`~loom.core.engine.compiler.UseCaseCompiler`,
-a real :class:`~loom.core.engine.executor.RuntimeExecutor` and a real
-:class:`~loom.ai.runtime.AgentRuntime`, wired through the same production glue
+a real :class:`~loom.core.engine.executor.UseCaseExecutor` and a real
+:class:`~loom.ai.execution.AgentHost`, wired through the same production glue
 ``create_app`` uses — ``MarkerDeclarations.of``
 and ``MarkerDeclarations.mcp_grants`` — rather than hand-built
 ``UseCaseMcpGrant`` instances. The seam faked is the MCP client itself, at the
 edge, exactly as ``test_agent_marker_grants_integration.py`` fakes it for the
 ``Agent()`` marker.
 
-``test_use_case_mcp_runtime.py`` (T203) and ``test_use_case_mcp_resolver.py``
-(T302) already cover the runtime's own opening/listing rules and the
+``test_use_case_mcp_agent_host.py`` (T203) and ``test_use_case_mcp_resolver.py``
+(T302) already cover the host's own opening/listing rules and the
 resolver's own filtering rule in isolation; this module is the one that
 proves the whole chain — compiler, executor, runtime, resolver — agrees, and
 adds the measurements those modules deliberately stop short of: a real
@@ -34,31 +34,32 @@ import pytest
 import yaml
 
 from loom.ai.abc import AgentHandle, McpHandle
+from loom.ai.compiler import AgentPlan
 from loom.ai.errors import AgentCompilationError, AgentErrorCode, AgentRunError, AgentRunErrorCode
-from loom.ai.runtime import AgentRuntime
-from loom.ai.runtime._handle import AgentMarkerResolver, McpMarkerResolver
+from loom.ai.execution import AgentHost
+from loom.ai.execution._handle import AgentMarkerResolver, McpMarkerResolver
 from loom.core.di import LoomContainer
 from loom.core.engine.compilable import Compilable
 from loom.core.engine.compiler import UseCaseCompiler
-from loom.core.engine.executor import RuntimeExecutor
+from loom.core.engine.executor import UseCaseExecutor
 from loom.core.identity import Identity
-from loom.core.sql.service import NullSqlQueryService
+from loom.core.stores.sql.service import NullSqlQueryService
 from loom.core.use_case import Agent, Mcp, UseCase
-from loom.rest.fastapi.auto import create_app
+from loom.http.fastapi.app import create_app
 from loom.testing.runner import McpHandleDouble, UseCaseTest
-from tests.helpers.ai import declared_markers
-from tests.integration.ai.conftest import (
-    AgentPlan,
-    CountingEngineProvider,
+from tests.helpers.agents import (
     CountingMcpClientFactory,
     RecordingMcpSession,
-    StubDepsFactory,
     StubMcpClient,
-    make_ai_config,
     make_mcp_capability,
     make_mcp_servers,
-    make_plan,
-    mcp_client_factory,
+    scripted_plan,
+)
+from tests.helpers.ai import (
+    CountingEngineProvider,
+    StubDepsFactory,
+    declared_markers,
+    make_ai_config,
 )
 
 _SERVER = "alpha-tools"
@@ -134,14 +135,14 @@ def _mcp_wired(
     deps: StubDepsFactory,
     container: LoomContainer,
     plans: Sequence[AgentPlan] = (),
-) -> tuple[RuntimeExecutor, AgentRuntime]:
+) -> tuple[UseCaseExecutor, AgentHost]:
     """Wire a real executor and a real runtime, exactly as ``create_app`` does.
 
     Reuses the same production glue ``auto.py`` calls between compiling and
-    constructing ``AgentRuntime`` (``:1453-1458``):
+    constructing ``AgentHost`` (``:1453-1458``):
     ``MarkerDeclarations.of`` finds the reached ``Mcp()`` declarations, and
     ``MarkerDeclarations.mcp_grants`` turns them into ``UseCaseMcpGrant``s. Building
-    that tuple by hand, as ``test_use_case_mcp_runtime.py`` does for its own
+    that tuple by hand, as ``test_use_case_mcp_agent_host.py`` does for its own
     narrower purpose, would skip exercising this glue at all.
 
     The agent resolver is bound only when *plans* is non-empty: a runtime
@@ -152,7 +153,7 @@ def _mcp_wired(
         use_case_types: Every use case to compile; some may declare no
             marker at all.
         clients: Stub MCP client per server name.
-        factory: Overrides the plain ``mcp_client_factory(clients)`` — used
+        factory: Overrides the plain ``CountingMcpClientFactory(clients)`` — used
             to pass a :class:`CountingMcpClientFactory`.
         deps: Per-invocation dependency factory.
         container: Application container.
@@ -168,24 +169,22 @@ def _mcp_wired(
     servers = make_mcp_servers(*clients)
     use_case_mcp = declared.mcp_grants(servers)
 
-    executor = RuntimeExecutor(compiler)
-    runtime = AgentRuntime(
+    executor = UseCaseExecutor(compiler)
+    host = AgentHost(
         plans=list(plans),
         config=make_ai_config(mcp_servers=servers),
-        engine_provider=CountingEngineProvider(),  # type: ignore[arg-type]
+        engine_plugin=CountingEngineProvider(),
         deps=deps,
         container=container,
-        mcp_client_factory=factory or mcp_client_factory(dict(clients)),  # type: ignore[arg-type]
+        mcp_client_factory=factory or CountingMcpClientFactory(dict(clients)),
         use_case_mcp=use_case_mcp,
     )
-    executor.bind_mcp_resolver(McpMarkerResolver(runtime, observability=None))
+    executor.bind_mcp_resolver(McpMarkerResolver(host, observability=None))
     if plans:
         executor.bind_agent_resolver(
-            AgentMarkerResolver(
-                runtime, sql_query_service=NullSqlQueryService(), observability=None
-            )
+            AgentMarkerResolver(host, sql_query_service=NullSqlQueryService(), observability=None)
         )
-    return executor, runtime
+    return executor, host
 
 
 class TestTheRealPathCompilesStartsResolvesAndCallsWithZeroAgentPlans:
@@ -201,11 +200,11 @@ class TestTheRealPathCompilesStartsResolvesAndCallsWithZeroAgentPlans:
     ) -> None:
         session = RecordingMcpSession(tools=("search",), results={"search": {"hits": 5}})
         clients = {_SERVER: StubMcpClient(label="a", session=session, log=lifecycle_log)}
-        executor, runtime = _mcp_wired(
+        executor, host = _mcp_wired(
             use_case_types=(_GatewayUseCase,), clients=clients, deps=deps, container=container
         )
 
-        async with runtime:
+        async with host:
             result = await executor.execute(_GatewayUseCase(), identity=identity)
 
         assert result == {"hits": 5}
@@ -226,8 +225,10 @@ class TestAServerSharedByAnAgentAndAUseCase:
         session = RecordingMcpSession(tools=("search", "delete"))
         clients = {_SERVER: StubMcpClient(label="a", session=session, log=lifecycle_log)}
         factory = CountingMcpClientFactory(clients)
-        plan = make_plan(_AGENT, capabilities=(make_mcp_capability(_SERVER, include=("search",)),))
-        executor, runtime = _mcp_wired(
+        plan = scripted_plan(
+            _AGENT, capabilities=(make_mcp_capability(_SERVER, include=("search",)),)
+        )
+        executor, host = _mcp_wired(
             use_case_types=(_AgentToolUseCase, _GatewayUseCase),
             clients=clients,
             factory=factory,
@@ -236,7 +237,7 @@ class TestAServerSharedByAnAgentAndAUseCase:
             plans=(plan,),
         )
 
-        async with runtime:
+        async with host:
             await executor.execute(_GatewayUseCase(), identity=identity)
 
         assert factory.calls == [_SERVER]
@@ -255,8 +256,10 @@ class TestTheUseCaseReachesWhatTheAgentExcludes:
     ) -> None:
         session = RecordingMcpSession(tools=("search", "delete"), results={"delete": {"ok": True}})
         clients = {_SERVER: StubMcpClient(label="a", session=session, log=lifecycle_log)}
-        plan = make_plan(_AGENT, capabilities=(make_mcp_capability(_SERVER, include=("search",)),))
-        executor, runtime = _mcp_wired(
+        plan = scripted_plan(
+            _AGENT, capabilities=(make_mcp_capability(_SERVER, include=("search",)),)
+        )
+        executor, host = _mcp_wired(
             use_case_types=(_AgentToolUseCase, _WideningGatewayUseCase),
             clients=clients,
             deps=deps,
@@ -264,7 +267,7 @@ class TestTheUseCaseReachesWhatTheAgentExcludes:
             plans=(plan,),
         )
 
-        async with runtime:
+        async with host:
             agent_tools = await executor.execute(_AgentToolUseCase(), identity=identity)
             use_case_result = await executor.execute(_WideningGatewayUseCase(), identity=identity)
 
@@ -275,7 +278,7 @@ class TestTheUseCaseReachesWhatTheAgentExcludes:
 class TestAnIncludeMatchingNothingAbortsThroughTheRealPath:
     """T501 item 4: an ``include`` matching nothing aborts start-up through
     ``MarkerDeclarations.mcp_grants`` itself, not through a hand-built
-    ``UseCaseMcpGrant`` — ``test_use_case_mcp_runtime.py`` pins this same
+    ``UseCaseMcpGrant`` — ``test_use_case_mcp_agent_host.py`` pins this same
     outcome, but its ``_grant()`` helper builds the grant by hand and never
     calls ``MarkerDeclarations.mcp_grants``, so it cannot catch a regression in the
     glue that carries ``binding.include`` into the compiled capability.
@@ -289,7 +292,7 @@ class TestAnIncludeMatchingNothingAbortsThroughTheRealPath:
     ) -> None:
         session = RecordingMcpSession(tools=("search",))
         clients = {_SERVER: StubMcpClient(label="a", session=session, log=lifecycle_log)}
-        _, runtime = _mcp_wired(
+        _, host = _mcp_wired(
             use_case_types=(_MissingToolGatewayUseCase,),
             clients=clients,
             deps=deps,
@@ -297,7 +300,7 @@ class TestAnIncludeMatchingNothingAbortsThroughTheRealPath:
         )
 
         with pytest.raises(AgentCompilationError) as failure:
-            await runtime.__aenter__()
+            await host.__aenter__()
 
         codes = {issue.code for issue in failure.value.issues}
         assert AgentErrorCode.USECASE_TOOL_FILTER_MATCHES_NOTHING in codes
@@ -320,14 +323,14 @@ class TestTwoUseCasesWithDisjointIncludesOverOneSession:
     ) -> None:
         session = RecordingMcpSession(tools=("search", "delete"))
         clients = {_SERVER: StubMcpClient(label="a", session=session, log=lifecycle_log)}
-        executor, runtime = _mcp_wired(
+        executor, host = _mcp_wired(
             use_case_types=(_FirstOrdersUseCase, _SecondOrdersUseCase),
             clients=clients,
             deps=deps,
             container=container,
         )
 
-        async with runtime:
+        async with host:
             first = await executor.execute(_FirstOrdersUseCase(), identity=identity)
             second = await executor.execute(_SecondOrdersUseCase(), identity=identity)
 
@@ -369,7 +372,7 @@ class TestTheDoubleAndTheRealPathAgreeOnTheRefusal:
     ) -> None:
         session = RecordingMcpSession(tools=("search", "delete"), results={"delete": {"ok": True}})
         clients = {_SERVER: StubMcpClient(label="a", session=session, log=lifecycle_log)}
-        executor, runtime = _mcp_wired(
+        executor, host = _mcp_wired(
             use_case_types=(_NarrowGatewayUseCase,),
             clients=clients,
             deps=deps,
@@ -377,7 +380,7 @@ class TestTheDoubleAndTheRealPathAgreeOnTheRefusal:
         )
 
         use_case = _NarrowGatewayUseCase()
-        async with runtime:
+        async with host:
             with pytest.raises(AgentRunError) as real_failure:
                 await executor.execute(use_case, identity=identity)
 
@@ -410,12 +413,6 @@ class LookUpKnowledgeUseCase(UseCase[object, str]):
         return "ok"
 '''
 
-_NO_AI_MANIFEST_SOURCE = """\
-from {app_module} import LookUpKnowledgeUseCase
-
-USE_CASES = [LookUpKnowledgeUseCase]
-"""
-
 
 class TestWithNoAiSectionStartupAbortsIfAUseCaseDeclaresTheMarker:
     """T501 item 6 (the ``create_app`` half): no unit test drives this —
@@ -423,23 +420,21 @@ class TestWithNoAiSectionStartupAbortsIfAUseCaseDeclaresTheMarker:
 
     def test_create_app_aborts_naming_the_use_case_and_the_parameter(self, tmp_path: Path) -> None:
         app_module = "loom_noai_mcp_fixture_app"
-        manifest_module = "loom_noai_mcp_fixture_manifest"
-        sys.modules.pop(manifest_module, None)
         sys.modules.pop(app_module, None)
-        (tmp_path / f"{app_module}.py").write_text(_NO_AI_APP_SOURCE, encoding="utf-8")
-        (tmp_path / f"{manifest_module}.py").write_text(
-            _NO_AI_MANIFEST_SOURCE.format(app_module=app_module), encoding="utf-8"
-        )
+        (tmp_path / app_module).mkdir()
+        (tmp_path / app_module / "__init__.py").write_text(_NO_AI_APP_SOURCE, encoding="utf-8")
         config: dict[str, Any] = {
             "app": {
                 "name": "noai-mcp-demo",
                 "code_path": str(tmp_path),
-                "discovery": {"mode": "manifest", "manifest": {"module": manifest_module}},
+                "packages": [app_module],
             },
-            "stores": {"default": {"backend": "sqlalchemy", "url": "sqlite+aiosqlite:///"}},
-            "persistence": {"cursors": {"signing": "ephemeral"}},
+            "stores": {
+                "default": {"backend": "sqlalchemy", "url": "sqlite+aiosqlite:///"},
+                "settings": {"cursors": {"signing": "ephemeral"}},
+            },
             # Deliberately no 'ai:' section: FR-08 / T501 item 6, the case
-            # 'ctx.has(ConfigKey.AI)' being false must still abort a
+            # 'ctx.has(ConfigSection.AI)' being false must still abort a
             # deployment whose use case declares 'Mcp()'.
         }
         config_path = tmp_path / "app.yaml"
@@ -449,7 +444,6 @@ class TestWithNoAiSectionStartupAbortsIfAUseCaseDeclaresTheMarker:
             with pytest.raises(AgentCompilationError) as failure:
                 create_app(str(config_path))
         finally:
-            sys.modules.pop(manifest_module, None)
             sys.modules.pop(app_module, None)
 
         codes = {issue.code for issue in failure.value.issues}

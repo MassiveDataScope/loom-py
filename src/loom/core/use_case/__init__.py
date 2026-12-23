@@ -5,6 +5,8 @@ from loom.core.use_case.joined import Joined
 from loom.core.use_case.markers import (
     Agent,
     Caller,
+    Delivery,
+    Elevable,
     Exists,
     Input,
     Load,
@@ -24,6 +26,8 @@ __all__ = [
     "Compute",
     "ComputeFn",
     "Created",
+    "Delivery",
+    "Elevable",
     "F",
     "FieldRef",
     "Input",

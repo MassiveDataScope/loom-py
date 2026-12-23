@@ -8,7 +8,8 @@ from typing import Any
 import msgspec
 import pytest
 
-from loom.etl.runner.core import ETLRunner
+from loom.core.config import ConfigError
+from loom.etl.runner import ETLRunner
 from loom.etl.storage import (
     FileRoute,
     StorageConfig,
@@ -93,8 +94,10 @@ class TestMappingFormRoutes:
     # ---------------------------------------------------------------------------
 
     def test_mapping_form_converts_to_the_same_routes_as_list_form(self) -> None:
-        from_mapping = convert_storage_config(normalise_storage_section(_MAPPING_FORM))
-        from_list = convert_storage_config(normalise_storage_section(_LIST_FORM))
+        from_mapping = convert_storage_config(
+            normalise_storage_section(_MAPPING_FORM), environment=None
+        )
+        from_list = convert_storage_config(normalise_storage_section(_LIST_FORM), environment=None)
 
         assert from_mapping == from_list
         assert from_mapping.tables == (
@@ -145,9 +148,9 @@ class TestDuplicateRouteName:
             "tables": [{"name": "dup", "ref": "a.b"}, {"name": "dup", "ref": "c.d"}],
         }
 
-        config = convert_storage_config(normalise_storage_section(raw))
+        config = convert_storage_config(normalise_storage_section(raw), environment=None)
 
-        with pytest.raises(ValueError, match="storage.tables contains duplicate name 'dup'"):
+        with pytest.raises(ConfigError, match="storage.tables contains a duplicate name"):
             config.validate()
 
 
@@ -159,13 +162,13 @@ class TestInnerRouteName:
     def test_conflicting_inner_name_is_rejected(self) -> None:
         raw = {"tables": {"sales.orders": {"name": "other", "ref": "a.b"}}}
 
-        with pytest.raises(ValueError, match=r"storage\.tables\['sales\.orders'\].*'other'"):
+        with pytest.raises(ConfigError, match=r"storage\.tables entries must not declare a name"):
             normalise_storage_section(raw)
 
     def test_conflicting_inner_name_in_files_is_rejected(self) -> None:
         raw = {"files": {"exports": {"name": "other", "path": {"uri": "/x"}}}}
 
-        with pytest.raises(ValueError, match=r"storage\.files\['exports'\].*'other'"):
+        with pytest.raises(ConfigError, match=r"storage\.files entries must not declare a name"):
             normalise_storage_section(raw)
 
     def test_inner_name_equal_to_key_is_accepted(self) -> None:
@@ -196,7 +199,7 @@ class TestNonMappingStorageShapes:
         normalised = normalise_storage_section(raw)
 
         with pytest.raises(msgspec.ValidationError):
-            convert_storage_config(normalised)
+            convert_storage_config(normalised, environment=None)
 
     def test_from_dict_invalid_shape_raises_validation_error(self) -> None:
         with pytest.raises(msgspec.ValidationError):

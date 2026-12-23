@@ -1,7 +1,7 @@
 """Public projection of compiled agents.
 
 The AI pillar's contribution to
-:func:`~loom.core.introspection.describe_app`: it turns each compiled
+:meth:`~loom.core.introspection.AppIntrospection.describe`: it turns each compiled
 :class:`~loom.ai.compiler._plan.AgentPlan` into the subset of itself that is
 safe to publish.
 
@@ -224,7 +224,7 @@ def _as_builtin(value: Any) -> Any:
 def describe_agents(subject: Any, /) -> list[dict[str, Any]]:
     """Describe a sequence of compiled plans, as the AI pillar's contribution.
 
-    This is the callable :func:`~loom.core.introspection.describe_app`
+    This is the callable :meth:`~loom.core.introspection.AppIntrospection.describe`
     resolves :data:`AGENTS_CONTRIBUTOR` to.
 
     Args:

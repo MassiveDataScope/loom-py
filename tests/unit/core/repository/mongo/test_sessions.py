@@ -9,15 +9,15 @@ import pytest
 from pymongo import AsyncMongoClient
 
 from loom.core.errors import ScopeOwnershipError
-from loom.core.persistence.stores import DEFAULT_STORE, StoreKey
-from loom.core.repository.abc import CursorCodec
-from loom.core.repository.mongo.repository import RepositoryMongo
-from loom.core.repository.mongo.uow import MongoSessions, MongoUnitOfWork, MongoUnitOfWorkFactory
-from loom.core.uow.coordinator import OrderedCommits
-from loom.core.uow.scope import Frame, invocation
+from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
+from loom.core.stores.repository import CursorCodec
+from loom.core.stores.uow.coordinator import OrderedCommits
+from loom.core.stores.uow.scope import Frame, InvocationScope
+from loom.stores.mongo.repository import MongoRepository
+from loom.stores.mongo.uow import MongoSessions, MongoUnitOfWork, MongoUnitOfWorkFactory
 
 from ._fake import FakeMongoClient
-from .conftest import Article
+from .doubles import Article
 
 AUDIT = StoreKey("audit")
 
@@ -56,7 +56,10 @@ class TestWriteIntent:
         async def write() -> object:
             return stores.audit_sessions(True)
 
-        async with invocation(stores.coordinator()) as scope, scope.frame(Frame(DEFAULT_STORE)):
+        async with (
+            InvocationScope.open(stores.coordinator()) as scope,
+            scope.frame(Frame(DEFAULT_STORE)),
+        ):
             child = asyncio.gather(write())
             with pytest.raises(ScopeOwnershipError):
                 await child
@@ -64,15 +67,18 @@ class TestWriteIntent:
     async def test_a_write_marks_the_participant(self) -> None:
         stores = AcmeMongoSessionStores()
 
-        async with invocation(stores.coordinator()) as scope, scope.frame(Frame(DEFAULT_STORE)):
+        async with (
+            InvocationScope.open(stores.coordinator()) as scope,
+            scope.frame(Frame(DEFAULT_STORE)),
+        ):
             stores.default_sessions(True)
             wrote = scope.participants[DEFAULT_STORE].wrote
 
         assert wrote is True
 
 
-def _repository(fake: FakeMongoClient) -> RepositoryMongo[Article, str]:
-    return RepositoryMongo(
+def _repository(fake: FakeMongoClient) -> MongoRepository[Article, str]:
+    return MongoRepository(
         Article,
         fake.collection("articles"),
         session_provider=MongoSessions(_client(fake), store=DEFAULT_STORE),
@@ -111,7 +117,10 @@ class TestAStoreWithoutTransactions:
         fake = FakeMongoClient()
         repository = _repository(fake)
 
-        async with invocation(self._coordinator()) as scope, scope.frame(Frame(DEFAULT_STORE)):
+        async with (
+            InvocationScope.open(self._coordinator()) as scope,
+            scope.frame(Frame(DEFAULT_STORE)),
+        ):
             await asyncio.gather(repository.get_by_id("a"), repository.count())
 
         assert fake.collection("articles").last_session is None
@@ -120,7 +129,10 @@ class TestAStoreWithoutTransactions:
         fake = FakeMongoClient()
         repository = _repository(fake)
 
-        async with invocation(self._coordinator()) as scope, scope.frame(Frame(DEFAULT_STORE)):
+        async with (
+            InvocationScope.open(self._coordinator()) as scope,
+            scope.frame(Frame(DEFAULT_STORE)),
+        ):
             child = asyncio.gather(repository.delete("a"))
             with pytest.raises(ScopeOwnershipError):
                 await child

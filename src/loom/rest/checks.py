@@ -2,10 +2,9 @@
 
 ``loom.rest.E001``: the API authenticates no caller. The configuration names
 the mechanism: ``app.rest.auth.jwt`` for the built-in one, or
-``app.rest.auth.custom: true`` for an ``authenticator`` the composition root
-passes in code (``create_app`` refuses either without the other). The
-``auth`` of an http function of ``lambda.functions``, under its ``trigger``,
-replaces ``app.rest.auth`` for that function, so it must name a mechanism too.
+``app.rest.auth.custom: true`` for an ``Authenticator`` an installer
+binds in the container. The ``auth`` of an http service, under its ``trigger``,
+replaces ``app.rest.auth`` for that service, so it must name a mechanism too.
 
 ``loom.rest.W001``: the API publishes its documentation or OpenAPI schema,
 which maps every route, parameter and field. The three URLs are on by
@@ -16,7 +15,33 @@ no ``audience`` or no ``issuer``. Without them a token the same key signed for
 another service is accepted here (RFC 8725 §3.8-3.9; ISO/IEC 27001:2022 A.8.5).
 Each ``auth`` that ``E001`` reads is judged.
 
-All read the keys as written and resolve no placeholder, so
+``loom.rest.E004``: an ``auth`` section selects both mechanisms.
+
+``loom.rest.E005``: a literal request middleware name has no unique scanned provider.
+
+``loom.rest.E006``: an application that authenticates serves a route added by
+hand that ``app.rest.custom_routes`` does not list. Loom locks only the
+routes it mounts. The routes exist once the application is built, so start-up
+judges them and ``loom check`` does not.
+
+``loom.rest.W002``: a served route answers without credentials and changes
+state. It reads the routes the REST declarations serve: at ``loom check``,
+every served API the configuration deploys, read as start-up reads them, so a
+declaration start-up would refuse fails the check; at start-up, the routes the
+process selected.
+
+``loom.rest.W003``: a deployed FastAPI API serves Prometheus metrics without
+credentials. An omitted ``enabled`` or the literal ``enabled: false``
+disables metrics. Only the literal ``public: false`` makes them private.
+
+``loom.rest.W004``: no deployed API serves a declared interface. The deploy
+commands compare the declarations with the interfaces served by every API.
+
+``loom.rest.W005``: a deployed FastAPI API has an enabled SQL endpoint over
+a writable connection. Only an omitted flag or its safe YAML boolean
+(``readonly: true`` or ``enabled: false``) rules out the finding.
+
+All but ``E006`` read the keys as written and resolve no placeholder, so
 ``loom check --deploy`` runs them in CI without the application's secrets. A
 value given by a placeholder is judged as written: ``jwt`` must be a literal
 mapping and ``custom`` the literal ``true``, since a placeholder may resolve
@@ -27,33 +52,157 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, Self
 
-from loom.core.checks import REST_CHECKS, Finding, deploy_check
-from loom.core.config.keys import ConfigKey
+from loom.core.checks import CheckRun, CheckScope, CheckSet, Finding
+from loom.core.config import ConfigError
+from loom.core.config.keys import FASTAPI_ENTRY, INTERPOLATION, ConfigSection
+from loom.http.auth.config import RestAuthConfig
+from loom.http.middleware import MIDDLEWARE_KEY, RequestMiddleware
+from loom.rest._discovery import RestRoutes
+from loom.rest._selection import RouteSelection, UncomposableDeclaration
 
 if TYPE_CHECKING:
     from loom.core.config.context import ConfigContext
+    from loom.rest._discovery import InterfaceSelector
+    from loom.rest.model import RestInterface
 
-AUTHENTICATION_CHECK: Final = f"{REST_CHECKS}.E001"
+__all__ = ["CHECKS"]
+
+_AREA: Final = "loom.rest"
+
+AUTHENTICATION_CHECK: Final = f"{_AREA}.E001"
 """Id of the check refusing a deployed API that authenticates no caller."""
 
-SCHEMA_CHECK: Final = f"{REST_CHECKS}.W001"
+SCHEMA_CHECK: Final = f"{_AREA}.W001"
 """Id of the check warning that a deployed API publishes its schema."""
 
-AUDIENCE_CHECK: Final = f"{REST_CHECKS}.E002"
+AUDIENCE_CHECK: Final = f"{_AREA}.E002"
 """Id of the check refusing a deployed jwt section that names no audience."""
 
-ISSUER_CHECK: Final = f"{REST_CHECKS}.E003"
+ISSUER_CHECK: Final = f"{_AREA}.E003"
 """Id of the check refusing a deployed jwt section that names no issuer."""
 
-_AUTH_KEY = "app.rest.auth"
+SELECTOR_CONFLICT_CHECK: Final = f"{_AREA}.E004"
+"""Id of the check refusing two mechanisms selected in the same auth section."""
+
+MIDDLEWARE_NAME_CHECK: Final = f"{_AREA}.E005"
+"""Id of the check refusing a name with no unique scanned request middleware provider."""
+
+CUSTOM_ROUTE_CHECK: Final = f"{_AREA}.E006"
+"""Id of the start-up check refusing a route added by hand that is not declared."""
+
+PUBLIC_WRITE_CHECK: Final = f"{_AREA}.W002"
+"""Id of the check warning that a served route changes state without credentials."""
+
+METRICS_CHECK: Final = f"{_AREA}.W003"
+"""Id of the check warning that a deployed API serves its metrics without credentials."""
+
+UNSERVED_INTERFACE_CHECK: Final = f"{_AREA}.W004"
+"""Id of the check warning that no deployed API serves a declared interface."""
+
+WRITABLE_SQL_CHECK: Final = f"{_AREA}.W005"
+"""Id of the check warning that a deployed FastAPI API exposes writable SQL."""
+
 _SCHEMA_KEYS = ("docs_url", "redoc_url", "openapi_url")
 
 
-@deploy_check(AUTHENTICATION_CHECK)
+@dataclass(frozen=True, slots=True)
+class _UnservedInterfaces:
+    """The declared interfaces no deployed API serves."""
+
+    names: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _ServedApi:
+    """One HTTP composition the configuration deploys, as written: where, and what it serves.
+
+    Attributes:
+        where: ``app.rest``, or the ``services`` entry of an http service.
+        interfaces: The interface names the service lists; ``None`` serves every one.
+    """
+
+    where: str
+    interfaces: tuple[str, ...] | None
+
+    @classmethod
+    def serves_fastapi(cls, config: ConfigContext) -> bool:
+        """Return whether the written configuration deploys a FastAPI API."""
+        entry = config.raw(f"{ConfigSection.APP}.entry")
+        return entry == FASTAPI_ENTRY or not CheckScope.http_triggers(config)
+
+    @classmethod
+    def written_in(cls, config: ConfigContext) -> tuple[Self, ...]:
+        """Every API the configuration serves, as written.
+
+        One serves every interface when ``app.entry`` is ``fastapi`` or no http
+        service is declared; then one per http service.
+        """
+        http = tuple(
+            cls(f"{ConfigSection.SERVICES}.{name}", cls._listed(trigger.get("interfaces")))
+            for name, trigger in CheckScope.http_triggers(config).items()
+        )
+        if cls.serves_fastapi(config):
+            return (cls(ConfigSection.APP_REST, None), *http)
+        return http
+
+    @staticmethod
+    def _listed(written: object) -> tuple[str, ...]:
+        names = written if isinstance(written, list) else ()
+        return tuple(name for name in names if isinstance(name, str))
+
+    @property
+    def select(self) -> InterfaceSelector | None:
+        """Narrows the discovered interfaces to the listed ones; ``None`` serves every one.
+
+        The selector raises ConfigError when a listed name refers to no
+        interface, or to more than one.
+        """
+        return None if self.interfaces is None else self._listed_interfaces
+
+    def _listed_interfaces(
+        self, named: Mapping[str, tuple[type[RestInterface[Any]], ...]]
+    ) -> tuple[type[RestInterface[Any]], ...]:
+        """Resolve the names listed by this API against the declared interfaces."""
+        where = f"{self.where}.trigger.interfaces"
+        return tuple(
+            RestRoutes.named_interface(named, where, name) for name in (self.interfaces or ())
+        )
+
+    @classmethod
+    def selections(cls, run: CheckRun) -> tuple[object, ...]:
+        """Prepare the routes of every served API and find unserved interfaces.
+
+        Raises:
+            UncomposableDeclaration: A declaration or a selection start-up would refuse.
+            ConfigError: A package cannot be scanned, an http service names an
+                unknown or ambiguous interface, or a YAML interface or a disabled
+                route is malformed.
+        """
+        with UncomposableDeclaration.at(f"{ConfigSection.APP_REST} declarations"):
+            routes = RestRoutes(run)
+        selected: list[RouteSelection] = []
+        apis = cls.written_in(run.config)
+        for served in apis:
+            with UncomposableDeclaration.at(served.where):
+                selected.append(routes.selection(served.select))
+        if any(api.interfaces is None for api in apis):
+            return tuple(selected)
+        listed = {name for api in apis for name in (api.interfaces or ())}
+        names = tuple(sorted(n for n in routes.interface_names if n not in listed))
+        return (*selected, _UnservedInterfaces(names))
+
+
+CHECKS: Final = CheckSet(prepare=_ServedApi.selections)
+"""Checks of ``app.rest``, run when the process serves HTTP or declares that section."""
+
+
+@CHECKS.register(AUTHENTICATION_CHECK)
 def _authentication_configured(config: ConfigContext) -> Finding | None:
-    unauthenticated = [auth.key for auth in _auth_sections(config) if not auth.authenticates]
+    unauthenticated = [
+        auth.key for auth in _AuthSection.declared_in(config) if not auth.authenticates
+    ]
     if not unauthenticated:
         return None
     return Finding(
@@ -62,9 +211,9 @@ def _authentication_configured(config: ConfigContext) -> Finding | None:
             f"{', '.join(unauthenticated)}."
         ),
         hint=(
-            f"configure {_AUTH_KEY}.jwt, or set '{_AUTH_KEY}.custom: true' and pass "
-            f"create_app(authenticator=...); list {AUTHENTICATION_CHECK} under "
-            "checks.silenced only when a gateway in front authenticates every request."
+            "in each section named, configure 'jwt', or set 'custom: true' and bind an "
+            f"Authenticator in an installer; list {AUTHENTICATION_CHECK} under checks.silenced "
+            "only when a gateway in front authenticates every request of every API named."
         ),
     )
 
@@ -87,6 +236,28 @@ class _AuthSection:
     def authenticates(self) -> bool:
         return self.jwt is not None or self.custom
 
+    @classmethod
+    def declared_in(cls, config: ConfigContext) -> list[_AuthSection]:
+        """Read the app and service auth sections without resolving placeholders.
+
+        Each service's ``trigger.auth`` is read from its own mapping, so a
+        service name holding a dot is judged like any other; its dotted key
+        only names the section in findings.
+        """
+        written = [
+            (f"{ConfigSection.SERVICES}.{name}.trigger.auth", trigger.get("auth"))
+            for name, trigger in CheckScope.written_triggers(config).items()
+        ]
+        return [
+            cls.read(ConfigSection.APP_REST_AUTH, config.raw(ConfigSection.APP_REST_AUTH)),
+            *(cls.read(key, auth) for key, auth in written if auth is not None),
+        ]
+
+    @property
+    def selects_both(self) -> bool:
+        """Whether the written section selects JWT and a custom authenticator."""
+        return self.jwt is not None and self.custom
+
     def names(self, setting: str) -> bool:
         """Whether the built-in ``jwt`` section names *setting*; true without one."""
         if self.jwt is None:
@@ -94,29 +265,27 @@ class _AuthSection:
         value = self.jwt.get(setting)
         return isinstance(value, str) and bool(value.strip())
 
+    @classmethod
+    def missing_claim(cls, config: ConfigContext, setting: str, claim: str) -> Finding | None:
+        """Refuse each built-in ``jwt`` section that does not name *setting*.
 
-def _auth_sections(config: ConfigContext) -> list[_AuthSection]:
-    """``app.rest.auth`` and the trigger ``auth`` of each function of ``lambda.functions``."""
-    keys = [_AUTH_KEY, *_trigger_auth_keys(config.raw(f"{ConfigKey.LAMBDA}.functions", {}))]
-    return [_AuthSection.read(key, config.raw(key)) for key in keys]
-
-
-def _trigger_auth_keys(functions: object) -> list[str]:
-    """The ``trigger.auth`` key of each function that declares one."""
-    declared = functions.items() if isinstance(functions, dict) else ()
-    return [
-        f"{ConfigKey.LAMBDA}.functions.{name}.trigger.auth"
-        for name, function in declared
-        if _trigger_of(function).get("auth") is not None
-    ]
-
-
-def _trigger_of(function: object) -> dict[str, Any]:
-    trigger = function.get("trigger") if isinstance(function, dict) else None
-    return trigger if isinstance(trigger, dict) else {}
+        A placeholder counts as named: the check runs in CI without the secrets.
+        """
+        unnamed = [f"{auth.key}.jwt" for auth in cls.declared_in(config) if not auth.names(setting)]
+        if not unnamed:
+            return None
+        return Finding(
+            message=(
+                f"the API accepts a token minted for any {claim}: {', '.join(unnamed)} "
+                f"{'names' if len(unnamed) == 1 else 'name'} no '{setting}'."
+            ),
+            hint=(
+                f"set '{setting}' to the value the identity provider writes in the '{claim}' claim."
+            ),
+        )
 
 
-@deploy_check(SCHEMA_CHECK)
+@CHECKS.register(SCHEMA_CHECK)
 def _schema_published(config: ConfigContext) -> Finding | None:
     rest = config.raw("app.rest", {})
     written = rest if isinstance(rest, dict) else {}
@@ -129,28 +298,125 @@ def _schema_published(config: ConfigContext) -> Finding | None:
     )
 
 
-@deploy_check(AUDIENCE_CHECK)
-def _jwt_audience_named(config: ConfigContext) -> Finding | None:
-    return _jwt_claim_named(config, "audience", "aud")
-
-
-@deploy_check(ISSUER_CHECK)
-def _jwt_issuer_named(config: ConfigContext) -> Finding | None:
-    return _jwt_claim_named(config, "issuer", "iss")
-
-
-def _jwt_claim_named(config: ConfigContext, setting: str, claim: str) -> Finding | None:
-    """Refuse each built-in ``jwt`` section that does not name *setting*.
-
-    A placeholder counts as named: the check runs in CI without the secrets.
-    """
-    unnamed = [f"{auth.key}.jwt" for auth in _auth_sections(config) if not auth.names(setting)]
-    if not unnamed:
+@CHECKS.register(METRICS_CHECK)
+def _metrics_published(config: ConfigContext) -> Finding | None:
+    """Report FastAPI metrics whose written settings allow anonymous scrapes."""
+    if not _ServedApi.serves_fastapi(config):
+        return None
+    written = config.raw("observability.prometheus", {})
+    prometheus = written if isinstance(written, dict) else {}
+    if prometheus.get("enabled", False) is False or prometheus.get("public", True) is False:
         return None
     return Finding(
-        message=(
-            f"the API accepts a token minted for any {claim}: {', '.join(unnamed)} "
-            f"{'names' if len(unnamed) == 1 else 'name'} no '{setting}'."
-        ),
-        hint=f"set '{setting}' to the value the identity provider writes in the '{claim}' claim.",
+        message="the API serves its metrics without credentials: "
+        "observability.prometheus.public is not false.",
+        hint="set observability.prometheus.public to false, or list the id under "
+        "checks.silenced when the scrape path is reachable only from the monitoring network.",
     )
+
+
+@CHECKS.register(AUDIENCE_CHECK)
+def _jwt_audience_named(config: ConfigContext) -> Finding | None:
+    return _AuthSection.missing_claim(config, "audience", "aud")
+
+
+@CHECKS.register(ISSUER_CHECK)
+def _jwt_issuer_named(config: ConfigContext) -> Finding | None:
+    return _AuthSection.missing_claim(config, "issuer", "iss")
+
+
+@CHECKS.register(SELECTOR_CONFLICT_CHECK)
+def _auth_selectors_exclusive(config: ConfigContext) -> Finding | None:
+    conflicting = [auth.key for auth in _AuthSection.declared_in(config) if auth.selects_both]
+    if not conflicting:
+        return None
+    return Finding(
+        message=f"{', '.join(conflicting)}: {RestAuthConfig.SELECTOR_CONFLICT}",
+        hint=RestAuthConfig.SELECTOR_HINT,
+    )
+
+
+@CHECKS.register_run_check(PUBLIC_WRITE_CHECK)
+def _public_writes(run: CheckRun) -> Finding | None:
+    selections = run.prepared_for(CHECKS)
+    keys = sorted(
+        {
+            key
+            for selection in selections
+            if isinstance(selection, RouteSelection)
+            for key in selection.public_writes
+        }
+    )
+    if not keys:
+        return None
+    return Finding(
+        message=f"the API answers without credentials on {', '.join(k.label for k in keys)}.",
+        hint=(
+            f"remove 'public' from each route that changes state, or list {PUBLIC_WRITE_CHECK} "
+            "under checks.silenced when every one is meant to be public."
+        ),
+    )
+
+
+@CHECKS.register_run_check(MIDDLEWARE_NAME_CHECK)
+def _middleware_named(run: CheckRun) -> Finding | None:
+    written = run.config.raw(MIDDLEWARE_KEY, ())
+    if run.scan is None or not isinstance(written, (list, tuple)):
+        return None
+    names = [
+        (index, name)
+        for index, name in enumerate(written)
+        if isinstance(name, str) and INTERPOLATION not in name
+    ]
+    try:
+        RequestMiddleware.named(names, run.scan().installers)
+    except ConfigError as refused:
+        return Finding(
+            message=str(refused),
+            hint="add the installer's package to app.packages, or fix the name.",
+        )
+    return None
+
+
+@CHECKS.register_run_check(UNSERVED_INTERFACE_CHECK)
+def _interfaces_served(run: CheckRun) -> Finding | None:
+    """Report the declared interfaces no API of the configuration serves."""
+    names = next(
+        (item.names for item in run.prepared_for(CHECKS) if isinstance(item, _UnservedInterfaces)),
+        (),
+    )
+    if not names:
+        return None
+    return Finding(
+        message=f"no API of the configuration serves {', '.join(names)}.",
+        hint="list each name under a service's trigger.interfaces, or list the id under "
+        "checks.silenced when those interfaces are left undeployed on purpose.",
+    )
+
+
+@CHECKS.register(WRITABLE_SQL_CHECK)
+def _sql_endpoints_readonly(config: ConfigContext) -> Finding | None:
+    """Report the written SQL connections that may expose writes through FastAPI."""
+    if not _ServedApi.serves_fastapi(config):
+        return None
+    connections = config.raw("sql.connections", {})
+    declared = connections.items() if isinstance(connections, dict) else ()
+    writable = sorted(
+        f"sql.connections.{name}" for name, written in declared if _serves_writes(written)
+    )
+    if not writable:
+        return None
+    return Finding(
+        message=f"enabled SQL endpoints can write through {', '.join(writable)}.",
+        hint="in each named connection, set readonly to the YAML boolean true or "
+        "sql_endpoint.enabled to the YAML boolean false, or list the id under checks.silenced "
+        "when the writable endpoints are intentional.",
+    )
+
+
+def _serves_writes(written: object) -> bool:
+    """Return whether the written flags leave SQL writes enabled over HTTP."""
+    if not isinstance(written, dict) or written.get("readonly", True) is True:
+        return False
+    endpoint = written.get("sql_endpoint")
+    return isinstance(endpoint, dict) and endpoint.get("enabled", False) is not False

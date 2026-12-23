@@ -16,7 +16,8 @@ from loom.streaming.bytewax._operators import (  # noqa: E402
     SyncResourceLifecycle,
     lifecycle_for,
 )
-from loom.streaming.nodes._with import ContextFactory  # noqa: E402
+from loom.streaming.core._exceptions import MissingBridgeError  # noqa: E402
+from loom.streaming.nodes._with import ContextSupplier  # noqa: E402
 
 pytestmark = pytest.mark.bytewax
 
@@ -94,7 +95,22 @@ class TestSyncResourceLifecycle:
         assert first.entered == 1
         assert first.exited == 1
 
-    def test_context_factory_creates_fresh_context_per_batch(self) -> None:
+    def test_open_batch_refuses_an_async_supplied_context_and_rolls_back(self) -> None:
+        first = _FakeSyncCM()
+        node: With[AcmeOperatorPayload, AcmeOperatorPayload] = With(
+            process=Process(IntoTopic("out", payload=AcmeOperatorPayload)),
+            scope=ResourceScope.BATCH,
+            first=first,
+            second=ContextSupplier(_FakeAsyncCM),
+        )
+        lifecycle = lifecycle_for(node)
+
+        with pytest.raises(TypeError, match="context manager protocol"):
+            lifecycle.open_batch()
+
+        assert first.exited == 1
+
+    def test_context_supplier_creates_fresh_context_per_batch(self) -> None:
         created: list[_FakeSyncCM] = []
 
         def _factory() -> _FakeSyncCM:
@@ -105,7 +121,7 @@ class TestSyncResourceLifecycle:
         node: With[AcmeOperatorPayload, AcmeOperatorPayload] = With(
             process=Process(IntoTopic("out", payload=AcmeOperatorPayload)),
             scope=ResourceScope.BATCH,
-            client=ContextFactory(_factory),
+            client=ContextSupplier(_factory),
         )
         lifecycle = lifecycle_for(node)
 
@@ -164,10 +180,29 @@ class TestAsyncResourceLifecycle:
         finally:
             bridge.shutdown()
 
+    def test_open_batch_refuses_a_sync_supplied_context_and_rolls_back(self) -> None:
+        first = _FakeAsyncCM()
+        node: WithAsync[AcmeOperatorPayload, AcmeOperatorPayload] = WithAsync(
+            process=Process(IntoTopic("out", payload=AcmeOperatorPayload)),
+            scope=ResourceScope.BATCH,
+            first=first,
+            second=ContextSupplier(_FakeSyncCM),
+        )
+        bridge = AsyncBridge()
+        try:
+            lifecycle = lifecycle_for(node, bridge=bridge)
+
+            with pytest.raises(TypeError, match="context manager protocol"):
+                lifecycle.open_batch()
+
+            assert first.exited == 1
+        finally:
+            bridge.shutdown()
+
     def test_lifecycle_for_requires_bridge_for_async_nodes(self) -> None:
         node: WithAsync[AcmeOperatorPayload, AcmeOperatorPayload] = WithAsync(
             process=Process(IntoTopic("out", payload=AcmeOperatorPayload))
         )
 
-        with pytest.raises(ValueError, match="AsyncBridge"):
+        with pytest.raises(MissingBridgeError, match="AsyncBridge"):
             lifecycle_for(node)

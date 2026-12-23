@@ -11,9 +11,12 @@ of code.
 pip install "loom-kernel[lambda]"
 ```
 
-## 2. Switch the adapter
+Lambda HTTP runs the FastAPI REST stack. The extra includes FastAPI and
+Mangum, which translates API Gateway events into ASGI requests.
 
-Write one entry module and let the configuration pick the adapter:
+## 2. Switch the runtime
+
+Write one entry module and let the configuration pick the runtime:
 
 ```python
 # src/entry.py
@@ -33,40 +36,80 @@ To run it on Lambda, set `entry: lambda`, or keep the YAML and set
 is allowed in every environment. The code does not change. Uvicorn serves
 `entry:app` and Lambda runs `entry.app` as its handler.
 
-If you prefer to pass the adapter in code, the change is two lines, the import
+If you prefer to pass the runtime in code, the change is two lines, the import
 and the call:
 
 ```python
 from loom.composition import create_app
-from loom.serverless.aws.lambda_ import LambdaAdapter
+from loom.serverless.aws.lambda_ import LambdaRuntime
 
-app = create_app("config/app.yaml", adapter=LambdaAdapter())
+app = create_app("config/app.yaml", runtime=LambdaRuntime())
 ```
 
-An explicit `adapter=` wins over `app.entry`. Keep the call at module level:
+An explicit `runtime=` wins over `app.entry`. Keep the call at module level:
 Lambda runs it once during Init, opens the application there and keeps it
 open across warm invocations. If the application fails to open, Init fails.
 
 Routes, authentication, the error envelope, status codes and headers are the
-same on both adapters. A contract suite runs the same requests against both
+same on both runtimes. A contract suite runs the same requests against both
 and requires identical replies. Some features have no Lambda equivalent:
 
 | On FastAPI | On Lambda |
 |---|---|
-| Health, OpenAPI and docs routes | Not served. With no `exclude_paths`, no route is public, so a route at `/health` needs a token |
-| `observability.prometheus.enabled` | Refused at startup |
+| Health, OpenAPI and docs routes | Not served. Only routes declared `public` are served without a token, so a business route at `/health` needs one |
+| `observability.prometheus.enabled` | Refused at startup when set to `true` |
 | SQL endpoints (`app.rest.sql`) | Refused at startup |
-| Agents (an `ai` section, manifest `AGENTS`) | Hosted for the use cases: only the agents an `Agent()` marker names are built, and no agent HTTP or A2A endpoint is served. See [Agents and MCP on Lambda](#agents-and-mcp-on-lambda) |
+| Agents (an `ai` section, `app.agents`) | Hosted for the use cases: only the agents an `Agent()` marker names are built, and no agent HTTP or A2A endpoint is served. See [Agents and MCP on Lambda](#agents-and-mcp-on-lambda) |
 | MCP servers over `transport: stdio` | Refused at startup |
 | CORS (`app.rest.cors`) | Applied by the application, as on FastAPI. Do not configure it in API Gateway as well |
 
-Placeholders such as `${secrets:...}` and `${ssm:...}` resolve once, during
+Placeholders such as `${secrets:<name>}` resolve once, during
 Init, and the values stay in the container's memory.
 
-Several functions can share one configuration, each with its own `trigger`:
-an HTTP API, a worker for loom jobs, or a function run by EventBridge, S3,
+Several services can share one configuration, each with its own `trigger`:
+an HTTP API, a worker for loom jobs, or a service run by EventBridge, S3,
 SNS or a schedule. See [Composition and lifecycle](composition.md) for
-`lambda.functions` and `LOOM__APP__ENTRY=<function>`.
+`services` and `LOOM__APP__ENTRY=<service>`. The `runtime` of each service may
+also declare its `memory_mb`, `timeout_s`, `architecture`, `ephemeral_storage_mb`
+and `log_retention_days`, and `services.defaults.lambda` those the services share;
+[Deploy manifest](deploy-manifest.md) lists them for the deployment tool.
+
+### Database connections on Lambda
+
+At Init, Loom's `LoopHost` creates one event loop per execution environment
+and opens the application on it. The HTTP handler reuses that loop across
+warm invocations, runs Mangum with `lifespan="off"`, and waits for inline jobs
+before returning its response.
+See [`LoopHost`](https://github.com/MassiveDataScope/loom-py/blob/776bd2bf527b2cae3aa4310f042dc412c758329c/src/loom/composition/host.py#L151-L203)
+and [`LambdaHTTPHandler`](https://github.com/MassiveDataScope/loom-py/blob/776bd2bf527b2cae3aa4310f042dc412c758329c/src/loom/serverless/aws/lambda_/triggers/http.py#L111-L189).
+
+For each SQLAlchemy store with a queue pool, `LAMBDA_PROFILE` defaults to
+`size: 1`, `max_overflow: 0`, `timeout_s: 10`, `recycle_s: 300`, and
+`pre_ping: true`. The timeout is how long an operation can wait for a free
+connection. Settings in `stores.<name>.pool` override these defaults per key.
+See [`LAMBDA_PROFILE`](https://github.com/MassiveDataScope/loom-py/blob/776bd2bf527b2cae3aa4310f042dc412c758329c/src/loom/core/stores/profile.py#L146-L151)
+and [`SessionManager.build`](https://github.com/MassiveDataScope/loom-py/blob/776bd2bf527b2cae3aa4310f042dc412c758329c/src/loom/stores/sqlalchemy/session_manager.py#L320-L369).
+
+Each store operation uses one session. It joins the invocation's session
+when the store is already enlisted. Otherwise it opens a session and closes
+it on exit. The connection pool can be reused across invocations.
+See [`SessionManager.operation_session`](https://github.com/MassiveDataScope/loom-py/blob/776bd2bf527b2cae3aa4310f042dc412c758329c/src/loom/stores/sqlalchemy/session_manager.py#L196-L280).
+
+With the default pool and a direct database connection, `N` concurrent
+execution environments can open up to `N` connections per store. Use
+Amazon RDS Proxy to pool connections on the database side, or set reserved
+concurrency based on the connection budget for your function.
+See [Lambda scaling](https://docs.aws.amazon.com/lambda/latest/dg/lambda-concurrency.html),
+[RDS Proxy](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/rds-proxy-best-practices.usage-scenarios.html),
+and [reserved concurrency](https://docs.aws.amazon.com/lambda/latest/dg/configuration-concurrency.html).
+
+Lambda freezes the environment between invocations and thaws it if it is
+reused. The handler has no guaranteed shutdown window, and Lambda can close
+idle connections. See the [Lambda execution environment lifecycle](https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtime-environment.html)
+and [Lambda best practices](https://docs.aws.amazon.com/lambda/latest/dg/best-practices.html).
+On checkout, `pre_ping` detects and replaces stale connections, and
+`recycle_s` replaces connections older than the configured age. See
+[SQLAlchemy disconnect handling](https://docs.sqlalchemy.org/en/20/core/pooling.html#dealing-with-disconnects).
 
 ### Agents and MCP on Lambda
 
@@ -117,8 +160,9 @@ loom deploy manifest config/ --env production
 
 `loom check --deploy` runs every deploy check without starting the
 application and exits `1` when an error remains. `loom deploy manifest`
-prints a JSON description of each function: its handler, its trigger and what
-it reaches; it needs `lambda.handler`, here `entry.app`. Packaging and
+prints a JSON description of each service: its runtime, its trigger and what
+it reaches. The handler is `entry.app` unless `services.defaults.lambda.handler`
+names another. Packaging and
 infrastructure stay in CI/CD: your deployment tool reads the manifest, as
 [Deploy manifest](deploy-manifest.md) describes. loom ships no infrastructure
 code.

@@ -11,6 +11,9 @@ from typing import Any
 import jwt
 import yaml
 
+from loom.core.stores.repository.query import QuerySpec
+from loom.core.use_case.use_case import UseCase
+
 SECRET = "contract-suite-secret-of-at-least-32-bytes"
 AUDIENCE = "loom-api"
 ISSUER = "loom-contract-idp"
@@ -28,14 +31,16 @@ from typing import Any
 
 from loom.core.command import Command
 from loom.core.errors import ForeignSessionError, NotFound
-from loom.core.identity import current_identity
+from loom.core.identity import IdentityContext
 from loom.core.model import BaseModel, ColumnField
 from loom.core.use_case.markers import Input
 from loom.core.use_case.use_case import UseCase
-from loom.rest.auth import AuthenticationUnavailable
+from loom.http.auth.errors import AuthenticationUnavailable
 from loom.rest.model import RestInterface, RestRoute
+from loom.testing import make
 
 SEEN: list[tuple[asyncio.AbstractEventLoop, object]] = []
+REQUEST_STEPS: list[tuple[str, str | int]] = []
 
 
 class Item(BaseModel):
@@ -51,6 +56,7 @@ class NewItem(Command, frozen=True):
 
 class GetItem(UseCase[Item, dict[str, Any]]):
     async def execute(self, item_id: int) -> dict[str, Any]:
+        REQUEST_STEPS.append(("handler", ""))
         if item_id == 404:
             raise NotFound("Item", id=item_id)
         return {"id": item_id, "type": type(item_id).__name__}
@@ -89,42 +95,50 @@ class AdminLevel(UseCase[Item, int]):
 class WhoAmI(UseCase[Item, dict[str, Any]]):
     async def execute(self) -> dict[str, Any]:
         SEEN.append((asyncio.get_running_loop(), self.main_repo.session_manager.active_session))
-        return {"subject": current_identity().subject}
+        return {"subject": IdentityContext.current().effective.subject}
 
 
 class ItemInterface(RestInterface[Item]):
     prefix = "/items"
     routes = (
-        RestRoute(use_case=GetItem, method="GET", path="/{item_id}"),
-        RestRoute(use_case=CreateItem, method="POST", path="/"),
+        make(RestRoute, use_case=GetItem, method="GET", path="/{item_id}"),
+        make(RestRoute, use_case=CreateItem, method="POST", path="/"),
     )
 
 
 class OpsInterface(RestInterface[Item]):
     prefix = "/ops"
     routes = (
-        RestRoute(use_case=Explode, method="GET", path="/explode"),
-        RestRoute(use_case=Leak, method="GET", path="/leak"),
-        RestRoute(use_case=Unavailable, method="GET", path="/unavailable"),
-        RestRoute(use_case=AdminOnly, method="GET", path="/admin", requires_roles=("admin",)),
-        RestRoute(
+        make(RestRoute, use_case=Explode, method="GET", path="/explode"),
+        make(RestRoute, use_case=Leak, method="GET", path="/leak"),
+        make(RestRoute, use_case=Unavailable, method="GET", path="/unavailable"),
+        make(RestRoute, use_case=AdminOnly, method="GET", path="/admin", requires_roles=("admin",)),
+        make(
+            RestRoute,
             use_case=AdminLevel, method="GET", path="/admin/{level}", requires_roles=("admin",)
         ),
-        RestRoute(use_case=WhoAmI, method="POST", path="/whoami"),
+        make(RestRoute, use_case=WhoAmI, method="POST", path="/whoami"),
     )
 
 
 class PublicInterface(RestInterface[Item]):
     prefix = "/public"
-    routes = (RestRoute(use_case=WhoAmI, method="POST", path="/whoami"),)
+    routes = (make(RestRoute, use_case=WhoAmI, method="POST", path="/whoami", public=True),)
 '''
 
 _HEALTH_ROUTE_SOURCE = """
 
 class HealthLikeInterface(RestInterface[Item]):
     prefix = "/health"
-    routes = (RestRoute(use_case=WhoAmI, method="POST", path=""),)
+    routes = (make(RestRoute, use_case=WhoAmI, method="POST", path=""),)
 """
+
+
+class ListItems(UseCase[Any, dict[str, Any]]):
+    """Expose the resolved query settings through either HTTP adapter."""
+
+    async def execute(self, query: QuerySpec, profile: str) -> dict[str, Any]:
+        return {"limit": query.limit, "mode": query.pagination.value, "profile": profile}
 
 
 def _module_of(directory: Path) -> str:
@@ -132,30 +146,10 @@ def _module_of(directory: Path) -> str:
     return f"loom_contract_app_{directory.name}"
 
 
-def _discovery(directory: Path, module: str, agents: tuple[str, ...]) -> dict[str, Any]:
-    """Discover *module*'s interfaces, or a manifest of them declaring *agents*."""
-    if not agents:
-        return {
-            "mode": "interfaces",
-            "interfaces": {"modules": [module], "warn_recommended": False},
-        }
-    manifest = f"{module}_manifest"
-    (directory / f"{manifest}.py").write_text(
-        f"from {module} import CreateItem, GetItem, Item, ItemInterface\n\n"
-        "MODELS = [Item]\n"
-        "USE_CASES = [GetItem, CreateItem]\n"
-        "INTERFACES = [ItemInterface]\n"
-        f"AGENTS = {list(agents)!r}\n",
-        encoding="utf-8",
-    )
-    return {"mode": "manifest", "manifest": {"module": manifest}}
-
-
 def write_contract_project(
     directory: Path,
     *,
     agents: tuple[str, ...] = (),
-    exclude_paths: tuple[str, ...] | None = (PUBLIC_PATH,),
     health_route: bool = False,
     **sections: Any,
 ) -> str:
@@ -163,24 +157,25 @@ def write_contract_project(
 
     Args:
         directory: Where the project lives.
-        exclude_paths: Paths served without a token; ``None`` leaves the
-            default exclusions.
         health_route: Also serve a business route at the literal ``/health``.
-        agents: Agent artifacts a manifest declares; without them, the
-            interfaces are discovered from the module.
+        agents: The ``app.agents`` globs; without them, only the
+            package is scanned.
         **sections: Extra top-level configuration sections.
     """
     module = _module_of(directory)
     source = _APP_SOURCE + (_HEALTH_ROUTE_SOURCE if health_route else "")
-    (directory / f"{module}.py").write_text(source, encoding="utf-8")
+    package = directory / module
+    package.mkdir()
+    (package / "__init__.py").write_text(source, encoding="utf-8")
     secret_path = directory / "jwt.key"
     secret_path.write_text(SECRET, encoding="utf-8")
-    exclusions = {} if exclude_paths is None else {"exclude_paths": list(exclude_paths)}
     config: dict[str, Any] = {
+        "secrets": {"jwt": {"file": str(secret_path)}},
         "app": {
             "name": "contract",
             "code_path": ".",
-            "discovery": _discovery(directory, module, agents),
+            "packages": [module],
+            "agents": list(agents),
             "rest": {
                 "docs_url": None,
                 "redoc_url": None,
@@ -188,12 +183,11 @@ def write_contract_project(
                 "max_body_bytes": MAX_BODY_BYTES,
                 "auth": {
                     "jwt": {
-                        "secret_path": str(secret_path),
+                        "secret": "${secrets:jwt}",
                         "algorithms": ["HS256"],
                         "audience": AUDIENCE,
                         "issuer": ISSUER,
                         "roles_claim": "roles",
-                        **exclusions,
                     }
                 },
                 "cors": {
@@ -205,8 +199,10 @@ def write_contract_project(
                 },
             },
         },
-        "stores": {"default": {"backend": "sqlalchemy", "url": "sqlite+aiosqlite:///"}},
-        "persistence": {"cursors": {"signing": "ephemeral"}},
+        "stores": {
+            "default": {"backend": "sqlalchemy", "url": "sqlite+aiosqlite:///"},
+            "settings": {"cursors": {"signing": "ephemeral"}},
+        },
         **sections,
     }
     config_path = directory / "app.yaml"

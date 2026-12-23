@@ -11,6 +11,8 @@ from loom.core.model import (
     RelationField,
 )
 from loom.core.projection.loaders import CountLoader, ExistsLoader, JoinFieldsLoader
+from tests.integration.fake_repo.product.category.model import Category
+from tests.integration.fake_repo.product.relations import ProductCategoryLink
 from tests.integration.fake_repo.product.review.model import ProductReview
 
 
@@ -58,3 +60,6 @@ class Product(BaseModel):
         depends_on=("product_reviews:product_id",),
         default=[],
     )
+
+
+PRODUCT_MODELS = (Category, ProductReview, ProductCategoryLink, Product)

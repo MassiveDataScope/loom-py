@@ -6,7 +6,7 @@ import pytest
 
 from loom.core.di.container import LoomContainer
 from loom.core.di.scope import Scope
-from loom.core.execution import ExecutionScope, current_execution
+from loom.core.execution import ExecutionContext, ExecutionScope
 from loom.core.identity import ANONYMOUS
 
 
@@ -14,7 +14,7 @@ class AcmeApplicationClock:
     built: list[object] = []
 
     def __init__(self) -> None:
-        AcmeApplicationClock.built.append(current_execution())
+        AcmeApplicationClock.built.append(ExecutionContext.find_current())
 
 
 class AcmeApplicationRates:
@@ -40,7 +40,7 @@ class TestApplicationScope:
 
         with ExecutionScope(ANONYMOUS):
             clock = container.resolve(AcmeApplicationClock)
-            back_inside = current_execution()
+            back_inside = ExecutionContext.find_current()
 
         assert AcmeApplicationClock.built == [None]
         assert back_inside is not None

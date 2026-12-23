@@ -2,28 +2,18 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
 from typing import Any
 
 import msgspec
 import pytest
 from sqlalchemy import text
 
-from loom.core.backend.sqlalchemy import compile_all, get_compiled
 from loom.core.command import Command
-from loom.core.model import BaseModel, ColumnField
-from loom.core.persistence.stores import DEFAULT_STORE
-from loom.core.repository.abc import CursorCodec
-from loom.core.repository.sqlalchemy.repository import RepositorySQLAlchemy
-from loom.core.repository.sqlalchemy.session_manager import SessionManager
+from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
+from loom.stores.sqlalchemy.session_manager import SessionManager
+from tests.unit.core.conftest import SessionManagerFactory
 
-
-class _Badge(BaseModel):
-    __tablename__ = "unset_badges"
-
-    id: int = ColumnField(primary_key=True, autoincrement=True)
-    label: str | msgspec.UnsetType = msgspec.UNSET
-    note: str | None | msgspec.UnsetType = msgspec.UNSET
+from ._doubles import _Badge
 
 
 class _CreateBadge(Command, frozen=True):
@@ -32,32 +22,8 @@ class _CreateBadge(Command, frozen=True):
 
 
 @pytest.fixture
-async def session_manager() -> AsyncIterator[SessionManager]:
-    compile_all(_Badge)
-    manager = SessionManager(
-        "sqlite+aiosqlite:///:memory:",
-        pool_size=None,
-        max_overflow=None,
-        pool_timeout=None,
-        pool_recycle=None,
-        connect_args={},
-        store=DEFAULT_STORE,
-    )
-    compiled = get_compiled(_Badge)
-    assert compiled is not None
-    async with manager.engine.begin() as connection:
-        await connection.run_sync(compiled.metadata.create_all)
-    yield manager
-    await manager.dispose()
-
-
-@pytest.fixture
-def repo(session_manager: SessionManager) -> RepositorySQLAlchemy[_Badge, int]:
-    return RepositorySQLAlchemy(
-        session_manager=session_manager,
-        model=_Badge,
-        cursor_codec=CursorCodec(signing="ephemeral"),
-    )
+async def session_manager(sqlite_manager_for: SessionManagerFactory) -> SessionManager:
+    return await sqlite_manager_for(_Badge)
 
 
 async def _stored_row(session_manager: SessionManager, badge_id: int) -> tuple[Any, ...]:
@@ -71,17 +37,21 @@ async def _stored_row(session_manager: SessionManager, badge_id: int) -> tuple[A
 
 class TestUnsetColumns:
     async def test_an_unset_field_left_out_on_create_is_stored_as_null(
-        self, repo: RepositorySQLAlchemy[_Badge, int], session_manager: SessionManager
+        self, badge_repository: SQLAlchemyRepository[_Badge, int], session_manager: SessionManager
     ) -> None:
-        created = await repo.create(_CreateBadge(label="first"))
+        created = await badge_repository.create(_CreateBadge(label="first"))
 
         assert await _stored_row(session_manager, created.id) == ("first", None)
-        assert await repo.get_by_id(created.id) == _Badge(id=created.id, label="first", note=None)
+        assert await badge_repository.get_by_id(created.id) == _Badge(
+            id=created.id, label="first", note=None
+        )
 
     async def test_an_unset_field_given_on_create_is_stored_as_its_scalar_value(
-        self, repo: RepositorySQLAlchemy[_Badge, int], session_manager: SessionManager
+        self, badge_repository: SQLAlchemyRepository[_Badge, int], session_manager: SessionManager
     ) -> None:
-        created = await repo.create(_CreateBadge(label="first", note="kept"))
+        created = await badge_repository.create(_CreateBadge(label="first", note="kept"))
 
         assert await _stored_row(session_manager, created.id) == ("first", "kept")
-        assert await repo.get_by_id(created.id) == _Badge(id=created.id, label="first", note="kept")
+        assert await badge_repository.get_by_id(created.id) == _Badge(
+            id=created.id, label="first", note="kept"
+        )

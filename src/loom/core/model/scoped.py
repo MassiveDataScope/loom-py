@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from collections import Counter
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import ClassVar
 
+from loom.core.errors import InvalidValue
 from loom.core.model.field import Reach
 from loom.core.model.privilege import READ_WRITE, Privilege
 
@@ -55,26 +58,75 @@ class ScopedTable:
         return next(scope for scope in self.scopes if scope.is_boundary)
 
 
-ScopedTables = Mapping[tuple[str | None, str], ScopedTable]
+@dataclass(frozen=True, slots=True, eq=False)
+class ScopedTables(Mapping[tuple[str | None, str], ScopedTable]):
+    """The scoped tables of one store, read-only and keyed by ``(schema, name)``.
 
+    A table's name alone identifies it: the guard registers tables by name,
+    so two tables may not share one. It equals any mapping that holds the
+    same keys and tables.
 
-def declared_scopes(scoped: ScopedTables) -> dict[str, bool]:
-    """Each scope ``scoped`` declares, and whether one of its columns makes it elevable."""
-    scopes: dict[str, bool] = {}
-    for column in (column for table in scoped.values() for column in table.scopes):
-        scopes[column.scope] = scopes.get(column.scope, False) or column.elevable
-    return scopes
-
-
-def registered_model_tables(
-    registered: Mapping[str, str | None], scoped: Iterable[ScopedTable]
-) -> frozenset[str]:
-    """The registered tables that stand for a model table.
-
-    ``registered`` maps each table the guard registered to the table it is a
-    partition of, or ``None``. A partition of a partitioned scoped table is
-    not in the model and stands for its parent, so it is left out; every
-    other registered table is kept.
+    Raises:
+        InvalidValue: When two tables share a name, naming it.
     """
-    partitioned = {table.name for table in scoped if table.partition_by is not None}
-    return frozenset(name for name, parent in registered.items() if parent not in partitioned)
+
+    tables: tuple[ScopedTable, ...] = ()
+    _by_key: Mapping[tuple[str | None, str], ScopedTable] = field(init=False, repr=False)
+    _by_name: Mapping[str, ScopedTable] = field(init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "tables", tuple(self.tables))
+        by_name = {table.name: table for table in self.tables}
+        if len(by_name) != len(self.tables):
+            counts = Counter(table.name for table in self.tables)
+            repeated = next(name for name, count in counts.items() if count > 1)
+            raise InvalidValue(f"two scoped tables are named {repeated!r}")
+        object.__setattr__(self, "_by_name", MappingProxyType(by_name))
+        by_key = {(t.schema, t.name): t for t in self.tables}
+        object.__setattr__(self, "_by_key", MappingProxyType(by_key))
+
+    def __getitem__(self, key: tuple[str | None, str]) -> ScopedTable:
+        return self._by_key[key]
+
+    def __iter__(self) -> Iterator[tuple[str | None, str]]:
+        return iter(self._by_key)
+
+    def __len__(self) -> int:
+        return len(self._by_key)
+
+    def with_table(self, table: ScopedTable) -> ScopedTables:
+        """A copy that holds ``table`` in place of any table of the same key."""
+        key = (table.schema, table.name)
+        return ScopedTables((*(t for t in self.tables if (t.schema, t.name) != key), table))
+
+    @property
+    def by_name(self) -> Mapping[str, ScopedTable]:
+        """Each table under its name, without its schema."""
+        return self._by_name
+
+    @property
+    def names(self) -> frozenset[str]:
+        """The tables' names, without their schema."""
+        return frozenset(self._by_name)
+
+    def names_granting(self, privilege: Privilege) -> frozenset[str]:
+        """The names of the tables whose groups are granted ``privilege``."""
+        return frozenset(t.name for t in self.tables if privilege in t.privileges)
+
+    @property
+    def declared_scopes(self) -> Mapping[str, bool]:
+        """Each scope the tables declare, and whether one of its columns makes it elevable."""
+        scopes: dict[str, bool] = {}
+        for column in (column for table in self.tables for column in table.scopes):
+            scopes[column.scope] = scopes.get(column.scope, False) or column.elevable
+        return scopes
+
+    @property
+    def elevable_scopes(self) -> frozenset[str]:
+        """The scopes the tables declare elevable."""
+        return frozenset(scope for scope, elevable in self.declared_scopes.items() if elevable)
+
+    def partitioned(self, name: str) -> ScopedTable | None:
+        """The range-partitioned table named ``name``; ``None`` when none is."""
+        table = self._by_name.get(name)
+        return table if table is not None and table.partition_by is not None else None

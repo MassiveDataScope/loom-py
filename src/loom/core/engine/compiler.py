@@ -1,16 +1,17 @@
 from __future__ import annotations
 
-import inspect
-import typing
+import logging
 from dataclasses import dataclass, field
 from typing import Any, Final, get_args, get_origin
 
 from loom.core.engine.compilable import Compilable
-from loom.core.engine.events import EventKind, RuntimeEvent
-from loom.core.engine.metrics import MetricsAdapter, NoMetrics
+from loom.core.engine.errors import CompilationError
+from loom.core.engine.events import EventKind, ExecutionEvent
+from loom.core.engine.execution_observer import ExecutionObserver, NullExecutionObserver
 from loom.core.engine.plan import (
     CallerBinding,
     CommandStep,
+    DeliveryBinding,
     ExecutionPlan,
     ExistsStep,
     InputBinding,
@@ -18,18 +19,21 @@ from loom.core.engine.plan import (
     ParamBinding,
     QueryBinding,
 )
+from loom.core.engine.signature import ExecuteParameter, ExecuteSignature
 from loom.core.errors import UnsupportedBoundaryType
 from loom.core.execution import ExecutionBinding
 from loom.core.job.job import Job
-from loom.core.logger import LoggerPort, get_logger
-from loom.core.model import BaseModel, loom_type
-from loom.core.model.introspection import resolve_type_hints
-from loom.core.persistence.stores import StoreKey, store_of
-from loom.core.repository.abc.repo_for import (
+from loom.core.log_names import LogEvent, LogField, LogKey, ValueKind
+from loom.core.model import loom_type
+from loom.core.model.inference import resolve_type_hints
+from loom.core.model.introspection import ModelDeclaration
+from loom.core.stores.catalog import StoreKey
+from loom.core.stores.repository.capabilities import (
     BulkCreatable,
     Countable,
     Creatable,
     Deletable,
+    FieldReadable,
     Listable,
     Readable,
     RepoFor,
@@ -42,6 +46,8 @@ from loom.core.use_case.markers import (
     SourceKind,
     _AgentMarker,
     _CallerMarker,
+    _DeliveryMarker,
+    _ElevableMarker,
     _ExistsMarker,
     _InputMarker,
     _LoadByIdMarker,
@@ -50,13 +56,22 @@ from loom.core.use_case.markers import (
     _QueryMarker,
 )
 
+_log = logging.getLogger(__name__)
 
-class CompilationError(Exception):
-    """Raised when a UseCase fails structural validation at startup.
 
-    Args:
-        message: Human-readable description of the compilation failure.
-    """
+class CompilerEvent(LogEvent):
+    """What the compiler logs."""
+
+    USE_CASE_COMPILED = "loom.compiler.use_case_compiled"
+
+
+class CompilerKey(LogKey):
+    """The fields of a compiler record."""
+
+    DETECTED = "loom.compiler.detected", ValueKind.ARRAY
+    COMPUTES = "loom.compiler.computes", ValueKind.NUMBER
+    RULES = "loom.compiler.rules", ValueKind.NUMBER
+    STEPS = "loom.compiler.steps", ValueKind.NUMBER
 
 
 @dataclass
@@ -73,6 +88,7 @@ class _SignatureBindings:
     execution_bindings: list[ExecutionBinding] = field(default_factory=list)
     input_binding: InputBinding | None = None
     caller_binding: CallerBinding | None = None
+    delivery_binding: DeliveryBinding | None = None
     query_binding: QueryBinding | None = None
     detected: list[str] = field(default_factory=list)
 
@@ -84,27 +100,26 @@ class UseCaseCompiler:
     structural constraints, and caches the resulting plan.
 
     No reflection occurs after compilation — the plan drives all runtime
-    execution via ``RuntimeExecutor``.
+    execution via ``UseCaseExecutor``.
 
     Args:
-        logger: Optional logger. Defaults to the framework logger.
-        metrics: Optional metrics adapter. When provided, receives
+        execution_observer: Optional execution observer. When provided, receives
             ``COMPILE_START`` and ``COMPILE_DONE`` events.
 
     Example::
 
-        compiler = UseCaseCompiler(metrics=my_adapter)
+        compiler = UseCaseCompiler(execution_observer=my_adapter)
         plan = compiler.compile(UpdateUserUseCase)
     """
 
     def __init__(
         self,
-        logger: LoggerPort | None = None,
-        metrics: MetricsAdapter | None = None,
+        execution_observer: ExecutionObserver | None = None,
     ) -> None:
         self._cache: dict[type[Any], ExecutionPlan] = {}
-        self._logger = logger or get_logger(__name__)
-        self._metrics: MetricsAdapter = NoMetrics() if metrics is None else metrics
+        self._execution_observer: ExecutionObserver = (
+            NullExecutionObserver() if execution_observer is None else execution_observer
+        )
 
     def compile(self, use_case_type: type[Compilable]) -> ExecutionPlan:
         """Return the ExecutionPlan for ``use_case_type``, compiling if needed.
@@ -142,11 +157,15 @@ class UseCaseCompiler:
 
     def _build_plan(self, use_case_type: type[Compilable]) -> ExecutionPlan:
         uc_name = use_case_type.__qualname__
-        self._metrics.on_event(RuntimeEvent(kind=EventKind.COMPILE_START, use_case_name=uc_name))
+        self._execution_observer.on_event(
+            ExecutionEvent(kind=EventKind.COMPILE_START, use_case_name=uc_name)
+        )
 
         bindings = self._inspect_execute(use_case_type)
-        compute_steps = tuple(CommandStep.of(fn) for fn in use_case_type.computes)
-        rule_steps = tuple(CommandStep.of(fn) for fn in use_case_type.rules)
+        read_only = bool(getattr(use_case_type, "read_only", False))
+        declaration = _UseCaseDeclaration(use_case_type)
+        compute_steps = tuple(CommandStep.from_callable(fn) for fn in use_case_type.computes)
+        rule_steps = tuple(CommandStep.from_callable(fn) for fn in use_case_type.rules)
 
         total = (
             len(bindings.load_steps)
@@ -154,17 +173,21 @@ class UseCaseCompiler:
             + len(compute_steps)
             + len(rule_steps)
         )
-        self._logger.info(
-            "[BOOT] Compiled UseCase",
-            usecase=uc_name,
-            detected=bindings.detected,
-            computes=len(compute_steps),
-            rules=len(rule_steps),
-            steps=total,
+        _log.debug(
+            CompilerEvent.USE_CASE_COMPILED,
+            extra={
+                LogField.USE_CASE: uc_name,
+                CompilerKey.DETECTED: bindings.detected,
+                CompilerKey.COMPUTES: len(compute_steps),
+                CompilerKey.RULES: len(rule_steps),
+                CompilerKey.STEPS: total,
+            },
         )
-        self._metrics.on_event(RuntimeEvent(kind=EventKind.COMPILE_DONE, use_case_name=uc_name))
+        self._execution_observer.on_event(
+            ExecutionEvent(kind=EventKind.COMPILE_DONE, use_case_name=uc_name)
+        )
 
-        primary = _primary_store(use_case_type)
+        primary = declaration.primary_store
         plan = ExecutionPlan(
             use_case_type=use_case_type,
             param_bindings=tuple(bindings.param_bindings),
@@ -173,12 +196,13 @@ class UseCaseCompiler:
             exists_steps=tuple(bindings.exists_steps),
             compute_steps=compute_steps,
             rule_steps=rule_steps,
-            read_only=bool(getattr(use_case_type, "read_only", False)),
+            read_only=read_only,
             caller_binding=bindings.caller_binding,
+            delivery_binding=bindings.delivery_binding,
             execution_bindings=tuple(bindings.execution_bindings),
             query_binding=bindings.query_binding,
             primary=primary,
-            joined=_joined_stores(use_case_type) - {primary},
+            joined=declaration.resolve_joined_stores() - {primary},
         )
         use_case_type.__execution_plan__ = plan
         return plan
@@ -191,36 +215,20 @@ class UseCaseCompiler:
                 f"{use_case_type.__qualname__} must override execute() before it can be compiled"
             )
 
-        try:
-            hints = typing.get_type_hints(execute_fn)
-        except Exception:
-            hints = {}
-
         bindings = _SignatureBindings()
-        for name, param in inspect.signature(execute_fn).parameters.items():
-            if self._should_skip_parameter(name, param):
-                continue
-            self._collect_binding_from_parameter(
-                use_case_type=use_case_type,
-                name=name,
-                param=param,
-                annotation=hints.get(name, Any),
-                bindings=bindings,
-            )
+        for parameter in ExecuteSignature(use_case_type).parameters:
+            self._collect_binding_from_parameter(use_case_type, parameter, bindings)
 
         bindings.load_steps, bindings.exists_steps = self._readable_lookups(use_case_type, bindings)
         return bindings
 
     def _collect_binding_from_parameter(
         self,
-        *,
         use_case_type: type[Compilable],
-        name: str,
-        param: inspect.Parameter,
-        annotation: Any,
+        parameter: ExecuteParameter,
         bindings: _SignatureBindings,
     ) -> None:
-        marker = param.default
+        name, annotation, marker = parameter.name, parameter.binding_annotation, parameter.default
 
         if isinstance(marker, _InputMarker):
             self._collect_input(use_case_type, name, annotation, bindings)
@@ -228,6 +236,10 @@ class UseCaseCompiler:
 
         if isinstance(marker, _CallerMarker):
             self._collect_caller(use_case_type, name, bindings)
+            return
+
+        if isinstance(marker, _DeliveryMarker):
+            self._collect_delivery(use_case_type, name, bindings)
             return
 
         if isinstance(marker, _QueryMarker):
@@ -241,6 +253,12 @@ class UseCaseCompiler:
         if isinstance(marker, _McpMarker):
             self._collect_execution(ExecutionBinding(name, MCP, marker, annotation), bindings)
             return
+
+        if isinstance(marker, _ElevableMarker):
+            raise CompilationError(
+                "declare Elevable(...) in the constructor: "
+                "an elevation is a dependency, not an input"
+            )
 
         if isinstance(marker, _LoadByIdMarker):
             bindings.load_steps.append(self._build_load_by_id_step(name, marker))
@@ -264,11 +282,6 @@ class UseCaseCompiler:
             return
 
         bindings.param_bindings.append(ParamBinding(name=name, annotation=annotation))
-
-    @staticmethod
-    def _should_skip_parameter(name: str, param: inspect.Parameter) -> bool:
-        variadic = (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
-        return name == "self" or param.kind in variadic
 
     def _collect_input(
         self,
@@ -302,6 +315,19 @@ class UseCaseCompiler:
             )
         bindings.caller_binding = CallerBinding(name=name)
         bindings.detected.append(f"Caller: {name}")
+
+    def _collect_delivery(
+        self,
+        use_case_type: type[Compilable],
+        name: str,
+        bindings: _SignatureBindings,
+    ) -> None:
+        if bindings.delivery_binding is not None:
+            raise CompilationError(
+                f"{use_case_type.__qualname__}.execute: only one Delivery() parameter is allowed"
+            )
+        bindings.delivery_binding = DeliveryBinding(name=name)
+        bindings.detected.append(f"Delivery: {name}")
 
     def _collect_query(
         self,
@@ -400,49 +426,69 @@ class UseCaseCompiler:
         )
 
 
-def _primary_store(use_case_type: type[Compilable]) -> StoreKey:
-    """The ``__store__`` of the use case's main model, else its own, else the default store.
-
-    Raises:
-        CompilationError: When it declares ``__store__`` beside a main model.
-    """
-    model = getattr(use_case_type, "__loom_main_model__", None)
-    if model is None:
-        return store_of(use_case_type)
-    if hasattr(use_case_type, "__store__"):
-        raise CompilationError(
-            f"{use_case_type.__qualname__} declares __store__ but writes to the store of "
-            f"its main model {model.__name__}; remove __store__"
-        )
-    return store_of(model)
-
-
 _REPOSITORY_CONTRACTS: Final = frozenset(
-    {Readable, Creatable, BulkCreatable, Updatable, Deletable, Listable, Countable, RepoFor}
+    {
+        Readable,
+        FieldReadable,
+        Creatable,
+        BulkCreatable,
+        Updatable,
+        Deletable,
+        Listable,
+        Countable,
+        RepoFor,
+    }
 )
 
 
-def _joined_stores(use_case_type: type[Compilable]) -> frozenset[StoreKey]:
-    """The stores of the ``Joined[...]`` repositories the constructor injects.
+@dataclass(frozen=True, slots=True)
+class _UseCaseDeclaration:
+    """The store declarations of a use case or job."""
 
-    Raises:
-        CompilationError: When a ``Joined[...]`` repository annotation names
-            no model, so its store is unknown.
-    """
-    hints = resolve_type_hints(use_case_type.__init__, include_extras=True)
-    stores: set[StoreKey] = set()
-    for name, hint in hints.items():
-        repository = joined_repository(hint)
-        if repository is None:
-            continue
-        args = get_args(repository)
-        model = args[0] if len(args) == 1 else None
-        contract = get_origin(repository) in _REPOSITORY_CONTRACTS
-        if not (contract and isinstance(model, type) and issubclass(model, BaseModel)):
+    use_case_type: type[Compilable]
+
+    @property
+    def primary_store(self) -> StoreKey:
+        """The ``__store__`` of the use case's main model, else its own, else the default store.
+
+        Raises:
+            CompilationError: When it declares ``__store__`` beside a main model.
+        """
+        model = getattr(self.use_case_type, "__loom_main_model__", None)
+        if model is None:
+            return ModelDeclaration(self.use_case_type).store
+        if hasattr(self.use_case_type, "__store__"):
             raise CompilationError(
-                f"{use_case_type.__qualname__}.__init__: {name}: Joined[{repository!r}] "
-                "must wrap a repository annotation naming its model, such as "
-                "Joined[RepoFor[Model]]"
+                f"{self.use_case_type.__qualname__} declares __store__ but writes to the store of "
+                f"its main model {model.__name__}; remove __store__"
             )
-        stores.add(store_of(model))
-    return frozenset(stores)
+        return ModelDeclaration(model).store
+
+    def resolve_joined_stores(self) -> frozenset[StoreKey]:
+        """The stores of the ``Joined[...]`` repositories the constructor injects.
+
+        Raises:
+            CompilationError: When a ``Joined[...]`` repository annotation names
+                no model, so its store is unknown.
+        """
+        hints = resolve_type_hints(self.use_case_type.__init__, include_extras=True)
+        stores: set[StoreKey] = set()
+        for name, hint in hints.items():
+            repository = joined_repository(hint)
+            if repository is None:
+                continue
+            args = get_args(repository)
+            model = args[0] if len(args) == 1 else None
+            contract = get_origin(repository) in _REPOSITORY_CONTRACTS
+            if not (
+                contract
+                and isinstance(model, type)
+                and ModelDeclaration(model).loom_model is not None
+            ):
+                raise CompilationError(
+                    f"{self.use_case_type.__qualname__}.__init__: {name}: Joined[{repository!r}] "
+                    "must wrap a repository annotation naming its model, such as "
+                    "Joined[RepoFor[Model]]"
+                )
+            stores.add(ModelDeclaration(model).store)
+        return frozenset(stores)

@@ -7,9 +7,11 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from decimal import Decimal
-from typing import Any, NoReturn
+from typing import Any, NoReturn, Self
 
-from loom.etl.runtime.contracts import AgentBatchRunner, AgentIssue, AgentIssueKind
+from loom.core.errors import InternalError
+from loom.etl.ports import AgentBatchRunner, AgentIssue, AgentIssueKind
+from loom.etl.storage._config import StorageEngine
 
 
 class UnservedAgents(AgentBatchRunner):
@@ -27,6 +29,13 @@ class UnservedAgents(AgentBatchRunner):
             "run the step with storage.engine 'polars'"
         )
 
+    @classmethod
+    def for_engine(cls, engine: StorageEngine) -> Self | None:
+        """The runner refusing every agent on *engine*, or ``None`` when *engine* serves agents."""
+        if engine is StorageEngine.POLARS:
+            return None
+        return cls(engine)
+
     def validate(
         self, name: str, output_type: type[Any], *, max_usd: Decimal | None
     ) -> tuple[AgentIssue, ...]:
@@ -35,7 +44,7 @@ class UnservedAgents(AgentBatchRunner):
 
     def version(self, name: str) -> NoReturn:
         """Refuse; a compiled plan never reaches here."""
-        raise RuntimeError(self._reason)
+        raise InternalError(self._reason)
 
     def map(
         self,
@@ -48,4 +57,4 @@ class UnservedAgents(AgentBatchRunner):
         max_usd: Decimal | None,
     ) -> NoReturn:
         """Refuse; a compiled plan never reaches here."""
-        raise RuntimeError(self._reason)
+        raise InternalError(self._reason)

@@ -3,11 +3,10 @@ name = "loom-kernel"
 dynamic = ["version"]
 description = "Loom Python project"
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 classifiers = [
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
-    "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
@@ -15,13 +14,17 @@ classifiers = [
 ]
 dependencies = [
     "msgspec>=0.18,<1.0",
-    "structlog>=24.4,<27.0",
     "omegaconf>=2.3,<2.5",
-    "prometheus-client>=0.20",
     "aiocache>=0.12,<1.0",
     "typing_extensions>=4.12",
     "opentelemetry-api>=1.27,<2.0",
 ]
+
+[project.urls]
+Source = "https://github.com/MassiveDataScope/loom-py"
+Documentation = "https://loom-py.readthedocs.io/en/latest/"
+Changelog = "https://github.com/MassiveDataScope/loom-py/blob/master/CHANGELOG.md"
+Issues = "https://github.com/MassiveDataScope/loom-py/issues"
 
 [project.scripts]
 loom = "loom.cli:main"
@@ -32,6 +35,8 @@ loom = "loom.cli:main"
 testing = [
     "pytest>=8.3.0",
     "httpx>=0.27",
+    "polyfactory>=3.5,<4",
+    "aiosqlite>=0.20.0",
 ]
 rest = [
     "fastapi>=0.115,<1.0",
@@ -40,6 +45,7 @@ rest = [
     "httptools>=0.6,<1.0",
     "uvloop>=0.21,<1.0; sys_platform != 'win32'",
     "prometheus-client>=0.20",
+    "sse-starlette>=3.4.8,<3.5",
 ]
 sqlalchemy = [
     "sqlalchemy>=2.0,<3.0",
@@ -49,10 +55,11 @@ sqlalchemy = [
 clickhouse = [
     "clickhouse-connect>=0.9.2,<1.0",
 ]
-dynamodb = [
+aws = [
     "boto3>=1.35",
 ]
-sqs = [
+testing-aws = [
+    "moto[sqs]>=5.2.5,<6.0",
     "boto3>=1.35",
 ]
 mongo = [
@@ -75,7 +82,7 @@ cache = [
     "omegaconf>=2.3,<2.5",
 ]
 etl-polars = [
-    "polars>=1.24,<2.0",
+    "polars>=1.44.1,<2.0",
     "deltalake>=1.6.2,<2.0",
     "pyarrow>=14.0",
     "fsspec>=2024.2.0",
@@ -104,7 +111,7 @@ etl-otel = [
     "opentelemetry-exporter-otlp-proto-grpc>=1.27,<2.0",
 ]
 prefect = [
-    "prefect>=3.0,<4.0",
+    "prefect>=3.8.5,<4.0",
     "fsspec>=2024.2.0",
     "pyyaml>=6.0",
     "omegaconf>=2.3,<2.5",
@@ -167,25 +174,27 @@ logfire = [
     "opentelemetry-sdk>=1.27,<2.0",
 ]
 celery = [
-    "celery>=5.3,<6.0",
+    "celery[redis]>=5.3,<6.0",
     "kombu>=5.3,<6.0",
-    "redis>=5.0,<6.0",
 ]
 cli = [
     "pyyaml>=6",
     "typer>=0.12,<1",
 ]
-# AWS Lambda behind API Gateway: the REST stack without a server, and the
-# translator from API Gateway events to ASGI. The SQS adapter needs no extra.
+# AWS Lambda HTTP runs the FastAPI REST stack through Mangum, which translates
+# API Gateway events to ASGI. The SQS adapter needs no extra.
 lambda = [
     "fastapi>=0.115,<1.0",
     "pydantic>=2.0,<3.0",
-    "prometheus-client>=0.20",
     "mangum>=0.22,<1.0",
 ]
 
+[project.entry-points.pytest11]
+loom_isolation = "loom.pytest_isolation"
+loom_sqlite = "loom.pytest_sqlite"
+
 [project.entry-points."loom.ai.engines"]
-pydantic-ai = "loom.ai.engines.pydantic_ai.provider:PydanticAIEngineProvider"
+pydantic-ai = "loom.ai.engines.pydantic_ai.plugin:PydanticAIEnginePlugin"
 
 # Authentication strategies for the remote endpoints loom calls out to: MCP
 # servers and A2A agents alike, since the contract is httpx.Auth and knows
@@ -197,17 +206,27 @@ oauth = "loom.ai.remote_auth:standard_oauth"
 bearer = "loom.ai.remote_auth:bearer_token"
 static = "loom.ai.remote_auth:static_headers"
 
-[project.entry-points."loom.etl.backends"]
-polars = "loom.etl.backends.polars.provider:PolarsProvider"
-spark = "loom.etl.backends.spark.provider:SparkProvider"
+[project.entry-points."loom.etl.engines"]
+polars = "loom.etl.engines.polars.engine:PolarsETLEngine"
+spark = "loom.etl.engines.spark.engine:SparkETLEngine"
 
-# Persistence backends `create_app` resolves from `persistence.backend`. A
-# deployment registers its own under the same group from its own package.
-[project.entry-points."loom.persistence.backends"]
-sqlalchemy = "loom.core.repository.sqlalchemy.backend:SQLAlchemyBackend"
-dynamodb = "loom.core.repository.dynamodb.backend:DynamoDBBackend"
-mongo = "loom.core.repository.mongo.backend:MongoBackend"
-none = "loom.core.persistence.none:NoneBackend"
+# Store plugins a store's `backend` key resolves. A deployment registers
+# its own under the same group from its own package.
+[project.entry-points."loom.stores.plugins"]
+sqlalchemy = "loom.stores.sqlalchemy.plugin:SQLAlchemyStorePlugin"
+dynamodb = "loom.stores.dynamodb.plugin:DynamoDBStorePlugin"
+mongo = "loom.stores.mongo.plugin:MongoStorePlugin"
+none = "loom.core.stores.none:NullStorePlugin"
+
+# Check sets by the configuration path they validate; a set is imported only
+# when the process uses that path. A package shipping checks registers under
+# the same group, named by the path it validates.
+[project.entry-points."loom.deploy_checks"]
+"app.entry_points" = "loom.core.discovery.checks:CHECKS"
+"observability.log" = "loom.core.logger.checks:CHECKS"
+stores = "loom.core.stores.audit_checks:CHECKS"
+"stores.settings.cursors" = "loom.core.stores.repository.checks:CHECKS"
+"app.rest" = "loom.rest.checks:CHECKS"
 
 [build-system]
 requires = [
@@ -255,18 +274,25 @@ dev = [
     "fakeredis>=2.23.0",
     "fastapi>=0.115,<1.0",
     "greenlet>=3.0.0",
+    "hypothesis>=6.168,<7",
+    "import-linter>=2.18,<3",
+    "moto[dynamodb,secretsmanager,sns,sqs,ssm]>=5.2.5,<6.0",
     "mypy>=1.11.0,<2.0",
     "omegaconf>=2.3,<2.5",
     "pydantic>=2.0,<3.0",
     "pre-commit>=3.8.0",
+    "poethepoet>=0.32,<1",
+    "polyfactory>=3.5,<4",
     "pyright>=1.1.390,<2.0",
     "pytest>=8.3.0",
     "pytest-asyncio>=0.24.0",
+    "pytest-env>=1.3.0,<2.0",
+    "pytest-socket>=0.8.1,<1.0",
     "pyjwt[crypto]>=2.12.0",
     "redis>=5.0.0",
     "ruff>=0.9.0,<1.0",
     "sqlalchemy>=2.0,<3.0",
-    "polars>=1.24,<2.0",
+    "polars>=1.44.1,<2.0",
     "clickhouse-connect>=0.9.2,<1.0",
     "pyarrow>=14.0",
     "deltalake>=1.6.2,<2.0",
@@ -274,9 +300,11 @@ dev = [
     "httptools>=0.6,<1.0",
     "uvloop>=0.21,<1.0; sys_platform != 'win32'",
     "prometheus-client>=0.20",
+    "sse-starlette>=3.4.8,<3.5",
     "delta-spark>=3.2,<4.0; python_version < '3.13'",
     "chispa>=0.10,<1.0",
     "pytest-cov>=7.1.0",
+    "pytest-xdist>=3.6.1,<4",
     "findspark>=2.0.1",
     "confluent-kafka>=2.6,<3.0",
     "bytewax>=0.21; python_version < '3.13'",
@@ -286,7 +314,7 @@ dev = [
     "opentelemetry-sdk>=1.27,<2.0",
     "opentelemetry-exporter-otlp-proto-http>=1.27,<2.0",
     "opentelemetry-exporter-otlp-proto-grpc>=1.27,<2.0",
-    "prefect>=3.0,<4.0",
+    "prefect>=3.8.5,<4.0",
     "pyyaml>=6.0",
     "httpx>=0.27",
     "types-pyyaml>=6.0.12.20260724",
@@ -312,7 +340,7 @@ packages = [
 include = [
     "src/loom/py.typed",
     "src/loom/ai/declarative/schemas/*.json",
-    "src/loom/core/repository/sqlalchemy/rls/guard/*.sql",
+    "src/loom/stores/sqlalchemy/rls/guard/*.sql",
 ]
 
 [tool.hatch.build.targets.sdist]
@@ -326,7 +354,7 @@ only-include = [
 
 [tool.ruff]
 line-length = 100
-target-version = "py311"
+target-version = "py312"
 
 [tool.ruff.lint]
 select = [
@@ -337,12 +365,19 @@ select = [
     "B",
     "C4",
     "SIM",
+    "S",
+    "TID251",
 ]
+# PEP 695 generics (type parameter syntax, `type` aliases) need Python 3.12, the
+# floor since 12.0.0. Moving the existing TypeVar declarations is its own change.
+ignore = ["UP040", "UP046", "UP047"]
 
 [tool.ruff.lint.flake8-bugbear]
 extend-immutable-calls = [
     "Agent",
     "Caller",
+    "Elevable",
+    "Delivery",
     "Exists",
     "Input",
     "Load",
@@ -351,6 +386,8 @@ extend-immutable-calls = [
     "Query",
     "loom.core.use_case.Agent",
     "loom.core.use_case.Caller",
+    "loom.core.use_case.Elevable",
+    "loom.core.use_case.Delivery",
     "loom.core.use_case.Exists",
     "loom.core.use_case.Input",
     "loom.core.use_case.Load",
@@ -359,6 +396,8 @@ extend-immutable-calls = [
     "loom.core.use_case.Query",
     "loom.core.use_case.markers.Agent",
     "loom.core.use_case.markers.Caller",
+    "loom.core.use_case.markers.Elevable",
+    "loom.core.use_case.markers.Delivery",
     "loom.core.use_case.markers.Exists",
     "loom.core.use_case.markers.Input",
     "loom.core.use_case.markers.Load",
@@ -367,8 +406,67 @@ extend-immutable-calls = [
     "loom.core.use_case.markers.Query",
 ]
 
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"unittest.mock".msg = "Double a port of ours instead (clean-code testing.md §3); third-party clients are tested against moto, LocalStack or Redis."
+"structlog".msg = "Log with the standard library."
+"aws_lambda_powertools.logging".msg = "Log with the standard library."
+
+[tool.ruff.lint.per-file-ignores]
+"benchmarks/**" = ["S"]
+"scripts/**" = ["S"]
+"tests/**" = ["S"]
+"src/loom/testing/**" = ["S101"]
+"tests/helpers/aws_island.py" = ["TID251"]
+"tests/integration/core/repository/sqlalchemy/test_cache_integration.py" = ["TID251"]
+"tests/integration/streaming/test_into_table_integration.py" = ["TID251"]
+"tests/unit/ai/engines/test_pydantic_ai_output_check.py" = ["TID251"]
+"tests/unit/celery_bootstrap/test_process_bridge.py" = ["TID251"]
+"tests/unit/celery_bootstrap/test_bootstrap_cache.py" = ["TID251"]
+"tests/unit/celery_bootstrap/test_bootstrap.py" = ["TID251"]
+"tests/unit/composition/test_job_service.py" = ["TID251"]
+"tests/unit/core/bootstrap/test_kernel_execution_observer.py" = ["TID251"]
+"tests/unit/core/cache/test_gateway_config.py" = ["TID251"]
+"tests/unit/core/config/test_aws_section.py" = ["TID251"]
+"tests/unit/core/config/test_secrets.py" = ["TID251"]
+"tests/unit/core/config/test_ssm.py" = ["TID251"]
+"tests/unit/core/connections/test_context_clients.py" = ["TID251"]
+"tests/unit/core/engine/executor/doubles.py" = ["TID251"]
+"tests/unit/core/engine/executor/test_executor.py" = ["TID251"]
+"tests/unit/core/engine/executor/test_observation.py" = ["TID251"]
+"tests/unit/core/engine/executor/test_preparation.py" = ["TID251"]
+"tests/unit/core/engine/test_execution_observer.py" = ["TID251"]
+"tests/unit/core/engine/test_post_commit_publish.py" = ["TID251"]
+"tests/unit/core/errors/test_errors.py" = ["TID251"]
+"tests/unit/core/repository/dynamodb/test_plugin.py" = ["TID251"]
+"tests/unit/core/repository/test_record_layout.py" = ["TID251"]
+"tests/unit/etl/engines/test_upsert_delete_flag_support.py" = ["TID251"]
+"tests/unit/etl/engines/test_write_policy_historify.py" = ["TID251"]
+"tests/unit/etl/engines/test_polars/test_temp_polars.py" = ["TID251"]
+"tests/unit/etl/client_step/test_client_step.py" = ["TID251"]
+"tests/unit/etl/engines/test_polars/sources/test_mongo_reader.py" = ["TID251"]
+"tests/unit/etl/engines/test_polars/test_clickhouse_writer.py" = ["TID251"]
+"tests/unit/etl/engines/test_polars/test_writer_registry.py" = ["TID251"]
+"tests/unit/etl/storage/doubles.py" = ["TID251"]
+"tests/unit/etl/storage/test_engine_factory.py" = ["TID251"]
+"tests/unit/etl/test_config_loader.py" = ["TID251"]
+"tests/unit/etl/test_runner_environment.py" = ["TID251"]
+"tests/unit/etl/test_runner_resolvers.py" = ["TID251"]
+"tests/unit/etl/test_runner.py" = ["TID251"]
+"tests/unit/prefect/doubles.py" = ["TID251"]
+"tests/unit/prefect/test_backfill_flow.py" = ["TID251"]
+"tests/unit/prefect/test_deploy_flow.py" = ["TID251"]
+"tests/unit/prefect/test_etl_flow.py" = ["TID251"]
+"tests/unit/prefect/test_flow_environment.py" = ["TID251"]
+"tests/unit/prefect/test_flow_trigger.py" = ["TID251"]
+"tests/unit/prefect/test_maintenance_flow.py" = ["TID251"]
+"tests/unit/prefect/test_notify.py" = ["TID251"]
+"tests/unit/prefect/test_run_params.py" = ["TID251"]
+"tests/unit/prefect/test_task_run_observer.py" = ["TID251"]
+"tests/unit/testing/test_http_harness.py" = ["TID251"]
+"tests/unit/testing/test_runner.py" = ["TID251"]
+
 [tool.pyright]
-pythonVersion = "3.11"
+pythonVersion = "3.12"
 # Resolve imports against the project venv even when pyright is invoked
 # directly (editor, hooks) instead of through `uv run`, so a globally
 # installed, older dependency never shadows the pinned one.
@@ -391,7 +489,7 @@ ignore = [
 ]
 
 [tool.mypy]
-python_version = "3.11"
+python_version = "3.12"
 strict = true
 mypy_path = [
     "src",
@@ -403,6 +501,7 @@ exclude = [
 [[tool.mypy.overrides]]
 module = [
     "pyspark.*",
+    "py4j.*",
     "delta.*",
     "findspark",
     "fsspec.*",
@@ -418,7 +517,7 @@ ignore_missing_imports = true
 follow_imports = "skip"
 
 # 'fasta2a' ships no py.typed marker, but its 'schema' module is the A2A wire
-# contract used by 'loom.ai.a2a.server': following it keeps those TypedDicts
+# contract used by 'loom.http.fastapi._a2a.server': following it keeps those TypedDicts
 # type-checked instead of degrading them to Any.
 [[tool.mypy.overrides]]
 module = [
@@ -437,9 +536,41 @@ module = [
 ]
 ignore_missing_imports = true
 
+# bytewax is an extra installed only on Python < 3.13. fastmcp, and the mcp
+# package it brings, live in the opt-in `mcp-tests` group. Neither is in the
+# default environment this gate type-checks.
 [[tool.mypy.overrides]]
 module = [
-    "loom.core.backend.scoped_ddl",
+    "bytewax",
+    "bytewax.*",
+]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = [
+    "fastmcp",
+    "fastmcp.*",
+    "mcp",
+    "mcp.*",
+]
+ignore_missing_imports = true
+
+# Those modules subclass bytewax or fastmcp classes. With the packages
+# absent the bases are Any, and strict mypy rejects subclassing Any. The
+# flag applies to the module being checked, not to the missing package.
+[[tool.mypy.overrides]]
+module = [
+    "loom.ai.engines.pydantic_ai._transport",
+    "loom.streaming.bytewax._adapter",
+    "loom.streaming.bytewax._runtime_io",
+    "loom.streaming.bytewax.handlers.storage",
+    "loom.streaming.mongo._bytewax_source",
+]
+disallow_subclassing_any = false
+
+[[tool.mypy.overrides]]
+module = [
+    "loom.stores.sqlalchemy.scoped_ddl",
 ]
 disallow_untyped_calls = false
 
@@ -456,11 +587,9 @@ pythonpath = [
 ]
 # `slow` tests are deselected by default, as CI's fast lane does; CI runs them in its
 # slow lane with an explicit `-m`. Run them locally with `-m slow`, or everything with `-m ""`.
-addopts = "-ra --log-disable=aiosqlite -m 'not slow'"
+addopts = "-rfE --log-disable=aiosqlite -m 'not slow and not live' --allow-hosts=127.0.0.1,::1,localhost --allow-unix-socket"
 asyncio_mode = "auto"
 timeout = 300
-log_cli = true
-log_cli_level = "DEBUG"
 log_cli_format = "%(asctime)s %(levelname)s %(name)s %(message)s"
 markers = [
     "bytewax: tests that exercise the Bytewax adapter and runtime wiring",
@@ -468,8 +597,141 @@ markers = [
     "mongo: tests that need a real MongoDB replica set (tests/integration/persistence/mongo)",
     "integration: end-to-end streaming flow tests",
     "slow: long-running tests, deselected by default; run them with -m slow",
+    "spark: tests that need the Spark session; set by tests/unit/etl/conftest.py, run in the Spark lane",
     "live: tests that call a real model provider; skipped without credentials",
 ]
+filterwarnings = [
+    "error::ResourceWarning",
+]
+
+[tool.pytest_env]
+POLARS_MAX_THREADS = "1"
+RAYON_NUM_THREADS = "1"
+OMP_NUM_THREADS = "1"
+TOKIO_WORKER_THREADS = "1"
+TEST_SERVER_MODE = { unset = true }
+TEST_SERVER_MODE_ENDPOINT = { unset = true }
+TEST_PROXY_MODE = { unset = true }
+TEST_PROXY_MODE_ENDPOINT = { unset = true }
+INITIAL_NO_AUTH_ACTION_COUNT = { unset = true }
+
+[tool.poe]
+verbosity = -1
+
+[tool.poe.tasks]
+# Every job has one command: `uv run poe <task>`. Pytest tasks forward extra
+# arguments, so `uv run poe test-fast tests/unit/core/job -k backoff` narrows a
+# run; explicit paths replace the lane's default `testpaths` override.
+lint = [
+    { cmd = "ruff check ." },
+    { cmd = "ruff format --check src tests" },
+]
+fmt = [
+    { cmd = "ruff format src tests" },
+    { cmd = "ruff check --fix ." },
+]
+test = "pytest -n 4 --dist worksteal -q -p no:cacheprovider"
+test-fast = "pytest -n 4 --dist worksteal -q -p no:cacheprovider -o 'testpaths=tests/unit tests/contract tests/docs'"
+test-int = "pytest -n 4 --dist worksteal -q -p no:cacheprovider -o testpaths=tests/integration --ignore=tests/integration/rls"
+test-props = { cmd = "pytest -n 4 --dist worksteal -q -p no:cacheprovider -o testpaths=tests/unit -m hypothesis", env = { HYPOTHESIS_PROFILE = "ci" } }
+test-cov = "pytest -n 4 --dist worksteal -q -p no:cacheprovider --cov --cov-report=term-missing --cov-report=xml"
+test-logs = "pytest -n 0 -p no:cacheprovider -o log_cli=true -o log_cli_level=DEBUG"
+golden-update = "pytest -q -p no:cacheprovider --update-golden"
+log-contract = "python -m scripts.log_contract"
+gate = ["lint", "arch", "types", "test-fast", "test-int"]
+arch = { cmd = "lint-imports", help = "import-linter: loom.etl imports keep their contracts" }
+
+[tool.poe.tasks.types]
+help = "mypy and pyright over src, as CI's quality gate runs both; any error fails"
+sequence = [
+    { cmd = "mypy --no-color-output src" },
+    { cmd = "pyright src" },
+]
+
+[tool.importlinter]
+root_packages = ["loom", "loom.core"]
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "ETL packages import only the layers below them"
+type = "layers"
+containers = ["loom.etl"]
+exhaustive = true
+layers = [
+    "testing",
+    "deployment",
+    "runner",
+    "engines",
+    "executor | maintenance",
+    "compiler",
+    "ports",
+    "temp | lineage",
+    "pipeline",
+    "storage",
+    "declarative",
+    "schema | event | _uri | _run_attempt | _folder_name",
+]
+unmatched_ignored_imports_alerting = "error"
+ignored_imports = [
+    "loom.etl.storage._config -> loom.etl.lineage._records",  # V10, spec 028
+]
+
+[[tool.importlinter.contracts]]
+name = "The Polars and Spark engines do not import each other"
+type = "independence"
+modules = ["loom.etl.engines.polars", "loom.etl.engines.spark"]
+
+[[tool.importlinter.contracts]]
+name = "loom.etl does not know who launches it"
+type = "forbidden"
+source_modules = ["loom.etl"]
+forbidden_modules = ["loom.prefect", "prefect"]
+
+[[tool.importlinter.contracts]]
+name = "Outside the engines, the runner and testing, no ETL module imports Polars or Spark directly"
+type = "forbidden"
+source_modules = [
+    "loom.etl.compiler",
+    "loom.etl.declarative",
+    "loom.etl.deployment",
+    "loom.etl.event",
+    "loom.etl.executor",
+    "loom.etl.lineage",
+    "loom.etl.maintenance",
+    "loom.etl.pipeline",
+    "loom.etl.ports",
+    "loom.etl.schema",
+    "loom.etl.storage",
+    "loom.etl.temp",
+    "loom.etl._folder_name",
+    "loom.etl._run_attempt",
+    "loom.etl._uri",
+]
+forbidden_modules = ["polars", "pyspark"]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "Only testing imports the engines; the runner finds them by entry point"
+type = "forbidden"
+source_modules = [
+    "loom.etl.compiler",
+    "loom.etl.declarative",
+    "loom.etl.deployment",
+    "loom.etl.event",
+    "loom.etl.executor",
+    "loom.etl.lineage",
+    "loom.etl.maintenance",
+    "loom.etl.pipeline",
+    "loom.etl.ports",
+    "loom.etl.runner",
+    "loom.etl.schema",
+    "loom.etl.storage",
+    "loom.etl.temp",
+    "loom.etl._folder_name",
+    "loom.etl._run_attempt",
+    "loom.etl._uri",
+]
+forbidden_modules = ["loom.etl.engines"]
 
 [tool.commitizen]
 name = "cz_conventional_commits"
@@ -477,54 +739,8 @@ tag_format = "v$version"
 version_provider = "scm"
 update_changelog_on_bump = true
 
-# A few tests write a module into a pytest temp directory and import it, so
-# coverage traces a file that no longer exists when the report is built in
-# another job. Those files are fixtures, never product code.
+# Coverage measures only loom, also inside the Python subprocesses tests start
+# (pytester runs, isolated imports), which load modules before pytest-cov does.
 [tool.coverage.run]
-omit = [
-    "/tmp/*",
-    "*/pytest-of-*/*",
-]
-
-[tool.semantic_branch]
-prerelease = [
-    "hotfix/.*",
-    "feature/.*",
-    "feat/.*",
-    "multifeature/.*",
-    "breaking/.*",
-    "fix/.*",
-    "refactor/.*",
-    "perf/.*",
-]
-patch = [
-    "hotfix/.*",
-    "fix/.*",
-    "refactor/.*",
-    "perf/.*",
-]
-minor = [
-    "feature/.*",
-    "feat/.*",
-    "multifeature/.*",
-]
-major = [
-    "breaking/.*",
-]
-prerelease_ignore = [
-    "docs/.*",
-    "chore/.*",
-    "ci/.*",
-    "test/.*",
-    "build/.*",
-    "dependabot/.*",
-]
-release_ignore = [
-    "wip/.*",
-    "docs/.*",
-    "chore/.*",
-    "ci/.*",
-    "test/.*",
-    "build/.*",
-    "dependabot/.*",
-]
+source_pkgs = ["loom"]
+patch = ["subprocess"]

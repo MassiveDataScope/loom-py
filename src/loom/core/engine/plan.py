@@ -5,9 +5,11 @@ from collections.abc import Awaitable, Callable, Collection, Mapping
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Self, cast
 
+from loom.core.errors import InvalidType
 from loom.core.execution import ExecutionBinding
-from loom.core.persistence.stores import DEFAULT_STORE, StoreCapabilities, StoreCatalog, StoreKey
-from loom.core.uow.scope import Frame
+from loom.core.stores.catalog import DEFAULT_STORE, StoreCapabilities, StoreCatalog, StoreKey
+from loom.core.stores.uow.scope import Frame
+from loom.core.symbols import qualified_name
 from loom.core.use_case.compute import ComputeFn
 from loom.core.use_case.errors import JoinedAutocommitStore, UncomposedWriteStore, UseCaseErrorCode
 from loom.core.use_case.factory import ModelRead
@@ -16,7 +18,7 @@ from loom.core.use_case.markers import LookupKind, OnMissing, SourceKind
 from loom.core.use_case.rule import RuleFn
 
 if TYPE_CHECKING:
-    from loom.core.uow.coordinator import Participant
+    from loom.core.stores.uow.coordinator import Participant
 
 
 class ParameterBindingError(ValueError):
@@ -106,6 +108,17 @@ class CallerBinding:
 
 
 @dataclass(frozen=True)
+class DeliveryBinding:
+    """The job-delivery parameter marked with ``Delivery()``.
+
+    Args:
+        name: Parameter name as declared in the signature.
+    """
+
+    name: str
+
+
+@dataclass(frozen=True)
 class AgentBinding:
     """One ``Agent(name)`` marker parameter declared in ``execute``.
 
@@ -182,16 +195,14 @@ class LookupStep:
         """The lookup value among the arguments *bound* so far.
 
         Raises:
-            RuntimeError: When the command has no field named ``source_name``.
+            InvalidType: When the command has no field named ``source_name``.
         """
         if self.command is None:
             return bound[self.source_name]
         command = bound[self.command]
         found = getattr(command, self.source_name, _ABSENT)
         if found is _ABSENT:
-            raise RuntimeError(
-                f"Command '{type(command).__name__}' has no field '{self.source_name}'"
-            )
+            raise InvalidType(f"Command '{type(command).__name__}' has no field to bind from")
         return found
 
 
@@ -223,13 +234,13 @@ class LoadStep(LookupStep):
         """The entity *repo* holds under *value*, by id or by ``against``; ``None`` if none.
 
         Raises:
-            RuntimeError: When a field lookup's repository has no ``get_by``.
+            InvalidType: When a field lookup's repository has no ``get_by``.
         """
         if self.lookup_kind is LookupKind.BY_ID:
             return await repo.get_by_id(value, profile=self.profile)
         get_by = getattr(repo, "get_by", None)
         if not callable(get_by):
-            raise RuntimeError(
+            raise InvalidType(
                 f"Repository for '{self.entity_type.__name__}' must implement get_by(field, value)"
             )
         get_by_async = cast(Callable[..., Awaitable[Any | None]], get_by)
@@ -264,7 +275,7 @@ class CommandStep:
         object.__setattr__(self, "label", getattr(self.fn, "__name__", type(self.fn).__name__))
 
     @classmethod
-    def of(cls, fn: ComputeFn[Any] | RuleFn) -> CommandStep:
+    def from_callable(cls, fn: ComputeFn[Any] | RuleFn) -> CommandStep:
         """The step of *fn*, reading once whether it takes the bound arguments.
 
         A function taking three or more positional parameters, or ``*args``,
@@ -277,6 +288,13 @@ class CommandStep:
         positional = [p for p in params if p.kind in _POSITIONAL]
         variadic = any(p.kind is inspect.Parameter.VAR_POSITIONAL for p in params)
         return cls(fn, len(positional) >= 3 or variadic)
+
+    def apply(self, command: Any, fields_set: frozenset[str], bound: Mapping[str, Any]) -> Any:
+        """Run the function with the bound arguments when it accepts context."""
+        fn = cast(Callable[..., Any], self.fn)
+        if self.accepts_context:
+            return fn(command, fields_set, bound)
+        return fn(command, fields_set)
 
 
 _POSITIONAL = (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
@@ -346,6 +364,7 @@ class ExecutionPlan:
     rule_steps: tuple[CommandStep, ...]
     read_only: bool = False
     caller_binding: CallerBinding | None = None
+    delivery_binding: DeliveryBinding | None = None
     execution_bindings: tuple[ExecutionBinding, ...] = ()
     query_binding: QueryBinding | None = None
     primary: StoreKey = DEFAULT_STORE
@@ -354,6 +373,66 @@ class ExecutionPlan:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "frame", Frame(self.primary, self.joined))
+
+    def snapshot(self) -> dict[str, Any]:
+        """Return a deterministic, JSON-serialisable snapshot of the plan.
+
+        Mapping keys are in alphabetical order, and steps and parameter
+        bindings retain their declaration order. Types and callables use
+        their fully qualified names.
+        """
+        param_bindings = [
+            {"annotation": qualified_name(pb.annotation), "name": pb.name}
+            for pb in self.param_bindings
+        ]
+        input_binding = (
+            {
+                "command_type": qualified_name(self.input_binding.command_type),
+                "name": self.input_binding.name,
+            }
+            if self.input_binding is not None
+            else None
+        )
+        load_steps = [
+            {
+                "against": ls.against,
+                "entity_type": qualified_name(ls.entity_type),
+                "lookup_kind": ls.lookup_kind.value,
+                "name": ls.name,
+                "on_missing": ls.on_missing.value,
+                "profile": ls.profile,
+                "source_kind": ls.source_kind.value,
+                "source_name": ls.source_name,
+            }
+            for ls in self.load_steps
+        ]
+        exists_steps = [
+            {
+                "against": es.against,
+                "entity_type": qualified_name(es.entity_type),
+                "name": es.name,
+                "on_missing": es.on_missing.value,
+                "source_kind": es.source_kind.value,
+                "source_name": es.source_name,
+            }
+            for es in self.exists_steps
+        ]
+        compute_steps = [{"fn": qualified_name(cs.fn)} for cs in self.compute_steps]
+        rule_steps = [{"fn": qualified_name(rs.fn)} for rs in self.rule_steps]
+        caller_binding = (
+            {"name": self.caller_binding.name} if self.caller_binding is not None else None
+        )
+
+        return {
+            "caller_binding": caller_binding,
+            "compute_steps": compute_steps,
+            "exists_steps": exists_steps,
+            "input_binding": input_binding,
+            "load_steps": load_steps,
+            "param_bindings": param_bindings,
+            "rule_steps": rule_steps,
+            "use_case": qualified_name(self.use_case_type),
+        }
 
     def model_reads(self) -> tuple[ModelRead, ...]:
         """The model each ``LoadById``, ``Load`` and ``Exists`` step reads, loads first."""
@@ -373,7 +452,7 @@ class ExecutionPlan:
             JoinedAutocommitStore: For the first joined store, by name, that cannot.
         """
         for key in self.frame.stores[1:]:
-            if not stores[key].transactional:
+            if not stores[key].is_transactional:
                 issue = UseCaseErrorCode.JOINED_AUTOCOMMIT_STORE.issue(
                     component=self.use_case_type, store=key
                 )

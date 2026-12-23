@@ -2,21 +2,17 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from typing import Any
 
 import pytest
 
-from loom.etl import ETLParams, ETLStep, IntoTable
 from loom.etl.compiler import ETLCompilationError, ETLCompiler, ETLErrorCode
+from loom.etl.declarative.target import IntoTable
+from loom.etl.pipeline import ETLParams, ETLStep
 
 
 class EmptyIgnoredParams(ETLParams):  # type: ignore[misc]
     pass
-
-
-def _compiler() -> ETLCompiler:
-    return ETLCompiler()
 
 
 class OrdersValidUpsert(ETLStep[EmptyIgnoredParams]):
@@ -29,27 +25,27 @@ class OrdersValidUpsert(ETLStep[EmptyIgnoredParams]):
 class _UpsertWithPartitions(ETLStep[EmptyIgnoredParams]):
     target = IntoTable("test.orders").upsert(
         keys=("order_id",),
-        partition_cols=("year", "month"),
+        partitions=("year", "month"),
     )
 
     def execute(self, params: EmptyIgnoredParams) -> Any:  # type: ignore[override]
         return None
 
 
-class OrdersUpsertExcludingCreatedAt(ETLStep[EmptyIgnoredParams]):
+class OrdersUpsertNeverUpdatingCreatedAt(ETLStep[EmptyIgnoredParams]):
     target = IntoTable("test.orders").upsert(
         keys=("order_id",),
-        exclude=("created_at",),
+        never_update=("created_at",),
     )
 
     def execute(self, params: EmptyIgnoredParams) -> Any:  # type: ignore[override]
         return None
 
 
-class OrdersUpsertIncludingStatus(ETLStep[EmptyIgnoredParams]):
+class OrdersUpsertUpdatingOnlyStatus(ETLStep[EmptyIgnoredParams]):
     target = IntoTable("test.orders").upsert(
         keys=("order_id",),
-        include=("status", "updated_at"),
+        update_only=("status", "updated_at"),
     )
 
     def execute(self, params: EmptyIgnoredParams) -> Any:  # type: ignore[override]
@@ -63,21 +59,28 @@ class _EmptyKeys(ETLStep[EmptyIgnoredParams]):
         return None
 
 
-class _ExcludeAndInclude(ETLStep[EmptyIgnoredParams]):
+class _NoParamsAndNoKeys(ETLStep[EmptyIgnoredParams]):
+    target = IntoTable("test.orders").upsert(keys=())
+
+    def execute(self) -> Any:  # type: ignore[override]
+        return None
+
+
+class _NeverUpdateAndUpdateOnly(ETLStep[EmptyIgnoredParams]):
     target = IntoTable("test.orders").upsert(
         keys=("id",),
-        exclude=("created_at",),
-        include=("status",),
+        never_update=("created_at",),
+        update_only=("status",),
     )
 
     def execute(self, params: EmptyIgnoredParams) -> Any:  # type: ignore[override]
         return None
 
 
-class _ExcludeOverlapsKeys(ETLStep[EmptyIgnoredParams]):
+class _NeverUpdateOverlapsKeys(ETLStep[EmptyIgnoredParams]):
     target = IntoTable("test.orders").upsert(
         keys=("order_id",),
-        exclude=("order_id", "created_at"),
+        never_update=("order_id", "created_at"),
     )
 
     def execute(self, params: EmptyIgnoredParams) -> Any:  # type: ignore[override]
@@ -86,46 +89,35 @@ class _ExcludeOverlapsKeys(ETLStep[EmptyIgnoredParams]):
 
 class TestCompileUpsertSpecs:
     @pytest.mark.parametrize(
-        "step_type,assertion",
+        "step_type",
         [
-            (
-                OrdersValidUpsert,
-                lambda spec: spec.upsert_keys == ("order_id",),
-            ),
-            (
-                _UpsertWithPartitions,
-                lambda spec: (
-                    spec.upsert_keys == ("order_id",) and spec.partition_cols == ("year", "month")
-                ),
-            ),
-            (
-                OrdersUpsertExcludingCreatedAt,
-                lambda spec: spec.upsert_exclude == ("created_at",),
-            ),
-            (
-                OrdersUpsertIncludingStatus,
-                lambda spec: spec.upsert_include == ("status", "updated_at"),
-            ),
+            pytest.param(OrdersValidUpsert, id="keys"),
+            pytest.param(_UpsertWithPartitions, id="partitions"),
+            pytest.param(OrdersUpsertNeverUpdatingCreatedAt, id="never-update"),
+            pytest.param(OrdersUpsertUpdatingOnlyStatus, id="update-only"),
         ],
     )
-    def test_valid_specs_compile(
-        self,
-        step_type: type[ETLStep[EmptyIgnoredParams]],
-        assertion: Callable[[Any], bool],
+    def test_a_valid_upsert_passes_its_declared_spec_through(
+        self, step_type: type[ETLStep[EmptyIgnoredParams]]
     ) -> None:
-        spec = _compiler().compile_step(step_type).target_binding.spec
-        assert assertion(spec)
+        spec = ETLCompiler().compile_step(step_type).target_binding.spec
+
+        assert spec == step_type.target._to_spec()
 
     @pytest.mark.parametrize(
-        "step_type,error,code",
+        ("step_type", "error", "code"),
         [
             (_EmptyKeys, "requires at least one key", ETLErrorCode.UPSERT_NO_KEYS),
             (
-                _ExcludeAndInclude,
+                _NeverUpdateAndUpdateOnly,
                 "mutually exclusive",
-                ETLErrorCode.UPSERT_EXCLUDE_INCLUDE_CONFLICT,
+                ETLErrorCode.UPSERT_UPDATE_COLUMNS_CONFLICT,
             ),
-            (_ExcludeOverlapsKeys, "overlaps with upsert keys", ETLErrorCode.UPSERT_KEY_IN_EXCLUDE),
+            (
+                _NeverUpdateOverlapsKeys,
+                "overlaps with upsert keys",
+                ETLErrorCode.UPSERT_KEY_IN_NEVER_UPDATE,
+            ),
         ],
     )
     def test_invalid_specs_raise(
@@ -134,8 +126,16 @@ class TestCompileUpsertSpecs:
         error: str,
         code: ETLErrorCode,
     ) -> None:
-        compiler = _compiler()
+        compiler = ETLCompiler()
         with pytest.raises(ETLCompilationError, match=error) as exc_info:
             compiler.compile_step(step_type)
 
         assert exc_info.value.code is code
+
+    def test_a_bad_signature_is_reported_before_a_merge_rule(self) -> None:
+        compiler = ETLCompiler()
+
+        with pytest.raises(ETLCompilationError) as exc_info:
+            compiler.compile_step(_NoParamsAndNoKeys)
+
+        assert exc_info.value.code is ETLErrorCode.INVALID_PARAMS_TYPE

@@ -1,22 +1,16 @@
 from __future__ import annotations
 
 import datetime as dt
+from collections.abc import Awaitable, Callable, Sequence
 
 import pytest
 from alembic.autogenerate import render_python_code
 from alembic.operations import ops
-from sqlalchemy import MetaData
 
-from loom.core.backend.scoped_ddl import SCHEMA_KEY
-from loom.core.backend.sqlalchemy import compile_all, scoped_tables
 from loom.core.config import ConfigError
-from loom.core.locator import Application
-from loom.core.model import BaseModel, ColumnField, Privilege, RowScoped, ScopedField
-from loom.core.model.redaction import Dsn
-from loom.core.model.types import DateTime, String, Text
-from loom.core.persistence.database import DatabaseConfig, SchemaConfig
-from loom.core.repository.sqlalchemy.migrations.hook import scope_protection_hook
-from loom.core.repository.sqlalchemy.migrations.operations import (
+from loom.core.errors import InvalidValue
+from loom.stores.sqlalchemy.alembic import StoreSchema
+from loom.stores.sqlalchemy.migrations.operations import (
     DetachRangePartitionsOp,
     DropPartitionsOp,
     EnsureRangePartitionsOp,
@@ -24,93 +18,47 @@ from loom.core.repository.sqlalchemy.migrations.operations import (
     ProtectScopedTableOp,
     UnprotectScopedTableOp,
 )
-from loom.core.repository.sqlalchemy.rls import (
-    BootstrapConfig,
-    DatabaseRoles,
-    DatabaseUser,
-    SchemaNames,
-)
-
-SCHEMA = "s1"
+from loom.stores.sqlalchemy.rls import PartitionRun
+from loom.testing import make
 
 
-class Event(BaseModel, RowScoped):
-    __tablename__ = "events"
-    __scope_privileges__ = frozenset({Privilege.SELECT})
-    __partition_by__ = ("RANGE", "at")
-    owner_id: str = ScopedField(String(36), primary_key=True, scope="owner")
-    at: dt.datetime = ColumnField(DateTime(), primary_key=True)
-    kind: str = ColumnField(Text)
-
-
-def _application() -> Application:
-    metadata = MetaData()
-    metadata.info[SCHEMA_KEY] = SCHEMA
-    compile_all(Event, metadata=metadata)
-    return Application(
-        models=(Event,),
-        metadata=metadata,
-        database=DatabaseConfig(
-            url=Dsn("postgresql+asyncpg://u:p@localhost/db"),
-            schema=SchemaConfig(mode="external", name=SCHEMA),
-        ),
-        bootstrap=BootstrapConfig(
-            schema=SCHEMA,
-            roles=DatabaseRoles(owner="s1_owner", migrator="s1_migrator"),
-            database_users={"s1_rw": DatabaseUser(login=True, access="write")},
-            names=SchemaNames.derived(SCHEMA),
-        ),
-        scoped=scoped_tables(metadata),
-        scope_sources={"owner": "identity.subject"},
-    )
-
-
-def _rewritten(
-    upgrade: list[ops.MigrateOperation], downgrade: list[ops.MigrateOperation]
-) -> ops.MigrationScript:
-    script = ops.MigrationScript(
-        "abc123", ops.UpgradeOps(upgrade), ops.DowngradeOps(downgrade), message="t"
-    )
-    scope_protection_hook(_application())(None, ("head",), [script])
-    return script
-
-
-def _kinds(operations: list[ops.MigrateOperation]) -> list[type]:
-    return [type(op) for op in operations]
+class _UnhashableText(str):
+    __hash__ = None  # type: ignore[assignment]
 
 
 class TestPartitionOperations:
-    def test_creating_a_partitioned_table_renders_its_partitioning_under_the_hatch(self) -> None:
-        table = _application().metadata.tables["events"]
+    @pytest.mark.parametrize(
+        "operation", [EnsureRangePartitionsOp, DetachRangePartitionsOp], ids=["ensure", "detach"]
+    )
+    def test_interval_has_an_enum_repr_and_string_equality(self, operation: type) -> None:
+        interval = operation("events", "2026-01-01", "2026-01-02", "day").interval
+        assert (repr(interval), interval) == ("<PartitionInterval.DAY: 'day'>", "day")
 
-        script = _rewritten(
-            [ops.CreateTableOp.from_table(table)], [ops.DropTableOp.from_table(table)]
-        )
-
-        assert _kinds(script.upgrade_ops.ops) == [
+    @pytest.mark.parametrize(
+        "rewrite", ["partition_store"], indirect=True, ids=["partitioned-store"]
+    )
+    def test_partitioned_table_lifecycle_is_guarded(
+        self,
+        partition_store: StoreSchema,
+        rewrite: Callable[
+            [Sequence[ops.MigrateOperation], Sequence[ops.MigrateOperation]], ops.MigrationScript
+        ],
+    ) -> None:
+        table = partition_store.metadata.tables["events"]
+        script = rewrite([ops.CreateTableOp.from_table(table)], [ops.DropTableOp.from_table(table)])
+        assert [type(op) for op in script.upgrade_ops.ops] == [
             OpenHatchOp,
             ops.CreateTableOp,
             ProtectScopedTableOp,
         ]
         assert "postgresql_partition_by='RANGE (at)'" in render_python_code(script.upgrade_ops)
-
-    def test_dropping_a_partitioned_table_drops_its_partitions_through_the_guard_first(
-        self,
-    ) -> None:
-        table = _application().metadata.tables["events"]
-
-        script = _rewritten(
-            [ops.CreateTableOp.from_table(table)], [ops.DropTableOp.from_table(table)]
-        )
-
-        assert _kinds(script.downgrade_ops.ops) == [
+        assert [type(op) for op in script.downgrade_ops.ops] == [
             OpenHatchOp,
             DropPartitionsOp,
             UnprotectScopedTableOp,
             ops.DropTableOp,
         ]
-        code = render_python_code(script.downgrade_ops)
-        assert "op.drop_partitions('events')" in code
+        assert "op.drop_partitions('events')" in render_python_code(script.downgrade_ops)
 
     def test_partition_operations_render_as_loom_operations(self) -> None:
         upgrade = ops.UpgradeOps(
@@ -132,14 +80,44 @@ class TestPartitionOperations:
         )
         assert "op.execute" not in code
 
-    def test_ensuring_partitions_has_no_reverse_because_it_cannot_tell_which_it_created(
-        self,
-    ) -> None:
-        ensure = EnsureRangePartitionsOp("events", "2026-01-01", "2026-03-01", "day")
-
+    def test_ensure_requires_a_hand_written_reverse(self) -> None:
+        operation = EnsureRangePartitionsOp("events", "2026-01-01", "2026-03-01", "day")
         with pytest.raises(ConfigError, match=r"op\.detach_range_partitions\('events'"):
-            ensure.reverse()
+            operation.reverse()
 
-    def test_an_unknown_interval_is_refused_when_the_operation_is_built(self) -> None:
-        with pytest.raises(ValueError, match="interval 'week'"):
-            EnsureRangePartitionsOp("events", "2026-01-01", "2026-03-01", "week")  # type: ignore[arg-type]
+    @pytest.mark.parametrize(
+        "operation", [EnsureRangePartitionsOp, DetachRangePartitionsOp], ids=["ensure", "detach"]
+    )
+    @pytest.mark.parametrize(
+        "interval",
+        ["week", [], _UnhashableText("month")],
+        ids=["unknown", "unhashable", "unhashable-member-text"],
+    )
+    def test_an_invalid_interval_is_refused_when_the_operation_is_built(
+        self, operation: type[EnsureRangePartitionsOp | DetachRangePartitionsOp], interval: object
+    ) -> None:
+        message = r"^interval is not one of \('day', 'month', 'year'\)$"
+        with pytest.raises(InvalidValue, match=message) as refused:
+            operation("events", "2026-01-01", "2026-03-01", interval)  # type: ignore[arg-type]
+        assert type(refused.value) is InvalidValue
+
+
+class TestRangePartitionRefusal:
+    @pytest.mark.parametrize(
+        "operation",
+        [PartitionRun.ensure_range_partitions, PartitionRun.detach_range_partitions],
+        ids=["ensure", "detach"],
+    )
+    async def test_refuses_an_unhashable_interval_before_connecting(
+        self, operation: Callable[..., Awaitable[tuple[str, ...]]], partition_store: StoreSchema
+    ) -> None:
+        store = make(
+            StoreSchema,
+            models=(),
+            metadata=partition_store.metadata,
+            scoped=partition_store.scoped,
+            bootstrap=None,
+        )
+        start, end = dt.date(2026, 1, 1), dt.date(2026, 2, 1)
+        with pytest.raises(InvalidValue, match="interval is not one of"):
+            await operation("invalid-url", store, "events", start, end, interval=[])

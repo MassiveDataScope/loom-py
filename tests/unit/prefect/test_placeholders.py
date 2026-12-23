@@ -1,4 +1,4 @@
-"""Tests for loom.prefect._placeholders.resolve_placeholder.
+"""Tests for loom.etl.deployment._placeholders.resolve_placeholder.
 
 DSL: ${today}, ${yesterday}, ${today±Nd}, ${now}, ${now±Nd|Nh|Nm}.
 Anything else that looks like a placeholder must raise ValueError.
@@ -12,7 +12,7 @@ import msgspec
 import pytest
 from prefect.types import DateTime as PrefectDateTime
 
-from loom.prefect._placeholders import resolve_placeholder
+from loom.etl.deployment._placeholders import resolve_placeholder
 
 
 def _utc_today() -> date:

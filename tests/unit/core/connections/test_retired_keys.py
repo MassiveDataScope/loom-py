@@ -9,14 +9,14 @@ import pytest
 
 from loom.core.config import ConfigContext, ConfigError
 from loom.core.connections import AwsClientConfig, ClickHouseConnection, MongoConnection
-from loom.core.persistence.database import DatabaseConfig
-from loom.core.persistence.profile import SERVER_PROFILE
-from loom.core.persistence.stores import StoreKey, load_catalog
-from loom.core.repository.dynamodb.backend import DynamoDBBackend
-from loom.core.sql.config import reject_retired_sql_keys
+from loom.core.stores.catalog import StoreKey
+from loom.core.stores.database import DatabaseConfig
+from loom.core.stores.profile import SERVER_PROFILE
+from loom.core.stores.sql.config import SqlConfig
 from loom.etl.storage._config import normalise_storage_section
+from loom.stores.dynamodb.plugin import DynamoDBStorePlugin
 from loom.streaming.mongo._config import load_mongo_config
-from tests.helpers.persistence import build_backend
+from tests.helpers.persistence import build_backend, catalog_of
 
 _AWS_RETIRED = [
     ("endpoint_url", "http://localhost:8000", "url"),
@@ -44,20 +44,20 @@ class TestRetiredConnectionKeys:
         ctx = ConfigContext.from_dict({"stores": {"default": {"backend": "dynamodb", **section}}})
 
         message = _names("stores.default", retired, replacement)
-        backend = DynamoDBBackend()
+        backend = DynamoDBStorePlugin()
         with pytest.raises(ConfigError, match=message):
             build_backend(backend, ctx, (), SERVER_PROFILE)
 
     @pytest.mark.parametrize(("retired", "value", "replacement"), _MONGO_RETIRED)
     def test_persistence_mongo(self, retired: str, value: Any, replacement: str) -> None:
         pytest.importorskip("pymongo")
-        from loom.core.repository.mongo.backend import MongoBackend
+        from loom.stores.mongo.plugin import MongoStorePlugin
 
         section = {"url": "mongodb://h", "database": "app", retired: value}
         ctx = ConfigContext.from_dict({"stores": {"default": {"backend": "mongo", **section}}})
 
         message = _names("stores.default", retired, replacement)
-        backend = MongoBackend()
+        backend = MongoStorePlugin()
         with pytest.raises(ConfigError, match=message):
             build_backend(backend, ctx, (), SERVER_PROFILE)
 
@@ -82,32 +82,36 @@ class TestRetiredConnectionKeys:
     def test_sql_connections(self, retired: str, value: Any, replacement: str) -> None:
         raw = {"connections": {"analytics": {"backend": "clickhouse", "url": "x", retired: value}}}
 
-        named = _names("sql.connections.analytics", retired, replacement)
-        with pytest.raises(ConfigError, match=named):
-            reject_retired_sql_keys(raw)
+        path = "sql.connections.analytics"
+        with pytest.raises(ConfigError) as error:
+            SqlConfig.reject_retired(raw)
+
+        assert str(error.value) == f"{path}.{retired} was removed; use {path}.{replacement}"
 
     def test_the_sql_registry_refuses_a_retired_key_before_decoding(self) -> None:
         pytest.importorskip("clickhouse_connect")
-        from loom.core.sql.clickhouse import ClickHouseConnectionRegistry
+        from loom.stores.clickhouse import ClickHouseConnectionRegistry
 
         raw = {"connections": {"a": {"backend": "clickhouse", "url": "http://h", "pool_size": 2}}}
 
         with pytest.raises(
             ConfigError, match=_names("sql.connections.a", "pool_size", "pool.size")
         ):
-            ClickHouseConnectionRegistry.from_config(raw)
+            ClickHouseConnectionRegistry.from_config(raw, environment=None)
 
     @pytest.mark.parametrize(("retired", "value", "replacement"), _CLICKHOUSE_RETIRED)
     def test_a_streaming_sink_database(self, retired: str, value: Any, replacement: str) -> None:
-        from loom.streaming.nodes._table.config import _clickhouse_connection
+        from loom.streaming.nodes._table.config import ClickHouseSinkStore
 
         store = {"backend": "clickhouse", "url": "clickhouse://h/db", retired: value}
         ctx = ConfigContext.from_dict({"stores": {"warehouse": store}})
 
         message = _names("stores.warehouse", retired, replacement)
-        spec = load_catalog(ctx).specs[StoreKey("warehouse")]
+        spec = catalog_of(ctx).specs[StoreKey("warehouse")]
+        sink = ClickHouseSinkStore(spec)
+
         with pytest.raises(ConfigError, match=message):
-            _clickhouse_connection(spec)
+            sink.connection()
 
     @pytest.mark.parametrize(("retired", "value", "replacement"), _MONGO_RETIRED)
     @pytest.mark.parametrize("path", ["mongo.source", "mongo.sources.orders"])

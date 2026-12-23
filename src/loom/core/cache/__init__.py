@@ -1,10 +1,10 @@
 from loom.core.cache.abc import (
     BatchFingerprintResolver,
-    CacheBackend,
     CacheConfig,
+    CacheStore,
     DependencyResolver,
 )
-from loom.core.cache.calls import CachedCalls, cached_calls
+from loom.core.cache.calls import CachedCalls
 from loom.core.cache.decorators import cache_call, cache_query, cached
 from loom.core.cache.dependency import GenerationalDependencyResolver
 from loom.core.cache.errors import CacheWriteError
@@ -18,7 +18,7 @@ __all__ = [
     "BoundedMemoryCache",
     "CacheGateway",
     "CachedCalls",
-    "CacheBackend",
+    "CacheStore",
     "CacheConfig",
     "CacheWriteError",
     "CachedRepository",
@@ -26,7 +26,6 @@ __all__ = [
     "GenerationalDependencyResolver",
     "MsgspecSerializer",
     "cache_call",
-    "cached_calls",
     "cache_query",
     "cached",
 ]

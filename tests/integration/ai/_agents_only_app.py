@@ -1,6 +1,7 @@
 """Boot an agents-only application with the SQLAlchemy extra blocked (AC1).
 
-Run by ``test_auto_without_sqlalchemy.py`` in a fresh interpreter: the first
+Run by ``test_auto_without_sqlalchemy.py`` in a fresh interpreter, with the
+directory to write the application into as its argument: the first
 statement installs a ``sys.meta_path`` finder that refuses ``sqlalchemy`` and
 every submodule, so any module-level SQLAlchemy import on the ``create_app``
 path fails loudly.  Nothing from ``conftest`` is imported: the engine provider
@@ -37,24 +38,19 @@ sys.meta_path.insert(0, _BlockSqlAlchemy())
 
 # The finder above must be installed before any loom import.
 # ruff: noqa: E402
-import shutil
-import tempfile
 import traceback
-from collections.abc import Sequence
-from importlib.metadata import entry_points as _real_entry_points
+from importlib.metadata import EntryPoint
 from pathlib import Path
 from typing import Any
 
 import yaml
 
-from loom.core.plugins import entrypoints as entrypoints_module
-from loom.rest.fastapi.auto import create_app
+from loom.http.fastapi.app import create_app
 
 SENTINEL = "AGENTS_ONLY_APP_OK"
 _ENGINE_NAME = "agentsonly-fake"
 _AGENT = "minimal-agent"
 _GROUP = "loom.ai.engines"
-_MANIFEST_MODULE = "agentsonly.manifest"
 
 _AGENT_SPEC: dict[str, Any] = {
     "spec_version": 1,
@@ -77,7 +73,7 @@ class _UnbuiltEngine:
     """Placeholder engine.
 
     ``create_app`` compiles the plans but never enters the app lifespan, which
-    is where ``AgentRuntime`` builds engines, so nothing here is instantiated.
+    is where ``AgentHost`` builds engines, so nothing here is instantiated.
     """
 
     def __init__(self) -> None:
@@ -85,7 +81,7 @@ class _UnbuiltEngine:
 
 
 class _EngineProvider:
-    """Smallest provider ``resolve_engine_provider`` accepts."""
+    """Smallest provider ``AiConfig.resolve_engine_plugin`` accepts."""
 
     LOOM_AI_ENGINE_API = 2
 
@@ -97,41 +93,22 @@ class _EngineProvider:
         return frozenset({"usecase"})
 
 
-class _FakeDist:
-    def __init__(self, name: str) -> None:
-        self.name = name
-
-
-class _FakeEntryPoint:
-    def __init__(self) -> None:
-        self.name = _ENGINE_NAME
-        self.group = _GROUP
-        self.dist = _FakeDist("loom-agentsonly-tests")
-
-    def load(self) -> object:
-        return _EngineProvider
-
-
-class _FakeEntryPoints:
-    """Fakes ``_GROUP`` only; every other group hits the real registrations.
-
-    ``create_app`` also resolves the persistence backend (``stores.default.backend:
-    none``) through the same loader, so a fake that blinds every group would
-    make that lookup fail too.
-    """
-
-    def select(self, *, group: str) -> Sequence[object]:
-        if group == _GROUP:
-            return (_FakeEntryPoint(),)
-        return tuple(_real_entry_points().select(group=group))
+ENGINE = EntryPoint(_ENGINE_NAME, f"{__name__}:_EngineProvider", _GROUP)
 
 
 def _write_project(root: Path) -> str:
-    """Write the ``agentsonly`` package, one agent artifact and the YAML config."""
+    """Write the package, its engine registration, one agent and the YAML config."""
     package = root / "agentsonly"
     package.mkdir()
     (package / "__init__.py").write_text("", encoding="utf-8")
-    (package / "manifest.py").write_text('AGENTS = ["agents/*.yaml"]\n', encoding="utf-8")
+    dist_info = root / "agentsonly-0.1.0.dist-info"
+    dist_info.mkdir()
+    (dist_info / "METADATA").write_text(
+        "Metadata-Version: 2.1\nName: agentsonly\nVersion: 0.1.0\n", encoding="utf-8"
+    )
+    (dist_info / "entry_points.txt").write_text(
+        f"[{ENGINE.group}]\n{ENGINE.name} = {ENGINE.value}\n", encoding="utf-8"
+    )
     agents = root / "agents"
     agents.mkdir()
     (agents / f"{_AGENT}.yaml").write_text(yaml.safe_dump(_AGENT_SPEC), encoding="utf-8")
@@ -139,10 +116,8 @@ def _write_project(root: Path) -> str:
         "app": {
             "name": "agentsonly-demo",
             "code_path": str(root),
-            "discovery": {
-                "mode": "manifest",
-                "manifest": {"module": _MANIFEST_MODULE},
-            },
+            "packages": ["agentsonly"],
+            "agents": ["agents/*.yaml"],
         },
         "stores": {"default": {"backend": "none"}},
         "ai": {
@@ -156,18 +131,19 @@ def _write_project(root: Path) -> str:
 
 
 def _assert_block_effective() -> None:
+    """Verify the blocked dependency prevents loading the SQLAlchemy store schema."""
     try:
-        import loom.core.backend  # noqa: F401
+        import loom.stores.sqlalchemy.schema  # noqa: F401
     except ModuleNotFoundError:
         return
-    raise RuntimeError("loom.core.backend imported although sqlalchemy is blocked")
+    raise RuntimeError("the SQLAlchemy model compiler imported although sqlalchemy is blocked")
 
 
-def main() -> int:
-    root = Path(tempfile.mkdtemp(prefix="loom-agentsonly-"))
+def main(root: Path) -> int:
+    """Run the agents-only boot probe in a fresh interpreter."""
     try:
-        entrypoints_module.entry_points = _FakeEntryPoints  # type: ignore[attr-defined]
         config_path = _write_project(root)
+        sys.path.insert(0, str(root))
         app = create_app(config_path)
         if app is None:
             raise RuntimeError("create_app returned no application")
@@ -175,11 +151,9 @@ def main() -> int:
     except Exception:
         traceback.print_exc()
         return 1
-    finally:
-        shutil.rmtree(root, ignore_errors=True)
     print(SENTINEL)
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(Path(sys.argv[1])))

@@ -7,14 +7,15 @@ from typing import Any, Generic, TypeVar
 import pytest
 
 from loom.core.engine.compiler import UseCaseCompiler
-from loom.core.engine.executor import RuntimeExecutor
+from loom.core.engine.executor import UseCaseExecutor
 from loom.core.execution import ExecutionKinds, Kind
 from loom.core.identity import Identity
-from loom.core.use_case.kinds import AGENT, CALLER, MCP, declare_kinds
+from loom.core.use_case.kinds import AGENT, CALLER, MCP, UseCaseKinds
 from loom.core.use_case.markers import Agent, Caller, Exists, Input, Load, LoadById, Mcp, Query
 from loom.core.use_case.use_case import UseCase
+from loom.testing import make
 
-_ACME = Identity(subject="acme-alice", mechanism="test")
+_ACME = make(Identity, subject="acme-alice", mechanism="test")
 _T = TypeVar("_T")
 ACME = Kind("acme")
 
@@ -85,14 +86,14 @@ class TestTheKindsRegistry:
         marker = AcmeMarker()
         assert not kinds.is_bound(ACME)
 
-        kinds.bind(ACME, resolver)
+        kinds.register(ACME, resolver)
 
         assert kinds.is_bound(ACME)
         assert kinds.resolve(ACME, marker, int) == "acme-handle"
         assert resolver.calls == [(marker, int)]
         another = AcmeRecordingResolver()
         with pytest.raises(RuntimeError, match="already bound"):
-            kinds.bind(ACME, another)
+            kinds.register(ACME, another)
 
     def test_called_classes_are_plain_classes_and_nothing_by_default(self) -> None:
         calling = Kind("acme-call", called_classes=lambda annotation: (AcmeMarker,))
@@ -113,21 +114,21 @@ class TestTheKindsRegistry:
     )
     def test_use_case_kinds_refuse_every_input_marker(self, marker: object) -> None:
         kinds = ExecutionKinds()
-        declare_kinds(kinds)
+        UseCaseKinds(kinds).declare()
 
         assert "input of execute" in (kinds.refusal_for(marker) or "")
         assert kinds.kind_for(marker, Any) is None
 
     def test_use_case_kinds_declare_the_caller_as_not_singleton_safe(self) -> None:
         kinds = ExecutionKinds()
-        declare_kinds(kinds)
+        UseCaseKinds(kinds).declare()
 
         assert kinds.kind_for(Caller(), Identity) is CALLER
         assert not CALLER.singleton_safe
 
     def test_ai_kinds_declare_the_agent_and_mcp_markers(self) -> None:
         kinds = ExecutionKinds()
-        declare_kinds(kinds)
+        UseCaseKinds(kinds).declare()
 
         assert kinds.kind_for(Agent("acme-triage"), Any) is AGENT
         assert kinds.kind_for(Mcp("acme-docs", include=["search"]), Any) is MCP
@@ -136,7 +137,7 @@ class TestTheKindsRegistry:
         calls: list[str] = []
         compiler = UseCaseCompiler()
         plan = compiler.compile(AcmeMixedUseCase)
-        executor = RuntimeExecutor(compiler)
+        executor = UseCaseExecutor(compiler)
         executor.bind_agent_resolver(AcmeNamedResolver(calls, "name"))
         executor.bind_mcp_resolver(AcmeNamedResolver(calls, "server"))
 

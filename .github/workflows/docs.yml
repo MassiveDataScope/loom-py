@@ -26,18 +26,9 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # A release PR carries a version bump and nothing else, and it is the only way
-  # CHANGELOG.md, pyproject.toml and uv.lock reach master. Validating it is not
-  # possible and not useful: the branch and the PR are pushed with GITHUB_TOKEN,
-  # so any run queued against them sits waiting for manual approval and expires
-  # unapproved — a red check nobody can turn green. Worse, the release helper
-  # merges only when every check that reported has passed, so an expired run that
-  # concludes before the helper polls blocks the release outright. Skipping is
-  # what the helper already documents as the normal state. The code the bump
-  # describes was validated in the pull requests that composed it.
   build:
-    if: ${{ !startsWith(github.head_ref, 'docs/release-') }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     # contents: read is scoped here — build does not need pages or id-token.
     permissions:
       contents: read
@@ -48,12 +39,12 @@ jobs:
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.11"
+          python-version: "3.12"
 
-      # Wheels only, so no sdist setup script runs while installing uv.
-      - name: Install uv
-        run: |
-          pip install --only-binary :all: "uv==0.10.2"
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          version: "0.10.2"
+          enable-cache: false
 
       # --frozen forces the committed uv.lock resolution and the documentation
       # toolchain is pinned to exact versions.
@@ -87,6 +78,7 @@ jobs:
   deploy:
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     # Only deploy on push to master, not on PRs.
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     # pages: write + id-token: write are required for OIDC-based Pages deployment.

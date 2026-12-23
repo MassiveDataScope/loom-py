@@ -9,10 +9,12 @@ from __future__ import annotations
 import glob
 import os
 import posixpath
+import sys
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
 from loom.core.config.errors import ConfigError
+from loom.core.config.keys import INTERPOLATION
 
 _CLOUD_SCHEMES = frozenset({"s3", "gs", "gcs", "abfss", "abfs", "az", "r2", "memory"})
 _CONFIG_SUFFIXES = frozenset({".yaml", ".yml"})
@@ -33,8 +35,8 @@ def is_cloud_uri(uri: str) -> bool:
 def read_text(uri: str) -> str:
     """Return the UTF-8 text of a local file or a cloud object.
 
-    The one reader behind :func:`~loom.core.config.load_config` and the
-    ``file`` resolver, so both accept the same paths and schemes. Errors
+    The YAML loader and the ``file`` resolver share this reader, so both
+    accept the same paths and schemes. Errors
     propagate unchanged: each caller decides what its message may carry.
 
     Args:
@@ -104,7 +106,24 @@ def failure_detail(exc: BaseException, label: str) -> str:
     Returns:
         ``str(exc)`` for a plain label, the exception class name otherwise.
     """
-    return type(exc).__name__ if "${" in label else str(exc)
+    return type(exc).__name__ if INTERPOLATION in label else str(exc)
+
+
+def parse_failure_detail(exc: Exception) -> str:
+    """Describe a parse failure using only its type and YAML line and column.
+
+    Look up parser types only in already loaded modules. Never read
+    ``str(exc)``, ``problem``, or ``full_key``.
+    """
+    grammar_error = getattr(sys.modules.get("omegaconf.errors"), "GrammarParseError", ())
+    if isinstance(exc, grammar_error):
+        return "a value holds a malformed ${...} placeholder"
+    marked_yaml_error = getattr(sys.modules.get("yaml.error"), "MarkedYAMLError", ())
+    if isinstance(exc, marked_yaml_error):
+        mark = getattr(exc, "problem_mark", None)
+        if mark is not None:
+            return f"invalid YAML at line {mark.line + 1}, column {mark.column + 1}"
+    return type(exc).__name__
 
 
 def expand_include(pattern: str, label: str) -> list[str]:

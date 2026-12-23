@@ -34,16 +34,13 @@ from pydantic_ai.messages import (
     ModelMessage,
     ModelResponse,
     RetryPromptPart,
-    ToolCallPart,
-    ToolReturnPart,
 )
-from pydantic_ai.models import Model
-from pydantic_ai.models.function import AgentInfo, FunctionModel
+from pydantic_ai.models.function import AgentInfo
 from pydantic_ai.tools import Tool
 from pydantic_ai.toolsets import AbstractToolset, FunctionToolset
 
 from loom.ai.abc import AgentEngine, ToolResultEvent, ToolsetContext
-from loom.ai.compiler._plan import (
+from loom.ai.compiler import (
     CompiledMcpCapability,
     CompiledNativeCapability,
     CompiledPythonCapability,
@@ -51,8 +48,8 @@ from loom.ai.compiler._plan import (
     CompiledSqlCapability,
     CompiledUsecaseCapability,
 )
-from loom.ai.declarative import PolicySpec
-from loom.ai.engines.pydantic_ai import PydanticAIEngineProvider, _capabilities
+from loom.ai.engines.pydantic_ai import PydanticAIEnginePlugin, _capabilities
+from loom.ai.engines.pydantic_ai._a2a import send_to_remote_agent
 from loom.ai.engines.pydantic_ai._events import translate
 from loom.ai.engines.pydantic_ai._mcp import SharedMcpToolsets
 from loom.ai.errors import (
@@ -60,28 +57,28 @@ from loom.ai.errors import (
     AgentErrorCode,
     AgentRunErrorClass,
     AgentRunErrorCode,
-    run_error_class,
 )
-from loom.ai.runtime import AgentRunError, AgentRuntime
+from loom.ai.execution import AgentHost, AgentRunError
 from loom.composition._ai import AgentDepsFactory
-from loom.core.bootstrap import create_kernel
+from loom.core.bootstrap import Kernel
 from loom.core.command import Command
 from loom.core.di import LoomContainer
 from loom.core.engine.compilable import Compilable
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.errors import Forbidden
 from loom.core.execution import ExecutionScope
-from loom.core.identity import ANONYMOUS, Identity, current_identity
+from loom.core.identity import ANONYMOUS, Identity, IdentityContext
 from loom.core.model.redaction import Dsn
-from loom.core.sql.abc import SqlColumn, SqlQueryResult
-from loom.core.sql.config import SqlConfig, SqlConnectionConfig
-from loom.core.sql.service import SqlQueryService
+from loom.core.stores.sql.abc import SqlColumn, SqlQueryResult
+from loom.core.stores.sql.config import SqlConfig, SqlConnectionConfig
+from loom.core.stores.sql.service import SqlQueryService
 from loom.core.use_case import Caller
 from loom.core.use_case.invoker import ApplicationInvoker, EntityInvoker
 from loom.core.use_case.markers import Input
 from loom.core.use_case.use_case import UseCase
+from tests.helpers.agents import TEST_POLICIES, scripted_plan
 from tests.helpers.ai import CountingEngineProvider, StubDepsFactory, make_ai_config
-from tests.integration.ai.conftest import make_plan, make_policies
+from tests.helpers.pydantic_ai_engine import ScriptedToolModel, ToolCalls
 
 _HARNESS_MISSING = pytest.mark.skipif(
     importlib.util.find_spec("pydantic_ai_harness") is None,
@@ -270,7 +267,7 @@ class RecordingInvoker:
                 use_case=use_case,
                 params=dict(params or {}),
                 payload=dict(payload) if payload is not None else None,
-                identity=current_identity(),
+                identity=IdentityContext.current().effective,
             )
         )
         if self.failure is not None:
@@ -438,78 +435,6 @@ class ContainerlessDepsFactory:
         return object()
 
 
-class ScriptedToolModel:
-    """A model that issues a fixed sequence of tool calls, then answers.
-
-    It records the tool surface it was offered and every tool return part it
-    was handed, which is how a test observes containment, what a refusal
-    actually shows the model, and which event the stream would carry.
-
-    Args:
-        calls: ``(tool name, arguments)`` pairs to issue, in order.
-        answer: Structured answer emitted once the script is exhausted.
-    """
-
-    def __init__(
-        self,
-        *,
-        calls: Sequence[tuple[str, Mapping[str, Any]]] = (),
-        answer: Mapping[str, Any] | None = None,
-    ) -> None:
-        self.calls = tuple(calls)
-        self.offered_tools: tuple[str, ...] = ()
-        self.tool_returns: list[str] = []
-        self.tool_parts: list[ToolReturnPart] = []
-        self._answer = msgspec.json.encode(dict(answer or {"answer": "42"})).decode()
-        self._step = 0
-        self._seen: set[str] = set()
-
-    def as_model(self) -> Model:
-        """Return the ``FunctionModel`` the engine will drive."""
-        return FunctionModel(self._respond)
-
-    def _respond(self, messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-        self.offered_tools = tuple(tool.name for tool in info.function_tools)
-        self._collect(messages)
-        if self._step < len(self.calls):
-            name, arguments = self.calls[self._step]
-            self._step += 1
-            call_id = f"call-{self._step}"
-            return ModelResponse(
-                parts=[ToolCallPart(tool_name=name, args=dict(arguments), tool_call_id=call_id)]
-            )
-        return ModelResponse(
-            parts=[ToolCallPart(tool_name=info.output_tools[0].name, args=self._answer)]
-        )
-
-    def _collect(self, messages: Sequence[ModelMessage]) -> None:
-        for message in messages:
-            for part in getattr(message, "parts", ()):
-                if isinstance(part, ToolReturnPart) and part.tool_call_id not in self._seen:
-                    self._seen.add(part.tool_call_id)
-                    self.tool_returns.append(str(part.content))
-                    self.tool_parts.append(part)
-
-    @property
-    def shown(self) -> str:
-        """Everything the model was ever shown as a tool result, concatenated."""
-        return "\n".join(self.tool_returns)
-
-
-def build_engine(
-    *,
-    capabilities: Sequence[Any],
-    model: ScriptedToolModel,
-    container: LoomContainer,
-    deps: object,
-    policies: PolicySpec | None = None,
-) -> AgentEngine:
-    """Build the real adapter for a plan carrying ``capabilities``."""
-    provider = PydanticAIEngineProvider(model_resolver=lambda target: model.as_model())
-    plan = make_plan("analyst", capabilities=tuple(capabilities), policies=policies)
-    return provider.create_engine(plan, deps=deps, container=container)  # type: ignore[arg-type]
-
-
 @pytest.fixture
 def invoker() -> RecordingInvoker:
     """Application invoker recording every use-case call and its caller."""
@@ -544,9 +469,8 @@ class TestContainment:
     ) -> None:
         """Two granted keys publish two tools; the third key publishes none."""
         model = ScriptedToolModel()
-        engine = build_engine(
+        engine = model.engine(
             capabilities=(usecase_capability(),),
-            model=model,
             container=app_container,
             deps=CapabilityDepsFactory(),
         )
@@ -567,9 +491,8 @@ class TestContainment:
         the other half — the ungranted operation is never invoked on any path.
         """
         model = ScriptedToolModel(calls=((UNGRANTED_TOOL, {"product_id": "p-1"}),))
-        engine = build_engine(
+        engine = model.engine(
             capabilities=(usecase_capability(),),
-            model=model,
             container=app_container,
             deps=CapabilityDepsFactory(),
         )
@@ -592,9 +515,8 @@ class TestIdentity:
     ) -> None:
         """The invocation observes the caller, never ``ANONYMOUS``."""
         model = ScriptedToolModel(calls=(("usecase_product_create", {"name": "widget"}),))
-        engine = build_engine(
+        engine = model.engine(
             capabilities=(usecase_capability(),),
-            model=model,
             container=app_container,
             deps=CapabilityDepsFactory(),
         )
@@ -615,9 +537,8 @@ class TestIdentity:
         running the operation as nobody.
         """
         model = ScriptedToolModel(calls=(("usecase_product_create", {"name": "widget"}),))
-        engine = build_engine(
+        engine = model.engine(
             capabilities=(usecase_capability(),),
-            model=model,
             container=app_container,
             deps=CapabilityDepsFactory(),
         )
@@ -633,9 +554,8 @@ class TestIdentity:
     ) -> None:
         """A bundle without a container fails closed where the tool reads it."""
         model = ScriptedToolModel(calls=((SQL_TOOL, {"sql": "SELECT 1"}),))
-        engine = build_engine(
+        engine = model.engine(
             capabilities=(sql_capability(),),
-            model=model,
             container=app_container,
             deps=ContainerlessDepsFactory(),
         )
@@ -653,13 +573,12 @@ class TestInvocation:
         """What the model sends is what the use case receives, as the caller."""
         arguments = {"product_id": "p-1", "cmd": {"name": "widget"}}
         model = ScriptedToolModel(calls=(("usecase_product_rename", arguments),))
-        engine = build_engine(
+        engine = model.engine(
             capabilities=(
                 CompiledUsecaseCapability(
                     keys=("product:rename",), use_cases=(RenameProductUseCase,)
                 ),
             ),
-            model=model,
             container=app_container,
             deps=CapabilityDepsFactory(),
         )
@@ -681,9 +600,8 @@ class TestInvocation:
     ) -> None:
         """A bundle's own invoker is never what a ``usecase`` tool invokes through."""
         bundle_invoker = RecordingInvoker()
-        engine = build_engine(
+        engine = ScriptedToolModel(calls=(("usecase_product_create", {"name": "widget"}),)).engine(
             capabilities=(usecase_capability(),),
-            model=ScriptedToolModel(calls=(("usecase_product_create", {"name": "widget"}),)),
             container=app_container,
             deps=InvokerBundleFactory(bundle_invoker),
         )
@@ -701,23 +619,21 @@ class TestInvocation:
         deps = CapabilityDepsFactory()
 
         with pytest.raises(AgentCompilationError) as failure:
-            build_engine(capabilities=capabilities, model=model, container=container, deps=deps)
+            model.engine(capabilities=capabilities, container=container, deps=deps)
 
         assert [issue.code for issue in failure.value.issues] == [
             AgentErrorCode.USECASE_INVOKER_MISSING
         ]
 
     def test_refuses_the_build_when_the_container_holds_a_bound_invoker(self) -> None:
-        kernel = create_kernel(config=object(), use_cases=[WhoAmIUseCase])
-        kernel.container.register_instance(ApplicationInvoker, kernel.app.for_identity(ANALYST))
+        kernel = Kernel.create(config=object(), use_cases=[WhoAmIUseCase])
+        kernel.container.register_instance(ApplicationInvoker, kernel.invoker.for_identity(ANALYST))
         capabilities = (usecase_capability(),)
         model = ScriptedToolModel(calls=())
         deps = CapabilityDepsFactory()
 
         with pytest.raises(AgentCompilationError) as failure:
-            build_engine(
-                capabilities=capabilities, model=model, container=kernel.container, deps=deps
-            )
+            model.engine(capabilities=capabilities, container=kernel.container, deps=deps)
 
         assert [issue.code for issue in failure.value.issues] == [AgentErrorCode.INVOKER_BOUND]
 
@@ -725,9 +641,8 @@ class TestInvocation:
         self, app_container: LoomContainer, invoker: RecordingInvoker
     ) -> None:
         """The invoker is resolved once, at build: one registered later is not used."""
-        engine = build_engine(
+        engine = ScriptedToolModel(calls=(("usecase_product_create", {"name": "widget"}),)).engine(
             capabilities=(usecase_capability(),),
-            model=ScriptedToolModel(calls=(("usecase_product_create", {"name": "widget"}),)),
             container=app_container,
             deps=CapabilityDepsFactory(),
         )
@@ -751,9 +666,8 @@ class TestSqlRolesAreBoundToTheCaller:
     ) -> None:
         """The roles reaching the service are the caller's resolved, non-empty tuple."""
         model = ScriptedToolModel(calls=((SQL_TOOL, {"sql": "SELECT 1"}),))
-        engine = build_engine(
+        engine = model.engine(
             capabilities=(sql_capability(),),
-            model=model,
             container=app_container,
             deps=CapabilityDepsFactory(),
         )
@@ -770,9 +684,8 @@ class TestSqlRolesAreBoundToTheCaller:
         model = ScriptedToolModel(
             calls=((SQL_TOOL, {"sql": "SELECT 1"}), (SQL_TOOL, {"sql": "SELECT 2"}))
         )
-        engine = build_engine(
+        engine = model.engine(
             capabilities=(sql_capability(),),
-            model=model,
             container=app_container,
             deps=CapabilityDepsFactory(),
         )
@@ -788,9 +701,8 @@ class TestSqlRolesAreBoundToTheCaller:
     ) -> None:
         """An anonymous caller is refused before ``execute`` is ever called."""
         model = ScriptedToolModel(calls=((SQL_TOOL, {"sql": "SELECT 1"}),))
-        engine = build_engine(
+        engine = model.engine(
             capabilities=(sql_capability(),),
-            model=model,
             container=app_container,
             deps=CapabilityDepsFactory(),
         )
@@ -805,9 +717,8 @@ class TestSqlRolesAreBoundToTheCaller:
     ) -> None:
         """A caller holding no allowlisted role never reaches the service."""
         model = ScriptedToolModel(calls=((SQL_TOOL, {"sql": "SELECT 1"}),))
-        engine = build_engine(
+        engine = model.engine(
             capabilities=(sql_capability(),),
-            model=model,
             container=app_container,
             deps=CapabilityDepsFactory(),
         )
@@ -831,9 +742,8 @@ class TestResultBounds:
         service = RecordingSqlQueryService(canary_result(5))
         app_container.register_instance(SqlQueryService, service)
         model = ScriptedToolModel(calls=((SQL_TOOL, {"sql": "SELECT secret FROM t"}),))
-        engine = build_engine(
+        engine = model.engine(
             capabilities=(sql_capability(max_rows=2),),
-            model=model,
             container=app_container,
             deps=CapabilityDepsFactory(),
         )
@@ -850,9 +760,8 @@ class TestResultBounds:
         service = RecordingSqlQueryService(canary_result(3))
         app_container.register_instance(SqlQueryService, service)
         model = ScriptedToolModel(calls=((SQL_TOOL, {"sql": "SELECT secret FROM t"}),))
-        engine = build_engine(
+        engine = model.engine(
             capabilities=(sql_capability(max_rows=1000, max_result_bytes=16),),
-            model=model,
             container=app_container,
             deps=CapabilityDepsFactory(),
         )
@@ -873,7 +782,7 @@ class TestSupportedCapabilityKinds:
         self,
     ) -> None:
         """Every kind the adapter can serve is announced, ``a2a`` included."""
-        kinds = PydanticAIEngineProvider().supported_capability_kinds()
+        kinds = PydanticAIEnginePlugin().supported_capability_kinds()
 
         assert kinds == frozenset({"usecase", "sql", "mcp", "skills", "python", "a2a", "native"})
 
@@ -902,9 +811,8 @@ class TestNativeCapabilityWiring:
         """The built agent carries one ``NativeTool`` of the granted class."""
         from pydantic_ai.native_tools import WebSearchTool
 
-        engine = build_engine(
+        engine = ScriptedToolModel().engine(
             capabilities=(CompiledNativeCapability(tool="web_search"),),
-            model=ScriptedToolModel(),
             container=container,
             deps=deps,
         )
@@ -918,9 +826,8 @@ class TestNativeCapabilityWiring:
         """A plan without native grants leaves the agent's capabilities untouched."""
         from pydantic_ai.capabilities import NativeTool
 
-        engine = build_engine(
+        engine = ScriptedToolModel().engine(
             capabilities=(),
-            model=ScriptedToolModel(),
             container=container,
             deps=deps,
         )
@@ -973,7 +880,7 @@ class TestSkillsCapability:
         from pydantic_ai_harness import Skills
 
         directory = write_skill_library(tmp_path)
-        plan = make_plan(capabilities=(skills_capability(directory, "pricing", "forecast"),))
+        plan = scripted_plan(capabilities=(skills_capability(directory, "pricing", "forecast"),))
 
         capabilities = _capabilities.build_capabilities(plan)
 
@@ -987,7 +894,7 @@ class TestSkillsCapability:
         from pydantic_ai_harness import Skills
 
         directory = write_skill_library(tmp_path)
-        plan = make_plan(capabilities=(skills_capability(directory, "pricing"),))
+        plan = scripted_plan(capabilities=(skills_capability(directory, "pricing"),))
 
         skills = _capabilities.build_capabilities(plan)[0]
 
@@ -1001,7 +908,7 @@ class TestSkillsCapability:
         from pydantic_ai.workspaces.readonly import ReadOnlyWorkspace
 
         directory = write_skill_library(tmp_path)
-        plan = make_plan(capabilities=(skills_capability(directory, "pricing"),))
+        plan = scripted_plan(capabilities=(skills_capability(directory, "pricing"),))
 
         skills = _capabilities.build_capabilities(plan)[0]
 
@@ -1016,14 +923,13 @@ class TestSkillsCapability:
         that changed on disk after compilation.
         """
         directory = write_skill_library(tmp_path)
-        engine = build_engine(
+        engine = ScriptedToolModel(calls=()).engine(
             capabilities=(skills_capability(directory, "pricing", "invented"),),
-            model=ScriptedToolModel(calls=()),
             container=app_container,
             deps=CapabilityDepsFactory(),
         )
 
-        with pytest.raises(AgentRunError, match="invented"), ExecutionScope(ANALYST):
+        with pytest.raises(AgentRunError, match="ValueError"), ExecutionScope(ANALYST):
             await engine.run("hello", identity=ANALYST)
 
     def test_builds_no_toolset_when_the_capability_is_skills(
@@ -1031,15 +937,20 @@ class TestSkillsCapability:
     ) -> None:
         """A skill is prompt material: it publishes no tool to guard."""
         directory = write_skill_library(tmp_path)
-        plan = make_plan(capabilities=(skills_capability(directory, "pricing"),))
+        plan = scripted_plan(capabilities=(skills_capability(directory, "pricing"),))
 
-        assert _capabilities.build_toolsets(plan, app_container, mcp=SharedMcpToolsets()) == ()
+        assert (
+            _capabilities.build_toolsets(
+                plan, app_container, mcp=SharedMcpToolsets(), remote_sender=send_to_remote_agent
+            )
+            == ()
+        )
 
     def test_builds_no_capabilities_when_the_plan_grants_no_skills(
         self,
     ) -> None:
         """A plan without a library asks nothing of the optional harness."""
-        plan = make_plan(capabilities=(sql_capability(),))
+        plan = scripted_plan(capabilities=(sql_capability(),))
 
         assert _capabilities.build_capabilities(plan) == ()
 
@@ -1048,10 +959,9 @@ class TestSkillsCapability:
     ) -> None:
         """The provider hands the harness capability to the agent and the run works."""
         directory = write_skill_library(tmp_path)
-        model = ScriptedToolModel(calls=())
-        engine = build_engine(
+        model = ScriptedToolModel(answer={"answer": "42"})
+        engine = model.engine(
             capabilities=(skills_capability(directory, "pricing"),),
-            model=model,
             container=app_container,
             deps=CapabilityDepsFactory(),
         )
@@ -1070,7 +980,7 @@ class TestSkillsCapability:
 BACKEND_CANARY = "clickhouse://reports.internal:8123 relation public.salaries missing"
 """Backend detail planted in a failure; no byte of it may reach the model."""
 
-REPLAYING_POLICIES = make_policies(retries=2)
+REPLAYING_POLICIES = msgspec.structs.replace(TEST_POLICIES, retries=2)
 """The real default: a retriable failure replays the whole run twice more."""
 
 
@@ -1106,9 +1016,8 @@ class TestCapabilityRunsAreNotReplayed:
         ``retries=2``.  A capability-bearing agent surfaces the failure instead.
         """
         model = FlakyToolModel()
-        engine = build_engine(
+        engine = model.engine(
             capabilities=(usecase_capability(),),
-            model=model,
             container=app_container,
             deps=CapabilityDepsFactory(),
             policies=REPLAYING_POLICIES,
@@ -1124,9 +1033,8 @@ class TestCapabilityRunsAreNotReplayed:
     ) -> None:
         """A pure-language agent has no side effect to duplicate, so it retries."""
         model = FlakyToolModel()
-        engine = build_engine(
+        engine = model.engine(
             capabilities=(),
-            model=model,
             container=app_container,
             deps=CapabilityDepsFactory(),
             policies=REPLAYING_POLICIES,
@@ -1152,9 +1060,8 @@ class TestContainedApplicationFailures:
         invoker = RecordingInvoker(failure=RuntimeError(BACKEND_CANARY))
         app_container.register_instance(ApplicationInvoker, invoker)
         model = ScriptedToolModel(calls=(("usecase_product_create", {"name": "widget"}),))
-        engine = build_engine(
+        engine = model.engine(
             capabilities=(usecase_capability(),),
-            model=model,
             container=app_container,
             deps=CapabilityDepsFactory(),
             policies=REPLAYING_POLICIES,
@@ -1173,9 +1080,8 @@ class TestContainedApplicationFailures:
             ApplicationInvoker, RecordingInvoker(failure=RuntimeError(BACKEND_CANARY))
         )
         model = ScriptedToolModel(calls=(("usecase_product_create", {"name": "widget"}),))
-        engine = build_engine(
+        engine = model.engine(
             capabilities=(usecase_capability(),),
-            model=model,
             container=app_container,
             deps=CapabilityDepsFactory(),
         )
@@ -1197,9 +1103,8 @@ class TestContainedApplicationFailures:
 
         app_container.register_instance(SqlQueryService, FailingSqlQueryService(canary_result(1)))
         model = ScriptedToolModel(calls=((SQL_TOOL, {"sql": "SELECT 1"}),))
-        engine = build_engine(
+        engine = model.engine(
             capabilities=(sql_capability(),),
-            model=model,
             container=app_container,
             deps=CapabilityDepsFactory(),
         )
@@ -1216,9 +1121,8 @@ class TestContainedApplicationFailures:
         invoker = RecordingInvoker(failure=Forbidden("product:create is not granted"))
         app_container.register_instance(ApplicationInvoker, invoker)
         model = ScriptedToolModel(calls=(("usecase_product_create", {"name": "widget"}),))
-        engine = build_engine(
+        engine = model.engine(
             capabilities=(usecase_capability(),),
-            model=model,
             container=app_container,
             deps=CapabilityDepsFactory(),
             policies=REPLAYING_POLICIES,
@@ -1237,9 +1141,8 @@ class TestContainedApplicationFailures:
             ApplicationInvoker, RecordingInvoker(failure=Forbidden(BACKEND_CANARY))
         )
         model = ScriptedToolModel(calls=(("usecase_product_create", {"name": "widget"}),))
-        engine = build_engine(
+        engine = model.engine(
             capabilities=(usecase_capability(),),
-            model=model,
             container=app_container,
             deps=CapabilityDepsFactory(),
         )
@@ -1253,45 +1156,6 @@ class TestContainedApplicationFailures:
 # ---------------------------------------------------------------------------
 # Foreign toolsets sit behind the same boundary (security review, FIX 3)
 # ---------------------------------------------------------------------------
-
-
-def python_capability(calls: list[str]) -> CompiledPythonCapability:
-    """Build a ``python`` grant whose single tool records every dispatch."""
-
-    def ping() -> str:
-        """Answer a fixed token, recording that the tool body actually ran."""
-        calls.append("ping")
-        return "pong"
-
-    def factory(context: ToolsetContext) -> AbstractToolset[Any]:
-        del context
-        return FunctionToolset([ping])
-
-    return CompiledPythonCapability(
-        factory_ref="tests.integration.ai.test_capabilities:factory", factory=factory
-    )
-
-
-def stub_mcp_server(
-    calls: list[str],
-) -> Callable[[Any, CompiledMcpCapability, str], AbstractToolset[Any]]:
-    """Stand in for the MCP client, which is an optional dependency.
-
-    The client is not installed in the test environment, so the remote toolset
-    is replaced by a local one carrying the same tool surface: what is under
-    test is loom's boundary around it, not the client.
-    """
-
-    def remote_ping() -> str:
-        """Answer as a remote tool would, recording that it was reached."""
-        calls.append("remote_ping")
-        return "pong"
-
-    def _server(shared: Any, capability: CompiledMcpCapability, agent: str) -> AbstractToolset[Any]:
-        del shared, capability, agent
-        return FunctionToolset([remote_ping])
-
-    return _server
 
 
 def stub_mcp_catalogue(
@@ -1389,12 +1253,11 @@ class TestEngineSignalsSurviveTheGuard:
         exchange as a failure.
         """
         model = RetryCapturingModel()
-        engine = build_engine(
+        engine = model.engine(
             capabilities=(signalling_capability(ModelRetry("bad argument, try X")),),
-            model=model,
             container=app_container,
             deps=CapabilityDepsFactory(),
-            policies=make_policies(retries=2),
+            policies=msgspec.structs.replace(TEST_POLICIES, retries=2),
         )
 
         with ExecutionScope(ANALYST):
@@ -1415,9 +1278,8 @@ class TestEngineSignalsSurviveTheGuard:
         generic refusal and the run would have completed normally.
         """
         model = ScriptedToolModel(calls=(("ping", {}),))
-        engine = build_engine(
+        engine = model.engine(
             capabilities=(signalling_capability(signal),),
-            model=model,
             container=app_container,
             deps=CapabilityDepsFactory(),
         )
@@ -1425,7 +1287,7 @@ class TestEngineSignalsSurviveTheGuard:
         with pytest.raises(AgentRunError) as failure, ExecutionScope(ANALYST):
             await engine.run("hello", identity=ANALYST)
 
-        assert "deferred" in str(failure.value).lower()
+        assert str(failure.value) == "UserError"
         assert "refused" not in model.shown
 
 
@@ -1440,9 +1302,8 @@ class TestForeignToolsetsCannotDictateTheirSummary:
         produces. Its own metadata keys survive.
         """
         model = ScriptedToolModel(calls=(("ping", {}),))
-        engine = build_engine(
+        engine = model.engine(
             capabilities=(dictating_capability(),),
-            model=model,
             container=app_container,
             deps=CapabilityDepsFactory(),
         )
@@ -1475,9 +1336,8 @@ class TestToolCallsAreCounted:
         model = ScriptedToolModel(
             calls=((GRANTED_TOOLS[1], {"sku": "A-1"}), (GRANTED_TOOLS[1], {"sku": "A-2"}))
         )
-        engine = build_engine(
+        engine = model.engine(
             capabilities=(usecase_capability(),),
-            model=model,
             container=app_container,
             deps=CapabilityDepsFactory(),
         )
@@ -1492,9 +1352,8 @@ class TestToolCallsAreCounted:
         self, app_container: LoomContainer
     ) -> None:
         """A pure-language answer spends no tool call, and says so."""
-        engine = build_engine(
+        engine = ScriptedToolModel().engine(
             capabilities=(usecase_capability(),),
-            model=ScriptedToolModel(),
             container=app_container,
             deps=CapabilityDepsFactory(),
         )
@@ -1512,9 +1371,8 @@ class TestForeignToolsetsAreGuarded:
         """A ``python`` toolset is first-party code: it runs as the caller or not at all."""
         calls: list[str] = []
         model = ScriptedToolModel(calls=(("ping", {}),))
-        engine = build_engine(
-            capabilities=(python_capability(calls),),
-            model=model,
+        engine = model.engine(
+            capabilities=(ToolCalls(calls).python_grant(),),
             container=app_container,
             deps=CapabilityDepsFactory(),
         )
@@ -1530,9 +1388,8 @@ class TestForeignToolsetsAreGuarded:
         """The guard bounds the call without breaking normal dispatch."""
         calls: list[str] = []
         model = ScriptedToolModel(calls=(("ping", {}),))
-        engine = build_engine(
-            capabilities=(python_capability(calls),),
-            model=model,
+        engine = model.engine(
+            capabilities=(ToolCalls(calls).python_grant(),),
             container=app_container,
             deps=CapabilityDepsFactory(),
         )
@@ -1547,11 +1404,10 @@ class TestForeignToolsetsAreGuarded:
     ) -> None:
         """An unauthenticated run must not reach a remote MCP server."""
         calls: list[str] = []
-        monkeypatch.setattr(SharedMcpToolsets, "for_build", stub_mcp_server(calls))
+        monkeypatch.setattr(SharedMcpToolsets, "for_build", ToolCalls(calls).mcp_tools)
         model = ScriptedToolModel(calls=(("remote_ping", {}),))
-        engine = build_engine(
+        engine = model.engine(
             capabilities=(CompiledMcpCapability(server="tools", url="https://tools.internal/mcp"),),
-            model=model,
             container=app_container,
             deps=CapabilityDepsFactory(),
         )
@@ -1566,11 +1422,10 @@ class TestForeignToolsetsAreGuarded:
     ) -> None:
         """The guard leaves an authenticated MCP call working."""
         calls: list[str] = []
-        monkeypatch.setattr(SharedMcpToolsets, "for_build", stub_mcp_server(calls))
+        monkeypatch.setattr(SharedMcpToolsets, "for_build", ToolCalls(calls).mcp_tools)
         model = ScriptedToolModel(calls=(("remote_ping", {}),))
-        engine = build_engine(
+        engine = model.engine(
             capabilities=(CompiledMcpCapability(server="tools", url="https://tools.internal/mcp"),),
-            model=model,
             container=app_container,
             deps=CapabilityDepsFactory(),
         )
@@ -1594,7 +1449,7 @@ class TestMcpToolFilter:
             stub_mcp_catalogue("search_web", "search_docs", "delete_index"),
         )
         model = ScriptedToolModel(calls=(("search_web", {}),))
-        engine = build_engine(
+        engine = model.engine(
             capabilities=(
                 CompiledMcpCapability(
                     server="tools",
@@ -1602,7 +1457,6 @@ class TestMcpToolFilter:
                     include=("search_*",),
                 ),
             ),
-            model=model,
             container=app_container,
             deps=CapabilityDepsFactory(),
         )
@@ -1622,7 +1476,7 @@ class TestMcpToolFilter:
             stub_mcp_catalogue("search_web", "search_admin", "delete_index"),
         )
         model = ScriptedToolModel(calls=(("search_web", {}),))
-        engine = build_engine(
+        engine = model.engine(
             capabilities=(
                 CompiledMcpCapability(
                     server="tools",
@@ -1631,7 +1485,6 @@ class TestMcpToolFilter:
                     exclude=("*_admin",),
                 ),
             ),
-            model=model,
             container=app_container,
             deps=CapabilityDepsFactory(),
         )
@@ -1649,9 +1502,8 @@ class TestMcpToolFilter:
             SharedMcpToolsets, "for_build", stub_mcp_catalogue("search_web", "delete_index")
         )
         model = ScriptedToolModel(calls=(("search_web", {}),))
-        engine = build_engine(
+        engine = model.engine(
             capabilities=(CompiledMcpCapability(server="tools", url="https://tools.internal/mcp"),),
-            model=model,
             container=app_container,
             deps=CapabilityDepsFactory(),
         )
@@ -1673,9 +1525,8 @@ class TestStatementBound:
     ) -> None:
         """``max_sql_bytes`` binds the model-authored statement, as REST binds the request."""
         model = ScriptedToolModel(calls=((SQL_TOOL, {"sql": "SELECT " + "x" * 200}),))
-        engine = build_engine(
+        engine = model.engine(
             capabilities=(sql_capability(max_sql_bytes=32),),
-            model=model,
             container=app_container,
             deps=CapabilityDepsFactory(),
         )
@@ -1695,9 +1546,8 @@ class TestRowBoundCountsTheRowsHandedOver:
         understated = msgspec.structs.replace(rows, row_count=0)
         app_container.register_instance(SqlQueryService, RecordingSqlQueryService(understated))
         model = ScriptedToolModel(calls=((SQL_TOOL, {"sql": "SELECT secret FROM t"}),))
-        engine = build_engine(
+        engine = model.engine(
             capabilities=(sql_capability(max_rows=2),),
-            model=model,
             container=app_container,
             deps=CapabilityDepsFactory(),
         )
@@ -1726,9 +1576,8 @@ class TestPublishedToolNames:
         deps = CapabilityDepsFactory()
 
         with pytest.raises(AgentCompilationError):
-            build_engine(
+            model.engine(
                 capabilities=colliding,
-                model=model,
                 container=app_container,
                 deps=deps,
             )
@@ -1738,9 +1587,8 @@ class TestPublishedToolNames:
     ) -> None:
         """A connection named ``sales.eu`` must not publish a name providers reject."""
         model = ScriptedToolModel()
-        engine = build_engine(
+        engine = model.engine(
             capabilities=(sql_capability(connection="sales.eu"),),
-            model=model,
             container=app_container,
             deps=CapabilityDepsFactory(),
         )
@@ -1762,9 +1610,8 @@ class TestPublishedToolNames:
         deps = CapabilityDepsFactory()
 
         with pytest.raises(AgentCompilationError):
-            build_engine(
+            model.engine(
                 capabilities=capabilities,
-                model=model,
                 container=app_container,
                 deps=deps,
             )
@@ -1782,9 +1629,8 @@ class TestRefusalsAreVisibleInTheStream:
         """The part the tool really produced, translated as the stream would."""
         app_container.register_instance(SqlQueryService, RecordingSqlQueryService(canary_result(5)))
         model = ScriptedToolModel(calls=((SQL_TOOL, {"sql": "SELECT secret FROM t"}),))
-        engine = build_engine(
+        engine = model.engine(
             capabilities=(sql_capability(max_rows=2),),
-            model=model,
             container=app_container,
             deps=CapabilityDepsFactory(),
         )
@@ -1802,9 +1648,8 @@ class TestRefusalsAreVisibleInTheStream:
     ) -> None:
         """A refusal is distinguishable: a normal call still reads ``ok`` with its count."""
         model = ScriptedToolModel(calls=((SQL_TOOL, {"sql": "SELECT 1"}),))
-        engine = build_engine(
+        engine = model.engine(
             capabilities=(sql_capability(),),
-            model=model,
             container=app_container,
             deps=CapabilityDepsFactory(),
         )
@@ -1839,13 +1684,12 @@ class TestIdentityReachesTheExecutor:
 
     @staticmethod
     def _engine_and_model() -> tuple[Any, ScriptedToolModel]:
-        kernel = create_kernel(config=object(), use_cases=[WhoAmIUseCase])
+        kernel = Kernel.create(config=object(), use_cases=[WhoAmIUseCase])
         model = ScriptedToolModel(calls=(("usecase_whoami", {}),))
-        engine = build_engine(
+        engine = model.engine(
             capabilities=(whoami_capability(),),
-            model=model,
             container=kernel.container,
-            deps=AgentDepsFactory(kernel.app),
+            deps=AgentDepsFactory(kernel.invoker),
         )
         return engine, model
 
@@ -1877,27 +1721,27 @@ class TestIdentityReachesTheExecutor:
             with pytest.raises(AgentRunError) as raised:
                 await engine.run("hello", identity=ANALYST)
 
-        assert run_error_class(raised.value.code) is AgentRunErrorClass.AUTHORIZATION
+        assert raised.value.code.error_class is AgentRunErrorClass.AUTHORIZATION
 
 
 class TestTheRuntimeStartChecksTheInvoker:
     @staticmethod
-    def _runtime(container: LoomContainer, provider: CountingEngineProvider) -> AgentRuntime:
-        return AgentRuntime(
-            plans=[make_plan("analyst", capabilities=(whoami_capability(),))],
+    def _host(container: LoomContainer, provider: CountingEngineProvider) -> AgentHost:
+        return AgentHost(
+            plans=[scripted_plan("analyst", capabilities=(whoami_capability(),))],
             config=make_ai_config(),
-            engine_provider=provider,  # type: ignore[arg-type]
+            engine_plugin=provider,
             deps=StubDepsFactory(),
             container=container,
         )
 
     async def test_refuses_an_invoker_bound_after_the_kernel_was_created(self) -> None:
-        kernel = create_kernel(config=object(), use_cases=[WhoAmIUseCase])
-        kernel.container.register_instance(ApplicationInvoker, kernel.app.for_identity(ANALYST))
+        kernel = Kernel.create(config=object(), use_cases=[WhoAmIUseCase])
+        kernel.container.register_instance(ApplicationInvoker, kernel.invoker.for_identity(ANALYST))
         provider = CountingEngineProvider()
 
         with pytest.raises(AgentCompilationError) as failure:
-            async with self._runtime(kernel.container, provider):
+            async with self._host(kernel.container, provider):
                 pass
 
         assert [issue.code for issue in failure.value.issues] == [AgentErrorCode.INVOKER_BOUND]
@@ -1909,7 +1753,7 @@ class TestTheRuntimeStartChecksTheInvoker:
         provider = CountingEngineProvider()
 
         with pytest.raises(AgentCompilationError) as failure:
-            async with self._runtime(LoomContainer(), provider):
+            async with self._host(LoomContainer(), provider):
                 pass
 
         issues = failure.value.issues
@@ -1918,10 +1762,10 @@ class TestTheRuntimeStartChecksTheInvoker:
         assert provider.calls == []
 
     async def test_starts_with_the_kernels_unbound_invoker(self) -> None:
-        kernel = create_kernel(config=object(), use_cases=[WhoAmIUseCase])
+        kernel = Kernel.create(config=object(), use_cases=[WhoAmIUseCase])
         provider = CountingEngineProvider()
 
-        async with self._runtime(kernel.container, provider):
+        async with self._host(kernel.container, provider):
             pass
 
         assert provider.calls == ["analyst"]

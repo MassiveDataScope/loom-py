@@ -13,7 +13,7 @@ Documented decisions taken while writing these tests:
   at compile and the plan carries exact names. These tests therefore write real
   ``SKILL.md`` packages on disk rather than mocking a listing.
 * ``SQL_CONNECTION_ROLES_UNBOUND`` — semantics anchored on
-  ``loom.core.sql.config.roles_need_identity_binding``: a connection whose
+  ``SqlConnectionConfig.needs_identity_binding``: a connection whose
   ``allowed_roles`` is non-empty needs a verified caller identity to bind a
   subset of the allowlist. An agent whose endpoint opts into
   ``allow_anonymous`` carries no such identity, so granting it that
@@ -220,7 +220,9 @@ class TestSqlResultBoundMissing:
                 type=CapabilitySpec,
             )
 
-    @pytest.mark.parametrize("bound_field", ["max_rows", "max_result_bytes"])
+    @pytest.mark.parametrize(
+        "bound_field", ["max_rows", "max_result_bytes"], ids=["max_rows", "max_result_bytes"]
+    )
     def test_decode_rejects_sql_capability_when_a_bound_is_not_positive(
         self, bound_field: str
     ) -> None:

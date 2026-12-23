@@ -3,6 +3,9 @@
 `loom.etl` is a declarative ETL subsystem with compile-time validation,
 backend-agnostic declarations, and a single runtime entrypoint (`ETLRunner`).
 
+Declare tables as loom models instead of strings with
+[Loom models as ETL tables](etl-models.md).
+
 ## Install
 
 Choose one backend:
@@ -24,15 +27,10 @@ the Python version; on Python 3.13 or later these extras resolve without Spark.
 from datetime import date
 
 import polars as pl
-from loom.etl import (
-    ETLParams,
-    ETLStep,
-    ETLProcess,
-    ETLPipeline,
-    ETLRunner,
-    FromTable,
-    IntoTable,
-)
+from loom.etl.declarative.source import FromTable
+from loom.etl.declarative.target import IntoTable
+from loom.etl.pipeline import ETLParams, ETLStep, ETLProcess, ETLPipeline
+from loom.etl.runner import ETLRunner
 
 
 class DailyParams(ETLParams):
@@ -68,12 +66,17 @@ runner.run(DailyPipeline, DailyParams(run_date=date(2026, 3, 30)))
 
 ```python
 import polars as pl
-from loom.etl import ETLStep, ETLProcess, ETLPipeline, FromFile, FromTable, IntoFile, IntoTable, Format
+from loom.etl.declarative import Format
+from loom.etl.declarative.source import FromFile, FromTable
+from loom.etl.declarative.target import IntoFile, IntoTable
+from loom.etl.pipeline import ETLStep, ETLProcess, ETLPipeline
+
 
 class Payload:
     store: str
     amount: float
     items: int
+
 
 class LoadEvents(ETLStep[DailyParams]):
     events = FromFile("/data/raw/events.csv", format=Format.CSV).parse_json("payload", Payload)
@@ -86,6 +89,7 @@ class LoadEvents(ETLStep[DailyParams]):
             pl.col("payload").struct.field("items").alias("items"),
         )
 
+
 class BuildReport(ETLStep[DailyParams]):
     events = FromTable("staging.events")
     target = IntoFile("/data/exports/daily_report.csv", format=Format.CSV)
@@ -96,17 +100,51 @@ class BuildReport(ETLStep[DailyParams]):
             pl.col("items").sum().alias("item_count"),
         )
 
+
 class ReportProcess(ETLProcess[DailyParams]):
     steps = [LoadEvents, BuildReport]
+
 
 class ReportPipeline(ETLPipeline[DailyParams]):
     processes = [ReportProcess]
 ```
 
+## Where a table lives
+
+`StorageLocator` reads `storage:` once and places each logical table:
+
+1. its `storage.tables` entry: a `path:` is the table's URI; a `ref:` is a
+   catalog table;
+2. else its path under `storage.defaults.table_path` (`raw.orders` is
+   `<uri>/raw/orders`);
+3. else the catalog table named by the ref.
+
+A catalog ref is `schema.table` or `catalog.schema.table`: two or three
+non-empty names, with no spaces around them. The engine that reads the table
+names it:
+
+| Ref | Spark | Polars |
+|---|---|---|
+| `catalog.schema.table` | as is | `uc://catalog.schema.table`, with that catalog's credentials |
+| `schema.table`, route with `catalog:` | `catalog.schema.table` | `uc://catalog.schema.table` |
+| `schema.table`, `default` declared | as is, in the session's current catalog | `uc://default.schema.table` |
+| any other name | as is, in the session's current catalog | `UnplacedTableError` |
+
+A route whose `catalog:` differs from the first part of its 3-part ref is a
+`ConfigError`. Polars needs the catalog it opens a table in declared in
+`storage.catalogs` with a `workspace` and a `token`. The lineage `database:`
+is a Spark destination: its tables are read by name, and Polars refuses it.
+Every route is checked when the config is validated, for the engine of the
+run: Spark when the runner is given a Spark session, else `storage.engine`.
+
+Maintenance opens path tables with delta-rs. A table Spark reads from a catalog
+by name is skipped under `missing_table_policy="skip"` and refused under
+`"error"`.
+
 ## File aliases (FileLocator)
 
 Hard-coding file paths in pipelines couples the logic to the infrastructure.
-Use `FromFile.alias()` / `IntoFile.alias()` to declare a **logical name** and
+Use `FromFile.from_alias()` / `IntoFile.from_alias()` to declare a **logical name** and
 resolve it at runtime through the storage config.
 
 Declare aliases in the `storage.files` block:
@@ -128,11 +166,15 @@ storage:
 Reference them in pipelines using the alias API:
 
 ```python
-from loom.etl import ETLStep, FromFile, IntoFile, Format
+from loom.etl.declarative import Format
+from loom.etl.declarative.source import FromFile
+from loom.etl.declarative.target import IntoFile
+from loom.etl.pipeline import ETLStep
+
 
 class LoadEvents(ETLStep[DailyParams]):
-    events = FromFile.alias("events_raw", format=Format.CSV)
-    target = IntoFile.alias("exports_daily", format=Format.PARQUET)
+    events = FromFile.from_alias("events_raw", format=Format.CSV)
+    target = IntoFile.from_alias("exports_daily", format=Format.PARQUET)
 
     def execute(self, params: DailyParams, *, events: pl.LazyFrame) -> pl.LazyFrame:
         return events
@@ -145,6 +187,7 @@ You can also implement `FileLocator` directly for custom routing strategies:
 
 ```python
 from loom.etl.storage import FileLocator, FileLocation
+
 
 class MyFileLocator:
     def locate(self, name: str) -> FileLocation:
@@ -170,7 +213,7 @@ storage:
   tmp_root: /var/lib/loom/lake/_tmp
 
   temp:
-    root: s3://my-lake/_checkpoints
+    root: s3://my-lake/_temp
     storage_options:
       aws_server_side_encryption: aws:kms
       aws_sse_kms_key_id: alias/loom-temp
@@ -191,12 +234,12 @@ observability:
 Choose exactly one destination. The alternative is `database: ops`.
 
 Server-side encryption declared in `storage.temp.storage_options` is honoured by
-the Polars engine only; with `engine: spark` the checkpoint write goes through
+the Polars engine only; with `engine: spark` the temp write goes through
 Hadoop's S3A, which takes it from `fs.s3a.server-side-encryption-*` on the
 session instead.
 
 ```python
-from loom.etl import ETLRunner
+from loom.etl.runner import ETLRunner
 
 runner = ETLRunner.from_yaml("config/etl.yaml")
 ```
@@ -220,45 +263,54 @@ Full overwrite. Replaces all data in the table.
 ```python
 target = IntoTable("staging.orders").replace()
 # Overwrite schema too:
-target = IntoTable("staging.orders").replace(schema=SchemaMode.OVERWRITE)
+target = IntoTable("staging.orders").replace(schema_mode=SchemaMode.OVERWRITE)
 ```
 
 ### replace\_partitions
 
-Replaces only the partitions **present in the batch**. The writer collects
-the distinct partition values from the frame at write time — no params required.
+Replaces whole **physical partitions**. The table must be partitioned by every
+named column: the write refuses otherwise, and a missing table is created
+partitioned by them. It takes exactly one of two forms.
+
+With column names, it replaces the partitions **present in the batch**: the
+writer collects the distinct partition values from the frame at write time — no
+params required.
 
 ```python
 target = IntoTable("staging.orders").replace_partitions("year", "month")
 ```
 
-Use this for incremental loads where the batch carries its own partition identity
-(e.g. daily runs writing the day's data).
-
-### replace\_partition
-
-Replaces a **specific partition** whose values come from run params. Resolves
-the equality predicate at runtime without collecting from the frame.
+With `values={column: param}`, it replaces that **one partition**, whose
+values come from run params. The equality predicate is resolved at runtime without
+collecting from the frame.
 
 ```python
-from loom.etl import params
+from loom.etl.declarative.expr import params
 
-target = IntoTable("staging.orders").replace_partition(
-    year=params.run_date.year,
-    month=params.run_date.month,
+target = IntoTable("staging.orders").replace_partitions(
+    values={"year": params.run_date.year, "month": params.run_date.month},
 )
 ```
 
-Use this when the partition to replace is known at pipeline design time (e.g.
-reprocessing a single day).
-
-**Difference from `replace_partitions`:**
-
-| | `replace_partitions` | `replace_partition` |
+| | `replace_partitions("year")` | `replace_partitions(values={"year": ...})` |
 |---|---|---|
 | Partition values | Collected from frame | Resolved from params |
 | Collect step | Yes (distinct) | No |
 | Use case | Batch carries its partition | Reprocessing a known partition |
+
+### replace\_by
+
+Replaces the rows whose values of the named columns **appear in the batch**.
+The writer collects the distinct values from the frame and replaces exactly
+those rows; the table need not be partitioned by the columns, and a missing
+table is created unpartitioned.
+
+```python
+target = IntoTable("mart.fact_daily_orders").replace_by("day")
+```
+
+Use this for a table built slice by slice (a fact keyed by day) that is not
+physically partitioned by the slice column.
 
 ### replace\_where
 
@@ -277,13 +329,13 @@ MERGE on key columns. Inserts new rows and updates existing ones.
 ```python
 target = IntoTable("events.orders").upsert(
     keys=("order_id",),
-    partition_cols=("year", "month"),  # strongly recommended for large tables
-    exclude=("created_at",),           # columns excluded from UPDATE SET
-    delete_flag="_deleted",            # optional boolean column; omit to keep update+insert
+    partitions=("year", "month"),  # strongly recommended for large tables
+    never_update=("created_at",),  # columns never updated on match
+    delete_flag="_deleted",  # optional boolean column; omit to keep update+insert
 )
 ```
 
-`partition_cols` is optional but strongly recommended — without it every MERGE
+`partitions` is optional but strongly recommended — without it every MERGE
 forces a full table scan.
 
 `delete_flag` is optional. It names a boolean column of the source frame.
@@ -294,11 +346,11 @@ the delete clause and `NOT coalesce(s.<flag>, false)` on the update and
 insert clauses. The column is removed before schema alignment, including
 `SchemaMode.STRICT`, so it is never written to the target and never appears
 in the update or insert maps. It must exist on the source frame, be boolean,
-must not be a key, a partition column, or listed in `exclude` or `include`,
+must not be a key, a partition column, or listed in `never_update` or `update_only`,
 and must not name a column of the target table. A blank name, or a column
 that breaks one of these rules, raises `UpsertDeleteFlagError` before
-anything is written. A conflict with a key, a partition column, `exclude` or
-`include` declared in a step is caught earlier, when the pipeline compiles,
+anything is written. A conflict with a key, a partition column, `never_update` or
+`update_only` declared in a step is caught earlier, when the pipeline compiles,
 as `ETLCompilationError` with code `UPSERT_DELETE_FLAG_CONFLICT`. The Polars
 writer applies it. Any other writer, including Spark,
 raises `UnsupportedUpsertDeleteFlagError` and does not write. Omitting `delete_flag` (or passing `None`) leaves the MERGE as it is
@@ -328,8 +380,8 @@ already exist: a missing table is a write error, not a create.
 ```python
 target = IntoTable("events.orders").update(
     keys=("order_id",),
-    partition_cols=("year", "month"),  # strongly recommended for large tables
-    include=("status",),               # only these columns are updated
+    partitions=("year", "month"),  # strongly recommended for large tables
+    update_only=("status",),  # only these columns are updated
 )
 ```
 
@@ -343,8 +395,8 @@ SNAPSHOT vs LOG mode, and configuration of boundary columns.
 |---|---|---|
 | `IntoTable(...).append()` | Add rows | Above |
 | `IntoTable(...).replace()` | Full overwrite | Above |
-| `IntoTable(...).replace_partitions(...)` | Replace batch partitions | Above |
-| `IntoTable(...).replace_partition(...)` | Replace known partition | Above |
+| `IntoTable(...).replace_partitions(...)` | Replace physical partitions | Above |
+| `IntoTable(...).replace_by(...)` | Replace rows by batch column values | Above |
 | `IntoTable(...).replace_where(...)` | Predicate-based overwrite | Above |
 | `IntoTable(...).upsert(...)` | Merge by key | Above |
 | `IntoTable(...).update(...)` | Update matches only, never insert | Above |
@@ -358,7 +410,8 @@ SCD Type 2 historification tracks how entity states change over time by creating
 a new row for every meaningful change and closing the previous open row.
 
 ```python
-from loom.etl import IntoHistory, params
+from loom.etl.declarative.expr import params
+from loom.etl.declarative.target import IntoHistory
 
 target = IntoHistory(
     "wh.dim_players",
@@ -545,24 +598,35 @@ If no name matches, `InvalidStageError` is raised.
 For Databricks/Unity Catalog runtime:
 
 ```python
-from loom.etl import ETLRunner
+from loom.etl.runner import ETLRunner
 
 runner = ETLRunner.from_spark(spark)
 ```
 
 This wires Spark reader/writer/catalog automatically.
 
+To get the engine dtype of a loom frame type, call
+`loom.etl.engines.polars.dtype.frame_type_to_polars` or
+`loom.etl.engines.spark.dtype.frame_type_to_spark`.
+
 ## Table maintenance
 
-A `MaintenanceStep` declares vacuum, compaction and Z-Order per table or per
-schema, and `MaintenanceRunner` runs them through delta-rs:
+A `MaintenanceStep` declares vacuum, compaction, Z-Order and log upkeep per
+table or per schema, and `MaintenanceRunner` runs them through delta-rs, in the
+order declared:
 
 ```python
 from loom.etl.maintenance import MaintainSchema, MaintenanceRunner, MaintenanceStep
 
 
 class NightlyMaintenance(MaintenanceStep[None]):
-    operations = [MaintainSchema("raw").vacuum(retention_hours=168, dry_run=False).compact()]
+    operations = [
+        MaintainSchema("raw")
+        .vacuum(retention_hours=168, dry_run=False)
+        .compact()
+        .checkpoint()
+        .clean_log()
+    ]
 
 
 report = MaintenanceRunner.from_config(config).run(NightlyMaintenance)
@@ -597,14 +661,48 @@ maintenance:
 Run it once with `dry_run: true` first: the result lists the files a full
 vacuum would delete.
 
+### Checkpoints and log cleanup
+
+Every commit adds a JSON entry to the table's `_delta_log`, and vacuum,
+compaction and Z-Order commit too. delta-rs writes a checkpoint on its own only
+every `delta.checkpointInterval` commits (100 by default), and readers replay
+every JSON entry since the last one. `checkpoint()` writes one at the current
+version, so a table maintained every night starts the day with no entries to
+replay.
+
+After each commit, delta-rs also deletes the entries older than the table's
+`delta.logRetentionDuration` (30 days by default) that the last checkpoint
+covers, JSON commits and older checkpoints alike. A table nobody writes to any
+more never gets that commit, so its log stays as it is. `clean_log()` deletes
+those entries during maintenance, without waiting for a write. Declaring it
+before `checkpoint()` raises `InvalidValue`; on its own it deletes nothing newer
+than the last checkpoint. A table with `delta.enableExpiredLogCleanup = false`
+keeps its log: `clean_log()` skips it and logs
+`loom.etl.table_log_cleanup_disabled`. Time travel to a version whose entries
+were deleted is no longer possible.
+
+The config-driven block runs them last, in that order:
+
+```yaml
+maintenance:
+  schemas: [raw]
+  vacuum:
+    dry_run: false
+  compact: true
+  checkpoint: true
+  clean_log: true
+```
+
 ### Custom operations
 
 An operation is any class implementing `OpSpec`: a `name` class variable, which
 keys its result in `TableMaintenanceResult.op_results`, and
-`execute(maintainer, uri, location)`, returning a `VacuumResult` or an
-`OptimizeResult` (or a subclass). Each `OperationDeclaration` resolves to one
+`execute(maintainer, location)`, which receives the table's `PathLocation` and returns a `VacuumResult`, an
+`OptimizeResult` or a `LogResult`, or a subclass of one that carries what the op
+reports (`OpResult`). Each `OperationDeclaration` resolves to one
 `MaintenanceSpec(table_ref, ops)` per table, so a declaration that wraps
-another and appends the op to every spec runs it after the declared ones:
+another and appends the op to every spec runs it after the declared ones,
+`clean_log()` included: a new log retention applies from the next run.
 
 ```python
 from dataclasses import dataclass, replace
@@ -614,44 +712,50 @@ from deltalake import DeltaTable
 
 from loom.etl.maintenance import (
     DeltaTableMaintainer,
+    LogResult,
     MaintainSchema,
     MaintenanceSpec,
     MaintenanceStep,
     OperationDeclaration,
-    OptimizeResult,
 )
-from loom.etl.storage import StorageConfig, TableLocation
+from loom.etl.storage import PathLocation, StorageConfig
+
+
+@dataclass
+class RetentionResult(LogResult):
+    retention: str = ""
 
 
 @dataclass(frozen=True)
-class CheckpointSpec:
-    name: ClassVar[str] = "checkpoint"
+class LogRetentionSpec:
+    name: ClassVar[str] = "log_retention"
+    retention: str = "interval 7 days"
 
-    def execute(
-        self, maintainer: DeltaTableMaintainer, uri: str, location: TableLocation
-    ) -> OptimizeResult:
-        DeltaTable(uri, storage_options=location.storage_options).create_checkpoint()
-        return OptimizeResult()
+    def execute(self, maintainer: DeltaTableMaintainer, location: PathLocation) -> RetentionResult:
+        options = location.driver_storage_options()
+        table = DeltaTable(location.uri, storage_options=options)
+        table.alter.set_table_properties({"delta.logRetentionDuration": self.retention})
+        return RetentionResult(version=table.version(), retention=self.retention)
 
 
-class Checkpointed:
+class WithLogRetention:
     def __init__(self, inner: OperationDeclaration) -> None:
         self._inner = inner
 
     def resolve(self, config: StorageConfig) -> list[MaintenanceSpec]:
         return [
-            replace(spec, ops=(*spec.ops, CheckpointSpec()))
+            replace(spec, ops=(*spec.ops, LogRetentionSpec()))
             for spec in self._inner.resolve(config)
         ]
 
 
 class NightlyMaintenance(MaintenanceStep[None]):
-    operations = [Checkpointed(MaintainSchema("raw").vacuum(dry_run=False).compact())]
+    operations = [WithLogRetention(MaintainSchema("raw").vacuum(dry_run=False).compact())]
 ```
 
 An op that fails is recorded as the table's `error`, like a built-in one, and
-the remaining ops of that table are skipped. `VacuumSpec`, `CompactSpec` and
-`ZOrderSpec`, the specs of the built-in ops, are exported too, for a custom
+the remaining ops of that table are skipped. `VacuumSpec`, `CompactSpec`,
+`ZOrderSpec`, `CheckpointSpec` and `CleanLogSpec`, the specs of the built-in ops, are exported too, for a custom
 `DeltaTableMaintainer` backend.
 
 ## Testing ETL steps
@@ -668,7 +772,7 @@ without wiring full storage infrastructure.
 ## File aliases (FileLocator)
 
 Hard-coding file paths in pipelines couples the logic to the infrastructure.
-Use `FromFile.alias()` / `IntoFile.alias()` to declare a **logical name** and
+Use `FromFile.from_alias()` / `IntoFile.from_alias()` to declare a **logical name** and
 resolve it at runtime through the storage config.
 
 Declare aliases in the `storage.files` block:
@@ -690,11 +794,15 @@ storage:
 Reference them in pipelines:
 
 ```python
-from loom.etl import ETLStep, FromFile, IntoFile, Format
+from loom.etl.declarative import Format
+from loom.etl.declarative.source import FromFile
+from loom.etl.declarative.target import IntoFile
+from loom.etl.pipeline import ETLStep
+
 
 class LoadEvents(ETLStep[DailyParams]):
-    events = FromFile.alias("events_raw", format=Format.CSV)
-    target = IntoFile.alias("exports_daily", format=Format.PARQUET)
+    events = FromFile.from_alias("events_raw", format=Format.CSV)
+    target = IntoFile.from_alias("exports_daily", format=Format.PARQUET)
 
     def execute(self, params: DailyParams, *, events: pl.LazyFrame) -> pl.LazyFrame:
         return events
@@ -707,6 +815,7 @@ You can also implement the `FileLocator` protocol directly for custom routing:
 
 ```python
 from loom.etl.storage import FileLocator, FileLocation
+
 
 class MyFileLocator:
     def locate(self, name: str) -> FileLocation:
@@ -755,8 +864,8 @@ includes:
   entry and the declaring file. Circular includes raise `ConfigError` too.
 
 `ETLRunner.from_yaml()` takes one file; explicit layering of several files
-(`load_config("base.yaml", "prod.yaml")`, later overriding earlier) is available on
-`load_config` and `ConfigContext.from_yaml`.
+(`ConfigContext.from_yaml("base.yaml", "prod.yaml")`, later overriding earlier)
+is also available.
 
 ---
 
@@ -799,7 +908,7 @@ and `tables/billing.yaml` contribute to one collection. The loader guards the me
   in '.../orders.yaml'`); a duplicate is never resolved by "last wins";
 - list form in one file and mapping form in another is a `ConfigError`; use one form
   within a composition;
-- files passed explicitly as layers (`load_config("base.yaml", "prod.yaml")`) still
+- files passed explicitly as layers (`ConfigContext.from_yaml("base.yaml", "prod.yaml")`) still
   override by key, as explicit layering always has;
 - the list form is unchanged, including its duplicate-name validation.
 
@@ -946,7 +1055,7 @@ storage:
 ```
 
 ```python
-from loom.etl import ETLRunner
+from loom.etl.runner import ETLRunner
 
 runner = ETLRunner.from_yaml("config/storage.yaml")
 # or, once uploaded: ETLRunner.from_yaml("s3://my-bucket/config/storage.yaml")
@@ -957,8 +1066,8 @@ again in `billing.yaml` fails at load with both file names in the message.
 
 ### Which entry points check duplicates
 
-The by-key merge and its duplicate check are driven by the `keyed=` parameter of
-`load_config` and `ConfigContext.from_yaml`. `ETLRunner.from_yaml()` passes
+The by-key merge and its duplicate check are driven by the `keyed_collections=` parameter of
+`ConfigContext.from_yaml`. `ETLRunner.from_yaml()` passes
 `loom.etl.storage.STORAGE_KEYED_COLLECTIONS`
 (`"storage.tables"`, `"storage.files"`, `"storage.profiles"`). Other consumers that
 want the same guarantees must pass it themselves:
@@ -967,10 +1076,10 @@ want the same guarantees must pass it themselves:
 from loom.core.config import ConfigContext
 from loom.etl.storage import STORAGE_KEYED_COLLECTIONS
 
-ctx = ConfigContext.from_yaml("config/storage.yaml", keyed=STORAGE_KEYED_COLLECTIONS)
+ctx = ConfigContext.from_yaml("config/storage.yaml", keyed_collections=STORAGE_KEYED_COLLECTIONS)
 ```
 
-An entry point that loads the same file **without** `keyed=` (today, a REST or
+An entry point that loads the same file **without** `keyed_collections=` (today, a REST or
 Celery app built with `create_app`) merges `storage.tables` and friends with
 OmegaConf's default deep merge: the last included file wins silently and no
 duplicate is reported. Keep this in mind when one YAML tree is shared between an
@@ -981,32 +1090,38 @@ ETL and an application.
 ## Pluggable config resolvers
 
 `${prefix:key}` placeholders in YAML are filled in at parse time by *resolvers*.
-loom ships two, backed by AWS: `secrets` (Secrets Manager) and `ssm` (SSM
-Parameter Store). `ETLRunner.from_yaml` registers both by default, so a project
-booted through the factory reads a secret with no code beyond the factory call:
+loom ships `secrets`, which reads a secret declared under `secrets` from
+Secrets Manager or SSM Parameter Store (see
+[Secrets by service](../rest/secrets.md)). `ETLRunner.from_yaml` registers it by
+default, so a project booted through the factory reads a secret with no code
+beyond the factory call:
 
 In `config/etl.yaml`:
 
 ```yaml
+secrets:
+  lakehouse_token: {secretsmanager: /prod/lakehouse/token}
+  lakehouse_workspace: {ssm: /prod/lakehouse/workspace}
+
 storage:
   catalogs:
     main:
-      token: ${secrets:/prod/lakehouse/token}
-      workspace: ${ssm:/prod/lakehouse/workspace}
+      token: ${secrets:lakehouse_token}
+      workspace: ${secrets:lakehouse_workspace}
 ```
 
 ```python
-from loom.etl import ETLRunner
+from loom.etl.runner import ETLRunner
 
 runner = ETLRunner.from_yaml("config/etl.yaml")
 ```
 
 The built-in resolvers use boto3's default region and credential chain (the
 environment, an instance or task role, `~/.aws/config`). Nothing talks to AWS
-until a placeholder actually resolves: a YAML without `${secrets:...}` or
-`${ssm:...}` never creates a client and boots without boto3 installed. When a
+until a placeholder actually resolves: a YAML without `${secrets:<name>}`
+never creates a client and boots without boto3 installed. When a
 placeholder does resolve and boto3 is missing, the error names the extra to
-install, `loom-kernel[config-ssm]`.
+install, `loom-kernel[aws]`.
 
 Resolvers run at job startup — secret rotation takes effect on the next run
 without redeployment. Values are fetched once per loaded config object
@@ -1019,7 +1134,8 @@ Pass `resolvers=` to add custom prefixes (Azure Key Vault, HashiCorp Vault, …)
 A resolver is any object with a `name` and a `resolve(key) -> object`:
 
 ```python
-from loom.etl import ETLRunner
+from loom.etl.runner import ETLRunner
+
 
 class VaultResolver:
     name = "vault"
@@ -1029,6 +1145,7 @@ class VaultResolver:
 
     def resolve(self, key: str) -> str:
         return read_vault_secret(self._url, key)
+
 
 runner = ETLRunner.from_yaml(
     "config/etl.yaml",
@@ -1043,33 +1160,28 @@ storage:
       token: ${vault:kv/prod/lakehouse/token}
 ```
 
-Precedence is by name:
+A secret read by a resolver of your own is not closed by service: every
+service that reads the key reads the secret, and the deploy manifest does not
+list it (see [Secrets by service](../rest/secrets.md)).
 
-- A resolver you pass with the same name as a built-in (`secrets`, `ssm`) is
-  the one used. Pin a region that way instead of relying on the default chain:
-
-  ```python
-  from loom.core.config.ssm import SsmResolver
-
-  runner = ETLRunner.from_yaml("config/etl.yaml", resolvers=[SsmResolver(region="eu-west-1")])
-  ```
-
-- A built-in default never replaces a resolver already registered in the
-  process, whether by an earlier factory call or by `load_config`. Calling the
-  factory repeatedly in one process is safe.
-- Resolvers passed explicitly, to a factory or to `load_config`, replace an
-  earlier registration of the same name.
-
-`load_config` itself registers no defaults. When you load YAML by hand, pass
-the resolvers you need; `default_resolvers()` returns loom's built-ins:
+Resolvers passed to a factory or to `ConfigContext.from_yaml` replace an
+earlier registration of the same name. `secrets` is loom's own: every load
+registers it, and a resolver of yours named `secrets` is refused. A secret
+kept in SSM or Secrets Manager is fetched, when it is revealed, by the secret
+reader loom's entry points pass, `loom.connections.aws.AwsSecretReader`. When
+you load YAML by hand, pass one to reveal such secrets, pinning a region if
+you need to:
 
 ```python
-from loom.core.config import default_resolvers, load_config
+from loom.connections.aws import AwsSecretReader, SsmParameterReader
+from loom.core.config import ConfigContext
 
-cfg = load_config("config/etl.yaml", resolvers=default_resolvers())
+config = ConfigContext.from_yaml(
+    "config/etl.yaml", secret_reader=AwsSecretReader(ssm=SsmParameterReader(region="eu-west-1"))
+)
 ```
 
-The same `resolvers=` parameter, with the same defaults and precedence, is on
+The same `resolvers=` parameter is on
 the REST and Celery `create_app` and on `StreamingRunner.from_yaml`.
 
 ---
@@ -1095,19 +1207,20 @@ from loom.prefect.deploy import discover_and_deploy_etls
 
 deployment_ids = discover_and_deploy_etls(
     config="config/etls/*.yaml",
-    work_pool="loom-fargate",   # default; "loom-docker" for local dev
-    env="production",           # picks environments.<env>; default: LOOM_ENV, else production
+    work_pool="loom-fargate",  # default; "loom-docker" for local dev
+    env="production",  # picks environments.<env>; default: LOOM_ENV, else production
 )
 ```
 
 `env` and the keys of `environments` are loom environments: `production`,
-`staging`, `development` or `test`; any other value fails. Each deployment
+`staging`, `development`, `local` or `test`, or an
+[abbreviation](../getting-started/environments.md); any other value fails. Each deployment
 records its environment as the flow's `env` parameter. A run takes its
 environment from the worker's `LOOM_ENV` (else production), and `env` only
 confirms it: a run whose `env` differs fails before any step, so set
 `LOOM_ENV` on each worker to the environment of its deployments. The runner
-takes its logger defaults from that environment and, in production and
-staging, runs the [deploy checks](../getting-started/environments.md).
+takes its logger defaults from that environment and, in a deployed
+one, runs the [deploy checks](../getting-started/environments.md).
 
 Globs follow the rules of [`includes`](#composing-files-with-includes): only
 regular `.yaml` / `.yml` files match, sorted by resolved path, and a pattern
@@ -1128,8 +1241,8 @@ from loom.prefect import deploy_flow
 
 deployment_id = deploy_flow(
     daily_orders,
-    env="production",           # keyword only; default: LOOM_ENV, else production
-    work_pool="loom-fargate",   # used when the YAML sets no work_pool for env
+    env="production",  # keyword only; default: LOOM_ENV, else production
+    work_pool="loom-fargate",  # used when the YAML sets no work_pool for env
 )
 ```
 
@@ -1143,7 +1256,7 @@ The entrypoint is `<source_file>:<attribute>`, relative to the `working_dir`
 job variable (`/app/src` by default), where `attribute` is the flow name with
 `-` replaced by `_` (`daily-orders` → `daily_orders`), or, for a deployment
 not named after its flow, `<flow>__<deployment>` with `-` replaced
-(`market-ads`/`daily` → `market_ads__daily`, see
+(`orders-ledger`/`daily` → `orders_ledger__daily`, see
 [several deployments of one flow](#several-deployments-of-one-flow)). The worker rebuilds the
 flow by importing that attribute from that file, so the module must expose
 it, as a plain attribute or through a module `__getattr__`; a flow assigned
@@ -1159,7 +1272,7 @@ on the deploy host, and an error there raises `ValueError`.
 
 A declaration file has one of two shapes. The first is a **per-ETL document**:
 the YAML `etl_flow` already reads (`schedule`, `params`, `tags`, `environments`,
-`retry`, `notifications`, `correlation_field`, `trigger`) plus the keys that replace the
+`retry`, `notifications`, `run_key_field`, `trigger`) plus the keys that replace the
 Python module:
 
 In `config/etls/daily-orders.yaml`:
@@ -1169,7 +1282,7 @@ etl: daily-orders
 pipeline: orders.pipelines.DailyOrdersPipeline
 params_type: orders.pipelines.DailyOrdersParams
 storage_config_path: /app/config.yaml
-correlation_field: run_date
+run_key_field: run_date
 schedule:
   cron: "0 6 * * *"
   timezone: Europe/Madrid
@@ -1183,8 +1296,8 @@ environments:
       cpu: 1024
       image: registry.example.com/orders:latest
 retry:
-  flow_retries: 2
-  flow_retry_delay_seconds: 300
+  max_attempts: 3
+  delay_seconds: 300
 ```
 
 - `pipeline` (required): dotted path `package.module.Class` to an `ETLPipeline`
@@ -1197,6 +1310,9 @@ retry:
 - `storage_config_path` (optional): the loom storage YAML the runner reads at
   flow-run time inside the container. Defaults to `/app/config.yaml`, as with
   `etl_flow`; `LOOM_STORAGE_CONFIG_PATH` still overrides it at run time.
+- `retry` (optional): `max_attempts` counts every attempt, the first one
+  included, and defaults to 3; `max_attempts: 1` never retries. `delay_seconds`
+  is the wait between two attempts and defaults to 60.
 - The ETL name is `etl:` when present, otherwise the file stem
   (`daily-orders.yaml` → `daily-orders`). It is the Prefect flow name and the
   deployment name, verbatim, unless the body sets `flow:` and `deployment:`
@@ -1227,17 +1343,41 @@ declares neither `etls:` nor `pipeline` is a `ConfigError` naming the file, so
 keep ETL declarations in their own directory (`config/etls/`) or in one `etls:`
 file rather than next to the storage YAML.
 
+### The run key of a Prefect run
+
+`run_key_field` names the parameter whose value identifies the unit of work: with
+`run_key_field: run_date`, the runs of one day share a run key. If the flow has a
+`progress_store`, the next run of the key resumes what a failed one left undone. To choose
+the key yourself, launch the run with the `run_key` parameter,
+which comes before the field and is used as given:
+
+```bash
+prefect deployment run 'daily-orders/daily-orders' -p run_key=daily-orders-again
+```
+
+Without either, the run key is that of the flow run. `env`, `run_key` and `processes` are
+parameters of every ETL flow, so your params type cannot have fields with those names. Nor
+can it have `env` in a maintenance flow, or `env` and `start_from` in a backfill.
+
+### One run of a deployment at a time
+
+loom registers every Prefect deployment with a concurrency limit of 1. A run that
+arrives while another works, or waits inside its process for a retry, stays queued until
+that one ends. The limit is of the deployment, not of the flow: two deployments of one flow
+run at once. It needs Prefect 3.8.5, the first version that keeps the place of a run while it waits
+for a retry.
+
 ### Several deployments of one flow
 
 By default a flow has one deployment of the same name. Several deployments
 may instead group under one flow, for instance a daily run and a replay of
 the same concept, each with its own YAML, schedule and even pipeline class.
-In Python, pass `deployment=` to `etl_flow`, `build_etl_flow` or
+In Python, pass `deployment=` to `etl_flow`, `maintenance_flow` or
 `backfill_flow`; `name` stays the flow name:
 
 ```python
-daily = etl_flow(name="market-ads", deployment="daily", ...)
-replay = backfill_flow(name="market-ads", deployment="replay-model-by-day", ...)
+daily = etl_flow(name="orders-ledger", deployment="daily", ...)
+replay = backfill_flow(name="orders-ledger", deployment="replay-model-by-day", ...)
 ```
 
 In a YAML declaration, set `flow:` and `deployment:` in the body, as a
@@ -1248,11 +1388,11 @@ vanish from every name:
 ```yaml
 etls:
   daily:
-    flow: market-ads
+    flow: orders-ledger
     deployment: daily
     pipeline: ads.pipelines.MarketAdsPipeline
-  market-ads/replay-model-by-day:
-    flow: market-ads
+  orders-ledger/replay-model-by-day:
+    flow: orders-ledger
     deployment: replay-model-by-day
     pipeline: ads.pipelines.MarketAdsReplayPipeline
 ```
@@ -1275,20 +1415,24 @@ call.
 
 A deployment not named after its flow changes every derived name:
 
-| | Same name (or none) | `market-ads` / `daily` |
+| | Same name (or none) | `orders-ledger` / `daily` |
 |---|---|---|
-| Prefect flow | `market-ads` | `market-ads` |
-| Prefect deployment | `market-ads` | `daily` |
-| Tags | `[market-ads, *tags]` | `[market-ads, deployment:market-ads/daily, *tags]` |
-| Entrypoint attribute | `market_ads` | `market_ads__daily` |
-| Correlation id and manifest key | `market-ads-<value>` | `market-ads__daily-<value>` |
-| Backfill chunk ids | `market-ads-<chunk>` | `market-ads__daily-<chunk>` |
-| Slack header and SNS subject | `market-ads` | `market-ads/daily` |
+| Prefect flow | `orders-ledger` | `orders-ledger` |
+| Prefect deployment | `orders-ledger` | `daily` |
+| Tags | `[orders-ledger, *tags]` | `[orders-ledger, deployment:orders-ledger/daily, *tags]` |
+| Entrypoint attribute | `orders_ledger` | `orders_ledger__daily` |
+| Run key | `orders-ledger-<value>` | `orders-ledger__daily-<value>` |
+| Backfill chunk ids | `orders-ledger-<chunk>` | `orders-ledger__daily-<chunk>` |
+| Slack header and SNS subject | `orders-ledger` | `orders-ledger/daily` |
 
-So the daily run and the replay of the same day never share a manifest, and
+So the daily run and the replay of the same day never share their progress, and
 one never skips the steps the other completed. A deployment named after its
-flow, or left unnamed, keeps exactly the names it had before, including its
-correlation ids, so resumes in progress survive the upgrade.
+flow, or left unnamed, takes the flow name alone. When the name or the value
+has other characters than lower-case letters, digits, `-` and `_`, or the value
+has a `-`, the run key is written in those characters and ends in a digest.
+A run key given as it is, to `RunAttempt.first`, `DeploymentRunRequest` or a
+run-progress store, keeps the same rule: 1 to 255 lower-case ASCII letters,
+digits, `-` and `_`, or it is refused with `InvalidValue`.
 
 The names of a grouped deployment are words of letters and digits joined by
 single hyphens (`replay-model-by-day`), and the flow name must yield a Python
@@ -1296,9 +1440,9 @@ identifier (`2024-close` does not); anything else, `_`, `--` or a trailing
 hyphen included, is a `ValueError` when the flow is built (a `ConfigError`
 for a YAML declaration). So no grouped name contains `__`, and the attribute
 maps back to one identity: two grouped deployments never share a key. A classic name keeps its looser rules, which
-leaves one trap: a classic `market-ads__daily` and the grouped
-`market-ads`/`daily` share the key, the entrypoint attribute and therefore
-the manifests. A YAML declaration refuses the pair, as two declarations
+leaves one trap: a classic `orders-ledger__daily` and the grouped
+`orders-ledger`/`daily` share the entrypoint attribute, though not the run key
+or the run progress. A YAML declaration refuses the pair, as two declarations
 mapping to one attribute; `flows_package=` and `deploy_flow` do not. Keep `_`
 out of classic names to rule it out.
 
@@ -1306,7 +1450,7 @@ A `trigger.after` naming such a deployment uses `<flow>/<deployment>`. It is
 checked when the trigger is read, by Prefect's rules only, since the upstream
 may not be loom's (`dbt_nightly/prod` is fine): names may not be empty, the
 text may not have surrounding spaces, and it holds at most one `/`
-(`market-ads/` and `a/b/c` are refused).
+(`orders-ledger/` and `a/b/c` are refused).
 
 ### Placeholders count from the run's scheduled start
 
@@ -1336,8 +1480,8 @@ The update is a single attempt with a 10-second timeout. If it fails, the flow
 logs it at `ERROR`, in the run's logs, and runs anyway; the run then keeps
 showing the placeholders.
 
-Because every attempt of a run resolves the same values, the correlation id,
-and therefore the manifest a retry resumes from, is stable across attempts.
+Because every attempt of a run resolves the same values, the run key,
+and therefore the progress a retry resumes from, is stable across attempts.
 
 ### Running a deployment after another one
 
@@ -1383,7 +1527,7 @@ each inherited name must be a field of the flow's params type.
 
 The block decodes into `FlowTrigger` (`from loom.prefect import FlowTrigger`,
 also in `loom.prefect.flow`). Building the flow runs
-`loom.prefect.flow.check_inherited_params` on it; a CI check can run the same
+`FlowSettings.check_trigger` on it; a CI check can run the same
 validation on a YAML file without building the flow:
 
 ```python
@@ -1392,7 +1536,7 @@ from datetime import date
 import msgspec
 import yaml
 
-from loom.prefect.flow import check_inherited_params, flow_settings_from_mapping
+from loom.prefect.flow import FlowSettings
 
 
 class MyParams(msgspec.Struct):
@@ -1401,7 +1545,7 @@ class MyParams(msgspec.Struct):
     updated_at_to: str
 
 
-settings = flow_settings_from_mapping(
+settings = FlowSettings.from_mapping(
     yaml.safe_load(
         """
         trigger:
@@ -1410,7 +1554,7 @@ settings = flow_settings_from_mapping(
         """
     )
 )
-check_inherited_params(settings.trigger, MyParams, name="orders_report")
+settings.check_trigger(MyParams, name="orders_report")
 ```
 
 In CI, load the flow's YAML file instead of the inline document and pass the
@@ -1449,9 +1593,9 @@ notifications:
 `slack` posts to an incoming webhook. `sns` publishes to the topic through
 boto3 (`prefect` extra) in the topic's region, with the default credential
 chain, so the run's role needs `sns:Publish` on the topic. The subject is
-`[<state>] <flow>`; the message carries the run details, the end of the error
-message and the Prefect link. A notifier that fails to deliver logs a warning
-and never fails the run.
+`[<state>] <flow>`; the message carries the run details, loom's summary of the
+run and the Prefect link, never the text of the error. A notifier that fails to
+deliver logs a warning and never fails the run.
 
 `${oc.env:...}` is resolved when the YAML is loaded, on the deploy host and
 again on the worker, so the variable must be set in both environments.
@@ -1469,13 +1613,17 @@ arrives; anything else is a `ValueError`.
 
 ### Validation before any deployment
 
-Every declaration is read and checked before the first deployment is
-registered, so a broken file fails the whole run instead of leaving a partial
+Every declaration is read and checked, and its flow built, before the first deployment
+is registered, so a broken file fails the whole run instead of leaving a partial
 set of deployments behind. Each error is a `ConfigError` naming the ETL and the
 offending value:
 
 - `pipeline` and `params_type` must import and have the right kind: an
   `ETLPipeline` subclass and a `msgspec.Struct` subclass respectively.
+- The params type must have no field named `env`, `run_key` or `processes`, the
+  parameters of the flow itself.
+- The pipeline must compile, `run_key_field` must name a field of the params type, and
+  the `schedule` must hold a valid cron.
 - The same ETL name (or flow and deployment) declared in two files, or twice
   across `etls:` entries, is rejected; the message names both files.
 - Names stay free-form, but each must map to a Python identifier once hyphens
@@ -1485,7 +1633,7 @@ offending value:
   (`daily-orders` and `daily_orders`) are rejected as well.
 
 Deployment metadata (name, tags, parameters, schedule, work-pool job variables,
-retry policy, correlation field, notifications) is derived exactly as
+retry policy, run key field, notifications) is derived exactly as
 `etl_flow` derives it, through the same loader.
 
 ### What the worker runs
@@ -1519,9 +1667,8 @@ attribute, is a `ConfigError` at import time listing the known attributes.
 The worker imports and validates only the requested ETL; sibling declarations
 in the same file are checked at deploy time.
 
-YAML-declared ETLs have no manifest store and take their retries from
-`retry:` only; use `flows_package=` when an ETL needs a `ManifestStore` or a
-dedicated `flow_config_path`.
+YAML-declared ETLs have no progress store; use `flows_package=` when an ETL
+needs one, such as `S3RunProgressStore` (`loom.etl.deployment`).
 
 ### Trust boundary
 
@@ -1544,6 +1691,96 @@ the error names both files.
 
 ---
 
+## Running a deployment from another launcher
+
+`DeploymentRunCoordinator` runs a deployment without Prefect, for example from a
+Lambda handler:
+
+```python
+from loom.etl.deployment import (
+    DeploymentIdentity,
+    DeploymentRunCoordinator,
+    DeploymentRunRequest,
+    S3RunProgressStore,
+)
+
+coordinator = DeploymentRunCoordinator(
+    identity=DeploymentIdentity.named("orders-daily"),
+    pipeline=DailyOrders,
+    params_type=DailyOrdersParams,
+    run_key_field="business_date",
+    storage_config_path="config/storage.yaml",
+    progress_store=S3RunProgressStore(bucket="acme-etl-state"),
+)
+
+
+def handler(event, context):
+    request = DeploymentRunRequest(params=event["params"], launch=context.aws_request_id)
+    result = coordinator.run(request)
+    return {"run_id": result.attempt.run_id, "attempt": result.attempt.number}
+```
+
+- The run key is the deployment's name and the value of `run_key_field`. Without that
+  field it is the `launch` of the request: pass the launcher's own execution id, the same
+  on every retry.
+- A failed run raises its error and keeps its progress. The next launch of the same run
+  key is the next attempt: same `run_id`, and the steps that succeeded are skipped.
+- A launch after a success is a new run, and so is every launch without a
+  `progress_store`. When a launch that worked on the completed run is delivered again, with
+  the same `launch` value, nothing runs.
+- A selection that leaves steps undone does not end the run: the next launch of the run
+  key runs the steps that are left, and reads the `RUN_KEY` temporaries of the earlier ones.
+- `include` names the processes or steps to run; an empty one runs none. `anchor` is the
+  instant the placeholders count from.
+- With retries and no `progress_store`, each retry repeats the steps that succeeded.
+
+### One attempt at a time
+
+With a `progress_store`, an attempt holds its run key while it runs. A second launch of that
+key raises `RunKeyBusy` and runs nothing. Let the launcher try it again.
+
+- An attempt that fails frees the key at once. One that is killed frees it when its hold runs
+  out, at most 60 seconds later; change it with `lease=`. Wait at least that long between
+  retries. The clocks of the hosts must differ by less than a third of the lease.
+- An attempt that is frozen for longer than the lease can lose its key to the next one. It then
+  ends with `RunKeyTakenOver` and logs `loom.etl.run_key_taken_over`. It checks the key before
+  each step and each write, and stops there. A write that was already under way still finishes,
+  and so does a step with a client target: those tables may be written twice. While the progress
+  store cannot answer, the check only logs `loom.etl.run_progress_save_failed`. If it froze just before it deleted
+  the `RUN_KEY` temporaries of a run it had completed, it deletes those of the next run. When
+  that run cannot find them, delete its progress object to start it from its first step.
+- An attempt killed right after its last step can leave `RUN_KEY` temporaries behind. The next
+  run of the key deletes them when it starts.
+- Progress that cannot be read stops the launch before any step. Delete the object to start the
+  run from its first step.
+- Nothing keeps these apart: launches without a `progress_store`, `ETLRunner` used directly, and
+  two run keys or two deployments that write one table.
+
+### The bucket of `S3RunProgressStore`
+
+It needs the `aws` extra and an S3 that supports conditional writes. The role needs
+`s3:GetObject` and `s3:PutObject` on the prefix, and `s3:ListBucket` on the bucket. Pass
+`config=AwsClientConfig(region=..., url=...)` for another region or endpoint.
+
+loom keeps the object of a finished run and never deletes one. Let an S3 lifecycle rule expire
+them:
+
+```json
+{
+  "Rules": [
+    {
+      "ID": "expire-loom-run-progress",
+      "Filter": {"Prefix": "loom/run-progress/"},
+      "Status": "Enabled",
+      "Expiration": {"Days": 7}
+    }
+  ]
+}
+```
+
+With 7 days, a failed run that nobody launches again in that time starts from its first step,
+and a launch delivered again after that time runs as a new one.
+
 ## End-to-end example
 
 A full working example with Polars and Spark pipelines, Delta Lake, and observability is
@@ -1557,6 +1794,5 @@ available in the companion repository:
 The ETL API reference is generated from public docstrings:
 
 - [ETL API reference](../reference/api/etl)
-- Schema types: `loom.etl.schema.annotation_to_loom_type(ann)` returns the `LoomType` a
-  contract field annotation declares, and `loom.etl.backends.polars` converts it with
-  `loom_type_to_polars` and back with `polars_to_loom_type`.
+- Schema types: `loom.etl.schema.LakeTranslator.annotation_type(ann)` returns the `FrameType` a
+  contract field annotation declares.

@@ -5,7 +5,6 @@ from __future__ import annotations
 from typing import Any
 
 from loom.core.job.callback import CallbackOutcome
-from loom.core.job.envelope import TASK_JOB_PREFIX as TASK_JOB_PREFIX
 
 TASK_CALLBACK_PREFIX = "loom.callback"
 TASK_CALLBACK_ERROR_PREFIX = "loom.callback_error"

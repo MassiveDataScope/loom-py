@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 from prometheus_client import CollectorRegistry
 
@@ -137,3 +139,25 @@ def raw_producer_stub() -> RawProducerStub:
 def raw_consumer_stub() -> RawConsumerStub:
     """Return a raw consumer stub for message-level Kafka tests."""
     return RawConsumerStub()
+
+
+@pytest.fixture
+def staging_config_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A config directory whose ``staging`` overlay names broker ``kafka:9092``.
+
+    ``LOOM_ENV`` is ``staging`` and ``LOOM_CONFIG_DIR`` names an empty directory,
+    so a load that ignores the directory it is given finds no ``base.yaml``.
+    """
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    (config_dir / "base.yaml").write_text(
+        "kafka:\n  producer:\n    brokers: [localhost:9092]\n", encoding="utf-8"
+    )
+    (config_dir / "staging.yaml").write_text(
+        "kafka:\n  producer:\n    brokers: [kafka:9092]\n", encoding="utf-8"
+    )
+    empty_dir = tmp_path / "empty"
+    empty_dir.mkdir()
+    monkeypatch.setenv("LOOM_ENV", "staging")
+    monkeypatch.setenv("LOOM_CONFIG_DIR", str(empty_dir))
+    return config_dir

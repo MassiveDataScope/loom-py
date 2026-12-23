@@ -6,7 +6,6 @@ Builders (user-facing):
 * :class:`IntoFile`    — file target (CSV, JSON, XLSX, Parquet)
 * :class:`IntoTemp`    — intermediate store target
 * :class:`IntoHistory` — SCD Type 2 history target
-* :class:`SchemaMode`  — schema evolution strategy
 
 Spec types (internal — compiler, executor, and backend writers):
 
@@ -14,8 +13,10 @@ TABLE targets (Delta Lake):
 
 * :class:`AppendSpec`             — append rows
 * :class:`ReplaceSpec`            — full table overwrite
-* :class:`ReplacePartitionsSpec`  — overwrite partitions present in the frame
+* :class:`ReplaceBySpec`          — overwrite rows or partitions whose values are in the frame
+* :class:`ReplacePartitionValuesSpec` — overwrite the one partition the run params name
 * :class:`ReplaceWhereSpec`       — overwrite rows matching a static predicate
+* :class:`MergeSpec`              — what upsert and update MERGE specs share
 * :class:`UpsertSpec`             — MERGE with explicit merge keys
 * :class:`UpdateSpec`             — matched-only MERGE (never inserts)
 * :class:`HistorifySpec`          — SCD Type 2 merge with history tracking
@@ -44,7 +45,7 @@ Write errors:
 * :class:`UnsupportedUpsertDeleteFlagError` — writer cannot apply ``delete_flag``
 """
 
-from loom.core.schema import SchemaMode
+from loom.etl.declarative.target._clickhouse import IntoClickHouse
 from loom.etl.declarative.target._client import ClientSpec, IntoClient
 from loom.etl.declarative.target._errors import (
     EmptyReplaceError,
@@ -67,7 +68,9 @@ from loom.etl.declarative.target._history import (
 from loom.etl.declarative.target._into import IntoFile, IntoTable, IntoTemp
 from loom.etl.declarative.target._table import (
     AppendSpec,
-    ReplacePartitionsSpec,
+    MergeSpec,
+    ReplaceBySpec,
+    ReplacePartitionValuesSpec,
     ReplaceSpec,
     ReplaceWhereSpec,
     UpdateSpec,
@@ -75,19 +78,19 @@ from loom.etl.declarative.target._table import (
 )
 from loom.etl.declarative.target._temp import TempFanInSpec, TempSpec
 
-TargetSpec = (
+TableSpec = (
     AppendSpec
     | ReplaceSpec
-    | ReplacePartitionsSpec
+    | ReplaceBySpec
+    | ReplacePartitionValuesSpec
     | ReplaceWhereSpec
     | UpsertSpec
     | UpdateSpec
     | HistorifySpec
-    | FileSpec
-    | TempSpec
-    | TempFanInSpec
-    | ClientSpec
 )
+"""Union of the specs that write a Delta table, each able to carry a model."""
+
+TargetSpec = TableSpec | FileSpec | TempSpec | TempFanInSpec | ClientSpec
 """Union of all concrete target spec variants.
 
 Used as the public type annotation for any value produced by ``_to_spec``
@@ -97,27 +100,29 @@ on any target builder (:class:`IntoTable`, :class:`IntoFile`,
 .. note::
     :class:`ClientSpec` is included in this union because it is produced by
     :meth:`IntoClient._to_spec`, but it is **never** passed to
-    :meth:`~loom.etl.runtime.contracts.TargetWriter.write`.  The executor
+    :meth:`~loom.etl.ports.TargetWriter.write`.  The executor
     intercepts it before the write path and routes it to
-    :class:`~loom.etl.runtime.contracts.ClientCommandExecutor`.  Both
-    :class:`~loom.etl.backends._write_policy.WritePolicy` and
-    :class:`~loom.etl.io.targets.ClickHouseTargetWriter` reject it explicitly
-    with a :exc:`TypeError` as a defensive guard.
+    :class:`~loom.etl.ports.ClientCommandExecutor`.  Both
+    :class:`~loom.etl.engines._write_policy.WritePolicy` and
+    the ClickHouse writer reject it explicitly as a defensive guard.
 """
 
 __all__ = [
+    "TableSpec",
     "IntoTable",
     "IntoFile",
     "IntoTemp",
     "IntoHistory",
     "IntoClient",
-    "SchemaMode",
+    "IntoClickHouse",
     "TargetSpec",
     "ClientSpec",
     "AppendSpec",
     "ReplaceSpec",
-    "ReplacePartitionsSpec",
+    "ReplaceBySpec",
+    "ReplacePartitionValuesSpec",
     "ReplaceWhereSpec",
+    "MergeSpec",
     "UpsertSpec",
     "UpdateSpec",
     "HistorifySpec",

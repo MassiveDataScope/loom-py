@@ -18,17 +18,17 @@ from typing import Any
 import pytest
 import yaml
 
-from loom.ai import registry
 from loom.ai.abc import AgentHandle, McpToolCallResult, McpToolInfo
 from loom.ai.errors import AgentCompilationError, AgentErrorCode
-from loom.composition import Application, CompositionSource, Recipe, compose_application
+from loom.composition import Application, Project, Recipe
 from loom.core.config import ConfigContext
-from loom.core.discovery.base import DiscoveryResult
-from loom.core.persistence.profile import SERVER_PROFILE
+from loom.core.discovery.base import AppComponents
+from loom.core.stores.profile import SERVER_PROFILE
 from loom.core.use_case import Agent
 from loom.core.use_case.use_case import UseCase
+from tests.helpers.agent_entry_points import installed_with_engine
 from tests.helpers.ai import CountingEngineProvider
-from tests.helpers.composition import composition_source
+from tests.helpers.composition import composition_project
 
 _AGENTS_GLOB = "agents/*.yaml"
 _SERVER_A = "server-a"
@@ -90,14 +90,13 @@ class AcmeAgentEntryPoint:
         self._use_case = use_case
         self._agent_endpoints = agent_endpoints
 
-    def recipe(self, source: CompositionSource) -> Recipe:
-        del source
+    def recipe(self, project: Project) -> Recipe:
+        del project
         return Recipe(
             profile=SERVER_PROFILE,
-            discovered=DiscoveryResult(
+            discovered=AppComponents(
                 models=(),
                 use_cases=(self._use_case,),
-                interfaces=(),
                 jobs=(),
                 agent_specs=(_AGENTS_GLOB,),
             ),
@@ -105,7 +104,7 @@ class AcmeAgentEntryPoint:
             agent_endpoints=self._agent_endpoints,
         )
 
-    def bind(self, application: Application) -> Application:
+    def mount(self, application: Application) -> Application:
         return application
 
 
@@ -134,6 +133,7 @@ def _compose(
     *,
     use_case: type[UseCase[Any, Any]] = ReachesAUseCase,
     agent_endpoints: bool,
+    provider: _OpeningProvider | type[_OpeningProvider],
 ) -> Application:
     """Agent ``a`` with *a_capability* and agent ``b`` using ``server-b``, composed."""
     agents = tmp_path / "agents"
@@ -143,12 +143,13 @@ def _compose(
             yaml.safe_dump(_agent(name, capability)), encoding="utf-8"
         )
     document = {"app": {"name": "reachable"}, "ai": _AI}
-    source = composition_source(
-        ConfigContext.from_dict(document), code_path=tmp_path, config_root=tmp_path
+    project = composition_project(
+        ConfigContext.from_dict(document),
+        code_path=tmp_path,
+        config_root=tmp_path,
+        installed=installed_with_engine("fake", provider),
     )
-    return compose_application(
-        source, AcmeAgentEntryPoint(use_case, agent_endpoints=agent_endpoints)
-    )
+    return project.compose(AcmeAgentEntryPoint(use_case, agent_endpoints=agent_endpoints))
 
 
 def _init(application: Application) -> None:
@@ -168,15 +169,13 @@ _MCP_A = {"kind": "mcp", "server": _SERVER_A}
 
 class TestReachableAgents:
     @pytest.fixture
-    def provider(self, monkeypatch: pytest.MonkeyPatch) -> _OpeningProvider:
-        opening = _OpeningProvider()
-        monkeypatch.setattr(registry, "resolve_engine_provider", lambda _: opening)
-        return opening
+    def provider(self) -> _OpeningProvider:
+        return _OpeningProvider()
 
     def test_without_endpoints_only_marker_named_agents_are_compiled_and_opened(
         self, tmp_path: Path, provider: _OpeningProvider
     ) -> None:
-        application = _compose(tmp_path, _MCP_A, agent_endpoints=False)
+        application = _compose(tmp_path, _MCP_A, agent_endpoints=False, provider=provider)
 
         _init(application)
 
@@ -186,7 +185,7 @@ class TestReachableAgents:
     def test_with_endpoints_every_declared_agent_is_compiled_and_opened(
         self, tmp_path: Path, provider: _OpeningProvider
     ) -> None:
-        application = _compose(tmp_path, _MCP_A, agent_endpoints=True)
+        application = _compose(tmp_path, _MCP_A, agent_endpoints=True, provider=provider)
 
         _init(application)
 
@@ -196,7 +195,9 @@ class TestReachableAgents:
     def test_an_a2a_capability_adds_no_local_agent(
         self, tmp_path: Path, provider: _OpeningProvider
     ) -> None:
-        application = _compose(tmp_path, {"kind": "a2a", "agent": "b"}, agent_endpoints=False)
+        application = _compose(
+            tmp_path, {"kind": "a2a", "agent": "b"}, agent_endpoints=False, provider=provider
+        )
 
         assert _plan_names(application) == ["a"]
         assert provider.opened == []
@@ -205,9 +206,29 @@ class TestReachableAgents:
         self, tmp_path: Path, provider: _OpeningProvider
     ) -> None:
         with pytest.raises(AgentCompilationError) as raised:
-            _compose(tmp_path, _MCP_A, use_case=ReachesMissingUseCase, agent_endpoints=False)
+            _compose(
+                tmp_path,
+                _MCP_A,
+                use_case=ReachesMissingUseCase,
+                agent_endpoints=False,
+                provider=provider,
+            )
 
         assert {issue.code for issue in raised.value.issues} == {
             AgentErrorCode.AGENT_MARKER_UNKNOWN
         }
         assert "missing" in str(raised.value)
+
+
+class TestEngineResolution:
+    def test_the_engine_plugin_is_built_once_per_composition(self, tmp_path: Path) -> None:
+        built: list[object] = []
+
+        class CountedProvider(_OpeningProvider):
+            def __init__(self) -> None:
+                super().__init__()
+                built.append(self)
+
+        _compose(tmp_path, _MCP_A, agent_endpoints=True, provider=CountedProvider)
+
+        assert len(built) == 1

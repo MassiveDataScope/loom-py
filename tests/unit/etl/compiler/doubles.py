@@ -5,7 +5,8 @@ from __future__ import annotations
 from datetime import date
 from typing import Any
 
-from loom.etl import ETLParams, ETLStep, IntoTable
+from loom.etl.declarative.target import IntoTable
+from loom.etl.pipeline import ETLParams, ETLStep
 from tests.unit.etl.doubles import RunDateETLParams
 
 

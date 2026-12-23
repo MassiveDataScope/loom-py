@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from loom.core.errors import InvalidValue
 from loom.core.model import LoomFrozenStruct
 
 
@@ -17,7 +18,7 @@ class LogicalRef(LoomFrozenStruct, frozen=True):
     def __post_init__(self) -> None:
         """Validate reference value."""
         if not self.value.strip():
-            raise ValueError("LogicalRef.value must be a non-empty string.")
+            raise InvalidValue("LogicalRef.value must be a non-empty string.")
 
     @property
     def ref(self) -> str:
@@ -30,20 +31,20 @@ class LogicalRef(LoomFrozenStruct, frozen=True):
     def __repr__(self) -> str:
         return f"LogicalRef({self.value!r})"
 
+    @classmethod
+    def of(cls, value: str | LogicalRef) -> LogicalRef:
+        """Normalize a string or logical reference.
 
-def as_logical_ref(value: str | LogicalRef) -> LogicalRef:
-    """Normalize a string or logical reference.
+        Args:
+            value: Logical reference string or existing :class:`LogicalRef`.
 
-    Args:
-        value: Logical reference string or existing :class:`LogicalRef`.
+        Returns:
+            Normalized logical reference.
+        """
 
-    Returns:
-        Normalized logical reference.
-    """
-
-    if isinstance(value, LogicalRef):
-        return value
-    return LogicalRef(value)
+        if isinstance(value, LogicalRef):
+            return value
+        return cls(value)
 
 
-__all__ = ["LogicalRef", "as_logical_ref"]
+__all__ = ["LogicalRef"]

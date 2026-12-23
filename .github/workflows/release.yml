@@ -1,51 +1,205 @@
 name: release
 
-# Merging a pull request labelled `release` publishes everything merged since
-# the last tag. The dispatch resumes a run that stopped halfway.
+# On every push to master, release-please keeps one release pull request up to
+# date: the next version, from the Conventional Commit titles merged since the
+# last tag, and its CHANGELOG.md entry. Merging that pull request creates the
+# vX.Y.Z tag and the GitHub release, and the jobs below publish that tag to PyPI.
+# Any other push to master publishes a dev build to TestPyPI: the commit of the
+# latest push, because a push waiting behind a running release replaces the one
+# waiting before it. Every upload lives in this file: PyPI's and TestPyPI's
+# trusted publishers both name it, each bound to its own environment.
+#
+# A run publishes the tag release-please created or, failing that, the last
+# release in its history that PyPI does not have, so re-running a failed release
+# run, or any later push, finishes the upload. Release tags are immutable; if
+# release-please failed after tagging, label the merged release pull request
+# `autorelease: tagged` in place of `autorelease: pending`.
+#
+# A release/X.Y branch, cut from a tag only when an older line needs a fix that
+# master cannot ship yet, gets its own release pull request and releases the
+# same way. Its releases are never GitHub's latest, and it ships no dev builds:
+# their versions would collide with master's.
 on:
-  pull_request:
-    types: [closed]
-    branches: ["master"]
-  workflow_dispatch:
-    inputs:
-      merge_sha:
-        description: "Commit on master to release"
-        required: true
+  push:
+    branches: ["master", "release/**"]
+
+permissions: {}
 
 concurrency:
-  group: release-${{ github.workflow }}
+  group: release-${{ github.ref_name }}
   cancel-in-progress: false
 
 jobs:
-  release:
-    permissions:
-      contents: write
-      pull-requests: read # the planner reads the pull request of each merged commit
-    uses: MassiveDataScope/loom-actions/.github/workflows/release-on-label.yml@033ef60f1830af7fcbe06e116513a95d47c4f3b9 # v1.15.0
-    with:
-      build-distribution: true
-      package-name: loom-kernel
-      merge-sha: ${{ inputs.merge_sha || '' }}
-
-  # PyPI's trusted publishing does not support reusable workflows: the token
-  # minted inside one names that workflow, not this file, and the publisher on
-  # PyPI names this file. So the upload lives here, on the distribution the
-  # called workflow left behind.
-  released-guard:
-    needs: release
-    if: ${{ needs.release.result == 'success' }}
+  release-please:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.release.outputs.tag_name }}
+    steps:
+      # The branch's own release-please-config.json decides; a release branch
+      # must say its releases are not the latest, or a 12.1 fix would become the
+      # repository's latest release over 13.0.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+        if: ${{ github.ref_name != 'master' }}
+        with:
+          persist-credentials: false
+          sparse-checkout: release-please-config.json
+          sparse-checkout-cone-mode: false
+
+      - name: A release branch does not make the latest release
+        id: latest
+        if: ${{ github.ref_name != 'master' }}
+        run: |
+          set -euo pipefail
+          effective='if .packages["."] | has("make-latest") then .packages["."]["make-latest"] else ."make-latest" end'
+          if ! jq -e "($effective) == false" release-please-config.json > /dev/null; then
+            echo "::error::release-please-config.json on ${GITHUB_REF_NAME} must set \"make-latest\": false."
+            exit 1
+          fi
+
+      # The App token, not GITHUB_TOKEN, so the release pull request runs CI:
+      # GitHub starts no workflow for an event GITHUB_TOKEN caused.
+      - id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      # v5.0.2 bundles release-please 17.12.0, the first to read make-latest.
+      - id: release
+        uses: googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a # v5.0.2
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          target-branch: ${{ github.ref_name }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  # The release this run publishes: the tag release-please just created or,
+  # failing that, the last release in this commit's history if PyPI lacks its
+  # wheel or its sdist. A re-run, or any later push, so finishes a release whose run
+  # failed or was replaced in the queue.
+  release:
+    needs: release-please
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      version: ${{ steps.tag.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: The release this run publishes
+        id: tag
+        env:
+          CREATED: ${{ needs.release-please.outputs.tag }}
+          PYPI_PROJECT: https://pypi.org/pypi/loom-kernel
+        run: |
+          set -euo pipefail
+          tag="$CREATED"
+          if [ -z "$tag" ]; then
+            tag="$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' HEAD 2>/dev/null || true)"
+            [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || tag=""
+          fi
+          if [ -n "$tag" ] && [ -z "$CREATED" ]; then
+            files="$RUNNER_TEMP/pypi-release.json"
+            status="$(curl -sS --retry 3 --retry-all-errors --max-time 30 -o "$files" -w '%{http_code}' "${PYPI_PROJECT}/${tag#v}/json")"
+            case "$status" in
+              200)
+                if jq -e '[.urls[].packagetype] | (index("bdist_wheel") != null and index("sdist") != null)' "$files" > /dev/null; then
+                  tag=""
+                else
+                  echo "$tag is on PyPI without its wheel or sdist: this run uploads what is missing"
+                fi
+                ;;
+              404) echo "$tag is released on GitHub but not on PyPI: this run publishes it" ;;
+              *) echo "::error::PyPI answered $status for ${tag#v}"; exit 1 ;;
+            esac
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+
+  # hatch-vcs reads the version from the tag, so a release build checks out the
+  # tag and refuses a distribution that carries any other version. Any other
+  # push builds the commit: its distance from the last tag makes a unique dev
+  # version.
+  build:
+    needs: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.release.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+        with:
+          ref: ${{ needs.release.outputs.tag || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          version: "0.10.2"
+          python-version: "3.12"
+          enable-cache: false
+
+      - name: Build the distributions
+        run: |
+          set -euo pipefail
+          uv lock --check
+          uv build
+          if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+            echo "::error::the build modified tracked files"
+            git status --short --untracked-files=no
+            exit 1
+          fi
+
+      - name: Require the built version to match the tag
+        if: ${{ needs.release.outputs.tag != '' }}
+        run: |
+          set -euo pipefail
+          if [ ! -f "dist/loom_kernel-${VERSION}-py3-none-any.whl" ]; then
+            echo "::error::the distributions do not carry version ${VERSION}"
+            ls -1 dist
+            exit 1
+          fi
+
+      - name: Check the distributions
+        run: uvx --from "twine==7.0.0" twine check --strict dist/*
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: distributions
+          path: dist/
+          if-no-files-found: error
+          retention-days: 1
+
+  released-guard:
+    needs: [release, build]
+    if: ${{ needs.release.outputs.tag != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
         with:
-          ref: ${{ inputs.merge_sha || github.event.pull_request.merge_commit_sha }}
+          ref: ${{ needs.release.outputs.tag }}
+          fetch-depth: 0
           persist-credentials: false
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.11"
+          python-version: "3.12"
 
       - name: Download distributions
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -53,12 +207,17 @@ jobs:
           name: distributions
           path: dist
 
-      - name: Released guard revisions are immutable against the last published wheel
-        shell: bash
+      # The previous release is the last version tag before this one in its own
+      # history, so a 12.1 fix is compared with 12.1.0, never with a newer 13.0,
+      # and the floating major tag is never read as a version.
+      - name: Released guard revisions are immutable against the previous release
+        env:
+          TAG: ${{ needs.release.outputs.tag }}
         run: |
           set -euo pipefail
+          previous_tag="$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' "${TAG}^")"
           published="$RUNNER_TEMP/published"
-          python -m pip download --no-deps --only-binary=:all: --dest "$published" loom-kernel
+          python -m pip download --no-deps --only-binary=:all: --dest "$published" "loom-kernel==${previous_tag#v}"
           shopt -s nullglob
           previous=("$published"/*.whl)
           candidate=(dist/*.whl)
@@ -68,10 +227,14 @@ jobs:
           fi
           bash scripts/ci/check_released_guard.sh wheel "${previous[0]}" "${candidate[0]}"
 
+  # PyPI's trusted publisher names this file, so the upload runs here. A re-run
+  # of this job finishes an upload that landed some files: a version on PyPI
+  # cannot be replaced, so skip-existing uploads only what is missing.
   publish:
-    needs: [release, released-guard]
-    if: ${{ needs.release.result == 'success' && needs.released-guard.result == 'success' }}
+    needs: [build, released-guard]
     runs-on: ubuntu-latest
+    environment: pypi
+    timeout-minutes: 10
     permissions:
       id-token: write
     steps:
@@ -81,11 +244,58 @@ jobs:
           name: distributions
           path: dist
 
-      # skip-existing so a re-run finishes an upload that landed one file and
-      # failed on the next. Without it a partial upload can never be completed:
-      # the index rejects the file it already has and takes the run down with it,
-      # and a version on PyPI cannot be replaced.
       - name: Publish package to PyPI
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1 2026-07-28 (handles Metadata-Version 2.5)
         with:
           skip-existing: true
+
+  # TestPyPI's trusted publisher names this file. Only a push to master that
+  # created no release ships, and only a dev version: a re-run of a release push
+  # builds the tagged commit, whose version is the release itself.
+  dev-publish:
+    needs: [release, build]
+    if: ${{ needs.release.outputs.tag == '' && github.ref_name == 'master' }}
+    runs-on: ubuntu-latest
+    environment: testpypi
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+    steps:
+      - name: Download distributions
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: distributions
+          path: dist
+
+      # A re-run of a release push whose release PyPI already has builds the
+      # release commit itself: its version is the release, which never ships here.
+      - name: Ship only a dev version
+        id: dev
+        run: |
+          set -euo pipefail
+          wheel=(dist/loom_kernel-*-py3-none-any.whl)
+          version="${wheel[0]#dist/loom_kernel-}"
+          version="${version%-py3-none-any.whl}"
+          if [[ "$version" != *.dev* ]]; then
+            echo "${version} is a release PyPI already has: no dev build to ship"
+            echo "ship=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "ship=true" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Publish the dev build to TestPyPI
+        if: ${{ steps.dev.outputs.ship == 'true' }}
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1 2026-07-28 (handles Metadata-Version 2.5)
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          skip-existing: true
+
+      - name: Link the dev build
+        if: ${{ steps.dev.outputs.ship == 'true' }}
+        env:
+          VERSION: ${{ steps.dev.outputs.version }}
+        run: |
+          set -euo pipefail
+          url="https://test.pypi.org/project/loom-kernel/${VERSION}/"
+          echo "## Dev build [loom-kernel ${VERSION}](${url}) on TestPyPI" >> "$GITHUB_STEP_SUMMARY"

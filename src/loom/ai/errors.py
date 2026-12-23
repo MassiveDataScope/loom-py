@@ -32,8 +32,8 @@ from typing import TYPE_CHECKING, Final, TypeAlias
 
 from loom.core.errors import Forbidden, Unauthenticated
 from loom.core.errors.codes import CompileIssue, IssueCode, Template
-from loom.core.execution import live_execution_identity
-from loom.core.sql.abc import RoleNotAllowedError, RolesNotBoundError
+from loom.core.execution import ExecutionContext
+from loom.core.stores.sql.abc import RoleNotAllowedError, RolesNotBoundError
 
 if TYPE_CHECKING:
     from loom.ai.abc import AgentUsage
@@ -599,14 +599,6 @@ class AgentErrorCode(IssueCode):
         "A2A_EXPOSE_EMPTY",
         Template("a2a exposure is enabled but names no agent", component="a2a", field="a2a.expose"),
     )
-    AUTH_EXCLUSION_OVERLAPS_AGENTS = (
-        "AUTH_EXCLUSION_OVERLAPS_AGENTS",
-        Template(
-            "authentication exclusions cover agent invocation paths: {paths}",
-            component="auth",
-            field="auth.exclude",
-        ),
-    )
     A2A_AGENT_UNREACHABLE = (
         "A2A_AGENT_UNREACHABLE",
         Template("remote a2a agent '{agent}' is unreachable: {reason}", component="{agent}"),
@@ -614,7 +606,7 @@ class AgentErrorCode(IssueCode):
     AGENT_SPECS_CONFLICT = (
         "AGENT_SPECS_CONFLICT",
         Template(
-            "agent artifacts are declared both by the manifest 'AGENTS' attribute and by the "
+            "agent artifacts are declared both by 'app.agents' and by the "
             "'ai.specs' config key; declare them in exactly one of the two",
             component="ai",
             field=_FIELD_AI_SPECS,
@@ -624,7 +616,7 @@ class AgentErrorCode(IssueCode):
         "AGENT_SPECS_MISSING",
         Template(
             "the 'ai:' section is configured but declares no agent artifact; set 'ai.specs' "
-            "or the manifest 'AGENTS' attribute",
+            "or 'app.agents'",
             component="ai",
             field=_FIELD_AI_SPECS,
         ),
@@ -731,8 +723,8 @@ class AgentErrorCode(IssueCode):
     MCP_CONNECTION_NOT_OPENED = (
         "MCP_CONNECTION_NOT_OPENED",
         Template(
-            "{component}: the runtime never opened mcp server '{server}' through this "
-            "engine's shared toolsets. The runtime's 'mcp_client_factory' must be the "
+            "{component}: the host never opened mcp server '{server}' through this "
+            "engine's shared toolsets. The host's 'mcp_client_factory' must be the "
             "'mcp_client_factory' of the very provider instance that builds the engines, "
             "or the run would hold a second connection whose tool filters start-up never "
             "validated",
@@ -818,13 +810,48 @@ class AgentRunErrorCode(StrEnum):
     AGENT_CALL_TOO_DEEP = "AGENT_CALL_TOO_DEEP"
     AGENT_RUN_SHAPE_WITH_HOOK = "AGENT_RUN_SHAPE_WITH_HOOK"
 
+    @property
+    def public_detail(self) -> str:
+        """Return the fixed detail an external caller may read for this code.
+
+        Raises:
+            KeyError: If the code has no registered public detail.
+        """
+        return _RUN_ERROR_DETAILS[self]
+
+    @property
+    def error_class(self) -> AgentRunErrorClass:
+        """The failure class the retry policy reads.
+
+        The mapping is total: every member has an entry, so a new code without
+        a class fails immediately instead of silently defaulting to a
+        retriable class.
+
+        Raises:
+            KeyError: If the code has no registered class.
+        """
+        return _RUN_ERROR_CLASSES[self]
+
+    @property
+    def is_retriable(self) -> bool:
+        """Whether a run that failed with this code may be retried by the caller.
+
+        Only :data:`AgentRunErrorClass.INFRASTRUCTURE` failures are retriable,
+        with the explicit exceptions of :data:`_NEVER_RETRIED`:
+        ``COST_NOT_MEASURABLE`` (the provider call has already been billed) and
+        ``MCP_CALL_INTERRUPTED`` (the MCP call may already have run).
+        """
+        if self in _NEVER_RETRIED:
+            return False
+        return self.error_class is AgentRunErrorClass.INFRASTRUCTURE
+
 
 class AgentRunError(Exception):
     """A run failed with a stable, machine-readable code.
 
-    Lives with :class:`AgentRunErrorCode` rather than with the runtime that
+    Lives with :class:`AgentRunErrorCode` rather than with the host that
     raises it: the engine adapters classify and re-raise it, and importing the
-    whole live runtime — its exit stack, its shared sessions, its SQL
+    whole live host — its exit stack, its shared sessions, its SQL
     configuration — to reach one exception class would point the dependency
     arrow at the concretion instead of at the contract.
 
@@ -911,14 +938,56 @@ _RUN_ERROR_CLASSES: Mapping[AgentRunErrorCode, AgentRunErrorClass] = MappingProx
     }
 )
 
+CONVERSATION_LOAD_TIMEOUT_MESSAGE: Final[str] = "the conversation loader exceeded its time limit"
+"""Client text of every ``CONVERSATION_LOAD_TIMEOUT`` error."""
+
+_RUN_ERROR_DETAILS: Final[Mapping[AgentRunErrorCode, str]] = MappingProxyType(
+    {
+        AgentRunErrorCode.PROVIDER_UNAVAILABLE: "the model provider is unavailable",
+        AgentRunErrorCode.PROVIDER_RATE_LIMITED: "the model provider rate limited this run",
+        AgentRunErrorCode.TOOL_TIMEOUT: "a capability call exceeded its time limit",
+        AgentRunErrorCode.TOOL_UNAVAILABLE: "a capability is unavailable",
+        AgentRunErrorCode.OUTPUT_SCHEMA_VIOLATION: "the run produced an invalid output",
+        AgentRunErrorCode.MAX_ITERATIONS_EXCEEDED: "the run exceeded its step limit",
+        AgentRunErrorCode.USAGE_LIMIT_EXCEEDED: "the run exceeded a declared spend or usage limit",
+        AgentRunErrorCode.COST_NOT_MEASURABLE: (
+            "the run's cost could not be measured, so a declared spend cap could not be enforced"
+        ),
+        AgentRunErrorCode.RUN_TIMEOUT: "the run exceeded its time limit",
+        AgentRunErrorCode.TOO_MANY_RUNS: "the agent is at its concurrency limit",
+        AgentRunErrorCode.UNAUTHORIZED: "the caller is not permitted to perform this run",
+        AgentRunErrorCode.CANCELLED: "the run was cancelled",
+        AgentRunErrorCode.HOOK_FAILED: "the output hook failed",
+        AgentRunErrorCode.CONVERSATION_LOAD_FAILED: "the conversation could not be loaded",
+        AgentRunErrorCode.CONVERSATION_LOAD_TIMEOUT: CONVERSATION_LOAD_TIMEOUT_MESSAGE,
+        AgentRunErrorCode.STATE_UNDECLARED: "the run declares no state, so it accepts none",
+        AgentRunErrorCode.STATE_REQUIRED: (
+            "the run declares a required state field with no default, and no state was given"
+        ),
+        AgentRunErrorCode.MCP_GRANT_UNKNOWN: "the requested MCP grant is unknown",
+        AgentRunErrorCode.MCP_SERVER_NOT_GRANTED: "the MCP server is not granted to any use case",
+        AgentRunErrorCode.SQL_GRANT_UNKNOWN: "the requested SQL grant is unknown",
+        AgentRunErrorCode.TOOL_UNKNOWN: "the requested tool is unknown",
+        AgentRunErrorCode.TOOL_UNTYPED: "the requested tool publishes no output schema",
+        AgentRunErrorCode.TOOL_RESULT_UNSTRUCTURED: ("the tool returned no structured content"),
+        AgentRunErrorCode.TOOL_DECODE_FAILED: "the tool result could not be decoded",
+        AgentRunErrorCode.TOOL_CALL_FAILED: "the tool call failed",
+        AgentRunErrorCode.MCP_CALL_INTERRUPTED: (
+            "a tool call was cut off mid-flight and was not repeated"
+        ),
+        AgentRunErrorCode.AGENT_CALL_CYCLE: "the agent call graph contains a cycle",
+        AgentRunErrorCode.AGENT_CALL_TOO_DEEP: "the agent call depth limit was exceeded",
+        AgentRunErrorCode.AGENT_RUN_SHAPE_WITH_HOOK: (
+            "a per-run output shape cannot be combined with an output hook"
+        ),
+    }
+)
+
 CONVERSATION_LOAD_FAILED_MESSAGE: Final[str] = (
     "the conversation could not be loaded; the detail is recorded server-side"
 )
-"""Client text of every ``CONVERSATION_LOAD_FAILED`` error, the runtime loader's
+"""Client text of every ``CONVERSATION_LOAD_FAILED`` error, the host loader's
 and an engine's history decoder's alike; the loader's own detail is logged."""
-
-CONVERSATION_LOAD_TIMEOUT_MESSAGE: Final[str] = "the conversation loader exceeded its time limit"
-"""Client text of every ``CONVERSATION_LOAD_TIMEOUT`` error."""
 
 HOOK_FAILED_MESSAGE: Final[str] = "the output hook failed; the detail is recorded server-side"
 """Client text of every ``HOOK_FAILED`` error."""
@@ -938,25 +1007,6 @@ DENIALS: Final[tuple[type[Exception], ...]] = (
 """Application denials mapped to ``UNAUTHORIZED``."""
 
 
-def run_error_class(code: AgentRunErrorCode) -> AgentRunErrorClass:
-    """Return the failure class of a run-time error code.
-
-    The mapping is total: every member of :class:`AgentRunErrorCode` has an
-    entry, so a new code without a class fails immediately instead of silently
-    defaulting to a retriable class.
-
-    Args:
-        code: Run-time error code to classify.
-
-    Returns:
-        The class the retry policy must read.
-
-    Raises:
-        KeyError: If the code has no registered class.
-    """
-    return _RUN_ERROR_CLASSES[code]
-
-
 _NEVER_RETRIED: frozenset[AgentRunErrorCode] = frozenset(
     {AgentRunErrorCode.COST_NOT_MEASURABLE, AgentRunErrorCode.MCP_CALL_INTERRUPTED}
 )
@@ -965,32 +1015,11 @@ _NEVER_RETRIED: frozenset[AgentRunErrorCode] = frozenset(
 An explicit exception list, not a change to :data:`AgentRunErrorClass`:
 ``COST_NOT_MEASURABLE`` stays ``INFRASTRUCTURE`` (mapped to HTTP 500, not
 503, so callers and gateways do not retry it without consulting
-:func:`is_retriable`) but is raised only after the run's provider call has
+:attr:`AgentRunErrorCode.is_retriable`) but is raised only after the run's provider call has
 already returned and already been billed, so retrying would only spend the
 caller's money again on a gap it does not control. ``MCP_CALL_INTERRUPTED``
 is the same carve-out for a different reason: the MCP call it reports may
 already have run on the server, so a retried run could run it twice."""
-
-
-def is_retriable(code: AgentRunErrorCode) -> bool:
-    """Return whether a run-time failure may be retried by the caller.
-
-    Only :data:`AgentRunErrorClass.INFRASTRUCTURE` failures are retriable,
-    with the explicit exceptions of :data:`_NEVER_RETRIED`:
-    ``COST_NOT_MEASURABLE`` (the provider call has already been billed) and
-    ``MCP_CALL_INTERRUPTED`` (the MCP call may already have run).
-
-    Args:
-        code: Run-time error code to test.
-
-    Returns:
-        ``True`` when the code's class is ``INFRASTRUCTURE``; ``False`` for
-        every other class, and for the codes of :data:`_NEVER_RETRIED`
-        despite their ``INFRASTRUCTURE`` class.
-    """
-    if code in _NEVER_RETRIED:
-        return False
-    return run_error_class(code) is AgentRunErrorClass.INFRASTRUCTURE
 
 
 def require_authenticated(who: str) -> Identity:
@@ -1010,7 +1039,7 @@ def require_authenticated(who: str) -> Identity:
         AgentRunError: With ``UNAUTHORIZED`` when the identity acting is not
             authenticated.
     """
-    identity = live_execution_identity()
+    identity = ExecutionContext.live_identity()
     if not identity.is_authenticated:
         raise AgentRunError(
             AgentRunErrorCode.UNAUTHORIZED, f"{who} requires an authenticated caller"

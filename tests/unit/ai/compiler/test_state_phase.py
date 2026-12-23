@@ -121,16 +121,16 @@ class TestStatePhase:
     def test_a_valid_deps_schema_compiles_a_boundary_type(self) -> None:
         schema = {
             "type": "object",
-            "properties": {"marca": {"type": "string"}, "km": {"type": "integer"}},
-            "required": ["marca"],
+            "properties": {"brand": {"type": "string"}, "km": {"type": "integer"}},
+            "required": ["brand"],
         }
         shape, issues = compile_state(None, schema, _COMPONENT)
         assert issues == []
         assert shape is not None
         assert dict(shape.schema or {}) == schema
         assert shape.loom_type is not None
-        decoded = shape.loom_type.decode_json(b'{"marca": "civic"}')
-        assert shape.loom_type.to_builtins(decoded) == {"marca": "civic", "km": None}
+        decoded = shape.loom_type.decode_json(b'{"brand": "civic"}')
+        assert shape.loom_type.to_builtins(decoded) == {"brand": "civic", "km": None}
 
 
 _IMPORT_CHECK_SCRIPT = """

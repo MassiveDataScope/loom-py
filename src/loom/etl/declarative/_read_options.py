@@ -1,6 +1,6 @@
 """Per-source read options for file-based ETL sources.
 
-Declared on :class:`~loom.etl.FromFile` via ``.with_options()``::
+Declared on :class:`~loom.etl.declarative.source.FromFile` via ``.with_options()``::
 
     sources = Sources(
         report=FromFile("s3://raw/export.csv", format=Format.CSV)
@@ -82,7 +82,7 @@ class ParquetReadOptions:
     """Read options for Parquet file sources.
 
     Parquet is self-describing — schema and types are embedded in the file
-    metadata.  Use :meth:`~loom.etl.FromFile.with_schema` when you need to
+    metadata.  Use :meth:`~loom.etl.declarative.source.FromFile.with_schema` when you need to
     override or enforce a specific type mapping.
     """
 

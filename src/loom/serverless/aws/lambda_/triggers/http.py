@@ -2,177 +2,29 @@
 
 Install the ``lambda`` extra. The entry point changes one line::
 
-    handler = create_app("config.yaml", adapter=LambdaAdapter())
+    handler = create_app("config.yaml", runtime=LambdaRuntime())
 
-The recipe is the FastAPI adapter's, so the configuration, the authentication,
-discovery and the CRUD gating have one source of truth. The transport is a bare
-Starlette application with one route per compiled route, reusing FastAPI's error
-handlers and the router runtime: a response matches the FastAPI one by
-construction, without FastAPI's routing or its OpenAPI.
+Lambda HTTP runs the FastAPI REST stack through Mangum. It shares the FastAPI
+runtime's recipe, route mount and request middleware, with OpenAPI and the
+documentation endpoints disabled.
 """
 
 from __future__ import annotations
 
 import dataclasses
 import functools
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from typing import Any
 
-from fastapi.exceptions import RequestValidationError
 from mangum import Mangum
-from pydantic import TypeAdapter, ValidationError
 from starlette.applications import Starlette
-from starlette.requests import Request
-from starlette.responses import Response
-from starlette.routing import Route
 
-from loom.composition import Application, CompositionSource, LoopHost, Recipe
-from loom.core.config import ConfigContext, ConfigKey
-from loom.core.observability.runtime import ObservabilityRuntime
-from loom.core.persistence import LAMBDA_PROFILE
-from loom.core.sql import SqlConfig
-from loom.rest.auth import Authenticator
-from loom.rest.compiler import CompiledRoute
-from loom.rest.fastapi._errors import register_error_handlers
-from loom.rest.fastapi._exclusions import verify_exclusion_paths
-from loom.rest.fastapi.adapter import RestDeclaration, compose_rest, mount_request_stack
-from loom.rest.fastapi.app import CompiledApi, compile_api
-from loom.rest.fastapi.router_runtime import (
-    _RouteHandler,
-    _RouteRuntime,
-    path_param_annotation,
-)
-from loom.rest.fastapi.sql import mounted_sql_endpoints
+from loom.composition import Application, LoopHost, Project, Recipe
+from loom.core.logger import LogRuntime
+from loom.core.stores import LAMBDA_PROFILE
+from loom.http.fastapi.runtime import RestDeclaration
 from loom.serverless.aws.lambda_._refusals import COMPONENT, LambdaUnservedConfigError
-from loom.serverless.aws.lambda_.interfaces import http_function
-
-_PATH_LOCATION = "path"
-
-
-def compose_http(
-    source: CompositionSource, function: str | None, authenticator: Authenticator | None
-) -> tuple[Recipe, Callable[[Application], LambdaHTTPHandler]]:
-    """The FastAPI recipe with the Lambda pool profile, and how to bind its application.
-
-    Health, metrics, SQL endpoints, agent endpoints and OpenAPI are not
-    served; a configuration declaring metrics or an SQL endpoint is refused.
-    Agents are hosted for the use cases, reached through their markers.
-    Left at their default, the authentication exclusions are therefore none:
-    a route at ``/health`` or ``/docs`` requires a token. An explicit
-    ``exclude_paths`` is honoured as written.
-
-    Args:
-        source: What the entry point composes from.
-        function: The ``http`` function of ``lambda.functions`` served: its
-            interfaces only, with its ``auth`` when it declares one; every
-            interface when ``None``.
-        authenticator: Custom authentication mechanism; requires
-            ``custom: true`` in the authentication in effect.
-
-    Raises:
-        LambdaUnservedConfigError: When the configuration mounts an SQL
-            endpoint.
-        ConfigError: For any reason :func:`~loom.rest.fastapi.adapter.compose_rest`
-            raises it.
-    """
-    _refuse_sql_endpoints(source.config)
-    served = http_function(source.config, function)
-    recipe, declared = compose_rest(
-        source,
-        authenticator=authenticator,
-        serves_documentation=False,
-        auth_section=served.auth_section,
-        select_interfaces=served.select,
-    )
-    recipe = dataclasses.replace(
-        recipe, profile=LAMBDA_PROFILE, agents=True, agent_endpoints=False, pool_metrics=None
-    )
-    return recipe, functools.partial(_bind, declared)
-
-
-def _bind(declared: RestDeclaration, application: Application) -> LambdaHTTPHandler:
-    """Mount the routes, error handlers and middleware of *declared*, then open *application*.
-
-    Raises:
-        ConfigError: When an authentication exclusion reaches a templated route.
-        Exception: The failure to open the application, as itself.
-    """
-    return LambdaHTTPHandler(_starlette_app(application, declared), application)
-
-
-def _refuse_sql_endpoints(ctx: ConfigContext) -> None:
-    sql = ctx.section_optional(ConfigKey.SQL, SqlConfig)
-    mounted = mounted_sql_endpoints(sql) if sql is not None else ()
-    if mounted:
-        raise LambdaUnservedConfigError(
-            f"sql.connections.{mounted[0]}.sql_endpoint",
-            f"{COMPONENT} does not mount SQL endpoints. Disable the endpoint "
-            "(sql_endpoint.enabled: false) or serve it with FastAPIAdapter.",
-        )
-
-
-def _starlette_app(application: Application, declared: RestDeclaration) -> Starlette:
-    """Build the Starlette application of *declared*, as FastAPI would serve it."""
-    api = compile_api(application.kernel, declared.routes)
-    app = Starlette(
-        routes=[_route(compiled, api, application.observability) for compiled in api.routes]
-    )
-    register_error_handlers(app)
-    mount_request_stack(app, declared)
-    verify_exclusion_paths(app, declared.auth.exclude_paths)
-    return app
-
-
-def _route(compiled: CompiledRoute, api: CompiledApi, observability: ObservabilityRuntime) -> Route:
-    """One Starlette route running *compiled* through the router runtime.
-
-    The path keeps bare ``{name}`` parameters: a Starlette convertor such as
-    ``{id:int}`` would answer ``404`` where FastAPI answers ``422``.
-    """
-    method = compiled.route.method.upper()
-    endpoint = _RouteEndpoint(compiled, api, observability)
-    route = Route(compiled.full_path, endpoint.handle, methods=[method])
-    route.methods = {method}
-    return route
-
-
-class _RouteEndpoint:
-    """Validates the path parameters of one route as FastAPI does, then runs it."""
-
-    def __init__(
-        self, compiled: CompiledRoute, api: CompiledApi, observability: ObservabilityRuntime
-    ) -> None:
-        runtime = _RouteRuntime.of(compiled)
-        self._handler = _RouteHandler(runtime, api.factory, api.executor, observability)
-        param_types = dict(compiled.execute_param_types)
-        self._coercers: dict[str, TypeAdapter[Any]] = {
-            name: TypeAdapter(path_param_annotation(name, param_types))
-            for name in runtime.path_params
-        }
-
-    async def handle(self, request: Request) -> Response:
-        """Answer *request*.
-
-        Raises:
-            RequestValidationError: Listing every path parameter that fails,
-                each at ``("path", name)``.
-        """
-        return await self._handler(request, **self._path_kwargs(request.path_params))
-
-    def _path_kwargs(self, raw: Mapping[str, Any]) -> dict[str, Any]:
-        values: dict[str, Any] = {}
-        errors: list[dict[str, Any]] = []
-        for name, coercer in self._coercers.items():
-            try:
-                values[name] = coercer.validate_python(raw[name])
-            except ValidationError as exc:
-                errors.extend(
-                    {**error, "loc": (_PATH_LOCATION, name, *error["loc"])}
-                    for error in exc.errors(include_url=False)
-                )
-        if errors:
-            raise RequestValidationError(errors)
-        return values
+from loom.serverless.aws.lambda_.interfaces import HttpService
 
 
 class LambdaHTTPHandler:
@@ -199,10 +51,75 @@ class LambdaHTTPHandler:
         host.start()
         self._host = host
 
+    @classmethod
+    def compose(
+        cls, project: Project, service: str | None
+    ) -> tuple[Recipe, Callable[[Application], LambdaHTTPHandler]]:
+        """The FastAPI recipe with the Lambda pool profile, and how to bind its application.
+
+        Health, metrics, SQL endpoints, agent endpoints, A2A and OpenAPI are not
+        served; a configuration declaring metrics or an SQL endpoint is refused.
+        Agents are hosted for the use cases, reached through their markers.
+        Routes declared ``public`` answer without credentials and every other
+        route verifies its caller, through the same route handler as FastAPI.
+
+        Args:
+            project: What the entry point composes from.
+            service: The name of the ``http`` service served: its
+                interfaces only, with its ``auth`` when it declares one; every
+                interface when ``None``.
+
+        Raises:
+            LambdaUnservedConfigError: When the configuration mounts an SQL
+                endpoint.
+            ConfigError: For any reason :meth:`~loom.http.fastapi.runtime.RestDeclaration.compose`
+                raises it.
+        """
+        sql = project.sql_config
+        mounted = sql.mounted_endpoints() if sql is not None else ()
+        if mounted:
+            raise LambdaUnservedConfigError(
+                f"sql.connections.{mounted[0]}.sql_endpoint",
+                f"{COMPONENT} does not mount SQL endpoints. Disable the endpoint "
+                "(sql_endpoint.enabled: false) or serve it with FastAPIRuntime.",
+            )
+        served = HttpService.from_config(project.config, service)
+        recipe, declared = RestDeclaration.compose(
+            project,
+            auth_section=served.auth_section,
+            select_interfaces=served.select,
+        )
+        recipe = dataclasses.replace(
+            recipe,
+            profile=LAMBDA_PROFILE,
+            agents=True,
+            agent_endpoints=False,
+            log_runtime=LogRuntime.LAMBDA,
+            pool_metrics=None,
+        )
+        return recipe, functools.partial(cls.from_declaration, declared)
+
+    @classmethod
+    def from_declaration(
+        cls, declared: RestDeclaration, application: Application
+    ) -> LambdaHTTPHandler:
+        """Mount the configured HTTP application and open it for requests."""
+        app = declared.compile(application.kernel).mount_fastapi(
+            observability=application.observability,
+            openapi_url=None,
+            docs_url=None,
+            redoc_url=None,
+        )
+        declared.mount_request_stack(app, application.kernel.container)
+        app.middleware_stack = app.build_middleware_stack()
+        return cls(app, application)
+
     def __call__(self, event: dict[str, Any], context: Any) -> dict[str, Any]:
-        """Answer one API Gateway HTTP API event."""
+        """Answer one API Gateway HTTP API event once the inline jobs it dispatched have run."""
         self._host.make_current()
-        return self._mangum(event, context)
+        response: dict[str, Any] = self._mangum(event, context)
+        self._host.wait_until_idle()
+        return response
 
     def close(self) -> None:
         """Close the application and its loop, from a shutdown hook or a test; idempotent.

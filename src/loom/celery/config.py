@@ -22,8 +22,9 @@ from typing import Literal
 
 import msgspec
 from celery import Celery  # type: ignore[import-untyped]
-from kombu import Queue  # type: ignore[import-untyped]
+from kombu.entity import Queue
 
+from loom.core.errors import InvalidValue
 from loom.core.model import LoomFrozenStruct
 from loom.core.model.redaction import Dsn
 from loom.core.model.types import PositiveInt
@@ -71,9 +72,9 @@ class CeleryConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_f
         queues: Explicit queue names to declare.  Celery creates them on
             demand when empty.
         task_default_queue: Default queue for tasks without an explicit
-            ``queue=`` argument — including callback signatures produced by
-            ``link`` / ``link_error``.  Must be one of ``queues`` when that
-            list is non-empty.  Defaults to ``"default"``.
+            ``queue=`` argument — including the success ``link`` and the
+            failure callback task.  Must be one of ``queues`` when that list
+            is non-empty.  Defaults to ``"default"``.
         runtime: AnyIO bridge settings for worker-side async execution.
 
     Example::
@@ -96,54 +97,44 @@ class CeleryConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_f
     task_default_queue: str = "default"
     runtime: CeleryRuntimeConfig = msgspec.field(default_factory=CeleryRuntimeConfig)
 
+    def create_app(self) -> Celery:
+        """Build the Celery application configured by these settings.
 
-def create_celery_app(cfg: CeleryConfig) -> Celery:
-    """Build a Celery application from a ``CeleryConfig``.
+        When ``queues`` is non-empty, the queues are pre-declared on the
+        application as :class:`kombu.Queue` objects.  If the list is empty,
+        Celery creates queues on demand when tasks are first dispatched.
 
-    When ``cfg.queues`` is non-empty, the queues are pre-declared on the
-    application as :class:`kombu.Queue` objects.  If the list is empty,
-    Celery creates queues on demand when tasks are first dispatched.
+        ``task_default_queue`` is validated against ``queues`` when the
+        latter is non-empty: routing callbacks to an undeclared queue would leave
+        them unconsumed silently.
 
-    ``cfg.task_default_queue`` is validated against ``cfg.queues`` when the
-    latter is non-empty: routing callbacks to an undeclared queue would leave
-    them unconsumed silently.
+        Returns:
+            Configured :class:`celery.Celery` application instance.
 
-    Args:
-        cfg: Validated Celery configuration.
-
-    Returns:
-        Configured :class:`celery.Celery` application instance.
-
-    Raises:
-        ValueError: When ``task_default_queue`` is not listed in ``queues``
-            and ``queues`` is non-empty.
-
-    Example::
-
-        celery_app = create_celery_app(cfg)
-        celery_app.start()
-    """
-    if cfg.queues and cfg.task_default_queue not in cfg.queues:
-        raise ValueError(
-            f"task_default_queue={cfg.task_default_queue!r} is not declared in "
-            f"queues={cfg.queues}. Callbacks would be silently routed to an "
-            "unconsumed queue. Add the queue name to the 'queues' list."
+        Raises:
+            InvalidValue: When ``task_default_queue`` is not listed in ``queues``
+                and ``queues`` is non-empty.
+        """
+        if self.queues and self.task_default_queue not in self.queues:
+            raise InvalidValue(
+                "task_default_queue is not declared in queues. Callbacks would be "
+                "silently routed to an unconsumed queue. Add the queue name to the 'queues' list."
+            )
+        app = Celery(set_as_current=False)
+        app.conf.update(
+            broker_url=self.broker_url.reveal(),
+            result_backend=self.result_backend.reveal(),
+            worker_concurrency=self.worker_concurrency,
+            worker_max_tasks_per_child=self.worker_max_tasks_per_child,
+            worker_prefetch_multiplier=self.worker_prefetch_multiplier,
+            task_always_eager=self.task_always_eager,
+            timezone=self.timezone,
+            enable_utc=self.enable_utc,
+            task_serializer=self.task_serializer,
+            result_serializer=self.result_serializer,
+            accept_content=self.accept_content,
+            task_default_queue=self.task_default_queue,
         )
-    app = Celery(set_as_current=False)
-    app.conf.update(
-        broker_url=cfg.broker_url.reveal(),
-        result_backend=cfg.result_backend.reveal(),
-        worker_concurrency=cfg.worker_concurrency,
-        worker_max_tasks_per_child=cfg.worker_max_tasks_per_child,
-        worker_prefetch_multiplier=cfg.worker_prefetch_multiplier,
-        task_always_eager=cfg.task_always_eager,
-        timezone=cfg.timezone,
-        enable_utc=cfg.enable_utc,
-        task_serializer=cfg.task_serializer,
-        result_serializer=cfg.result_serializer,
-        accept_content=cfg.accept_content,
-        task_default_queue=cfg.task_default_queue,
-    )
-    if cfg.queues:
-        app.conf.task_queues = [Queue(name) for name in cfg.queues]
-    return app
+        if self.queues:
+            app.conf.task_queues = [Queue(name) for name in self.queues]  # type: ignore[no-untyped-call]
+        return app

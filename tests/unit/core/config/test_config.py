@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import msgspec
 import pytest
 
+import loom.core.config as config_api
 from loom.core.config.errors import ConfigError
 from loom.core.config.loader import load_config, section
 
@@ -35,6 +37,11 @@ class AppSettings:
 # ---------------------------------------------------------------------------
 # load_config — single file
 # ---------------------------------------------------------------------------
+
+
+class TestConfigExports:
+    def test_internal_loader_is_absent_from_the_package(self) -> None:
+        assert not hasattr(config_api, "load_config")
 
 
 class TestLoadConfigFiles:
@@ -126,7 +133,7 @@ class TestConfigSection:
         f = tmp_path / "cfg.yaml"
         f.write_text("database:\n  url: sqlite:///test.db\n  pool_size: 10\n")
         cfg = load_config(str(f))
-        db = section(cfg, "database", DatabaseConfig)
+        db = section(cfg, "database", DatabaseConfig, environment=None)
         assert isinstance(db, DatabaseConfig)
         assert db.url == "sqlite:///test.db"
         assert db.pool_size == 10
@@ -135,14 +142,14 @@ class TestConfigSection:
         f = tmp_path / "cfg.yaml"
         f.write_text("database:\n  url: sqlite:///dev.db\n")
         cfg = load_config(str(f))
-        db = section(cfg, "database", DatabaseConfig)
+        db = section(cfg, "database", DatabaseConfig, environment=None)
         assert db.pool_size == 5  # default
 
     def test_section_nested_key(self, tmp_path: Path) -> None:
         f = tmp_path / "cfg.yaml"
         f.write_text("services:\n  cache:\n    host: redis-host\n    port: 6380\n")
         cfg = load_config(str(f))
-        cache = section(cfg, "services.cache", CacheConfig)
+        cache = section(cfg, "services.cache", CacheConfig, environment=None)
         assert cache.host == "redis-host"
         assert cache.port == 6380
 
@@ -150,7 +157,7 @@ class TestConfigSection:
         f = tmp_path / "cfg.yaml"
         f.write_text("app:\n  debug: true\n  log_level: DEBUG\n")
         cfg = load_config(str(f))
-        app = section(cfg, "app", AppSettings)
+        app = section(cfg, "app", AppSettings, environment=None)
         assert app.debug is True
         assert app.log_level == "DEBUG"
 
@@ -161,7 +168,7 @@ class TestConfigSection:
         f = tmp_path / "cfg.yaml"
         f.write_text("cache:\n  host: ${oc.env:REDIS_HOST}\n")
         cfg = load_config(str(f))
-        cache = section(cfg, "cache", CacheConfig)
+        cache = section(cfg, "cache", CacheConfig, environment=None)
         assert cache.host == "my-redis"
 
     def test_section_scalar_leaf(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -170,8 +177,8 @@ class TestConfigSection:
         f.write_text("api:\n  token: ${oc.env:API_TOKEN}\n  retries: '3'\n")
         cfg = load_config(str(f))
 
-        assert section(cfg, "api.token", str) == "tok-123"
-        assert section(cfg, "api.retries", int) == 3
+        assert section(cfg, "api.token", str, environment=None) == "tok-123"
+        assert section(cfg, "api.retries", int, environment=None) == 3
 
 
 class TestConfigSectionErrors:
@@ -180,21 +187,21 @@ class TestConfigSectionErrors:
         f.write_text("other: value\n")
         cfg = load_config(str(f))
         with pytest.raises(ConfigError, match="not found"):
-            section(cfg, "database", DatabaseConfig)
+            section(cfg, "database", DatabaseConfig, environment=None)
 
     def test_section_validation_failure_raises(self, tmp_path: Path) -> None:
         f = tmp_path / "cfg.yaml"
         f.write_text("database:\n  pool_size: not-a-number\n")  # url missing, pool_size wrong type
         cfg = load_config(str(f))
         with pytest.raises(ConfigError, match="validation"):
-            section(cfg, "database", DatabaseConfig)
+            section(cfg, "database", DatabaseConfig, environment=None)
 
     def test_section_nested_key_missing_intermediate_raises(self, tmp_path: Path) -> None:
         f = tmp_path / "cfg.yaml"
         f.write_text("services:\n  other: value\n")
         cfg = load_config(str(f))
         with pytest.raises(ConfigError, match="not found"):
-            section(cfg, "services.cache", CacheConfig)
+            section(cfg, "services.cache", CacheConfig, environment=None)
 
 
 class TestConfigIncludes:
@@ -308,63 +315,41 @@ class TestConfigIncludes:
 
 
 class TestLoadConfigCloudUris:
-    def test_load_config_from_cloud_uri(self) -> None:
-        from io import StringIO
-        from unittest.mock import MagicMock, patch
+    def test_load_config_from_cloud_uri(self, memfs: Any) -> None:
+        memfs.pipe(
+            "my-bucket/config/prod.yaml",
+            b"database:\n  url: postgresql://cloud-host/prod\n  pool_size: 10\n",
+        )
 
-        yaml_content = "database:\n  url: postgresql://cloud-host/prod\n  pool_size: 10\n"
-
-        mock_open = MagicMock()
-        mock_open.return_value.__enter__ = MagicMock(return_value=StringIO(yaml_content))
-        mock_open.return_value.__exit__ = MagicMock(return_value=False)
-
-        with patch("fsspec.open", mock_open):
-            cfg = load_config("s3://my-bucket/config/prod.yaml")
+        cfg = load_config("memory://my-bucket/config/prod.yaml")
 
         assert cfg.database.url == "postgresql://cloud-host/prod"
         assert cfg.database.pool_size == 10
-        mock_open.assert_called_once_with(
-            "s3://my-bucket/config/prod.yaml", mode="r", encoding="utf-8"
+
+    def test_load_config_cloud_uri_resolves_includes_relative_to_uri(self, memfs: Any) -> None:
+        memfs.pipe(
+            "my-bucket/config/prod.yaml",
+            b"includes:\n  - base.yaml\ndatabase:\n  url: sqlite:///dev.db\n",
+        )
+        memfs.pipe(
+            "my-bucket/config/base.yaml",
+            b"database:\n  url: ignored\n  pool_size: 4\n",
         )
 
-    def test_load_config_cloud_uri_resolves_includes_relative_to_uri(self) -> None:
-        from io import StringIO
-        from unittest.mock import MagicMock, patch
-
-        contents = {
-            "s3://my-bucket/config/prod.yaml": "includes:\n  - base.yaml\ndatabase:\n  url: sqlite:///dev.db\n",
-            "s3://my-bucket/config/base.yaml": "database:\n  url: ignored\n  pool_size: 4\n",
-        }
-
-        def fake_open(uri: str, **kwargs: object) -> MagicMock:
-            handle = MagicMock()
-            handle.__enter__ = MagicMock(return_value=StringIO(contents[uri]))
-            handle.__exit__ = MagicMock(return_value=False)
-            return handle
-
-        with patch("fsspec.open", side_effect=fake_open):
-            cfg = load_config("s3://my-bucket/config/prod.yaml")
+        cfg = load_config("memory://my-bucket/config/prod.yaml")
 
         assert cfg.database.url == "sqlite:///dev.db"
         assert cfg.database.pool_size == 4
 
-    def test_load_config_cloud_uri_merged_with_local(self, tmp_path: Path) -> None:
-        from io import StringIO
-        from unittest.mock import MagicMock, patch
-
+    def test_load_config_cloud_uri_merged_with_local(self, tmp_path: Path, memfs: Any) -> None:
         local = tmp_path / "base.yaml"
         local.write_text("database:\n  url: sqlite:///base.db\n  pool_size: 5\n")
+        memfs.pipe("bucket/prod.yaml", b"database:\n  url: postgresql://prod/mydb\n")
 
-        cloud_content = "database:\n  url: postgresql://prod/mydb\n"
-        mock_open = MagicMock()
-        mock_open.return_value.__enter__ = MagicMock(return_value=StringIO(cloud_content))
-        mock_open.return_value.__exit__ = MagicMock(return_value=False)
-
-        with patch("fsspec.open", mock_open):
-            cfg = load_config(str(local), "s3://bucket/prod.yaml")
+        cfg = load_config(str(local), "memory://bucket/prod.yaml")
 
         assert cfg.database.url == "postgresql://prod/mydb"
-        assert cfg.database.pool_size == 5  # from local base
+        assert cfg.database.pool_size == 5
 
 
 class TestLoadConfigCustomResolvers:

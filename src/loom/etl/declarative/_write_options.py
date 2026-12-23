@@ -1,6 +1,6 @@
 """Per-target write options for file-based ETL targets.
 
-Declared on :class:`~loom.etl.IntoFile` via ``.with_options()``::
+Declared on :class:`~loom.etl.declarative.target.IntoFile` via ``.with_options()``::
 
     target = IntoFile("s3://exports/report.csv", format=Format.CSV)
         .with_options(CsvWriteOptions(separator=";"))

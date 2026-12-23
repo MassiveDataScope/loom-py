@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from loom.core.command import Command, Patch
 from loom.core.use_case import F, PredicateOp
 
@@ -22,6 +24,14 @@ class TestFieldRef:
         assert ref.root == "user"
         assert ref.path == ("profile", "name")
         assert ref.leaf == "name"
+
+    @pytest.mark.parametrize("name", ["resolve", "is_present"])
+    def test_method_name_reaches_a_top_level_field(self, name: str) -> None:
+        assert getattr(F("user"), name).path == (name,)
+
+    @pytest.mark.parametrize("name", ["resolve", "is_present"])
+    def test_method_name_is_reserved_after_a_segment(self, name: str) -> None:
+        assert callable(getattr(F("user").profile, name))
 
     def test_supports_or_expression(self) -> None:
         expr = F(AcmeEmailPatch).email | F(AcmeEmailPatch).email

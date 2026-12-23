@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from loom.core.expr import EqExpr, RootRef, evaluate_expr
 from loom.core.model import LoomFrozenStruct
 
@@ -29,6 +31,11 @@ class TestExpressions:
         assert isinstance(expr, EqExpr)
         assert expr.right == "ES"
 
+    def test_isin_reads_a_one_shot_iterator_once(self) -> None:
+        expr = RootRef("message").payload.country.isin(iter(("ES", "FR")))
+
+        assert expr.values == ("ES", "FR")
+
     def test_evaluate_expr_resolves_composed_predicates(self) -> None:
         msg = RootRef("message")
         message = _Message(
@@ -53,3 +60,20 @@ class TestExpressions:
         expr = ~((msg.payload.country == "ES") | (msg.payload.amount > 1000))
 
         assert evaluate_expr(expr, {"message": message}) is True
+
+    @pytest.mark.parametrize(
+        ("build", "expected"),
+        [
+            pytest.param(lambda ref: ref == 5, (False, True, False), id="eq"),
+            pytest.param(lambda ref: ref != 5, (True, False, True), id="ne"),
+            pytest.param(lambda ref: ref > 5, (False, False, True), id="gt"),
+            pytest.param(lambda ref: ref >= 5, (False, True, True), id="ge"),
+            pytest.param(lambda ref: ref < 5, (True, False, False), id="lt"),
+            pytest.param(lambda ref: ref <= 5, (True, True, False), id="le"),
+        ],
+    )
+    def test_comparison_distinguishes_below_equal_and_above(self, build, expected) -> None:
+        expr = build(RootRef("message")["amount"])
+        results = tuple(evaluate_expr(expr, {"message": {"amount": a}}) for a in (4, 5, 6))
+
+        assert results == expected

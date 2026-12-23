@@ -33,8 +33,8 @@ def _valid_payload() -> dict[str, Any]:
     return {
         "spec_version": 1,
         "name": "support-triage",
-        "description": "Clasifica tickets de soporte entrantes.",
-        "instructions": "Lee el ticket y devuelve la categoria adecuada.",
+        "description": "Classify incoming support tickets.",
+        "instructions": "Read the ticket and return the right category.",
         "output": dict(_OUTPUT_JSON_SCHEMA),
     }
 
@@ -68,7 +68,7 @@ class TestDecodeSpec:
         assert (decoded.spec.spec_version, decoded.spec.name, decoded.spec.description) == (
             1,
             "support-triage",
-            "Clasifica tickets de soporte entrantes.",
+            "Classify incoming support tickets.",
         )
 
     def test_decode_spec_reports_no_issues_for_a_valid_artifact(self) -> None:

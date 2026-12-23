@@ -2,90 +2,259 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
-from typing import Any
+from collections.abc import Iterator
+from contextlib import ExitStack
+from pathlib import Path
+from typing import cast
 
 import pytest
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
+import uvicorn
+import yaml
+from typer.testing import CliRunner
 
-from loom.composition import create_app
-from loom.serverless.aws.lambda_ import LambdaAdapter
-from loom.serverless.aws.lambda_.triggers.http import LambdaHTTPHandler
-from tests.helpers.composition import application_openings
-from tests.unit.serverless.aws.lambda_.http._clients import (
-    Client,
-    LambdaProject,
-    driven_by,
-    lambda_client,
+from loom.composition import Project, Recipe
+from loom.serverless.aws.lambda_ import LambdaRuntime
+from loom.testing import HttpTestHarness, make
+from tests.helpers.auth_installer import AuthInstaller
+from tests.helpers.authenticators import HeaderAuthenticator
+from tests.helpers.aws import REGION, build_moto_client
+from tests.helpers.dynamodb import MotoTable
+from tests.helpers.lambda_services import lambda_service
+from tests.helpers.package_writer import ScanPackage
+from tests.unit.serverless.aws.lambda_.http._clients import Client, LambdaProject, driven_by
+from tests.unit.serverless.aws.lambda_.http.doubles import (
+    REST_DEFAULTS,
+    ContractProject,
+    DefaultsCase,
+    LifespanStartup,
+    MiddlewareA,
+    MiddlewareB,
+    MiddlewareCheck,
+    MiddlewareConfig,
+    OpenHTTP,
+    OpenLambda,
+    OpenNamedProject,
+    RecordingMiddleware,
+    Serve,
 )
-from tests.unit.serverless.aws.lambda_.http._contract_app import write_contract_project
-
-__all__ = ["application_openings"]
 
 
 @pytest.fixture(scope="module")
-def contract_project(tmp_path_factory: pytest.TempPathFactory) -> Callable[..., str]:
-    """Write the contract project under a fresh module name; return its config path."""
-
-    def write(**options: Any) -> str:
-        return write_contract_project(tmp_path_factory.mktemp("contract"), **options)
-
-    return write
+def contract_project(tmp_path_factory: pytest.TempPathFactory) -> ContractProject:
+    return ContractProject(tmp_path_factory)
 
 
 @pytest.fixture(scope="module")
-def contract_config(contract_project: Callable[..., str]) -> str:
+def contract_config(contract_project: ContractProject) -> str:
     """One configuration and one codebase, served by both adapters."""
     return contract_project()
 
 
-def _served_as(entry: str, config: str) -> object:
-    """Compose *config* as a deployment does: only ``LOOM__APP__ENTRY`` picks the adapter."""
-    with pytest.MonkeyPatch.context() as env:
-        env.setenv("LOOM__APP__ENTRY", entry)
-        return create_app(config, environment="test")
+@pytest.fixture(scope="module")
+def open_http() -> Iterator[OpenHTTP]:
+    with ExitStack() as stack:
+        yield OpenHTTP(stack)
 
 
 @pytest.fixture(scope="module")
-def fastapi_served(contract_config: str) -> Iterator[Client]:
-    app = _served_as("fastapi", contract_config)
-    assert isinstance(app, FastAPI)
-    with TestClient(app) as test_client:
-        yield driven_by(test_client)
+def fastapi_served(contract_config: str, open_http: OpenHTTP) -> Client:
+    return open_http("fastapi", contract_config)
 
 
 @pytest.fixture(scope="module")
-def lambda_served(contract_config: str) -> Iterator[Client]:
-    handler = _served_as("lambda", contract_config)
-    assert isinstance(handler, LambdaHTTPHandler)
-    yield lambda_client(handler)
-    handler.close()
+def lambda_served(contract_config: str, open_http: OpenHTTP) -> Client:
+    return open_http("lambda", contract_config)
 
 
 @pytest.fixture(params=["fastapi_served", "lambda_served"], ids=["fastapi", "lambda"])
 def served(request: pytest.FixtureRequest) -> Client:
     """The contract application, served by each adapter in turn."""
-    return request.getfixturevalue(request.param)
+    return cast(Client, request.getfixturevalue(request.param))
 
 
 @pytest.fixture
-def open_lambda(contract_project: Callable[..., str]) -> Iterator[Callable[..., LambdaProject]]:
-    """Open contract projects on Lambda handlers of their own, closed after the test."""
-    opened: list[LambdaHTTPHandler] = []
-
-    def open_project(**options: Any) -> LambdaProject:
-        config = contract_project(**options)
-        handler = create_app(config, adapter=LambdaAdapter(), environment="test")
-        opened.append(handler)
-        return LambdaProject(config, handler)
-
-    yield open_project
-    for handler in opened:
-        handler.close()
+def open_lambda(contract_project: ContractProject) -> Iterator[OpenLambda]:
+    with ExitStack() as stack:
+        yield OpenLambda(contract_project, stack)
 
 
 @pytest.fixture
-def lambda_project(open_lambda: Callable[..., LambdaProject]) -> LambdaProject:
+def lambda_project(open_lambda: OpenLambda) -> LambdaProject:
     """The contract project on a Lambda handler of its own, closed after the test."""
     return open_lambda()
+
+
+@pytest.fixture
+def project(contract_project: ContractProject) -> OpenNamedProject:
+    return OpenNamedProject(contract_project)
+
+
+@pytest.fixture
+def serve() -> Iterator[Serve]:
+    with ExitStack() as stack:
+        yield Serve(stack)
+
+
+@pytest.fixture(
+    params=[
+        "auto = True",
+        'routes = (make(RestRoute, use_case=GeneratedCrud(Record).use_cases()["list"], '
+        'method="GET", path="/"),)',
+    ],
+    ids=["auto-sibling", "manual-list-sibling"],
+)
+def dynamodb_sibling_project(
+    tmp_path: Path, mocked_aws: None, request: pytest.FixtureRequest
+) -> str:
+    """Write a DynamoDB app with two services; the sibling's interface lists the model."""
+    table = MotoTable.create(build_moto_client("dynamodb"), "records")
+    table.client.put_item(TableName=table.name, Item={"id": {"N": "12"}, "name": {"S": "Sample"}})
+    module = f"lambda_records_{tmp_path.name}"
+    package = tmp_path / module
+    package.mkdir()
+    (package / "__init__.py").write_text(
+        f"""from loom.core.model import BaseModel, ColumnField
+from loom.rest.autocrud import GeneratedCrud
+from loom.rest.model import RestInterface, RestRoute
+from loom.testing import make
+
+
+class Record(BaseModel):
+    __tablename__ = {table.name!r}
+    id: int = ColumnField(primary_key=True)
+    name: str = ColumnField(length=50)
+
+
+class Records(RestInterface[Record]):
+    prefix = "/records"
+    auto = True
+    include = ("get",)
+
+
+class Others(RestInterface[Record]):
+    prefix = "/others"
+    {request.param}
+""",
+        encoding="utf-8",
+    )
+    config = {
+        "app": {"name": "records", "entry": "records", "code_path": ".", "packages": [module]},
+        "stores": {
+            "default": {"backend": "dynamodb", "region": REGION, "table": table.name},
+            "settings": {"cursors": {"signing": "ephemeral"}},
+        },
+        "services": {
+            name: lambda_service({"source": "http", "interfaces": [interface]})
+            for name, interface in (("records", "Records"), ("others", "Others"))
+        },
+    }
+    path = tmp_path / "app.yaml"
+    path.write_text(yaml.safe_dump(config), encoding="utf-8")
+    return str(path)
+
+
+@pytest.fixture(scope="module")
+def defaults_path(tmp_path_factory: pytest.TempPathFactory) -> str:
+    case = make(DefaultsCase, defaults=REST_DEFAULTS, interfaces=("items", "local"))
+    return case.write(tmp_path_factory.mktemp("defaults"))
+
+
+@pytest.fixture(scope="module")
+def fastapi_defaults(defaults_path: str, open_http: OpenHTTP) -> Client:
+    return open_http("fastapi", defaults_path)
+
+
+@pytest.fixture(scope="module")
+def lambda_defaults(defaults_path: str, open_http: OpenHTTP) -> Client:
+    return open_http("lambda", defaults_path)
+
+
+@pytest.fixture(
+    scope="module",
+    params=["fastapi_defaults", "lambda_defaults"],
+    ids=["fastapi", "lambda"],
+)
+def defaults_served(request: pytest.FixtureRequest) -> Client:
+    return cast(Client, request.getfixturevalue(request.param))
+
+
+@pytest.fixture
+def defaults_config(tmp_path: Path, request: pytest.FixtureRequest) -> str:
+    return cast(DefaultsCase, request.param).write(tmp_path)
+
+
+@pytest.fixture
+def middleware_recording() -> type[RecordingMiddleware]:
+    RecordingMiddleware.events = []
+    RecordingMiddleware.constructed.clear()
+    RecordingMiddleware.installed.clear()
+    RecordingMiddleware.settings_seen.clear()
+    return RecordingMiddleware
+
+
+@pytest.fixture
+def middleware_authenticator() -> HeaderAuthenticator:
+    return HeaderAuthenticator()
+
+
+@pytest.fixture
+def middleware_config(
+    contract_project: ContractProject,
+    scanned_package: ScanPackage,
+    auth_installer: AuthInstaller,
+    middleware_authenticator: HeaderAuthenticator,
+) -> MiddlewareConfig:
+    return MiddlewareConfig(
+        contract_project, scanned_package, auth_installer, middleware_authenticator
+    )
+
+
+@pytest.fixture(params=["fastapi", "lambda"], ids=["fastapi", "lambda"])
+def middleware_transport(request: pytest.FixtureRequest) -> str:
+    return cast(str, request.param)
+
+
+@pytest.fixture
+def middleware_served(
+    middleware_transport: str,
+    contract_project: ContractProject,
+    open_http: OpenHTTP,
+    middleware_config: MiddlewareConfig,
+    middleware_recording: type[RecordingMiddleware],
+) -> Client:
+    config = middleware_config(("a", "b"))
+    client = open_http(middleware_transport, config)
+    middleware_recording.events = contract_project.steps(config)
+    return client
+
+
+@pytest.fixture
+def middleware_check() -> MiddlewareCheck:
+    return MiddlewareCheck(CliRunner(env={"COLUMNS": "400"}))
+
+
+@pytest.fixture
+def direct_middleware_client() -> Client:
+    return driven_by(
+        HttpTestHarness().build_app(interfaces=[], middleware=[MiddlewareA, MiddlewareB])
+    )
+
+
+@pytest.fixture
+def lambda_recipe(contract_project: ContractProject) -> Recipe:
+    project = Project.load(
+        contract_project(),
+        config_dir=None,
+        environment="test",
+        code_path=None,
+        resolvers=(),
+        caller="test",
+    )
+    return LambdaRuntime().recipe(project)
+
+
+@pytest.fixture
+def lifespan_startup(monkeypatch: pytest.MonkeyPatch) -> LifespanStartup:
+    startup = LifespanStartup()
+    monkeypatch.setattr(uvicorn, "run", startup)
+    return startup

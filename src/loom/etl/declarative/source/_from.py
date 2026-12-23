@@ -35,11 +35,17 @@ from __future__ import annotations
 
 from typing import Any, Generic, TypeVar
 
-from loom.core.routing import LogicalRef
+from loom.core.errors import InvalidType, InvalidUse, InvalidValue
+from loom.core.expr.nodes import (
+    ExprNode,
+)
+from loom.core.model import BaseModel
+from loom.core.model.introspection import ModelDeclaration
+from loom.etl._folder_name import TempName
+from loom.etl.declarative._declared_table import DeclaredTable, TableDeclaration
 from loom.etl.declarative._format import Format
 from loom.etl.declarative._read_options import ReadOptions
 from loom.etl.declarative._utils import _clone_slots
-from loom.etl.declarative.expr._predicate import PredicateNode
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.source._from_clickhouse import FromClickHouse
 from loom.etl.declarative.source._from_mongo import FromMongo
@@ -50,12 +56,8 @@ from loom.etl.declarative.source._specs import (
     TableSourceSpec,
     TempSourceSpec,
 )
-from loom.etl.schema._contract import (
-    JsonContract,
-    SchemaContract,
-    resolve_json_type,
-    resolve_schema,
-)
+from loom.etl.schema._json_fit import JsonMismatch
+from loom.etl.schema._model import JsonContract, LakeTranslator, SchemaContract, resolve_schema
 from loom.etl.schema._schema import ColumnSchema
 
 ParamsT = TypeVar("ParamsT")
@@ -66,11 +68,15 @@ _SourceEntry = "FromTable | FromFile | FromTemp | FromMongo | FromClickHouse"
 class FromTable:
     """Declare a Delta table as an ETL source.
 
-    Accepts a dotted logical reference or an explicit :class:`~loom.etl.TableRef`.
+    Accepts a dotted logical reference, an explicit
+    :class:`~loom.etl.declarative.expr.TableRef` or a
+    model, which names its table with ``__tablename__`` and gives the source its
+    schema: ``FromTable(Order)`` is ``FromTable("order").with_schema(Order)``.
     Predicates are added via :meth:`where` using the standard operator DSL.
 
     Args:
-        ref: Logical table reference — ``str`` or :class:`~loom.etl.TableRef`.
+        ref: Logical table reference — ``str`` or
+            :class:`~loom.etl.declarative.expr.TableRef` — or a model.
 
     Example::
 
@@ -80,29 +86,16 @@ class FromTable:
         )
     """
 
-    __slots__ = ("_ref", "_predicates", "_schema", "_columns", "_json_columns")
+    __slots__ = ("_ref", "_model", "_predicates", "_schema", "_columns", "_json_columns")
 
-    def __init__(self, ref: str | LogicalRef | TableRef) -> None:
-        self._ref: TableRef = ref if isinstance(ref, TableRef) else TableRef(ref)
-        self._predicates: tuple[PredicateNode, ...] = ()
+    def __init__(self, ref: TableDeclaration) -> None:
+        declared = DeclaredTable.from_declaration(ref)
+        self._ref: TableRef = declared.ref
+        self._model: type[BaseModel] | None = declared.model
+        self._predicates: tuple[ExprNode, ...] = ()
         self._schema: tuple[ColumnSchema, ...] = ()
         self._columns: tuple[str, ...] = ()
         self._json_columns: tuple[JsonColumnSpec, ...] = ()
-
-    @property
-    def table_ref(self) -> TableRef:
-        """The logical table reference."""
-        return self._ref
-
-    @property
-    def predicates(self) -> tuple[PredicateNode, ...]:
-        """Declared filter predicates."""
-        return self._predicates
-
-    @property
-    def json_columns(self) -> tuple[JsonColumnSpec, ...]:
-        """JSON columns declared with :meth:`parse_json`, in declaration order."""
-        return self._json_columns
 
     def with_schema(self, schema: SchemaContract) -> FromTable:
         """Return a new ``FromTable`` with a user-declared source schema.
@@ -119,6 +112,9 @@ class FromTable:
         Returns:
             New ``FromTable`` with the schema applied at read time.
 
+        Raises:
+            InvalidUse: The source was declared with a model and *schema* is not a model.
+
         Example::
 
             orders = FromTable("raw.orders").with_schema((
@@ -133,27 +129,49 @@ class FromTable:
 
             orders = FromTable("raw.orders").with_schema(OrderRow)
         """
+        model = ModelDeclaration(schema).loom_model if isinstance(schema, type) else None
+        if self._model is not None and model is None:
+            raise InvalidUse(
+                f"FromTable({self._model.__name__}) takes its schema from the model, and "
+                "with_schema would drop it. Declare FromTable with the table reference to "
+                "read it with another schema."
+            )
         new = _clone_slots(self, FromTable, FromTable.__slots__)
-        object.__setattr__(new, "_schema", resolve_schema(schema))
+        if model is not None:
+            object.__setattr__(new, "_model", model)
+        else:
+            object.__setattr__(new, "_schema", resolve_schema(schema))
         return new
 
-    def parse_json(self, column: str, contract: JsonContract) -> FromTable:
+    def parse_json(
+        self,
+        column: str,
+        contract: JsonContract,
+        *,
+        on_mismatch: JsonMismatch = JsonMismatch.FAIL,
+    ) -> FromTable:
         """Return a new ``FromTable`` that decodes *column* from JSON at read time.
 
-        The string column *column* is decoded into a structured type using the
-        Polars ``str.json_decode`` expression (or Spark ``from_json``).
+        The string column *column* is decoded into the type *contract* declares.
+        Undeclared struct fields are ignored whatever they hold.
 
         Args:
             column:   Name of the string column that contains the JSON payload.
             contract: Target type for the decoded column.  Accepted forms:
 
-                      * Any :data:`~loom.etl._schema.LoomType` instance
+                      * Any :data:`~loom.etl.schema.FrameType` instance
                         (e.g. ``StructType(...)``, ``ListType(...)``).
                       * An annotated class (``msgspec.Struct``, ``dataclass``,
                         or plain Python class) — converted to
-                        :class:`~loom.etl._schema.StructType`.
+                        :class:`~loom.etl.schema.StructType`.
                       * ``list[SomeClass]`` — converted to
-                        :class:`~loom.etl._schema.ListType`.
+                        :class:`~loom.etl.schema.ListType`.
+
+            on_mismatch: ``JsonMismatch.FAIL`` (default) fails the run on a
+                      malformed document or a value that does not fit *contract*.
+                      ``JsonMismatch.NULL`` nulls the value that does not fit and
+                      keeps its siblings; an object or array under a ``str`` field is
+                      kept as JSON text.
 
         Returns:
             New ``FromTable`` with the JSON decode applied at read time.
@@ -167,24 +185,27 @@ class FromTable:
             events = FromTable("raw.events").parse_json("payload", Payload)
             events = FromTable("raw.events").parse_json("tags", list[str])
         """
-        loom_type = resolve_json_type(contract)
-        spec = JsonColumnSpec(column=column, loom_type=loom_type)
+        frame_type = LakeTranslator.json_type(contract)
+        spec = JsonColumnSpec(column=column, frame_type=frame_type, on_mismatch=on_mismatch)
         new = _clone_slots(self, FromTable, FromTable.__slots__)
         object.__setattr__(new, "_json_columns", self._json_columns + (spec,))
         return new
 
     def where(self, *predicates: Any) -> FromTable:
-        """Return a new ``FromTable`` with the given predicates added.
+        """Return a new ``FromTable`` that also filters on the given predicates.
+
+        Each call adds to the predicates of earlier calls; a row is read only
+        when all of them hold.
 
         Args:
-            *predicates: One or more :data:`~loom.etl._predicate.PredicateNode`
+            *predicates: One or more :data:`~loom.core.expr.nodes.ExprNode`
                 expressions built with the column / param operator DSL.
 
         Returns:
             New ``FromTable`` instance (original is unchanged).
         """
         new = _clone_slots(self, FromTable, FromTable.__slots__)
-        object.__setattr__(new, "_predicates", predicates)
+        object.__setattr__(new, "_predicates", self._predicates + predicates)
         return new
 
     def columns(self, *cols: str) -> FromTable:
@@ -205,7 +226,7 @@ class FromTable:
             New ``FromTable`` with column projection applied at scan time.
 
         Raises:
-            ValueError: When called with no column names.
+            InvalidValue: When called with no column names.
 
         Example::
 
@@ -214,7 +235,7 @@ class FromTable:
                 .columns("id", "amount", "status")
         """
         if not cols:
-            raise ValueError("FromTable.columns() requires at least one column name.")
+            raise InvalidValue("FromTable.columns() requires at least one column name.")
         new = _clone_slots(self, FromTable, FromTable.__slots__)
         object.__setattr__(new, "_columns", cols)
         return new
@@ -227,6 +248,7 @@ class FromTable:
             columns=self._columns,
             schema=self._schema,
             json_columns=self._json_columns,
+            model=self._model,
         )
 
     def __repr__(self) -> str:
@@ -241,7 +263,7 @@ class FromFile:
 
     Args:
         path:   File path or template, e.g. ``"s3://raw/orders_{run_date}.csv"``.
-        format: :class:`~loom.etl.Format` of the file.
+        format: :class:`~loom.etl.declarative.Format` of the file.
 
     Example::
 
@@ -261,14 +283,14 @@ class FromFile:
     def __init__(self, path: str, *, format: Format) -> None:
         self._path = path
         self._format = format
-        self._schema: tuple[ColumnSchema, ...] = ()
+        self._schema: SchemaContract = ()
         self._read_options: ReadOptions | None = None
         self._columns: tuple[str, ...] = ()
         self._json_columns: tuple[JsonColumnSpec, ...] = ()
         self._is_alias = False
 
     @classmethod
-    def alias(cls, name: str, *, format: Format) -> FromFile:
+    def from_alias(cls, name: str, *, format: Format) -> FromFile:
         """Declare a file source by logical alias resolved from storage config.
 
         The physical URI is looked up in ``storage.files`` at runtime via the
@@ -279,14 +301,14 @@ class FromFile:
         Args:
             name:   Logical file alias matching a ``storage.files[].name``
                     entry in the config YAML.
-            format: :class:`~loom.etl.Format` of the file.
+            format: :class:`~loom.etl.declarative.Format` of the file.
 
         Returns:
             New ``FromFile`` backed by a logical alias.
 
         Example::
 
-            events = FromFile.alias("events_raw", format=Format.CSV)
+            events = FromFile.from_alias("events_raw", format=Format.CSV)
         """
         instance = cls.__new__(cls)
         instance._path = name
@@ -297,21 +319,6 @@ class FromFile:
         instance._json_columns = ()
         instance._is_alias = True
         return instance
-
-    @property
-    def path(self) -> str:
-        """File path template."""
-        return self._path
-
-    @property
-    def json_columns(self) -> tuple[JsonColumnSpec, ...]:
-        """JSON columns declared with :meth:`parse_json`, in declaration order."""
-        return self._json_columns
-
-    @property
-    def format(self) -> Format:
-        """I/O format."""
-        return self._format
 
     def with_schema(self, schema: SchemaContract) -> FromFile:
         """Return a new ``FromFile`` with a user-declared source schema.
@@ -341,30 +348,38 @@ class FromFile:
             )
         """
         new = _clone_slots(self, FromFile, FromFile.__slots__)
-        object.__setattr__(new, "_schema", resolve_schema(schema))
+        object.__setattr__(new, "_schema", schema)
         return new
 
-    def parse_json(self, column: str, contract: JsonContract) -> FromFile:
+    def parse_json(
+        self,
+        column: str,
+        contract: JsonContract,
+        *,
+        on_mismatch: JsonMismatch = JsonMismatch.FAIL,
+    ) -> FromFile:
         """Return a new ``FromFile`` that decodes *column* from JSON at read time.
 
-        The string column *column* is decoded into a structured type using the
-        Polars ``str.json_decode`` expression (or Spark ``from_json``).
+        The string column *column* is decoded into the type *contract* declares.
+        Undeclared struct fields are ignored whatever they hold.
 
         Args:
             column:   Name of the string column that contains the JSON payload.
             contract: Target type for the decoded column.  Accepted forms:
 
-                      * Any :data:`~loom.etl._schema.LoomType` instance.
+                      * Any :data:`~loom.etl.schema.FrameType` instance.
                       * An annotated class — converted to
-                        :class:`~loom.etl._schema.StructType`.
+                        :class:`~loom.etl.schema.StructType`.
                       * ``list[SomeClass]`` — converted to
-                        :class:`~loom.etl._schema.ListType`.
+                        :class:`~loom.etl.schema.ListType`.
+
+            on_mismatch: As for :meth:`FromTable.parse_json`.
 
         Returns:
             New ``FromFile`` with the JSON decode applied at read time.
         """
-        loom_type = resolve_json_type(contract)
-        spec = JsonColumnSpec(column=column, loom_type=loom_type)
+        frame_type = LakeTranslator.json_type(contract)
+        spec = JsonColumnSpec(column=column, frame_type=frame_type, on_mismatch=on_mismatch)
         new = _clone_slots(self, FromFile, FromFile.__slots__)
         object.__setattr__(new, "_json_columns", self._json_columns + (spec,))
         return new
@@ -374,10 +389,10 @@ class FromFile:
 
         Args:
             options: Format-specific read options — use
-                     :class:`~loom.etl.CsvReadOptions`,
-                     :class:`~loom.etl.JsonReadOptions`,
-                     :class:`~loom.etl.ExcelReadOptions`, or
-                     :class:`~loom.etl.ParquetReadOptions`.
+                     :class:`~loom.etl.declarative.CsvReadOptions`,
+                     :class:`~loom.etl.declarative.JsonReadOptions`,
+                     :class:`~loom.etl.declarative.ExcelReadOptions`, or
+                     :class:`~loom.etl.declarative.ParquetReadOptions`.
 
         Returns:
             New ``FromFile`` with the options applied at read time.
@@ -404,7 +419,7 @@ class FromFile:
             New ``FromFile`` with column projection applied at scan time.
 
         Raises:
-            ValueError: When called with no column names.
+            InvalidValue: When called with no column names.
 
         Example::
 
@@ -412,7 +427,7 @@ class FromFile:
                 .columns("order_id", "amount", "currency")
         """
         if not cols:
-            raise ValueError("FromFile.columns() requires at least one column name.")
+            raise InvalidValue("FromFile.columns() requires at least one column name.")
         new = _clone_slots(self, FromFile, FromFile.__slots__)
         object.__setattr__(new, "_columns", cols)
         return new
@@ -423,7 +438,7 @@ class FromFile:
             path=self._path,
             format=self._format,
             is_alias=self._is_alias,
-            schema=self._schema,
+            schema=resolve_schema(self._schema),
             read_options=self._read_options,
             columns=self._columns,
             json_columns=self._json_columns,
@@ -436,19 +451,20 @@ class FromFile:
 class FromTemp:
     """Declare an intermediate result as an ETL source.
 
-    The *name* must match the :attr:`~loom.etl.IntoTemp.temp_name` of an
-    :class:`~loom.etl.IntoTemp` target that appears **before** this step in
+    The *name* must match the name of an
+    :class:`~loom.etl.declarative.target.IntoTemp` target that appears **before** this step in
     the pipeline execution order.  The compiler validates this forward-
     reference at compile time.
 
     The physical format is resolved automatically by
-    :class:`~loom.etl.checkpoint.CheckpointStore` — Polars steps receive a
+    :class:`~loom.etl.temp.TempStore` — Polars steps receive a
     lazy :class:`polars.LazyFrame` (Arrow IPC), Spark steps receive a
     ``pyspark.sql.DataFrame`` (Parquet).
 
     Args:
         name: Logical name of the intermediate to consume — must match the
-              corresponding :class:`~loom.etl.IntoTemp`.
+              corresponding :class:`~loom.etl.declarative.target.IntoTemp`. Both ignore upper case
+              and the blanks around it.
 
     Example::
 
@@ -458,12 +474,7 @@ class FromTemp:
     __slots__ = ("_name",)
 
     def __init__(self, name: str) -> None:
-        self._name = name
-
-    @property
-    def temp_name(self) -> str:
-        """Logical name of the intermediate to consume."""
-        return self._name
+        self._name = TempName(name)
 
     def _to_spec(self, alias: str) -> TempSourceSpec:
         return TempSourceSpec(
@@ -541,7 +552,7 @@ class SourceSet(Generic[ParamsT]):
             if base is SourceSet:
                 break
             if issubclass(base, SourceSet) and base is not SourceSet:
-                raise TypeError(
+                raise InvalidType(
                     f"{cls.__name__} subclasses {base.__name__} which is already a concrete "
                     "SourceSet. Subclassing a concrete SourceSet is not supported — use "
                     f"{base.__name__}.extended(...) to add sources."
@@ -559,11 +570,13 @@ class SourceSet(Generic[ParamsT]):
             New ``SourceSet`` with the combined sources.
 
         Raises:
-            ValueError: If any key in ``extra`` conflicts with an existing alias.
+            InvalidValue: If any key in ``extra`` conflicts with an existing alias.
         """
         conflicts = set(cls._sources) & set(extra)
         if conflicts:
-            raise ValueError(f"SourceSet.extended(): conflicting source names: {sorted(conflicts)}")
+            raise InvalidValue(
+                f"SourceSet.extended(): conflicting source names: {sorted(conflicts)}"
+            )
         merged: dict[str, _SourceEntryType] = {**cls._sources, **extra}
         instance = object.__new__(SourceSet)
         instance._sources = merged

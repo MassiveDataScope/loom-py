@@ -7,26 +7,22 @@ from pathlib import Path
 
 import pytest
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import create_async_engine
-from sqlalchemy.pool import NullPool
 
-from loom.core.identity import Identity, reset_identity, set_identity
-from loom.core.persistence.stores import DEFAULT_STORE
-from loom.core.repository.sqlalchemy.rls import (
-    create_schema,
+from loom.core.identity import Identity, IdentityContext
+from loom.core.stores.database import PoolConfig
+from loom.stores.sqlalchemy.rls import (
+    DeferredScopedSettings,
     install_pool_reset,
     register_scope_source,
-    rls_session_settings,
 )
-from loom.core.repository.sqlalchemy.rls.sources import clear_scope_sources
-from loom.core.repository.sqlalchemy.session_manager import SessionManager
+from loom.stores.sqlalchemy.rls.sources import clear_scope_sources
+from loom.testing import make
+from tests.helpers.persistence import open_session_manager_at
 from tests.integration.agnosticism import notes
-from tests.integration.rls.conftest import BootstrapFactory, application_for
+from tests.integration.rls.conftest import U1, U2, BootstrapFactory, application_for, seed_notes
 
 pytestmark = pytest.mark.integration
 
-U1 = "11111111-1111-1111-1111-111111111111"
-U2 = "22222222-2222-2222-2222-222222222222"
 FLAG = "SELECT coalesce(current_setting('loom.scope.editor.any', true), '')"
 
 
@@ -38,57 +34,42 @@ def _editor_source() -> Iterator[None]:
     clear_scope_sources()
 
 
-async def _seed(bypass_url: str) -> None:
-    engine = create_async_engine(bypass_url, poolclass=NullPool)
-    try:
-        async with engine.begin() as conn:
-            await conn.execute(
-                text(
-                    "INSERT INTO notes (owner_id, editor, body) VALUES "
-                    f"('{U1}', 'ana', 'a'), ('{U1}', 'bob', 'b'), ('{U2}', 'zoe', 'z')"
-                )
-            )
-    finally:
-        await engine.dispose()
-
-
 class TestPoolResidue:
     async def test_every_key_is_re_emitted_and_reset_all_runs_when_the_connection_returns(
         self, scoped_database: BootstrapFactory, tmp_path: Path
     ) -> None:
         database = await scoped_database(notes.SCHEMA)
         application = application_for(notes, database, tmp_path)
-        await create_schema(database.migrator, application)
-        await _seed(database.bypass)
+        await application.create_tables(database.migrator)
+        await seed_notes(database.bypass)
 
-        manager = SessionManager(
+        manager = open_session_manager_at(
             database.write,
-            session_settings=rls_session_settings(application),
-            pool_size=1,
-            max_overflow=0,
-            store=DEFAULT_STORE,
+            session_settings=DeferredScopedSettings.from_schema(application).provider(
+                application.scoped
+            ),
+            pool=PoolConfig(size=1, max_overflow=0),
         )
         install_pool_reset(manager.engine)
-        token = set_identity(Identity(subject=U1))
         try:
-            async with manager.session() as session:
-                residue = (
-                    "SELECT set_config('loom.scope.editor.any', 'on', false), "
-                    f"set_config('loom.scope.owner', '{U2}', false)"
-                )
-                await session.execute(text(residue))
-                await session.commit()
+            with IdentityContext.as_transport_caller(make(Identity, subject=U1)):
+                async with manager.session() as session:
+                    residue = (
+                        "SELECT set_config('loom.scope.editor.any', 'on', false), "
+                        f"set_config('loom.scope.owner', '{U2}', false)"
+                    )
+                    await session.execute(text(residue))
+                    await session.commit()
 
-            async with manager.session() as session:
-                flag = (await session.execute(text(FLAG))).scalar()
-                rows = (await session.execute(text("SELECT count(*) FROM notes"))).scalar()
-                assert flag == ""
-                assert rows == 2
+                async with manager.session() as session:
+                    flag = (await session.execute(text(FLAG))).scalar()
+                    rows = (await session.execute(text("SELECT count(*) FROM notes"))).scalar()
+                    assert flag == ""
+                    assert rows == 2
 
-            async with manager.engine.connect() as raw:
-                assert (await raw.execute(text(FLAG))).scalar() == ""
-                owner = "SELECT coalesce(current_setting('loom.scope.owner', true), '')"
-                assert (await raw.execute(text(owner))).scalar() == ""
+                async with manager.engine.connect() as raw:
+                    assert (await raw.execute(text(FLAG))).scalar() == ""
+                    owner = "SELECT coalesce(current_setting('loom.scope.owner', true), '')"
+                    assert (await raw.execute(text(owner))).scalar() == ""
         finally:
-            reset_identity(token)
-            await manager.dispose()
+            await manager.close()

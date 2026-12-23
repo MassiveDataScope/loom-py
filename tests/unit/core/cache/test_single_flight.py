@@ -16,8 +16,9 @@ import pytest
 
 from loom.core.cache import CacheConfig
 from loom.core.cache._single_flight import SingleFlight
+from loom.testing import make
 
-from ._doubles import AcmeCacheWidget, CachedEnv, GatedRepository, wrap_with_cache
+from ._doubles import AcmeCacheWidget, CachedEnv, GatedRepository
 
 WAITERS = 200
 ROW_COUNT = 3
@@ -49,21 +50,12 @@ class GatedLoader:
         return self.value
 
 
-def _widgets(count: int) -> list[AcmeCacheWidget]:
-    return [AcmeCacheWidget(id=index, name=f"w{index}") for index in range(1, count + 1)]
-
-
-def _env() -> CachedEnv[AcmeCacheWidget]:
-    return wrap_with_cache(
-        GatedRepository(_widgets(ROW_COUNT)),
-        CacheConfig(default_ttl=100, default_list_ttl=50, ttl_jitter=0.0),
+def _env() -> tuple[CachedEnv[AcmeCacheWidget], GatedRepository]:
+    repository = GatedRepository(
+        [make(AcmeCacheWidget, id=index, name=f"w{index}") for index in range(1, ROW_COUNT + 1)]
     )
-
-
-def _gated(env: CachedEnv[AcmeCacheWidget]) -> GatedRepository:
-    repository = env.repository
-    assert isinstance(repository, GatedRepository)
-    return repository
+    config = make(CacheConfig, default_ttl=100, default_list_ttl=50, ttl_jitter=0.0)
+    return CachedEnv.wrap(repository, config), repository
 
 
 async def _until(predicate: Callable[[], bool]) -> None:
@@ -79,8 +71,7 @@ class TestCoalescedEntityReads:
     """A burst of misses on one key costs exactly one repository call."""
 
     async def test_two_hundred_concurrent_misses_make_one_repository_call(self) -> None:
-        env = _env()
-        repository = _gated(env)
+        env, repository = _env()
 
         waiters = [asyncio.create_task(env.wrapper.get_by_id(1)) for _ in range(WAITERS)]
         await _until(lambda: repository.get_by_id_calls == 1)
@@ -91,8 +82,7 @@ class TestCoalescedEntityReads:
         assert results == [AcmeCacheWidget(id=1, name="w1")] * WAITERS
 
     async def test_two_keys_are_not_serialised_against_each_other(self) -> None:
-        env = _env()
-        repository = _gated(env)
+        env, repository = _env()
 
         first = asyncio.create_task(env.wrapper.get_by_id(1))
         second = asyncio.create_task(env.wrapper.get_by_id(2))
@@ -103,8 +93,7 @@ class TestCoalescedEntityReads:
         assert await second == AcmeCacheWidget(id=2, name="w2")
 
     async def test_the_cached_custom_method_is_coalesced_too(self) -> None:
-        env = _env()
-        repository = _gated(env)
+        env, repository = _env()
         find_names = env.wrapper.find_names
 
         waiters = [asyncio.create_task(find_names("w")) for _ in range(WAITERS)]
@@ -120,8 +109,7 @@ class TestLoaderFailure:
     """A failed load reaches every waiter and does not poison the key."""
 
     async def test_every_waiter_receives_the_failure(self) -> None:
-        env = _env()
-        repository = _gated(env)
+        env, repository = _env()
         repository.failure = RuntimeError("backend down")
 
         waiters = [asyncio.create_task(env.wrapper.get_by_id(1)) for _ in range(3)]
@@ -133,8 +121,7 @@ class TestLoaderFailure:
         assert repository.get_by_id_calls == 1
 
     async def test_the_key_is_loadable_again_immediately_afterwards(self) -> None:
-        env = _env()
-        repository = _gated(env)
+        env, repository = _env()
         repository.failure = RuntimeError("backend down")
         repository.gate.set()
 
@@ -155,8 +142,7 @@ class TestCallerScopedTransaction:
     """
 
     async def test_reads_are_not_coalesced_inside_a_transaction(self) -> None:
-        env = _env()
-        repository = _gated(env)
+        env, repository = _env()
         repository.caller_scoped_session = True
 
         waiters = [asyncio.create_task(env.wrapper.get_by_id(1)) for _ in range(3)]
@@ -169,8 +155,7 @@ class TestCallerScopedTransaction:
 
     async def test_a_cancelled_caller_leaves_no_load_running(self) -> None:
         """Nothing may resume against the session the caller is closing."""
-        env = _env()
-        repository = _gated(env)
+        env, repository = _env()
         repository.caller_scoped_session = True
 
         caller = asyncio.create_task(env.wrapper.get_by_id(1))
@@ -185,8 +170,7 @@ class TestCallerScopedTransaction:
         assert env.backend.set_ttls == []
 
     async def test_outside_a_transaction_the_load_still_outlives_its_caller(self) -> None:
-        env = _env()
-        repository = _gated(env)
+        env, repository = _env()
 
         caller = asyncio.create_task(env.wrapper.get_by_id(1))
         await _until(lambda: repository.get_by_id_calls == 1)
@@ -203,8 +187,7 @@ class TestFirstCallerCancellation:
     """A client that disconnects must not take the other waiters down with it."""
 
     async def test_the_others_still_get_their_value(self) -> None:
-        env = _env()
-        repository = _gated(env)
+        env, repository = _env()
 
         waiters = [asyncio.create_task(env.wrapper.get_by_id(1)) for _ in range(3)]
         await _until(lambda: repository.get_by_id_calls == 1)
@@ -219,8 +202,7 @@ class TestFirstCallerCancellation:
 
     async def test_an_abandoned_burst_still_populates_the_cache(self) -> None:
         """The load is paid for either way, so its result must not be dropped."""
-        env = _env()
-        repository = _gated(env)
+        env, repository = _env()
 
         waiters = [asyncio.create_task(env.wrapper.get_by_id(1)) for _ in range(3)]
         await _until(lambda: repository.get_by_id_calls == 1)

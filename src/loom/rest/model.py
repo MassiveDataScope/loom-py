@@ -2,8 +2,8 @@
 
 Defines the data structures that describe how UseCases are exposed over HTTP.
 No FastAPI or transport-specific code lives here — this module is the
-declaration layer; :mod:`loom.rest.compiler` validates and compiles it at
-startup and :mod:`loom.rest.router_runtime` binds it to FastAPI.
+declaration layer; loom validates and compiles it at
+startup and :mod:`loom.http.fastapi` binds it to FastAPI.
 
 Usage::
 
@@ -27,11 +27,15 @@ Usage::
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from collections.abc import Iterator
+from dataclasses import dataclass
 from enum import Enum
 from typing import Any, ClassVar, Generic, Literal, TypeAlias, TypeVar, get_args, get_origin
 
-from loom.core.repository.abc.query import PaginationMode
+from loom.core.errors import InvalidUse, InvalidValue
+from loom.core.model.struct import StrictStruct
+from loom.core.model.types import PositiveInt
+from loom.core.stores.repository.query import PaginationMode
 from loom.core.use_case.field_ref import FieldRef
 from loom.core.use_case.use_case import UseCase
 
@@ -40,7 +44,6 @@ T = TypeVar("T")
 __all__ = [
     "ALL",
     "DeclaredFields",
-    "PaginationMode",
     "RestApiDefaults",
     "RestInterface",
     "RestRoute",
@@ -111,6 +114,13 @@ class RestRoute:
             column of a type a token can carry, or the route serves offset
             pages only (``pagination_mode`` offset and
             ``allow_pagination_override=False``).
+        public: Whether the route is served without credentials, for its own
+            method only, its use case running as the anonymous caller even
+            when the request carries a token, which is never verified.  A
+            public route declares no ``requires_roles``, here or on its
+            interface, and its use case no ``Caller()``; start-up refuses
+            either.  In an application that authenticates, a route not
+            declared public refuses an anonymous caller with ``401``.
 
     Example::
 
@@ -138,29 +148,7 @@ class RestRoute:
     requires_roles: tuple[str, ...] = ()
     filterable: DeclaredFields | None = None
     sortable: DeclaredFields | None = None
-
-
-def _extract_model_type(cls: type[Any]) -> type[Any] | None:
-    """Return the concrete model type from ``RestInterface[Model]``.
-
-    Walks ``__orig_bases__`` to find the parameterised ``RestInterface``
-    and extracts its first type argument.  Returns ``None`` when the class
-    does not carry a concrete type parameter (e.g. intermediate abstract
-    bases).
-
-    Args:
-        cls: ``RestInterface`` subclass to inspect.
-
-    Returns:
-        Concrete model type, or ``None`` if not resolvable.
-    """
-    for base in getattr(cls, "__orig_bases__", ()):
-        if get_origin(base) is not RestInterface:
-            continue
-        args = get_args(base)
-        if args and isinstance(args[0], type):
-            return args[0]
-    return None
+    public: bool = False
 
 
 class RestInterface(Generic[T]):
@@ -178,10 +166,8 @@ class RestInterface(Generic[T]):
         include: Whitelist of CRUD operation names to expose when ``auto=True``.
             Accepted values: ``"create"``, ``"get"``, ``"list"``, ``"update"``,
             ``"delete"``.  Empty tuple means all operations are allowed.
-        auto_crud_model: Model whose repository the generated CRUD routes need;
-            set only when routes were actually generated.
-        routes: Explicit route declarations.  Custom routes always override
-            auto-CRUD routes with the same ``(method, path)``.
+        routes: The routes the author wrote; loom never assigns it.  When
+            set, no CRUD route is generated (see :meth:`declared_routes`).
         pagination_mode: Default pagination strategy for list endpoints in this
             interface.  Overridden per-route by :attr:`RestRoute.pagination_mode`.
         profile_default: Default query profile for routes in this interface.
@@ -199,6 +185,11 @@ class RestInterface(Generic[T]):
             per-route by :attr:`RestRoute.filterable`.
         sortable: Columns a client may sort the ``QuerySpec`` routes of this
             interface by.  Overridden per-route by :attr:`RestRoute.sortable`.
+        public: The auto-CRUD operations served without credentials, e.g.
+            ``("list", "get")``; each must be one ``include`` generates, or
+            :meth:`declared_routes` refuses it.  Each
+            generated route carries it as :attr:`RestRoute.public`.  There is
+            no interface-wide switch: a written route declares its own.
 
     Example::
 
@@ -217,7 +208,6 @@ class RestInterface(Generic[T]):
     prefix: str = ""
     tags: tuple[str, ...] = ()
     auto: bool = False
-    auto_crud_model: ClassVar[type[Any] | None] = None
     include: tuple[str, ...] = ()
     routes: tuple[RestRoute, ...] = ()
     pagination_mode: PaginationMode | None = None
@@ -228,32 +218,157 @@ class RestInterface(Generic[T]):
     requires_roles: tuple[str, ...] = ()
     filterable: DeclaredFields | None = None
     sortable: DeclaredFields | None = None
+    public: tuple[str, ...] = ()
+
+    __parameters__: ClassVar[tuple[TypeVar, ...]]
+    """The free type variables, as ``Generic`` sets them on every subclass."""
+    model: ClassVar[type[Any] | None] = None
+    """The concrete model this interface is declared over, read once when the class is defined.
+
+    The class given as ``RestInterface[Model]``, directly or through a
+    specialised template (``Template[Model]``, a subclass of it); ``None`` when
+    the interface names no model or its model is still a type variable. Among
+    several bases, the first that names a model wins, also over a base that
+    leaves it as a type variable.
+    """
+
+    is_template: ClassVar[bool] = True
+    """Whether the model is still a type variable, read once when the class is defined.
+
+    A template (``class CrudTemplate(RestInterface[T])``, or a second level
+    ``class Narrow(CrudTemplate[U])``) holds what its specialisations share;
+    discovery never serves it. An interface with no type parameter
+    (``class Health(RestInterface)``) is not a template.
+    """
+
+    __definition_read: ClassVar[bool] = True
+    """Written on every class :meth:`__init_subclass__` ran for."""
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
-        """Auto-populate routes when ``auto=True`` and no routes are declared.
-
-        Fires whenever a subclass of ``RestInterface`` is defined.  Calls
-        :func:`~loom.rest.autocrud.build_auto_routes` only when:
-
-        - ``cls.auto`` is ``True``
-        - ``cls.routes`` is empty (user-declared routes take precedence)
-        - The class carries a concrete model type parameter
-        """
+        """Read :attr:`model` and :attr:`is_template` of the new class from its bases."""
         super().__init_subclass__(**kwargs)
+        arguments = tuple(cls._model_arguments())
+        cls.model = next((argument for argument in arguments if isinstance(argument, type)), None)
+        cls.is_template = cls.model is None and any(
+            isinstance(argument, TypeVar) for argument in arguments
+        )
+        cls.__definition_read = True
+
+    @classmethod
+    def _written_bases(cls) -> tuple[Any, ...]:
+        """The bases as the class statement wrote them, each with its subscript if it has one."""
+        written: tuple[Any, ...] = cls.__dict__.get("__orig_bases__", cls.__bases__)
+        return written
+
+    @classmethod
+    def _model_arguments(cls) -> Iterator[Any]:
+        """Yield the model arguments given to ``RestInterface`` in written base order."""
+        for base in cls._written_bases():
+            origin = get_origin(base) or base
+            if not (isinstance(origin, type) and issubclass(origin, RestInterface)):
+                continue
+            subscripts = get_args(base)
+            if origin is RestInterface:
+                yield from subscripts
+                continue
+            specialised = dict(zip(origin.__parameters__, subscripts, strict=False))
+            for argument in origin._model_arguments():
+                yield (
+                    specialised.get(argument, argument)
+                    if isinstance(argument, TypeVar)
+                    else argument
+                )
+
+    @classmethod
+    def refuse_faulty_definition(cls) -> None:
+        """Refuse a class definition that would answer with a model it does not declare.
+
+        Raises:
+            InvalidUse: A base overrides ``__init_subclass__`` without calling
+                ``super().__init_subclass__(**kwargs)``, so the class would
+                answer :attr:`model` and :attr:`is_template` with its parent's
+                values; or the class inherits from a template without
+                subscripting it, so its model is still a type variable.
+        """
+        if "_RestInterface__definition_read" not in vars(cls):
+            raise InvalidUse(
+                f"{cls.__qualname__} was defined without RestInterface.__init_subclass__ running: "
+                "one of its bases overrides __init_subclass__ without calling "
+                "super().__init_subclass__(**kwargs)"
+            )
+        if not cls.is_template:
+            return
+        for base in cls._written_bases():
+            if not isinstance(base, type) or base is RestInterface:
+                continue
+            if issubclass(base, RestInterface) and base.is_template:
+                raise InvalidUse(
+                    f"{cls.__qualname__} inherits from the template {base.__qualname__} "
+                    f"without naming its model: write {base.__qualname__}[Model]"
+                )
+
+    @classmethod
+    def auto_crud_model(cls) -> type[Any] | None:
+        """The model whose CRUD routes this declaration generates.
+
+        Returns:
+            :attr:`model` when ``auto`` is set and the class writes no route;
+            ``None`` otherwise.
+        """
         if not cls.auto or cls.routes:
-            return
-        model_type = _extract_model_type(cls)
-        if model_type is None:
-            return
-        from loom.rest.autocrud import build_auto_routes
+            return None
+        return cls.model
 
-        cls.routes = build_auto_routes(model_type, cls.include)
-        cls.auto_crud_model = model_type
+    @classmethod
+    def declared_routes(cls) -> tuple[RestRoute, ...]:
+        """The routes this interface declares: the written ones, else its generated CRUD.
+
+        Reads the class and stores nothing on it. The generated use-case
+        classes are the same objects on every call.
+
+        Raises:
+            InvalidValue: ``include`` names a ``/{id}`` operation over a
+                composite primary key, ``public`` names an operation that is
+                not generated, or ``public`` is set while no CRUD route is
+                generated.
+        """
+        model = cls.auto_crud_model()
+        if model is None:
+            if cls.public:
+                raise InvalidValue(
+                    f"{cls.__qualname__}: public {cls.public!r} names auto-CRUD operations, "
+                    f"but no CRUD route is generated: {cls._no_crud_reason()}; "
+                    "set `public` on each written route instead"
+                )
+            return cls.routes
+        from loom.rest.autocrud import GeneratedCrud
+
+        crud = GeneratedCrud(model)
+        generated = crud.operations(cls.include)
+        stray = [str(op) for op in cls.public if op not in generated]
+        if stray:
+            raise InvalidValue(
+                f"{cls.__qualname__}: public names {stray!r}, which include does not "
+                f"generate; the generated operations are {', '.join(generated)}"
+            )
+        return crud.routes(cls.include, cls.public)
+
+    @classmethod
+    def _no_crud_reason(cls) -> str:
+        """Why :meth:`auto_crud_model` finds no model to generate CRUD routes for."""
+        if not cls.auto:
+            return "'auto' is off"
+        if cls.routes:
+            return "'routes' are written"
+        return "the interface names no model (RestInterface[Model])"
 
 
-@dataclass(frozen=True)
-class RestApiDefaults:
+class RestApiDefaults(StrictStruct):
     """Global REST API defaults applied when interface or route level is unset.
+
+    Configuration decoding validates the fields and requires a positive
+    ``max_limit``. Direct construction requires keywords and does not
+    validate field values.
 
     Args:
         pagination_mode: Default pagination strategy.  Defaults to
@@ -279,5 +394,5 @@ class RestApiDefaults:
     pagination_mode: PaginationMode = PaginationMode.OFFSET
     allow_pagination_override: bool = True
     profile_default: str = "default"
-    allowed_profiles: tuple[str, ...] = field(default_factory=tuple)
-    max_limit: int = 1000
+    allowed_profiles: tuple[str, ...] = ()
+    max_limit: PositiveInt = 1000

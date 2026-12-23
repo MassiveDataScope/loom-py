@@ -1,6 +1,6 @@
 """Typed configuration for the ``ai:`` deployment section.
 
-Parsed via ``ctx.section(ConfigKey.AI, AiConfig)`` through the existing
+Parsed via ``ctx.section(ConfigSection.AI, AiConfig)`` through the existing
 :mod:`loom.core.config` loader, so ``${oc.env:...}`` interpolations and the
 secret resolver apply before the decode, unchanged.  Validation is fail-fast
 per struct and every issue carries a stable
@@ -12,7 +12,8 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass
 from ipaddress import ip_address
 from types import MappingProxyType
 from typing import Final
@@ -20,12 +21,21 @@ from urllib.parse import SplitResult, urlsplit
 
 from msgspec import field
 
+from loom.ai.abc import AgentEnginePlugin
 from loom.ai.errors import AgentCompilationError, AgentCompilationIssue, AgentErrorCode
+from loom.ai.event import AiEvent, AiKey, PlaintextHost
 from loom.ai.inference import OUTPUT_MODES, InferenceTarget
 from loom.ai.pricing import ModelPrice
+from loom.ai.registry import ENGINE_ENTRY_POINT_GROUP, engine_plugin_from
 from loom.ai.remote_auth import is_strategy_registered, registered_strategy_names
+from loom.core.config.keys import ConfigSection
 from loom.core.model import LoomFrozenStruct
 from loom.core.model.redaction import Dsn, RedactedMap, Secret
+from loom.core.plugins.entrypoints import (
+    DuplicateEntryPointError,
+    EntryPointNotFoundError,
+    InstalledEntryPoints,
+)
 
 _REFERENCE_PATTERN = re.compile(r"^[A-Za-z0-9_/.:@=+-]+$")
 
@@ -101,26 +111,37 @@ class _RemoteUrl:
     announces them at start-up. Whatever the scheme, the URL must declare a host and carry
     no userinfo and no query string.
 
-    The URL is judged once, when built: ``fault`` is the verdict, ``warn_plaintext`` reads
+    The URL is judged once, when built: ``fault`` is the verdict, ``warn_plaintext`` names
     why a plaintext URL was let through.
     """
 
-    def __init__(self, url: str, *, private_plaintext: bool = False) -> None:
+    def __init__(self, url: Dsn | str, *, private_plaintext: bool = False) -> None:
         """Judge *url*; *private_plaintext* is the server's ``allow_private_plaintext``."""
-        self._host: str | None = None
-        self._plaintext_reason: str | None = None
-        self.fault: str | None = self._judge(url, private_plaintext)
+        self._url = url.reveal() if isinstance(url, Dsn) else url
+        self._plaintext_host: PlaintextHost | None = None
+        self.fault: str | None = self._judge(self._url, private_plaintext)
         """Why the URL is unsafe, or ``None`` when it is acceptable."""
 
+    def issues(self, component: str, invalid: AgentErrorCode) -> list[AgentCompilationIssue]:
+        """Collect the fault of this URL as *invalid*, redacted so it cannot leak a secret.
+
+        The *invalid* code takes ``component, url, reason``. Pure: an accepted
+        plaintext URL is announced by :meth:`warn_plaintext`.
+        """
+        if self.fault is None:
+            return []
+        return [invalid.issue(component=component, url=_redact_url(self._url), reason=self.fault)]
+
     def warn_plaintext(self, component: str) -> None:
-        """Announce an accepted plaintext URL and why it was let through.
+        """Announce an accepted plaintext URL and why it was let through; nothing otherwise.
 
         Args:
             component: Configuration path the URL came from.
         """
-        if self._plaintext_reason is not None:
+        if self.fault is None and self._plaintext_host is not None:
             _logger.warning(
-                "%s uses plaintext http at %s. %s", component, self._host, self._plaintext_reason
+                AiEvent.REMOTE_PLAINTEXT_ACCEPTED,
+                extra={AiKey.CONFIG_PATH: component, AiKey.PLAINTEXT_HOST: self._plaintext_host},
             )
 
     def _judge(self, url: str, private_plaintext: bool) -> str | None:
@@ -128,14 +149,13 @@ class _RemoteUrl:
             parts: SplitResult = urlsplit(url)
         except ValueError:
             return "the URL is malformed"
-        self._host = parts.hostname
         if parts.scheme == "http":
             if _is_loopback(parts.hostname):
-                self._plaintext_reason = _LOOPBACK_PLAINTEXT
+                self._plaintext_host = PlaintextHost.LOOPBACK
             elif not private_plaintext:
                 return "the scheme must be https"
             elif _is_private(parts.hostname):
-                self._plaintext_reason = _PRIVATE_PLAINTEXT
+                self._plaintext_host = PlaintextHost.PRIVATE
             else:
                 return "allow_private_plaintext admits only a private host"
         elif parts.scheme != "https":
@@ -147,16 +167,6 @@ class _RemoteUrl:
         if parts.query:
             return "the URL carries a query string, which may embed credentials"
         return None
-
-
-_LOOPBACK_PLAINTEXT = (
-    "Allowed because the traffic cannot leave this machine; the same URL on any other "
-    "host is refused, so this configuration is local-only."
-)
-_PRIVATE_PLAINTEXT = (
-    "Allowed by allow_private_plaintext: the host is only reachable inside a private "
-    "network, which must be trusted."
-)
 
 
 def _is_loopback(hostname: str | None) -> bool:
@@ -185,34 +195,70 @@ def _is_private(hostname: str | None) -> bool:
         return False
 
 
+def _transport_issue(component: str, reason: str) -> AgentCompilationIssue:
+    """The ``MCP_TRANSPORT_INVALID`` issue of *component*, naming *reason*."""
+    return AgentErrorCode.MCP_TRANSPORT_INVALID.issue(
+        component=component, field=_TRANSPORT_FIELD, reason=reason
+    )
+
+
 def _redact_url(url: str) -> str:
     """Strip userinfo and query so an invalid-URL message cannot leak a secret."""
     return _URL_USERINFO_RE.sub("://***@", url).split("?", 1)[0]
 
 
-def _validate_model_binding(role: str, target: InferenceTarget) -> list[AgentCompilationIssue]:
-    """Collect the issues of one ``ai.models.<role>`` binding."""
-    issues: list[AgentCompilationIssue] = []
-    required = _REQUIRED_SETTINGS_BY_PROVIDER.get(target.provider, ())
-    for setting in required:
-        if not getattr(target, setting):
+@dataclass(frozen=True, slots=True)
+class _EndpointCredentials:
+    """How loom authenticates to one remote endpoint: ``headers_ref`` or an ``auth`` block.
+
+    MCP servers and A2A agents declare the same pair and resolve it through
+    the same registry, so they are judged by the same rules.
+    """
+
+    headers_ref: Secret[str] | str | None
+    auth: Mapping[str, object] | None
+
+    def issues(self, component: str) -> list[AgentCompilationIssue]:
+        """Collect the issues of the pair.
+
+        Two credentials on one connection are ambiguous, so ``headers_ref`` and
+        ``auth`` are refused together; every setting is held to the same
+        fail-closed reference test, so no literal secret reaches loom by the
+        back door; and an unregistered strategy is refused here rather than at
+        the first message in production.
+        """
+        issues = self._headers_ref_issues(component)
+        if self.auth is None:
+            return issues
+        if self.headers_ref is not None:
+            return [*issues, AgentErrorCode.MCP_AUTH_CONFLICT.issue(component=component)]
+        issues.extend(
+            AgentErrorCode.MCP_CREDENTIALS_INLINE.issue(component=component, field=f"auth.{key}")
+            for key, value in self.auth.items()
+            if key != _AUTH_KIND_KEY
+            and not (isinstance(value, str) and _is_credentials_reference(value))
+        )
+        raw_kind = self.auth.get(_AUTH_KIND_KEY, "")
+        kind = raw_kind if isinstance(raw_kind, str) else ""
+        if not is_strategy_registered(kind):
             issues.append(
-                AgentErrorCode.INFERENCE_TARGET_INCOMPLETE.issue(role=role, setting=setting)
+                AgentErrorCode.MCP_AUTH_STRATEGY_UNKNOWN.issue(
+                    component=component, kind=kind, available=registered_strategy_names()
+                )
             )
-    if target.output_mode is not None and target.output_mode not in OUTPUT_MODES:
-        issues.append(
-            AgentErrorCode.OUTPUT_MODE_UNKNOWN.issue(
-                role=role, value=target.output_mode, valid=OUTPUT_MODES
-            )
+        return issues
+
+    def _headers_ref_issues(self, component: str) -> list[AgentCompilationIssue]:
+        if self.headers_ref is None:
+            return []
+        text = (
+            self.headers_ref.reveal() if isinstance(self.headers_ref, Secret) else self.headers_ref
         )
-    ref = target.credentials_ref
-    if ref is not None and not _is_credentials_reference(ref):
-        issues.append(
-            AgentErrorCode.MCP_CREDENTIALS_INLINE.issue(
-                component=f"model role '{role}'", field="credentials_ref"
-            )
-        )
-    return issues
+        if _is_credentials_reference(text):
+            return []
+        return [
+            AgentErrorCode.MCP_CREDENTIALS_INLINE.issue(component=component, field="headers_ref")
+        ]
 
 
 class McpServerConfig(LoomFrozenStruct, frozen=True, kw_only=True):
@@ -263,6 +309,95 @@ class McpServerConfig(LoomFrozenStruct, frozen=True, kw_only=True):
     env: RedactedMap | None = None
     allow_private_plaintext: bool = False
 
+    def issues(self, component: str) -> list[AgentCompilationIssue]:
+        """Collect the issues of this server, declared at *component*."""
+        issues = self._transport_issues(component)
+        if not _TIMEOUT_MS_MIN <= self.timeout_ms <= _TIMEOUT_MS_MAX:
+            issues.append(
+                AgentErrorCode.POLICY_OUT_OF_RANGE.issue(
+                    component=component,
+                    policy="timeout_ms",
+                    value=self.timeout_ms,
+                    minimum=_TIMEOUT_MS_MIN,
+                    maximum=_TIMEOUT_MS_MAX,
+                )
+            )
+        return issues
+
+    def _transport_issues(self, component: str) -> list[AgentCompilationIssue]:
+        """Collect the fields of this server that its ``transport`` does not accept."""
+        if self.transport not in _MCP_TRANSPORTS:
+            accepted = ", ".join(_MCP_TRANSPORTS)
+            reason = f"transport '{self.transport}' is not supported; accepted: {accepted}"
+            return [_transport_issue(component, reason)]
+        if self.transport == "stdio":
+            return self._stdio_issues(component)
+        return self._http_issues(component)
+
+    def _http_issues(self, component: str) -> list[AgentCompilationIssue]:
+        """Collect the coherence, URL and credential issues of a ``transport: http`` server."""
+        issues: list[AgentCompilationIssue] = []
+        if self.url is None:
+            issues.append(_transport_issue(component, "transport 'http' requires 'url'"))
+        declared = (
+            ("command", self.command is not None),
+            ("args", bool(self.args)),
+            ("env", self.env is not None),
+        )
+        stdio_only = ", ".join(f"'{name}'" for name, present in declared if present)
+        if stdio_only:
+            issues.append(
+                _transport_issue(component, f"{stdio_only} do not apply to transport 'http'")
+            )
+        if self.url is not None:
+            remote = _RemoteUrl(self.url, private_plaintext=self.allow_private_plaintext)
+            issues.extend(remote.issues(component, AgentErrorCode.MCP_URL_INVALID))
+            remote.warn_plaintext(component)
+        issues.extend(_EndpointCredentials(self.headers_ref, self.auth).issues(component))
+        return issues
+
+    def _stdio_issues(self, component: str) -> list[AgentCompilationIssue]:
+        """Collect the coherence and environment issues of a ``transport: stdio`` server."""
+        issues: list[AgentCompilationIssue] = []
+        if not self.command:
+            issues.append(
+                _transport_issue(component, "transport 'stdio' requires a non-empty 'command'")
+            )
+        if self.url is not None:
+            issues.append(_transport_issue(component, "'url' only applies to transport 'http'"))
+        if self.allow_private_plaintext:
+            issues.append(
+                _transport_issue(
+                    component, "'allow_private_plaintext' only applies to transport 'http'"
+                )
+            )
+        if self.headers_ref is not None or self.auth is not None:
+            issues.append(_transport_issue(component, _STDIO_CREDENTIALS_REASON))
+        issues.extend(self._env_issues(component))
+        return issues
+
+    def _env_issues(self, component: str) -> list[AgentCompilationIssue]:
+        """Collect the issues of the subprocess ``env`` block: valid names, single-token values."""
+        if self.env is None:
+            return []
+        issues: list[AgentCompilationIssue] = []
+        for name, value in self.env.items():
+            if _ENV_NAME_PATTERN.fullmatch(name) is None:
+                issues.append(
+                    AgentErrorCode.MCP_TRANSPORT_INVALID.issue(
+                        component=component,
+                        field=f"env.{name}",
+                        reason=f"'{name}' is not a valid environment variable name",
+                    )
+                )
+            if not isinstance(value, str) or not _has_reference_shape(value):
+                issues.append(
+                    AgentErrorCode.MCP_CREDENTIALS_INLINE.issue(
+                        component=component, field=f"env.{name}"
+                    )
+                )
+        return issues
+
 
 class A2AAgentConfig(LoomFrozenStruct, frozen=True, kw_only=True):
     """One named remote A2A agent (``ai.a2a_agents.<name>``).
@@ -288,6 +423,18 @@ class A2AAgentConfig(LoomFrozenStruct, frozen=True, kw_only=True):
     headers_ref: Secret[str] | None = None
     auth: RedactedMap | None = None
 
+    def issues(self, component: str) -> list[AgentCompilationIssue]:
+        """Collect the URL and credential issues of this agent, declared at *component*.
+
+        An accepted plaintext URL is announced as it is judged.
+        """
+        remote = _RemoteUrl(self.url)
+        remote.warn_plaintext(component)
+        return [
+            *remote.issues(component, AgentErrorCode.A2A_URL_INVALID),
+            *_EndpointCredentials(self.headers_ref, self.auth).issues(component),
+        ]
+
 
 class AgentEndpointConfig(LoomFrozenStruct, frozen=True, kw_only=True):
     """Per-agent HTTP exposure opt-in.
@@ -307,7 +454,7 @@ class AgentEndpointConfig(LoomFrozenStruct, frozen=True, kw_only=True):
     allow_anonymous: bool = False
 
     @property
-    def active(self) -> bool:
+    def is_active(self) -> bool:
         """Whether the opt-in is in force: ``enabled`` and a named ``auth``."""
         return self.enabled and bool(self.auth.strip())
 
@@ -350,7 +497,7 @@ class AiConfig(LoomFrozenStruct, frozen=True, kw_only=True):
     Attributes:
         engine: Entry-point name in group ``loom.ai.engines``.
         specs: Glob patterns of agent artifacts, relative to the app root.
-            Mutually exclusive with the manifest ``AGENTS`` attribute: exactly
+            Mutually exclusive with ``app.agents``: exactly
             one of the two declares the artifacts of an application, and
             declaring both is a compilation error.
         models: Model-role bindings; must contain every role an agent declares.
@@ -425,12 +572,54 @@ class AiConfig(LoomFrozenStruct, frozen=True, kw_only=True):
     health_cache_ttl_ms: int = 5000
     max_agent_depth: int = 1
 
+    def endpoint_keys(self) -> Iterator[str]:
+        """Yield the configuration keys that would serve an agent over HTTP or A2A."""
+        for name, endpoint in self.endpoints.items():
+            if endpoint.enabled:
+                yield f"{ConfigSection.AI}.endpoints.{name}.enabled"
+        if self.a2a is not None:
+            yield f"{ConfigSection.AI}.a2a.expose"
+
+    def resolve_engine_plugin(self, *, installed: InstalledEntryPoints) -> AgentEnginePlugin:
+        """Resolve the engine plugin ``ai.engine`` names from *installed*.
+
+        Loads the entry point in group ``loom.ai.engines`` with duplicates
+        rejected, instantiates it when it targets a class, and verifies the
+        ``LOOM_AI_ENGINE_API`` handshake via ``getattr`` on the resulting
+        object, so an engine declaring its version in ``__init__`` is accepted.
+
+        Args:
+            installed: The entry points of the root that composes the application.
+
+        Returns:
+            The plugin instance, handshake verified.
+
+        Raises:
+            AgentCompilationError: With ``ENGINE_NOT_FOUND`` (listing the
+                installed engines), ``ENGINE_DUPLICATE`` (listing every claiming
+                distribution) or ``ENGINE_API_MISMATCH`` (missing or unsupported
+                handshake version).
+        """
+        try:
+            loaded = installed.load(ENGINE_ENTRY_POINT_GROUP, self.engine, on_duplicate="error")
+        except DuplicateEntryPointError as exc:
+            duplicate = AgentErrorCode.ENGINE_DUPLICATE.issue(
+                component=self.engine, distributions=exc.distributions
+            )
+            raise AgentCompilationError([duplicate]) from exc
+        except EntryPointNotFoundError as exc:
+            not_found = AgentErrorCode.ENGINE_NOT_FOUND.issue(
+                component=self.engine, available=exc.available
+            )
+            raise AgentCompilationError([not_found]) from exc
+        return engine_plugin_from(self.engine, loaded)
+
     def __post_init__(self) -> None:
-        issues: list[AgentCompilationIssue] = []
-        for role, target in self.models.items():
-            issues.extend(_validate_model_binding(role, target))
-        issues.extend(_validate_mcp_servers(self.mcp_servers))
-        issues.extend(_validate_a2a_agents(self.a2a_agents))
+        issues = self._model_issues()
+        for name, server in self.mcp_servers.items():
+            issues.extend(server.issues(f"ai.mcp_servers.{name}"))
+        for name, agent in self.a2a_agents.items():
+            issues.extend(agent.issues(f"ai.a2a_agents.{name}"))
         for name, endpoint in self.endpoints.items():
             if not endpoint.auth.strip():
                 issues.append(AgentErrorCode.ENDPOINT_AUTH_MISSING.issue(component=name))
@@ -449,13 +638,42 @@ class AiConfig(LoomFrozenStruct, frozen=True, kw_only=True):
             )
         if issues:
             raise AgentCompilationError(issues)
-        _warn_unused_prices(self.prices, self.models)
+        self._warn_unused_prices()
 
-    def artifact_specs(self, manifest: tuple[str, ...], *, mcp_declared: bool) -> tuple[str, ...]:
-        """The one artifact source of the application: :attr:`specs` or the manifest ``AGENTS``.
+    def _model_issues(self) -> list[AgentCompilationIssue]:
+        """Collect the issues of every ``ai.models.<role>`` binding."""
+        issues: list[AgentCompilationIssue] = []
+        for role, target in self.models.items():
+            for setting in _REQUIRED_SETTINGS_BY_PROVIDER.get(target.provider, ()):
+                if not getattr(target, setting):
+                    issues.append(
+                        AgentErrorCode.INFERENCE_TARGET_INCOMPLETE.issue(role=role, setting=setting)
+                    )
+            if target.output_mode is not None and target.output_mode not in OUTPUT_MODES:
+                issues.append(
+                    AgentErrorCode.OUTPUT_MODE_UNKNOWN.issue(
+                        role=role, value=target.output_mode, valid=OUTPUT_MODES
+                    )
+                )
+            ref = target.credentials_ref
+            if ref is not None and not _is_credentials_reference(ref):
+                issues.append(
+                    AgentErrorCode.MCP_CREDENTIALS_INLINE.issue(
+                        component=f"model role '{role}'", field="credentials_ref"
+                    )
+                )
+        return issues
+
+    def _warn_unused_prices(self) -> None:
+        bound = {target.model for target in self.models.values()}
+        for model in sorted(self.prices.keys() - bound):
+            _logger.warning(AiEvent.PRICE_MODEL_UNUSED, extra={AiKey.MODEL: model})
+
+    def artifact_specs(self, agents: tuple[str, ...], *, mcp_declared: bool) -> tuple[str, ...]:
+        """Return artifact patterns from ``ai.specs`` or ``app.agents``.
 
         Args:
-            manifest: Glob patterns of the manifest ``AGENTS`` attribute.
+            agents: Glob patterns from ``app.agents``.
             mcp_declared: Whether a root reaches an ``Mcp()`` declaration; then
                 no artifact at all is accepted.
 
@@ -466,11 +684,11 @@ class AiConfig(LoomFrozenStruct, frozen=True, kw_only=True):
             AgentCompilationError: When both sources declare artifacts, or
                 neither does and no ``Mcp()`` declaration is reached.
         """
-        if self.specs and manifest:
+        if self.specs and agents:
             raise AgentCompilationError([AgentErrorCode.AGENT_SPECS_CONFLICT.issue()])
-        if not self.specs and not manifest and not mcp_declared:
+        if not self.specs and not agents and not mcp_declared:
             raise AgentCompilationError([AgentErrorCode.AGENT_SPECS_MISSING.issue()])
-        return self.specs or manifest
+        return self.specs or agents
 
     def active_endpoint(self, name: str) -> AgentEndpointConfig | None:
         """Return the HTTP opt-in of agent *name* only when it is in force.
@@ -479,234 +697,16 @@ class AiConfig(LoomFrozenStruct, frozen=True, kw_only=True):
             name: Agent name.
 
         Returns:
-            The agent's :attr:`AgentEndpointConfig.active` stanza, or ``None``.
+            The agent's stanza if :attr:`AgentEndpointConfig.is_active`, or ``None``.
         """
         endpoint = self.endpoints.get(name)
-        return endpoint if endpoint is not None and endpoint.active else None
+        return endpoint if endpoint is not None and endpoint.is_active else None
 
+    def is_anonymous_allowed(self, name: str) -> bool:
+        """Whether agent *name* serves callers without credentials, over HTTP and A2A.
 
-def _warn_unused_prices(
-    prices: Mapping[str, ModelPrice], models: Mapping[str, InferenceTarget]
-) -> None:
-    bound = {target.model for target in models.values()}
-    for model in sorted(prices.keys() - bound):
-        _logger.warning(
-            "ai.prices[%r] names no model of ai.models; no run is priced with it", model
-        )
-
-
-def _validate_remote_url(
-    component: str,
-    url: Dsn | str,
-    invalid: AgentErrorCode,
-    *,
-    private_plaintext: bool = False,
-) -> list[AgentCompilationIssue]:
-    """Collect the fault of one remote URL, redacted so it cannot leak a secret.
-
-    The *invalid* code takes ``component, url, reason``.
-    """
-    address = url.reveal() if isinstance(url, Dsn) else url
-    remote = _RemoteUrl(address, private_plaintext=private_plaintext)
-    if remote.fault is not None:
-        return [invalid.issue(component=component, url=_redact_url(address), reason=remote.fault)]
-    remote.warn_plaintext(component)
-    return []
-
-
-def _validate_headers_ref(
-    component: str, headers_ref: Secret[str] | str | None
-) -> list[AgentCompilationIssue]:
-    if headers_ref is None:
-        return []
-    text = headers_ref.reveal() if isinstance(headers_ref, Secret) else headers_ref
-    if _is_credentials_reference(text):
-        return []
-    return [AgentErrorCode.MCP_CREDENTIALS_INLINE.issue(component=component, field="headers_ref")]
-
-
-def _validate_auth(
-    component: str,
-    headers_ref: Secret[str] | str | None,
-    auth: Mapping[str, object] | None,
-) -> list[AgentCompilationIssue]:
-    """Collect the issues of one endpoint's ``auth`` block.
-
-    Applied to MCP servers and A2A agents alike, since both declare the same
-    block and resolve it through the same registry.  Two credentials on one
-    connection are ambiguous, so ``headers_ref`` and ``auth`` are refused
-    together; every setting in the block is held to the same fail-closed
-    reference test as ``headers_ref``, so no literal secret reaches loom by the
-    back door; and an unregistered strategy is refused here rather than at the
-    first message in production.
-    """
-    if auth is None:
-        return []
-    if headers_ref is not None:
-        return [AgentErrorCode.MCP_AUTH_CONFLICT.issue(component=component)]
-    issues = [
-        AgentErrorCode.MCP_CREDENTIALS_INLINE.issue(component=component, field=f"auth.{key}")
-        for key, value in auth.items()
-        if key != _AUTH_KIND_KEY
-        and not (isinstance(value, str) and _is_credentials_reference(value))
-    ]
-    raw_kind = auth.get(_AUTH_KIND_KEY, "")
-    kind = raw_kind if isinstance(raw_kind, str) else ""
-    if not is_strategy_registered(kind):
-        issues.append(
-            AgentErrorCode.MCP_AUTH_STRATEGY_UNKNOWN.issue(
-                component=component, kind=kind, available=registered_strategy_names()
-            )
-        )
-    return issues
-
-
-def _validate_mcp_transport(component: str, server: McpServerConfig) -> list[AgentCompilationIssue]:
-    """Collect the fields of one server that its ``transport`` does not accept."""
-    if server.transport not in _MCP_TRANSPORTS:
-        accepted = ", ".join(_MCP_TRANSPORTS)
-        return [
-            AgentErrorCode.MCP_TRANSPORT_INVALID.issue(
-                component=component,
-                field=_TRANSPORT_FIELD,
-                reason=f"transport '{server.transport}' is not supported; accepted: {accepted}",
-            )
-        ]
-    if server.transport == "stdio":
-        return _validate_stdio_server(component, server)
-    return _validate_http_server(component, server)
-
-
-def _validate_http_server(component: str, server: McpServerConfig) -> list[AgentCompilationIssue]:
-    """Collect the coherence, URL and credential issues of a ``transport: http`` server."""
-    issues: list[AgentCompilationIssue] = []
-    if server.url is None:
-        issues.append(
-            AgentErrorCode.MCP_TRANSPORT_INVALID.issue(
-                component=component,
-                field=_TRANSPORT_FIELD,
-                reason="transport 'http' requires 'url'",
-            )
-        )
-    declared = (
-        ("command", server.command is not None),
-        ("args", bool(server.args)),
-        ("env", server.env is not None),
-    )
-    stdio_only = ", ".join(f"'{name}'" for name, present in declared if present)
-    if stdio_only:
-        issues.append(
-            AgentErrorCode.MCP_TRANSPORT_INVALID.issue(
-                component=component,
-                field=_TRANSPORT_FIELD,
-                reason=f"{stdio_only} do not apply to transport 'http'",
-            )
-        )
-    if server.url is not None:
-        issues.extend(
-            _validate_remote_url(
-                component,
-                server.url,
-                AgentErrorCode.MCP_URL_INVALID,
-                private_plaintext=server.allow_private_plaintext,
-            )
-        )
-    issues.extend(_validate_headers_ref(component, server.headers_ref))
-    issues.extend(_validate_auth(component, server.headers_ref, server.auth))
-    return issues
-
-
-def _validate_stdio_server(component: str, server: McpServerConfig) -> list[AgentCompilationIssue]:
-    """Collect the coherence and environment issues of a ``transport: stdio`` server."""
-    issues: list[AgentCompilationIssue] = []
-    if not server.command:
-        issues.append(
-            AgentErrorCode.MCP_TRANSPORT_INVALID.issue(
-                component=component,
-                field=_TRANSPORT_FIELD,
-                reason="transport 'stdio' requires a non-empty 'command'",
-            )
-        )
-    if server.url is not None:
-        issues.append(
-            AgentErrorCode.MCP_TRANSPORT_INVALID.issue(
-                component=component,
-                field=_TRANSPORT_FIELD,
-                reason="'url' only applies to transport 'http'",
-            )
-        )
-    if server.allow_private_plaintext:
-        issues.append(
-            AgentErrorCode.MCP_TRANSPORT_INVALID.issue(
-                component=component,
-                field=_TRANSPORT_FIELD,
-                reason="'allow_private_plaintext' only applies to transport 'http'",
-            )
-        )
-    if server.headers_ref is not None or server.auth is not None:
-        issues.append(
-            AgentErrorCode.MCP_TRANSPORT_INVALID.issue(
-                component=component, field=_TRANSPORT_FIELD, reason=_STDIO_CREDENTIALS_REASON
-            )
-        )
-    issues.extend(_validate_mcp_env(component, server.env))
-    return issues
-
-
-def _validate_mcp_env(
-    component: str, env: Mapping[str, object] | None
-) -> list[AgentCompilationIssue]:
-    """Collect the issues of a subprocess ``env`` block: valid names, single-token values."""
-    if env is None:
-        return []
-    issues: list[AgentCompilationIssue] = []
-    for name, value in env.items():
-        if _ENV_NAME_PATTERN.fullmatch(name) is None:
-            issues.append(
-                AgentErrorCode.MCP_TRANSPORT_INVALID.issue(
-                    component=component,
-                    field=f"env.{name}",
-                    reason=f"'{name}' is not a valid environment variable name",
-                )
-            )
-        if not isinstance(value, str) or not _has_reference_shape(value):
-            issues.append(
-                AgentErrorCode.MCP_CREDENTIALS_INLINE.issue(
-                    component=component, field=f"env.{name}"
-                )
-            )
-    return issues
-
-
-def _validate_mcp_servers(
-    servers: Mapping[str, McpServerConfig],
-) -> list[AgentCompilationIssue]:
-    """Collect the issues of every ``ai.mcp_servers`` entry."""
-    issues: list[AgentCompilationIssue] = []
-    for name, server in servers.items():
-        component = f"ai.mcp_servers.{name}"
-        issues.extend(_validate_mcp_transport(component, server))
-        if not _TIMEOUT_MS_MIN <= server.timeout_ms <= _TIMEOUT_MS_MAX:
-            issues.append(
-                AgentErrorCode.POLICY_OUT_OF_RANGE.issue(
-                    component=component,
-                    policy="timeout_ms",
-                    value=server.timeout_ms,
-                    minimum=_TIMEOUT_MS_MIN,
-                    maximum=_TIMEOUT_MS_MAX,
-                )
-            )
-    return issues
-
-
-def _validate_a2a_agents(
-    agents: Mapping[str, A2AAgentConfig],
-) -> list[AgentCompilationIssue]:
-    """Collect the issues of every ``ai.a2a_agents`` entry."""
-    issues: list[AgentCompilationIssue] = []
-    for name, agent in agents.items():
-        component = f"ai.a2a_agents.{name}"
-        issues.extend(_validate_remote_url(component, agent.url, AgentErrorCode.A2A_URL_INVALID))
-        issues.extend(_validate_headers_ref(component, agent.headers_ref))
-        issues.extend(_validate_auth(component, agent.headers_ref, agent.auth))
-    return issues
+        Only an HTTP stanza in force that sets ``allow_anonymous`` opens it;
+        an unknown agent never is, so a probe cannot enumerate agents.
+        """
+        endpoint = self.active_endpoint(name)
+        return endpoint is not None and endpoint.allow_anonymous

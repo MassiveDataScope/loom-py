@@ -3,6 +3,9 @@
 `loom.etl.testing` provides in-memory harnesses for testing `ETLStep`
 subclasses without spinning up a real catalog or writing to Delta Lake.
 
+Test runs are isolated from the host's AWS setup and loom overrides; see
+[Host isolation](../rest/testing.md#host-isolation).
+
 ## Test a single step with Polars
 
 `PolarsStepRunner` seeds source tables as plain Python tuples, runs one step,
@@ -10,6 +13,7 @@ and returns a `StepResult` for assertions.
 
 ```python
 from loom.etl.testing import PolarsStepRunner
+
 
 def test_clean_orders():
     runner = PolarsStepRunner()
@@ -43,24 +47,21 @@ A step can also be called directly:
 ### Sources that declare `parse_json`
 
 `PolarsStepRunner` reads seeds as the Polars reader does, so a `parse_json`
-column is seeded as JSON text and reaches the step decoded. When calling
-`execute()` directly, decode the frame with `decode_json_columns`, which runs
-the reader's own decoding (including the normalisation of fields whose JSON
-type changes between rows) on an eager or lazy frame:
+column is seeded as JSON text and reaches the step decoded, with the reader's
+own decoding (including the normalisation of fields whose JSON type changes
+between rows). Test a step that reads such a source through the runner:
 
 ```python
-from loom.etl.backends.polars import decode_json_columns
-
-events = decode_json_columns(raw_events, EnrichEvents.events.json_columns)
-result = EnrichEvents().execute(params, events=events.lazy())
+runner = PolarsStepRunner().seed(
+    "raw.events", [(1, '{"event_type": "click"}')], columns=("id", "payload")
+)
+result = runner.run(EnrichEvents, params)
 ```
-
-`json_columns` is the tuple of declarations on a `FromTable` or `FromFile`.
 
 ### Targets that declare `replace(allow_empty=False)`
 
 `PolarsStepRunner` captures the step's result instead of writing it, and
-`StubTargetWriter` stores whatever it receives, so neither applies
+`InMemoryTargetWriter` stores whatever it receives, so neither applies
 `allow_empty`: an empty result passes without `EmptyReplaceError`. Test the
 declaration on the compiled spec, and the guard itself with
 `PolarsTargetWriter` on a temporary directory if needed:
@@ -84,10 +85,8 @@ with any backend runner.
 ```python
 from loom.etl.testing import ETLScenario
 
-ORDERS = (
-    ETLScenario()
-    .with_table("raw.orders", [(1, 10.0), (2, 20.0)], ["id", "amount"])
-)
+ORDERS = ETLScenario().with_table("raw.orders", [(1, 10.0), (2, 20.0)], ["id", "amount"])
+
 
 def test_double_amount(loom_polars_runner):
     ORDERS.apply(loom_polars_runner)
@@ -103,7 +102,7 @@ register it explicitly in Spark-enabled suites to use `loom_spark_runner`.
 Use `SparkTestSession` for a real PySpark + Delta session:
 
 ```python
-from loom.etl.testing.spark import SparkTestSession
+from loom.etl.testing.spark import SparkStepRunner, SparkTestSession
 
 with SparkTestSession.start() as spark:
     runner = SparkStepRunner(spark)
@@ -112,8 +111,18 @@ with SparkTestSession.start() as spark:
     result.assert_count(1)
 ```
 
+The runner applies read declarations to table and file seeds in production
+order. Supply raw rows as stored before filtering, selection, casting and
+decoding. Seed JSON text for `parse_json()` columns and every column of the
+model or declared schema (or the `columns()` selection), plus any columns used
+only by `where()`. Only rows matching `where()` reach the step. ClickHouse and
+Mongo seeds bypass these transformations.
+
+Use the logical table reference for a table seed and the step's source name
+for a file seed.
+
 ## Compile-time stubs
 
-- `StubCatalog` — in-memory catalog.
-- `StubSourceReader` / `StubTargetWriter` — in-memory I/O.
-- `StubRunObserver` — records pipeline lifecycle events.
+- `InMemoryCatalog` — in-memory catalog.
+- `InMemorySourceReader` / `InMemoryTargetWriter` — in-memory I/O.
+- `RecordingRunObserver` — records pipeline lifecycle events.

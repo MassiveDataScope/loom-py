@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import AbstractContextManager, asynccontextmanager, nullcontext
 from dataclasses import dataclass
 from typing import Any, Final, TypeVar
@@ -27,6 +27,7 @@ from pydantic_ai.tools import RunContext
 from pydantic_ai.toolsets import AbstractToolset, ToolsetTool, WrapperToolset
 
 from loom.ai.compiler import AgentPlan, CompiledMcpCapability
+from loom.ai.engines.pydantic_ai._a2a import RemoteSender
 from loom.ai.engines.pydantic_ai._mcp import SharedMcpToolsets
 from loom.ai.engines.pydantic_ai._returns import foreign_return, refusal
 from loom.ai.errors import (
@@ -36,10 +37,10 @@ from loom.ai.errors import (
     AgentRunErrorCode,
     require_authenticated,
 )
+from loom.ai.event import AiEvent, AiKey
 from loom.core.di import LoomContainer
-from loom.core.identity import Identity
 from loom.core.observability.event import Scope
-from loom.core.observability.runtime import ObservabilityRuntime
+from loom.core.observability.observability import Observability
 
 _logger = logging.getLogger(__name__)
 
@@ -75,23 +76,32 @@ class BuildContext:
         mcp: The worker's shared MCP toolsets.
         mcp_grants: The plan's ``mcp`` grants, in declaration order: the only
             servers a ``python`` factory may reach through its context.
+        remote_sender: Sends one prompt for an A2A grant.
     """
 
     agent: str
     container: LoomContainer
-    observability: ObservabilityRuntime | None
+    observability: Observability | None
     timeout_s: float
     mcp: SharedMcpToolsets
     mcp_grants: tuple[CompiledMcpCapability, ...]
+    remote_sender: RemoteSender
 
     @classmethod
-    def of(cls, plan: AgentPlan, container: LoomContainer, mcp: SharedMcpToolsets) -> BuildContext:
+    def from_plan(
+        cls,
+        plan: AgentPlan,
+        container: LoomContainer,
+        mcp: SharedMcpToolsets,
+        remote_sender: RemoteSender,
+    ) -> BuildContext:
         """Derive the build context of one compiled plan.
 
         Args:
             plan: The compiled plan being built.
             container: Application container.
             mcp: The worker's shared MCP toolsets.
+            remote_sender: Sends one prompt for an A2A grant.
 
         Returns:
             The context every builder of this plan reads.
@@ -99,9 +109,10 @@ class BuildContext:
         return cls(
             agent=plan.name,
             container=container,
-            observability=container.resolve_or_none(ObservabilityRuntime),
+            observability=container.resolve_or_none(Observability),
             timeout_s=plan.policies.tool_timeout_ms / _MS_PER_SECOND,
             mcp=mcp,
+            remote_sender=remote_sender,
             mcp_grants=tuple(
                 grant for grant in plan.capabilities if type(grant) is CompiledMcpCapability
             ),
@@ -129,9 +140,7 @@ def bundle_container(run: RunContext[Any]) -> LoomContainer:
     return container
 
 
-def _span(
-    context: BuildContext, kind: str, tool: str, identity: Identity
-) -> AbstractContextManager[None]:
+def _span(context: BuildContext, kind: str, tool: str) -> AbstractContextManager[None]:
     """Open the ``Scope.TOOL`` span of one capability call, or a no-op."""
     if context.observability is None:
         return nullcontext()
@@ -140,16 +149,13 @@ def _span(
         tool,
         agent=context.agent,
         capability=kind,
-        subject=identity.subject,
     )
 
 
 @asynccontextmanager
-async def capability_call(
-    context: BuildContext, kind: str, tool: str, identity: Identity
-) -> AsyncIterator[None]:
+async def capability_call(context: BuildContext, kind: str, tool: str) -> AsyncGenerator[None]:
     """Bound one capability call by the plan's tool timeout, inside its span."""
-    with _span(context, kind, tool, identity):
+    with _span(context, kind, tool):
         try:
             async with asyncio.timeout(context.timeout_s):
                 yield
@@ -191,7 +197,7 @@ async def guarded(
             AgentRunErrorCode.UNAUTHORIZED, f"tool '{tool}': {DENIED_MESSAGE}"
         ) from exc
     except Exception:
-        _logger.exception("capability tool '%s' failed", tool)
+        _logger.exception(AiEvent.TOOL_FAILED, extra={AiKey.TOOL: tool})
         return refusal(f"tool '{tool}' could not complete: {_FAILED_MESSAGE}")
 
 
@@ -219,8 +225,8 @@ class _GuardedToolset(WrapperToolset[Any]):
         tool: ToolsetTool[Any],
     ) -> Any:
         """Guard, then bound, one call to a tool of the wrapped toolset, through :func:`guarded`."""
-        identity = require_authenticated(f"tool '{name}'")
-        async with capability_call(self.context, self.kind, name, identity):
+        require_authenticated(f"tool '{name}'")
+        async with capability_call(self.context, self.kind, name):
             return await guarded(
                 name,
                 lambda: self.wrapped.call_tool(name, tool_args, ctx, tool),

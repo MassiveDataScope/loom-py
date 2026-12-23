@@ -107,4 +107,4 @@ class TestInstructionArtifacts:
     def test_a_block_is_keyword_only(self) -> None:
         """A block's fields cannot be supplied positionally."""
         with pytest.raises(TypeError):
-            InstructionBlock("hi")  # type: ignore[call-arg]
+            InstructionBlock("hi")

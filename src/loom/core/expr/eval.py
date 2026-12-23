@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import operator
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -63,28 +64,11 @@ def _eval_path(expr: PathRef, roots: Mapping[str, Any]) -> Any:
     return resolve_path(roots[expr.root], expr.path)
 
 
-def _eval_eq(expr: EqExpr, roots: Mapping[str, Any]) -> bool:
-    return bool(evaluate_expr(expr.left, roots) == evaluate_expr(expr.right, roots))
-
-
-def _eval_ne(expr: NeExpr, roots: Mapping[str, Any]) -> bool:
-    return bool(evaluate_expr(expr.left, roots) != evaluate_expr(expr.right, roots))
-
-
-def _eval_gt(expr: GtExpr, roots: Mapping[str, Any]) -> bool:
-    return bool(evaluate_expr(expr.left, roots) > evaluate_expr(expr.right, roots))
-
-
-def _eval_ge(expr: GeExpr, roots: Mapping[str, Any]) -> bool:
-    return bool(evaluate_expr(expr.left, roots) >= evaluate_expr(expr.right, roots))
-
-
-def _eval_lt(expr: LtExpr, roots: Mapping[str, Any]) -> bool:
-    return bool(evaluate_expr(expr.left, roots) < evaluate_expr(expr.right, roots))
-
-
-def _eval_le(expr: LeExpr, roots: Mapping[str, Any]) -> bool:
-    return bool(evaluate_expr(expr.left, roots) <= evaluate_expr(expr.right, roots))
+def _eval_comparison(
+    expr: EqExpr | NeExpr | GtExpr | GeExpr | LtExpr | LeExpr, roots: Mapping[str, Any]
+) -> bool:
+    compare = _COMPARISONS[type(expr)]
+    return bool(compare(evaluate_expr(expr.left, roots), evaluate_expr(expr.right, roots)))
 
 
 def _eval_in(expr: InExpr, roots: Mapping[str, Any]) -> bool:
@@ -108,14 +92,20 @@ def _eval_not(expr: NotExpr, roots: Mapping[str, Any]) -> bool:
     return not bool(evaluate_expr(expr.operand, roots))
 
 
+_COMPARISONS: dict[
+    type[EqExpr | NeExpr | GtExpr | GeExpr | LtExpr | LeExpr], Callable[[Any, Any], bool]
+] = {
+    EqExpr: operator.eq,
+    NeExpr: operator.ne,
+    GtExpr: operator.gt,
+    GeExpr: operator.ge,
+    LtExpr: operator.lt,
+    LeExpr: operator.le,
+}
+
 _EVALUATORS: dict[type[Any], Evaluator] = {
     PathRef: _eval_path,
-    EqExpr: _eval_eq,
-    NeExpr: _eval_ne,
-    GtExpr: _eval_gt,
-    GeExpr: _eval_ge,
-    LtExpr: _eval_lt,
-    LeExpr: _eval_le,
+    **dict.fromkeys(_COMPARISONS, _eval_comparison),
     InExpr: _eval_in,
     BetweenExpr: _eval_between,
     AndExpr: _eval_and,

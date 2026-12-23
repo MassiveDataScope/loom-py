@@ -3,27 +3,50 @@
 from __future__ import annotations
 
 import importlib
+import os
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
+
+_WITHOUT_ENGINES = """
+import sys
+
+for name in ("polars", "pyspark", "deltalake", "pyarrow", "fsspec"):
+    sys.modules[name] = None
+
+import loom.etl
+import loom.etl.compiler
+import loom.etl.deployment
+import loom.etl.maintenance
+import loom.etl.runner
+
+print([name for name in sys.modules if name.startswith("loom.etl.engines")])
+"""
 
 
 class TestPublicApiDiscovery:
     @pytest.mark.parametrize(
         "module_name",
         [
-            "loom.etl",
             "loom.etl.compiler",
+            "loom.etl.deployment",
+            "loom.etl.event",
             "loom.etl.executor",
             "loom.etl.lineage",
             "loom.etl.lineage.sinks",
             "loom.etl.maintenance",
             "loom.etl.declarative",
+            "loom.etl.declarative.expr",
+            "loom.etl.declarative.source",
             "loom.etl.declarative.target",
             "loom.etl.pipeline",
+            "loom.etl.ports",
             "loom.etl.runner",
             "loom.etl.schema",
             "loom.etl.storage",
-            "loom.etl.checkpoint",
+            "loom.etl.temp",
             "loom.etl.testing",
         ],
     )
@@ -39,18 +62,14 @@ class TestPublicApiDiscovery:
         with pytest.raises(AttributeError, match="has no attribute"):
             _ = pipeline_module.DOES_NOT_EXIST
 
-    def test_top_level_aliases_are_discoverable(self) -> None:
-        etl = importlib.import_module("loom.etl")
+    def test_the_root_and_the_runner_import_without_any_engine(self) -> None:
+        env = {**os.environ, "PYTHONPATH": str(Path("src").resolve())}
+        done = subprocess.run(
+            [sys.executable, "-c", _WITHOUT_ENGINES],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=env,
+        )
 
-        for symbol in (
-            "ETLParams",
-            "ETLStep",
-            "ETLProcess",
-            "ETLPipeline",
-            "ETLRunner",
-            "FromTable",
-            "IntoTable",
-            "TableRef",
-            "StepSQL",
-        ):
-            assert hasattr(etl, symbol)
+        assert (done.returncode, done.stdout.strip()) == (0, "[]"), done.stderr

@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from loom.testing import make
 from tests.unit.composition.phases import paths
 from tests.unit.composition.phases.snapshot import (
     describe_warnings,
@@ -23,6 +24,6 @@ class TestHarnessWarnings:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         with recorded_warnings() as caught:
-            paths.harness(paths.Composition(), tmp_path, monkeypatch)
+            make(paths.Composition).harness(tmp_path, monkeypatch)
 
         matches_snapshot("warnings/harness", describe_warnings(caught))

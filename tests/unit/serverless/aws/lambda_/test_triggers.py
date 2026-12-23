@@ -1,124 +1,52 @@
-"""Event triggers: the job a function declares runs for each event, as the identity it declares."""
+"""Event triggers: the job a service declares runs for each event, as the identity it declares."""
 
 from __future__ import annotations
 
 import socket
-from collections.abc import Callable, Iterator
-from pathlib import Path
+from collections.abc import Callable
 from typing import Any
 
 import pytest
 
-from loom.composition import AppConfig, compose_application
-from loom.core.command import Command
-from loom.core.config import ConfigContext, ConfigError
-from loom.core.errors import BoundaryValidationError, LoomError, MalformedJobMessage
-from loom.core.identity import Identity, current_identity
-from loom.core.job.job import Job
-from loom.core.observability.event import EventKind, LifecycleEvent, Scope
-from loom.core.observability.runtime import ObservabilityRuntime
-from loom.core.use_case import Input
-from loom.rest.auth import RequestCredentials
-from loom.serverless.aws.lambda_ import LambdaAdapter, S3Object
+from loom.core.config import ConfigError
+from loom.core.engine.events import EventKind as RuntimeEventKind
+from loom.core.engine.events import ExecutionEvent
+from loom.core.errors import BoundaryValidationError, MalformedJobMessage
+from loom.core.identity import Identity
+from loom.core.job.outcome import JobPostponement
+from loom.core.observability.event import EventKind, Scope
+from loom.jobs.aws.queue import ABANDONMENT_REASON_ATTRIBUTE
+from loom.serverless.aws.lambda_ import S3Object
 from loom.serverless.aws.lambda_.triggers import eventbridge, s3, schedule, sns
-from loom.testing import LambdaEvent
-from tests.helpers.composition import composition_source
+from loom.serverless.event import ServerlessEvent
+from loom.testing import LambdaEvent, make
+from loom.testing.serverless import QueueableEvent
+from tests.helpers.lambda_services import lambda_service
+from tests.helpers.sqs import FakeSqs, queue_url
+from tests.unit.serverless.aws.lambda_._trigger_doubles import (
+    EVENT_SERVICE,
+    EVENTS_ARN,
+    EventObserver,
+    FinalJobError,
+    ImportInvoice,
+    Invoice,
+    Serve,
+)
 
 pytestmark = pytest.mark.timeout(30)
 
-_FUNCTION = "invoices_in"
 _SENTINEL = "payload-sentinel-4f2a"
 _SEVEN = {"number": "7"}
 _IDENTITY = {"subject": "svc:invoices", "roles": ["invoice_importer"], "attributes": {"t": "acme"}}
 
 
-class Invoice(Command, frozen=True, kw_only=True):
-    number: str
-    note: str = ""
-
-
-class _Final(LoomError):
-    retryable = False
-
-
-_RAN: list[tuple[Any, Identity]] = []
-
-
-class ImportInvoice(Job[None]):
-    __retries__ = 0
-
-    def execute(self, invoice: Invoice = Input()) -> None:
-        _RAN.append((invoice, current_identity()))
-        if invoice.number == "fail":
-            raise ValueError("job failed")
-        if invoice.number == "final":
-            raise _Final("job failed finally", code="final")
-
-
-class ImportObject(Job[None]):
-    __retries__ = 0
-
-    def execute(self, found: S3Object = Input()) -> None:
-        _RAN.append((found, current_identity()))
-        if found.key.startswith("fail"):
-            raise ValueError("job failed")
-
-
-@pytest.fixture
-def ran() -> Iterator[list[tuple[Any, Identity]]]:
-    _RAN.clear()
-    yield _RAN
-    _RAN.clear()
-
-
-class _Observer:
+class _RecordingExecutionObserver:
     def __init__(self) -> None:
-        self.events: list[LifecycleEvent] = []
+        self.kinds: list[RuntimeEventKind] = []
 
-    def on_event(self, event: LifecycleEvent) -> None:
-        self.events.append(event)
-
-
-Serve = Callable[..., Any]
-
-
-_EVENT_SOURCES = frozenset({"eventbridge", "s3", "sns", "schedule"})
-_SYSTEM = {"subject": "svc:importer"}
-
-
-@pytest.fixture
-def serve(tmp_path: Path) -> Iterator[Serve]:
-    """Compose the function *name* of the given *trigger* and bind its handler."""
-    adapters: list[LambdaAdapter] = []
-
-    def compose(
-        trigger: dict[str, Any],
-        *,
-        name: str = _FUNCTION,
-        observer: _Observer | None = None,
-        written: dict[str, Any] | None = None,
-        **options: Any,
-    ) -> Any:
-        if trigger.get("source") in _EVENT_SOURCES:
-            trigger = {"identity": _SYSTEM, **trigger}
-        function = {"trigger": trigger} if written is None else written
-        document = {"lambda": {"functions": {name: function}}}
-        source = composition_source(
-            ConfigContext.from_dict(document),
-            app=AppConfig(name="events", job_service="inline", entry=name),
-            code_path=tmp_path,
-            config_root=tmp_path,
-        )
-        adapter = LambdaAdapter(jobs=[ImportInvoice, ImportObject], **options)
-        application = compose_application(source, adapter)
-        if observer is not None:
-            application.observability = ObservabilityRuntime([observer])
-        adapters.append(adapter)
-        return adapter.bind(application)
-
-    yield compose
-    for adapter in adapters:
-        adapter.close()
+    def on_event(self, event: ExecutionEvent) -> None:
+        if event.kind.name.startswith("JOB_"):
+            self.kinds.append(event.kind)
 
 
 _QUEUE = {"name": "events"}
@@ -204,19 +132,19 @@ class TestDirectTrigger:
         assert handler(event, None) is None
 
         ((invoice, caller),) = ran
-        assert invoice == Invoice(number="7")
+        assert invoice == make(Invoice, number="7")
         assert (caller.subject, caller.roles, caller.attributes) == (
             "svc:invoices",
             ("invoice_importer",),
             {"t": "acme"},
         )
-        assert caller.mechanism == f"lambda:{_FUNCTION}:eventbridge"
+        assert caller.mechanism == f"lambda:{EVENT_SERVICE}:eventbridge"
 
     def test_without_an_identity_the_trigger_is_refused(self, serve: Serve) -> None:
         trigger = _events()
 
         with pytest.raises(ConfigError, match="missing required field `identity`"):
-            serve(trigger, written={"trigger": trigger})
+            serve(trigger, written=lambda_service(trigger))
 
     def test_the_job_runs_as_the_declared_system_identity(
         self, serve: Serve, ran: list[tuple[Any, Identity]]
@@ -226,11 +154,11 @@ class TestDirectTrigger:
         ((_, caller),) = ran
         assert (caller.subject, caller.mechanism) == (
             "svc:importer",
-            f"lambda:{_FUNCTION}:eventbridge",
+            f"lambda:{EVENT_SERVICE}:eventbridge",
         )
 
     def test_the_span_id_is_the_event_id(self, serve: Serve) -> None:
-        observer = _Observer()
+        observer = EventObserver()
         handler = serve(_events(), observer=observer)
 
         handler(LambdaEvent.eventbridge({"number": "7"}, event_id="evt-9"), None)
@@ -242,7 +170,7 @@ class TestDirectTrigger:
         ("payload", "error"),
         [
             ({"number": "fail"}, ValueError),
-            ({"number": "final"}, _Final),
+            ({"number": "final"}, FinalJobError),
             ({"number": 5}, BoundaryValidationError),
             ({"note": "no number"}, BoundaryValidationError),
         ],
@@ -257,8 +185,30 @@ class TestDirectTrigger:
         with pytest.raises(error):
             handler(event, None)
 
+    def test_a_job_postponement_is_abandoned_not_postponed_as_the_same_event_comes_back_undelayed(
+        self, serve: Serve
+    ) -> None:
+        observer = _RecordingExecutionObserver()
+        handler = serve(_events(), execution_observer=observer)
+
+        with pytest.raises(JobPostponement, match="warming up"):
+            handler(LambdaEvent.eventbridge({"number": "wait"}), None)
+
+        assert observer.kinds == [RuntimeEventKind.JOB_STARTED, RuntimeEventKind.JOB_ABANDONED]
+
+    def test_a_failure_is_reported_as_failed_for_lambda_to_retry_the_event(
+        self, serve: Serve
+    ) -> None:
+        observer = _RecordingExecutionObserver()
+        handler = serve(_events(), execution_observer=observer)
+
+        with pytest.raises(ValueError, match="job failed"):
+            handler(LambdaEvent.eventbridge({"number": "fail"}), None)
+
+        assert observer.kinds == [RuntimeEventKind.JOB_STARTED, RuntimeEventKind.JOB_FAILED]
+
     def test_a_malformed_event_fails_the_invocation_in_a_failed_span(self, serve: Serve) -> None:
-        observer = _Observer()
+        observer = EventObserver()
         handler = serve(_events(), observer=observer)
 
         with pytest.raises(MalformedJobMessage):
@@ -287,7 +237,7 @@ class TestDirectTrigger:
             handler(event, None)
 
         captured = capsys.readouterr()
-        assert any("Lambda event job failed" in message for message in caplog.messages)
+        assert ServerlessEvent.EVENT_JOB_FAILED in caplog.messages
         assert _SENTINEL not in caplog.text + captured.out + captured.err
 
     def test_an_s3_event_stops_at_its_first_failed_object(
@@ -305,7 +255,7 @@ class TestDirectTrigger:
     def test_an_s3_record_without_its_event_name_or_time_fails_in_a_failed_span(
         self, serve: Serve, ran: list[tuple[Any, Identity]], missing: str
     ) -> None:
-        observer = _Observer()
+        observer = EventObserver()
         handler = serve({"source": "s3", "job": "ImportObject"}, observer=observer)
         event = LambdaEvent.s3(["in/a.csv"])
         del event["Records"][0][missing]
@@ -337,7 +287,7 @@ class TestDirectTrigger:
 
         assert handler(LambdaEvent.s3_test_event(), None) is None
         assert ran == []
-        assert any("S3 test event acknowledged" in message for message in caplog.messages)
+        assert ServerlessEvent.S3_TEST_EVENT_ACKNOWLEDGED in caplog.messages
 
     @pytest.mark.parametrize(
         ("source", "event"),
@@ -354,66 +304,93 @@ class TestDirectTrigger:
 
         handler(event, None)
 
-        assert [invoice for invoice, _ in ran] == [Invoice(number="7")]
+        assert [invoice for invoice, _ in ran] == [make(Invoice, number="7")]
+
+
+_DEAD = queue_url("events-dlq")
 
 
 class TestQueued:
     def test_a_failed_message_is_reported_alone(
-        self, serve: Serve, ran: list[tuple[Any, Identity]]
+        self,
+        serve: Serve,
+        ran: list[tuple[Any, Identity]],
+        queued: Callable[[QueueableEvent, str], LambdaEvent],
     ) -> None:
         handler = serve(_events(queue=_QUEUE, identity=_IDENTITY))
         records = [
-            *LambdaEvent.eventbridge({"number": "1"}).via_sqs(message_id="m1")["Records"],
-            *LambdaEvent.eventbridge({"number": "fail"}).via_sqs(message_id="m2")["Records"],
+            *queued(LambdaEvent.eventbridge({"number": "1"}), "m1")["Records"],
+            *queued(LambdaEvent.eventbridge({"number": "fail"}), "m2")["Records"],
         ]
 
         result = handler({"Records": records}, None)
 
         assert result == {"batchItemFailures": [{"itemIdentifier": "m2"}]}
         assert [invoice.number for invoice, _ in ran] == ["1", "fail"]
-        assert {caller.mechanism for _, caller in ran} == {f"lambda:{_FUNCTION}:eventbridge"}
+        assert {caller.mechanism for _, caller in ran} == {f"lambda:{EVENT_SERVICE}:eventbridge"}
 
-    def test_a_final_failure_is_reported_too_so_it_is_dead_lettered(
-        self, serve: Serve, ran: list[tuple[Any, Identity]]
+    def test_a_final_failure_is_abandoned_to_the_dead_letter_queue_not_reported(
+        self,
+        serve: Serve,
+        ran: list[tuple[Any, Identity]],
+        trigger_sqs: FakeSqs,
+        queued: Callable[[QueueableEvent, str], LambdaEvent],
     ) -> None:
-        handler = serve(_events(queue=_QUEUE))
-        event = LambdaEvent.eventbridge({"number": "final"}).via_sqs(message_id="m1")
+        handler = serve(_events(queue=_QUEUE), abandoned="dead_letter")
+        event = queued(LambdaEvent.eventbridge({"number": "final"}), "m1")
 
         result = handler(event, None)
 
-        assert result == {"batchItemFailures": [{"itemIdentifier": "m1"}]}
+        (abandoned,) = trigger_sqs.entries("send_message_batch", _DEAD)
+        reason = abandoned["MessageAttributes"][ABANDONMENT_REASON_ATTRIBUTE]["StringValue"]
+        assert (result, reason) == ({"batchItemFailures": []}, "FinalJobError")
         assert [invoice.number for invoice, _ in ran] == ["final"]
 
+    def test_a_final_failure_on_a_discard_queue_is_dropped_not_reported(
+        self,
+        serve: Serve,
+        trigger_sqs: FakeSqs,
+        queued: Callable[[QueueableEvent, str], LambdaEvent],
+    ) -> None:
+        handler = serve(_events(queue=_QUEUE))
+        event = queued(LambdaEvent.eventbridge({"number": "final"}), "m1")
+
+        assert (handler(event, None), trigger_sqs.batches) == ({"batchItemFailures": []}, [])
+
     def test_an_sns_message_runs_from_its_envelope(
-        self, serve: Serve, ran: list[tuple[Any, Identity]]
+        self,
+        serve: Serve,
+        ran: list[tuple[Any, Identity]],
+        queued: Callable[[QueueableEvent, str], LambdaEvent],
     ) -> None:
         handler = serve({"source": "sns", "queue": _QUEUE, "job": "ImportInvoice"})
 
-        result = handler(LambdaEvent.sns({"number": "7"}).via_sqs(), None)
+        result = handler(queued(LambdaEvent.sns({"number": "7"}), "m1"), None)
 
         assert (result, [invoice for invoice, _ in ran]) == (
             {"batchItemFailures": []},
-            [Invoice(number="7")],
+            [make(Invoice, number="7")],
         )
 
-    def test_an_sns_message_delivered_raw_is_malformed(
-        self, serve: Serve, ran: list[tuple[Any, Identity]]
+    @pytest.mark.parametrize(("abandoned", "dead_lettered"), [("discard", 0), ("dead_letter", 1)])
+    def test_an_sns_message_delivered_raw_is_abandoned_not_reported(
+        self,
+        serve: Serve,
+        ran: list[tuple[Any, Identity]],
+        trigger_sqs: FakeSqs,
+        abandoned: str,
+        dead_lettered: int,
     ) -> None:
-        handler = serve({"source": "sns", "queue": _QUEUE, "job": "ImportInvoice"})
+        handler = serve(
+            {"source": "sns", "queue": _QUEUE, "job": "ImportInvoice"}, abandoned=abandoned
+        )
 
-        event = LambdaEvent.sqs_record('{"number": "7"}', message_id="r")
+        event = LambdaEvent.sqs_record('{"number": "7"}', message_id="r", queue_arn=EVENTS_ARN)
 
         result = handler(event, None)
 
-        assert (result, ran) == ({"batchItemFailures": [{"itemIdentifier": "r"}]}, [])
-
-
-class _Authenticator:
-    name = "test"
-    provides_roles = True
-
-    async def authenticate(self, credentials: RequestCredentials) -> Identity | None:
-        return None
+        assert (result, ran) == ({"batchItemFailures": []}, [])
+        assert len(trigger_sqs.entries("send_message_batch", _DEAD)) == dead_lettered
 
 
 class TestTriggerBoundaries:
@@ -422,21 +399,16 @@ class TestTriggerBoundaries:
     ) -> None:
         payload = {"number": "7", "note": "parity"}
 
-        serve({"source": "jobs"}, name="worker")(LambdaEvent.jobs(ImportInvoice, payload), None)
+        serve({"source": "jobs", "queue": _QUEUE}, name="worker")(
+            LambdaEvent.jobs(ImportInvoice, payload), None
+        )
         serve(_events())(LambdaEvent.eventbridge(payload), None)
 
         (from_queue, _), (from_event, _) = ran
-        assert from_queue == from_event == Invoice(number="7", note="parity")
+        assert from_queue == from_event == make(Invoice, number="7", note="parity")
 
     def test_startup_refuses_a_trigger_job_it_cannot_run(self, serve: Serve) -> None:
         document = _events("Missing")
 
         with pytest.raises(ConfigError, match="'Missing', which is no discovered Job"):
             serve(document)
-
-    def test_startup_refuses_an_authenticator_for_an_event_trigger(self, serve: Serve) -> None:
-        document = _events()
-        authenticator = _Authenticator()
-
-        with pytest.raises(ConfigError, match="applies to an http function only"):
-            serve(document, authenticator=authenticator)

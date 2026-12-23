@@ -25,8 +25,7 @@ from aiocache.plugins import BasePlugin  # type: ignore[import-untyped]
 from loom.core.cache import CacheConfig, CacheGateway
 from loom.core.errors import BoundaryValidationError
 from loom.core.model.redaction import RedactedMap
-
-from ._doubles import MEMORY_BACKEND, SERIALIZED_BACKEND
+from tests.helpers.composition import MEMORY_BACKEND, SERIALIZED_BACKEND
 
 fakeredis_async = pytest.importorskip("fakeredis.aioredis")
 

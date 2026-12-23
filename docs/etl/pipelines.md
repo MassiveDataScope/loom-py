@@ -24,15 +24,10 @@ the Python version; on Python 3.13 or later these extras resolve without Spark.
 from datetime import date
 
 import polars as pl
-from loom.etl import (
-    ETLParams,
-    ETLStep,
-    ETLProcess,
-    ETLPipeline,
-    ETLRunner,
-    FromTable,
-    IntoTable,
-)
+from loom.etl.declarative.source import FromTable
+from loom.etl.declarative.target import IntoTable
+from loom.etl.pipeline import ETLParams, ETLStep, ETLProcess, ETLPipeline
+from loom.etl.runner import ETLRunner
 
 
 class DailyParams(ETLParams):
@@ -68,12 +63,17 @@ runner.run(DailyPipeline, DailyParams(run_date=date(2026, 3, 30)))
 
 ```python
 import polars as pl
-from loom.etl import ETLStep, ETLProcess, ETLPipeline, FromFile, FromTable, IntoFile, IntoTable, Format
+from loom.etl.declarative import Format
+from loom.etl.declarative.source import FromFile, FromTable
+from loom.etl.declarative.target import IntoFile, IntoTable
+from loom.etl.pipeline import ETLStep, ETLProcess, ETLPipeline
+
 
 class Payload:
     store: str
     amount: float
     items: int
+
 
 class LoadEvents(ETLStep[DailyParams]):
     events = FromFile("/data/raw/events.csv", format=Format.CSV).parse_json("payload", Payload)
@@ -86,6 +86,7 @@ class LoadEvents(ETLStep[DailyParams]):
             pl.col("payload").struct.field("items").alias("items"),
         )
 
+
 class BuildReport(ETLStep[DailyParams]):
     events = FromTable("staging.events")
     target = IntoFile("/data/exports/daily_report.csv", format=Format.CSV)
@@ -96,8 +97,10 @@ class BuildReport(ETLStep[DailyParams]):
             pl.col("items").sum().alias("item_count"),
         )
 
+
 class ReportProcess(ETLProcess[DailyParams]):
     steps = [LoadEvents, BuildReport]
+
 
 class ReportPipeline(ETLPipeline[DailyParams]):
     processes = [ReportProcess]
@@ -106,7 +109,7 @@ class ReportPipeline(ETLPipeline[DailyParams]):
 ## File aliases (FileLocator)
 
 Hard-coding file paths in pipelines couples the logic to the infrastructure.
-Use `FromFile.alias()` / `IntoFile.alias()` to declare a **logical name** and
+Use `FromFile.from_alias()` / `IntoFile.from_alias()` to declare a **logical name** and
 resolve it at runtime through the storage config.
 
 Declare aliases in the `storage.files` block:
@@ -128,11 +131,15 @@ storage:
 Reference them in pipelines using the alias API:
 
 ```python
-from loom.etl import ETLStep, FromFile, IntoFile, Format
+from loom.etl.declarative import Format
+from loom.etl.declarative.source import FromFile
+from loom.etl.declarative.target import IntoFile
+from loom.etl.pipeline import ETLStep
+
 
 class LoadEvents(ETLStep[DailyParams]):
-    events = FromFile.alias("events_raw", format=Format.CSV)
-    target = IntoFile.alias("exports_daily", format=Format.PARQUET)
+    events = FromFile.from_alias("events_raw", format=Format.CSV)
+    target = IntoFile.from_alias("exports_daily", format=Format.PARQUET)
 
     def execute(self, params: DailyParams, *, events: pl.LazyFrame) -> pl.LazyFrame:
         return events
@@ -145,6 +152,7 @@ You can also implement `FileLocator` directly for custom routing strategies:
 
 ```python
 from loom.etl.storage import FileLocator, FileLocation
+
 
 class MyFileLocator:
     def locate(self, name: str) -> FileLocation:
@@ -170,7 +178,7 @@ storage:
   tmp_root: /var/lib/loom/lake/_tmp
 
   temp:
-    root: s3://my-lake/_checkpoints
+    root: s3://my-lake/_temp
     storage_options:
       aws_server_side_encryption: aws:kms
       aws_sse_kms_key_id: alias/loom-temp
@@ -229,12 +237,12 @@ in seconds (`storage.mongo`); `send_receive_timeout` is now `read_timeout` and
 naming the new one.
 
 Server-side encryption declared in `storage.temp.storage_options` is honoured by
-the Polars engine only; with `engine: spark` the checkpoint write goes through
+the Polars engine only; with `engine: spark` the temp write goes through
 Hadoop's S3A, which takes it from `fs.s3a.server-side-encryption-*` on the
 session instead.
 
 ```python
-from loom.etl import ETLRunner
+from loom.etl.runner import ETLRunner
 
 runner = ETLRunner.from_yaml("config/etl.yaml")
 ```
@@ -252,7 +260,9 @@ nor stores it.
 import msgspec
 import polars as pl
 
-from loom.etl import ETLParams, ETLStep, FromConfig, IntoTemp
+from loom.etl.declarative.source import FromConfig
+from loom.etl.declarative.target import IntoTemp
+from loom.etl.pipeline import ETLParams, ETLStep
 
 
 class RespondioSettings(msgspec.Struct, kw_only=True):
@@ -261,8 +271,8 @@ class RespondioSettings(msgspec.Struct, kw_only=True):
 
 
 class FetchMessages(ETLStep[DailyParams]):
-    api_token = FromConfig("respondio.api_token")          # str by default
-    respondio = FromConfig("respondio", RespondioSettings)  # a typed section
+    api_token = FromConfig("respondio.api_token")
+    respondio = FromConfig("respondio", value_type=RespondioSettings)
     target = IntoTemp("messages")
 
     def execute(
@@ -287,7 +297,7 @@ respondio:
   page_size: 200
 ```
 
-`api_token: ${oc.env:RESPONDIO_API_TOKEN}` is injected by the task definition. The alternative is `api_token: ${secrets:/prod/respondio/token}` (AWS Secrets Manager).
+`api_token: ${oc.env:RESPONDIO_API_TOKEN}` is injected by the task definition. The alternative is `api_token: ${secrets:respondio_token}`, with `respondio_token: {secretsmanager: /prod/respondio/token}` declared under `secrets` (see [Secrets by service](../rest/secrets.md)).
 
 - **When it resolves.** `ETLRunner.run` compiles the pipeline and checks every
   `FromConfig` key before any step runs: a missing key, an interpolation that
@@ -295,14 +305,14 @@ respondio:
   with `ETLCompilationError` (`UNRESOLVED_CONFIG_VALUE`). Each step then
   resolves its values again when it executes, never at import.
   `${oc.env:...}` is read on every resolution; a resolver's result
-  (`${secrets:...}`, `${ssm:...}`) is cached by the config for the lifetime of
+  (`${secrets:<name>}`) is cached by the config for the lifetime of
   the runner, so a rotated secret takes effect with the next runner.
 - **What is checked without a config.** `ETLCompiler()` alone checks the shape:
   every `FromConfig` attribute needs a keyword-only parameter of the same name
   in `execute()`, and may not share its name with a source alias (or with
   `client` on a `ClientStep`). A `StepSQL` cannot declare one.
 - **Containment.** A plan carries the key and the type, never the value, and
-  loom writes the value to no log, lifecycle event or checkpoint. A resolution
+  loom writes the value to no log, lifecycle event or temp. A resolution
   failure names the key and the expected type only: `ConfigValueError` (run
   time) and `ETLCompilationError` (compile time) carry no chained exception,
   since a `msgspec` message may quote the value. What the step does with the
@@ -338,7 +348,7 @@ Full overwrite. Replaces all data in the table.
 ```python
 target = IntoTable("staging.orders").replace()
 # Overwrite schema too:
-target = IntoTable("staging.orders").replace(schema=SchemaMode.OVERWRITE)
+target = IntoTable("staging.orders").replace(schema_mode=SchemaMode.OVERWRITE)
 ```
 
 An empty frame replaces the table with an empty one, and loom logs a
@@ -350,7 +360,7 @@ declare `allow_empty=False`:
 target = IntoTable("silver.dim_dealer").replace(allow_empty=False)
 ```
 
-The writer then raises `EmptyReplaceError` (a `ValueError`, from `loom.etl`)
+The writer then raises `EmptyReplaceError` (a `ValueError`, from `loom.etl.declarative.target`)
 when the frame has no rows, before it creates or writes anything, and the
 step fails with the table as it was. Only `replace()` takes the option; any
 other write mode refuses it with a `TypeError` when the step is declared.
@@ -384,40 +394,49 @@ every run, whatever the row count.
 
 ### replace\_partitions
 
-Replaces only the partitions **present in the batch**. The writer collects
-the distinct partition values from the frame at write time — no params required.
+Replaces whole **physical partitions**. The table must be partitioned by every
+named column: the write refuses otherwise, and a missing table is created
+partitioned by them. It takes exactly one of two forms.
+
+With column names, it replaces the partitions **present in the batch**: the
+writer collects the distinct partition values from the frame at write time — no
+params required.
 
 ```python
 target = IntoTable("staging.orders").replace_partitions("year", "month")
 ```
 
-Use this for incremental loads where the batch carries its own partition identity
-(e.g. daily runs writing the day's data).
-
-### replace\_partition
-
-Replaces a **specific partition** whose values come from run params. Resolves
-the equality predicate at runtime without collecting from the frame.
+With `values={column: param}`, it replaces that **one partition**, whose
+values come from run params. The equality predicate is resolved at runtime without
+collecting from the frame.
 
 ```python
-from loom.etl import params
+from loom.etl.declarative.expr import params
 
-target = IntoTable("staging.orders").replace_partition(
-    year=params.run_date.year,
-    month=params.run_date.month,
+target = IntoTable("staging.orders").replace_partitions(
+    values={"year": params.run_date.year, "month": params.run_date.month},
 )
 ```
 
-Use this when the partition to replace is known at pipeline design time (e.g.
-reprocessing a single day).
-
-**Difference from `replace_partitions`:**
-
-| | `replace_partitions` | `replace_partition` |
+| | `replace_partitions("year")` | `replace_partitions(values={"year": ...})` |
 |---|---|---|
 | Partition values | Collected from frame | Resolved from params |
 | Collect step | Yes (distinct) | No |
 | Use case | Batch carries its partition | Reprocessing a known partition |
+
+### replace\_by
+
+Replaces the rows whose values of the named columns **appear in the batch**.
+The writer collects the distinct values from the frame and replaces exactly
+those rows; the table need not be partitioned by the columns, and a missing
+table is created unpartitioned.
+
+```python
+target = IntoTable("mart.fact_daily_orders").replace_by("day")
+```
+
+Use this for a table built slice by slice (a fact keyed by day) that is not
+physically partitioned by the slice column.
 
 ### replace\_where
 
@@ -441,13 +460,13 @@ MERGE on key columns. Inserts new rows and updates existing ones.
 ```python
 target = IntoTable("events.orders").upsert(
     keys=("order_id",),
-    partition_cols=("year", "month"),  # strongly recommended for large tables
-    exclude=("created_at",),           # columns excluded from UPDATE SET
-    delete_flag="_deleted",            # optional boolean column; omit to keep update+insert
+    partitions=("year", "month"),  # strongly recommended for large tables
+    never_update=("created_at",),  # columns never updated on match
+    delete_flag="_deleted",  # optional boolean column; omit to keep update+insert
 )
 ```
 
-`partition_cols` is optional but strongly recommended — without it every MERGE
+`partitions` is optional but strongly recommended — without it every MERGE
 forces a full table scan.
 
 `delete_flag` is optional. It names a boolean column of the source frame.
@@ -458,11 +477,11 @@ the delete clause and `NOT coalesce(s.<flag>, false)` on the update and
 insert clauses. The column is removed before schema alignment, including
 `SchemaMode.STRICT`, so it is never written to the target and never appears
 in the update or insert maps. It must exist on the source frame, be boolean,
-must not be a key, a partition column, or listed in `exclude` or `include`,
+must not be a key, a partition column, or listed in `never_update` or `update_only`,
 and must not name a column of the target table. A blank name, or a column
 that breaks one of these rules, raises `UpsertDeleteFlagError` before
-anything is written. A conflict with a key, a partition column, `exclude` or
-`include` declared in a step is caught earlier, when the pipeline compiles,
+anything is written. A conflict with a key, a partition column, `never_update` or
+`update_only` declared in a step is caught earlier, when the pipeline compiles,
 as `ETLCompilationError` with code `UPSERT_DELETE_FLAG_CONFLICT`. The Polars
 writer applies it. Any other writer, including Spark,
 raises `UnsupportedUpsertDeleteFlagError` and does not write. Omitting `delete_flag` (or passing `None`) leaves the MERGE as it is
@@ -488,8 +507,8 @@ already exist: a missing table is a write error, not a create.
 ```python
 target = IntoTable("events.orders").update(
     keys=("order_id",),
-    partition_cols=("year", "month"),  # strongly recommended for large tables
-    include=("status",),               # only these columns are updated
+    partitions=("year", "month"),  # strongly recommended for large tables
+    update_only=("status",),  # only these columns are updated
 )
 ```
 
@@ -512,35 +531,36 @@ anything runs.
 
 To know in advance what a selection runs, for example to check in CI that a
 deployment's `include` still names real stages, apply the same filter to the
-compiled plan with `filter_plan`:
+compiled plan with `PipelinePlan.filtered`:
 
 ```python
-from loom.etl.compiler import ETLCompiler, filter_plan, iter_all_steps
+from loom.etl.compiler import ETLCompiler
 
-plan = filter_plan(ETLCompiler().compile(DailyPipeline), ["DailyProcess", "CleanOrders"])
-steps = [step.step_type.__name__ for step in iter_all_steps(plan)]
+plan = ETLCompiler().compile(DailyPipeline).filtered(["DailyProcess", "CleanOrders"])
+steps = [step.name for step in plan.steps]
 ```
 
 A process name keeps the whole process and a step name keeps that step; the
 result is the plan `runner.run(..., include=...)` executes, in the same order,
 and unknown names raise the same `InvalidStageError`.
 
-A compiled plan nests processes, steps and parallel groups. Three iterators
-flatten it in execution order, members of a parallel group in declaration
-order:
+A compiled plan nests processes, steps and parallel groups. `processes` and
+`steps` flatten it in declaration order:
 
-| Function | Yields |
+| Property | Value |
 |---|---|
-| `iter_processes(plan)` | every `ProcessPlan` of a `PipelinePlan` |
-| `iter_steps_in_process(process_plan)` | every `StepPlan` of a `ProcessPlan` |
-| `iter_all_steps(plan)` | every `StepPlan` of a `PipelinePlan` |
+| `plan.processes` | every `ProcessPlan` of a `PipelinePlan` |
+| `process.steps` | every `StepPlan` of a `ProcessPlan` |
+| `plan.steps` | every `StepPlan` of a `PipelinePlan` |
+| `process.name`, `step.name` | the class name, as `include` takes it |
+| `plan.stage_names` | every name `include` takes for a `PipelinePlan` |
 
 ## Spark runtime
 
 For Databricks/Unity Catalog runtime:
 
 ```python
-from loom.etl import ETLRunner
+from loom.etl.runner import ETLRunner
 
 runner = ETLRunner.from_spark(spark)
 ```
@@ -561,7 +581,7 @@ without wiring full storage infrastructure.
 ## File aliases (FileLocator)
 
 Hard-coding file paths in pipelines couples the logic to the infrastructure.
-Use `FromFile.alias()` / `IntoFile.alias()` to declare a **logical name** and
+Use `FromFile.from_alias()` / `IntoFile.from_alias()` to declare a **logical name** and
 resolve it at runtime through the storage config.
 
 Declare aliases in the `storage.files` block:
@@ -583,11 +603,15 @@ storage:
 Reference them in pipelines:
 
 ```python
-from loom.etl import ETLStep, FromFile, IntoFile, Format
+from loom.etl.declarative import Format
+from loom.etl.declarative.source import FromFile
+from loom.etl.declarative.target import IntoFile
+from loom.etl.pipeline import ETLStep
+
 
 class LoadEvents(ETLStep[DailyParams]):
-    events = FromFile.alias("events_raw", format=Format.CSV)
-    target = IntoFile.alias("exports_daily", format=Format.PARQUET)
+    events = FromFile.from_alias("events_raw", format=Format.CSV)
+    target = IntoFile.from_alias("exports_daily", format=Format.PARQUET)
 
     def execute(self, params: DailyParams, *, events: pl.LazyFrame) -> pl.LazyFrame:
         return events
@@ -600,6 +624,7 @@ You can also implement the `FileLocator` protocol directly for custom routing:
 
 ```python
 from loom.etl.storage import FileLocator, FileLocation
+
 
 class MyFileLocator:
     def locate(self, name: str) -> FileLocation:
@@ -663,13 +688,15 @@ Rules:
 
 ### Explicit layering
 
-`load_config` and `ConfigContext.from_yaml` also accept several files, merged
+`ConfigContext.from_yaml` also accepts several files, merged
 left-to-right so a later file overrides an earlier one:
 
 ```python
-from loom.core.config import load_config
+from loom.core.config import ConfigContext
 
-cfg = load_config("s3://my-bucket/config/base.yaml", "s3://my-bucket/config/prod.yaml")
+config = ConfigContext.from_yaml(
+    "s3://my-bucket/config/base.yaml", "s3://my-bucket/config/prod.yaml"
+)
 ```
 
 `ETLRunner.from_yaml()` takes a single file; use `includes` inside that file when
@@ -677,27 +704,27 @@ the storage config is split.
 
 ### Keyed collections
 
-`load_config(..., keyed=)` and `ConfigContext.from_yaml(..., keyed=)` name the
+Use `keyed_collections=` on `ConfigContext.from_yaml` to name the
 dotted paths of collections whose mapping form is merged **by key** within an
 `includes` composition. For those paths:
 
 - a key declared by two files of the same composition raises `ConfigError` naming
   the key and both declaring files, however deep the include nesting;
 - a list form in one file and a mapping form in another raises `ConfigError`;
-- explicit layers passed to `load_config` still override by key, as layering
+- explicit layers passed to `ConfigContext.from_yaml` still override by key, as layering
   always has; only the list-versus-mapping mismatch is reported across them.
 
 ```python
-from loom.core.config import load_config
+from loom.core.config import ConfigContext
 from loom.etl.storage import STORAGE_KEYED_COLLECTIONS
 
-cfg = load_config("config/etl.yaml", keyed=STORAGE_KEYED_COLLECTIONS)
+config = ConfigContext.from_yaml("config/etl.yaml", keyed_collections=STORAGE_KEYED_COLLECTIONS)
 ```
 
 `STORAGE_KEYED_COLLECTIONS` is `("storage.tables", "storage.files", "storage.profiles")`.
 `ETLRunner.from_yaml()` passes it for you. Any other entry point that loads the same
-file without `keyed=` (a REST or Celery app built with `create_app`, or a hand-written
-`load_config` call) merges those mappings with OmegaConf's usual deep-merge and
+file without `keyed_collections=` (a REST or Celery app built with `create_app`, or a hand-written
+`ConfigContext.from_yaml` call) merges those mappings with OmegaConf's usual deep-merge and
 performs **no duplicate check**. See the ETL guide for the mapping form of
 `storage.tables` / `storage.files`, `storage.profiles`, and a split-layout example.
 
@@ -705,33 +732,46 @@ performs **no duplicate check**. See the ETL guide for the mapping form of
 
 ## Pluggable config resolvers
 
-Extend the YAML loader with custom `${prefix:key}` placeholders to fetch secrets
-from external stores (AWS SSM, Azure Key Vault, …) at parse time:
+Extend the YAML loader with custom `${prefix:key}` placeholders that read
+values from other sources at parse time:
 
 ```python
-from loom.core.config import load_config
+from loom.core.config import ConfigContext
 
-class SsmResolver:
-    name = "ssm"
 
-    def __init__(self, region: str) -> None:
-        self._region = region
+class RegionResolver:
+    name = "region"
 
     def resolve(self, key: str) -> str:
-        import boto3
-        client = boto3.client("ssm", region_name=self._region)
-        return client.get_parameter(Name=key, WithDecryption=True)["Parameter"]["Value"]
+        return regions.lookup(key)
 
-cfg = load_config("config/etl.yaml", resolvers=[SsmResolver("eu-west-1")])
+
+config = ConfigContext.from_yaml("config/etl.yaml", resolvers=[RegionResolver()])
 ```
 
-In YAML, reference secrets via `${ssm:/path/to/secret}`:
+A secret is not read by a resolver: `secrets` is loom's own name and no
+resolver may take it. The SSM and Secrets Manager reads go through the
+secret reader, which you configure to pin a region:
+
+```python
+from loom.connections.aws import AwsSecretReader, SsmParameterReader
+
+config = ConfigContext.from_yaml(
+    "config/etl.yaml", secret_reader=AwsSecretReader(ssm=SsmParameterReader("eu-west-1"))
+)
+```
+
+In YAML, declare each secret under `secrets` and read it by its name (see
+[Secrets by service](../rest/secrets.md)):
 
 ```yaml
+secrets:
+  databricks_token: {ssm: /prod/databricks/token}
+
 storage:
   catalogs:
     main:
-      token: ${ssm:/prod/databricks/token}
+      token: ${secrets:databricks_token}
 ```
 
 Resolvers run at job startup — secret rotation takes effect on the next run

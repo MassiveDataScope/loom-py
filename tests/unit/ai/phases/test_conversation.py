@@ -26,7 +26,7 @@ LOADER_KEY = "conversations.load"
 TRIAGE_REF = "myapp.domain.triage:TriageReport"
 CONVERSATION_FIELD = "conversation.usecase"
 
-ACCEPTED_NAMES = frozenset({"conversation_id", "subject", "loaded_by"})
+ACCEPTED_NAMES = frozenset({"conversation_id", "subject"})
 
 OUTPUTS = [TypeRefOutput(ref=TRIAGE_REF), JsonSchemaOutput(schema=ANSWER_SCHEMA)]
 OUTPUT_IDS = ["type_ref", "json_schema"]
@@ -47,6 +47,8 @@ def loader_registry(conversations: ModuleType) -> UseCaseRegistry:
         conversations.LoadRecent,
         conversations.LoadTenantThread,
         conversations.LoadWithOutput,
+        conversations.LoadOwnedThread,
+        conversations.LoadAgentThread,
         conversations.LoadByToken,
         conversations.CountThreads,
     ]
@@ -107,6 +109,8 @@ class TestConversationCompilation:
             ("conversations.load_recent", "conversation_id"),
             ("conversations.load_tenant_thread", "tenant"),
             ("conversations.load_with_output", "output"),
+            ("conversations.load_owned_thread", "marks subject as Internal"),
+            ("conversations.load_agent_thread", "marks agent as Internal or Computed"),
             ("conversations.load_by_token", "token"),
             ("conversations.count_threads", "no Input()"),
         ],
@@ -114,6 +118,8 @@ class TestConversationCompilation:
             "no_conversation_id",
             "required_name_not_offered",
             "output_not_offered",
+            "internal_field_never_fed",
+            "computed_field_never_fed",
             "primitive_parameter",
             "no_input",
         ],

@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from loom.ai.compiler._plan import CompiledSkillsCapability
+from loom.ai.compiler import CompiledSkillsCapability
 from loom.ai.declarative import PolicySpec
 from loom.ai.engines.pydantic_ai._capabilities import build_capabilities
 from loom.ai.errors import AgentCompilationError, AgentErrorCode

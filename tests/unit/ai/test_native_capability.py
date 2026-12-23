@@ -8,7 +8,7 @@ import pytest
 
 from loom.ai.abc import NativeToolSupport
 from loom.ai.compiler import CompiledCapability, CompiledNativeCapability
-from loom.ai.compiler.phases._capabilities import compile_capabilities
+from loom.ai.compiler.phases import compile_capabilities
 from loom.ai.config import AgentEndpointConfig, AiConfig
 from loom.ai.declarative import AgentSpecV1, JsonSchemaOutput, NativeCapability
 from loom.ai.errors import AgentCompilationError, AgentCompilationIssue, AgentErrorCode

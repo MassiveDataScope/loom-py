@@ -7,29 +7,33 @@ configuration again, and a store's section resolves its placeholders once.
 
 from __future__ import annotations
 
+import functools
 from collections import Counter
-from typing import Any
+from collections.abc import Callable, Mapping
+from pathlib import Path
 
 import pytest
 
-import loom.core.persistence.stores as stores_module
-import loom.core.repository.mongo.backend as mongo_backend_module
-from loom.celery.adapter import CeleryAdapter
-from loom.composition import AppConfig, build_application, compose_application
+from loom.celery.runtime import CeleryRuntime
+from loom.composition import Project
 from loom.core.config import ConfigContext, ConfigError
-from loom.core.persistence.stores import DEFAULT_STORE, StoreCatalog, StoreSpec
-from loom.rest.fastapi.adapter import FastAPIAdapter
-from tests.helpers.composition import ProjectFactory, composition_source
-from tests.helpers.persistence import record_catalogs
-from tests.unit.composition.doubles import AcmePingJob
-from tests.unit.core.repository.mongo._fake import FakeMongoClient
-from tests.unit.rest._fixture_app import UUID4_ID_FIELD
-
-_CELERY = {"broker_url": "memory://", "result_backend": "cache+memory://"}
+from loom.core.plugins.entrypoints import InstalledEntryPoints
+from loom.core.stores.catalog import DEFAULT_STORE, PLUGIN_ENTRY_POINT_GROUP, StoreCatalog
+from loom.http.fastapi.runtime import FastAPIRuntime
+from tests.helpers.call_counts import CallCounter
+from tests.helpers.composition import UUID4_ID_FIELD, ProjectFactory
+from tests.helpers.installed import LoadedEntryPoint
+from tests.helpers.persistence import catalog_of
+from tests.unit.composition.conftest import StoreWorkerProject
+from tests.unit.core.repository.mongo._fake import FakeClientMongoStorePlugin, FakeMongoClient
 
 
 class _CountingResolver:
-    """Serves ``${count:<key>}`` from *values*, counting each lookup."""
+    """Serves ``${count:<key>}`` from *values*, counting each lookup.
+
+    Asking for ``_root_`` turns off OmegaConf's per-key resolver cache, so every read of a
+    section reaches the resolver and the count is the number of resolutions.
+    """
 
     name = "count"
 
@@ -37,91 +41,98 @@ class _CountingResolver:
         self.values = values
         self.calls: Counter[str] = Counter()
 
-    def resolve(self, key: str) -> object:
+    def resolve(self, key: str, *, _root_: object = None) -> object:
+        del _root_
         self.calls[key] += 1
         return self.values[key]
 
 
-def _worker_source(stores: dict[str, Any]) -> Any:
-    return composition_source(
-        ConfigContext.from_dict({"stores": stores, "celery": _CELERY}),
-        app=AppConfig(name="worker"),
-    )
-
-
 class TestStoreCatalog:
-    @pytest.fixture
-    def catalogs(self, monkeypatch: pytest.MonkeyPatch) -> list[StoreCatalog]:
-        return record_catalogs(monkeypatch)
-
-    @pytest.fixture
-    def store_resolutions(self, monkeypatch: pytest.MonkeyPatch) -> Counter[str]:
-        """Count each resolution of a store's section, by the store's path."""
-        resolutions: Counter[str] = Counter()
-        resolve = ConfigContext.section
-
-        def counted(self: ConfigContext, key: Any, target: type[Any]) -> Any:
-            if str(key).startswith("stores.") and str(key).count(".") == 1:
-                resolutions[str(key)] += 1
-            return resolve(self, key, target)
-
-        monkeypatch.setattr(ConfigContext, "section", counted)
-        return resolutions
-
     def test_the_api_builds_its_catalog_once_and_binds_that_one(
-        self, fixture_project: ProjectFactory, catalogs: list[StoreCatalog]
+        self, fixture_project: ProjectFactory
     ) -> None:
-        application = build_application(
-            fixture_project("catalog_api"), adapter=FastAPIAdapter(), environment="test"
-        )
+        with CallCounter(StoreCatalog.__init__.__code__) as constructions:
+            project = Project.load(fixture_project("catalog_api"), environment="test")
+            application = project.compose(FastAPIRuntime())
+            resolved = application.kernel.container.resolve(StoreCatalog)
+            catalog = project.catalog
 
-        assert len(catalogs) == 1
-        assert application.kernel.container.resolve(StoreCatalog) is catalogs[0]
+        assert len(constructions.receivers) == 1
+        assert resolved is catalog is constructions.receivers[0]
 
     def test_the_worker_builds_its_catalog_once_and_binds_that_one(
-        self,
-        catalogs: list[StoreCatalog],
+        self, store_worker_project: StoreWorkerProject
     ) -> None:
-        source = _worker_source(
-            {DEFAULT_STORE: {"backend": "sqlalchemy", "url": "sqlite+aiosqlite:///"}}
-        )
+        with CallCounter(StoreCatalog.__init__.__code__) as constructions:
+            project = store_worker_project(
+                {DEFAULT_STORE: {"backend": "sqlalchemy", "url": "sqlite+aiosqlite:///"}}
+            )
+            application = project.compose(CeleryRuntime())
+            resolved = application.kernel.container.resolve(StoreCatalog)
+            catalog = project.catalog
 
-        application = compose_application(source, CeleryAdapter(jobs=[AcmePingJob]))
+        assert len(constructions.receivers) == 1
+        assert resolved is catalog is constructions.receivers[0]
 
-        assert len(catalogs) == 1
-        assert application.kernel.container.resolve(StoreCatalog) is source.catalog is catalogs[0]
-
-    def test_a_connection_only_default_store_fails_the_composition(self) -> None:
-        source = _worker_source(
+    def test_a_connection_only_default_store_fails_the_composition(
+        self, store_worker_project: StoreWorkerProject
+    ) -> None:
+        project = store_worker_project(
             {DEFAULT_STORE: {"backend": "clickhouse", "url": "clickhouse://ch"}}
         )
 
-        adapter = CeleryAdapter(jobs=[AcmePingJob])
+        adapter = CeleryRuntime()
         with pytest.raises(ConfigError, match=r"stores\.default\.backend is 'clickhouse'"):
-            compose_application(source, adapter)
+            project.compose(adapter)
+
+    @pytest.mark.parametrize(
+        ("archive", "message"),
+        [
+            ({}, r"model ArchivedRecord needs stores\.archive, which is not declared"),
+            (
+                {"backend": "clickhouse", "url": "clickhouse://ch"},
+                "ArchivedRecord belongs to store 'archive', a connection-only clickhouse "
+                "store that serves no model",
+            ),
+            (
+                {"backend": "s3", "bucket": "archive"},
+                "ArchivedRecord belongs to store 'archive', a connection-only s3 "
+                "store that serves no model",
+            ),
+        ],
+        ids=("undeclared", "clickhouse", "s3"),
+    )
+    def test_catalog_refuses_generated_crud_before_graph_analysis(
+        self,
+        generated_catalog_project: Callable[[Mapping[str, object]], Project],
+        archive: Mapping[str, object],
+        message: str,
+    ) -> None:
+        project = generated_catalog_project(archive)
+
+        with pytest.raises(ConfigError, match=message):
+            project.compose(FastAPIRuntime())
 
     def test_a_sqlalchemy_store_resolves_its_section_once_per_composition(
-        self, fixture_project: ProjectFactory, store_resolutions: Counter[str]
+        self, fixture_project: ProjectFactory
     ) -> None:
         counter = _CountingResolver({"url": "sqlite+aiosqlite:///"})
         path = fixture_project(
             "resolved_sqlalchemy", store={"backend": "sqlalchemy", "url": "${count:url}"}
         )
 
-        build_application(path, adapter=FastAPIAdapter(), environment="test", resolvers=[counter])
+        Project.load(path, environment="test", resolvers=[counter]).compose(FastAPIRuntime())
 
         assert counter.calls == Counter({"url": 1})
-        assert store_resolutions == Counter({"stores.default": 1})
 
     def test_a_mongo_store_resolves_its_section_once_per_composition(
         self,
         fixture_project: ProjectFactory,
-        store_resolutions: Counter[str],
-        monkeypatch: pytest.MonkeyPatch,
+        installed: InstalledEntryPoints,
     ) -> None:
         client = FakeMongoClient()
-        monkeypatch.setattr(
-            mongo_backend_module, "build_async_mongo_client", lambda _cfg, **_extra: client
+        mongo_entry = LoadedEntryPoint(
+            "mongo", PLUGIN_ENTRY_POINT_GROUP, functools.partial(FakeClientMongoStorePlugin, client)
         )
         counter = _CountingResolver({"url": "mongodb://localhost:27017", "database": "demo"})
         path = fixture_project(
@@ -130,39 +141,27 @@ class TestStoreCatalog:
             id_field=UUID4_ID_FIELD,
         )
 
-        build_application(path, adapter=FastAPIAdapter(), environment="test", resolvers=[counter])
+        installed = installed.with_entries(mongo_entry)
+        project = Project.load(path, environment="test", resolvers=[counter], installed=installed)
+        project.compose(FastAPIRuntime())
 
         assert counter.calls == Counter({"url": 1, "database": 1})
-        # settings() for the retired keys and decode() share the one resolution.
-        assert store_resolutions == Counter({"stores.default": 1})
 
     def test_a_store_spec_resolves_once_for_settings_and_decode(
         self,
-        store_resolutions: Counter[str],
+        tmp_path: Path,
     ) -> None:
-        ctx = ConfigContext.from_dict({"stores": {"default": {"backend": "none", "url": "u"}}})
-        spec = StoreSpec(key=DEFAULT_STORE, backend="none", config=ctx)
+        path = tmp_path / "stores.yaml"
+        path.write_text(
+            "stores:\n  default:\n    backend: none\n    url: ${count:url}\n",
+            encoding="utf-8",
+        )
+        counter = _CountingResolver({"url": "u"})
+        ctx = ConfigContext.from_yaml(str(path), resolvers=[counter])
+        spec = catalog_of(ctx).specs[DEFAULT_STORE]
 
-        settings = spec.settings()
+        settings = spec.section()
         settings["url"] = "changed"
 
         assert spec.decode(dict) == {"url": "u"}
-        assert store_resolutions == Counter({"stores.default": 1})
-
-    def test_the_catalog_reads_the_registered_backends_once(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        scans: list[str] = []
-        scan = stores_module.registered_names
-
-        def counted(group: str) -> tuple[str, ...]:
-            scans.append(group)
-            return scan(group)
-
-        monkeypatch.setattr(stores_module, "registered_names", counted)
-        stores = {key: {"backend": "sqlalchemy"} for key in ("default", "audit", "archive")}
-
-        stores_module.load_catalog(ConfigContext.from_dict({"stores": stores}))
-
-        assert scans == ["loom.persistence.backends"]
+        assert counter.calls == Counter({"url": 1})

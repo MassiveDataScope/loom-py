@@ -71,5 +71,11 @@ class MsgspecCodec(Generic[PayloadT]):
 
 @lru_cache(maxsize=128)
 def _envelope_type(payload_type: type[PayloadT]) -> object:
-    """Return the parametrised msgspec envelope type, cached per payload class."""
-    return MessageEnvelope[payload_type]  # type: ignore[valid-type]
+    """Return the parametrised msgspec envelope type, cached per payload class.
+
+    A type built at runtime is used as a generic argument; valid at runtime,
+    not expressible statically, so that parameterisation carries a ty ignore.
+    """
+    return MessageEnvelope[
+        payload_type  # type: ignore[valid-type]  # ty: ignore[invalid-type-form]
+    ]

@@ -2,13 +2,13 @@
 
 Decouples logical file aliases (e.g. ``"events_raw"``) from physical storage
 URIs and cloud credentials.  Backends receive an optional locator at
-construction time; when present, ``FromFile.alias()`` / ``IntoFile.alias()``
+construction time; when present, ``FromFile.from_alias()`` / ``IntoFile.from_alias()``
 specs are resolved through it at runtime.
 
 Built-in implementation
 -----------------------
 * :class:`MappingFileLocator` — explicit ``alias → FileLocation`` mapping
-  built from :attr:`~loom.etl.StorageConfig.files`.
+  built from :attr:`~loom.etl.storage.StorageConfig.files`.
 
 Usage
 -----
@@ -25,11 +25,11 @@ File aliases are declared in the storage config::
           path:
             uri: s3://exports-bucket/daily/
 
-And consumed in pipelines via :meth:`~loom.etl.FromFile.alias` and
-:meth:`~loom.etl.IntoFile.alias`::
+And consumed in pipelines via :meth:`~loom.etl.declarative.source.FromFile.from_alias` and
+:meth:`~loom.etl.declarative.target.IntoFile.from_alias`::
 
-    events = FromFile.alias("events_raw", format=Format.CSV)
-    target = IntoFile.alias("exports_daily", format=Format.PARQUET)
+    events = FromFile.from_alias("events_raw", format=Format.CSV)
+    target = IntoFile.from_alias("exports_daily", format=Format.PARQUET)
 
 The runner resolves the alias to the physical URI at job startup —
 the pipeline never hard-codes storage paths.
@@ -38,7 +38,15 @@ the pipeline never hard-codes storage paths.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
+
+from loom.core.config import ConfigError
+from loom.core.errors import UnknownKey
+from loom.etl.declarative._path_template import PathTemplate
+
+if TYPE_CHECKING:
+    from loom.etl.declarative.source import FileSourceSpec
+    from loom.etl.declarative.target import FileSpec
 
 
 @dataclass(frozen=True)
@@ -47,7 +55,7 @@ class FileLocation:
 
     Args:
         uri_template: Full URI or URI template.  Supports ``{field_name}``
-            placeholders consistent with :class:`~loom.etl.FromFile` path
+            placeholders consistent with :class:`~loom.etl.declarative.source.FromFile` path
             templates.
         storage_options: Cloud credentials / connection settings passed
             verbatim to the underlying I/O layer.
@@ -76,14 +84,14 @@ class FileLocator(Protocol):
 
         Args:
             name: Logical file alias declared via
-                :meth:`~loom.etl.FromFile.alias` or
-                :meth:`~loom.etl.IntoFile.alias`.
+                :meth:`~loom.etl.declarative.source.FromFile.from_alias` or
+                :meth:`~loom.etl.declarative.target.IntoFile.from_alias`.
 
         Returns:
             :class:`FileLocation` with full URI template and credentials.
 
         Raises:
-            KeyError: When *name* is not registered.
+            UnknownKey: When *name* is not registered.
         """
         ...
 
@@ -92,14 +100,14 @@ class MappingFileLocator:
     """Resolve file aliases via an explicit ``alias → FileLocation`` mapping.
 
     Built automatically by
-    :meth:`~loom.etl.StorageConfig.to_file_locator` from the
+    :meth:`~loom.etl.storage.StorageConfig.to_file_locator` from the
     ``storage.files`` configuration block.
 
     Args:
         mapping: ``alias → FileLocation`` dict.
 
     Raises:
-        KeyError: On :meth:`locate` when the alias is not in *mapping*.
+        UnknownKey: On :meth:`locate` when the alias is not in *mapping*.
 
     Example::
 
@@ -129,13 +137,13 @@ class MappingFileLocator:
             :class:`FileLocation` for the alias.
 
         Raises:
-            KeyError: When *name* is not registered.  The error message
+            UnknownKey: When *name* is not registered.  The error message
                 lists available aliases to aid debugging.
         """
         location = self._mapping.get(name)
         if location is None:
             available = sorted(self._mapping)
-            raise KeyError(
+            raise UnknownKey(
                 f"No file route configured for alias {name!r}. "
                 f"Available aliases: {available}. "
                 "Define it under storage.files in your config YAML."
@@ -143,4 +151,42 @@ class MappingFileLocator:
         return location
 
 
-__all__ = ["FileLocation", "FileLocator", "MappingFileLocator"]
+class FileRoutes:
+    """The physical URI of every file a step declares, literal or by alias.
+
+    Args:
+        locator: Resolves the aliases of ``storage.files``; ``None`` when no
+            file route is configured.
+    """
+
+    def __init__(self, locator: FileLocator | None) -> None:
+        self._locator = locator
+
+    def uri(self, spec: FileSourceSpec | FileSpec, params_instance: Any) -> str:
+        """The URI *spec* reads or writes in this run.
+
+        An alias is looked up first and placeholders are resolved after, so a
+        URI template in the config can name params of the run too.
+
+        Args:
+            spec:            File source or target a step declares.
+            params_instance: Concrete params for the current run.
+
+        Raises:
+            ConfigError: When *spec* names an alias and no file route is configured.
+            UnknownKey: When the alias is not registered.
+            InvalidValue: When a placeholder cannot be resolved (see
+                :meth:`~loom.etl.declarative._path_template.PathTemplate.resolve`).
+        """
+        path = spec.path
+        if spec.is_alias:
+            if self._locator is None:
+                raise ConfigError(
+                    f"{spec.ALIAS_CONSTRUCTOR}() requires storage.files to be configured. "
+                    "Set storage.files in your config YAML."
+                )
+            path = self._locator.locate(path).uri_template
+        return PathTemplate(path).resolve(params_instance)
+
+
+__all__ = ["FileLocation", "FileLocator", "FileRoutes", "MappingFileLocator"]

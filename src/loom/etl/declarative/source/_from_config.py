@@ -9,13 +9,15 @@ source: no reader is involved and it never becomes a
 
 from __future__ import annotations
 
+from loom.core.errors import InvalidValue
+
 
 class FromConfig:
     """Declare a config value injected into ``execute()``.
 
     The key is a dot-separated path into the runner's config (the YAML given
-    to :meth:`~loom.etl.ETLRunner.from_yaml`), so ``${oc.env:...}``
-    interpolations and resolvers such as ``${secrets:...}`` apply.  The value
+    to :meth:`~loom.etl.runner.ETLRunner.from_yaml`), so ``${oc.env:...}``
+    interpolations and resolvers such as ``${secrets:<name>}`` apply.  The value
     is resolved when the step runs, never at import or declaration:
     ``${oc.env:...}`` is read on every resolution, while a resolver's result
     is cached by the config for the lifetime of the runner.  Loom stores the
@@ -30,13 +32,13 @@ class FromConfig:
             A null or absent key is always reported as not set.
 
     Raises:
-        ValueError: When *key* is empty or has an empty segment.
+        InvalidValue: When *key* is empty or has an empty segment.
 
     Example::
 
         class FetchMessages(ETLStep[DailyParams]):
             api_token = FromConfig("respondio.api_token")
-            respondio = FromConfig("respondio", RespondioSettings)
+            respondio = FromConfig("respondio", value_type=RespondioSettings)
             target = IntoTemp("messages")
 
             def execute(
@@ -50,9 +52,9 @@ class FromConfig:
 
     __slots__ = ("_key", "_value_type")
 
-    def __init__(self, key: str, value_type: object = str) -> None:
+    def __init__(self, key: str, *, value_type: object = str) -> None:
         if not key or any(not part for part in key.split(".")):
-            raise ValueError(f"FromConfig key must be a dot-separated path, got {key!r}")
+            raise InvalidValue("FromConfig key must be a dot-separated path")
         self._key = key
         self._value_type = value_type
 

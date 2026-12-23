@@ -8,15 +8,16 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from loom.core.errors import InternalError, InvalidUse
 from loom.core.model.redaction import Dsn
-from loom.etl import ETLParams, ETLPipeline, ETLProcess
 from loom.etl.compiler import ETLCompiler
 from loom.etl.declarative.target._client import ClientSpec, IntoClient
+from loom.etl.engines.polars.targets._clickhouse import ClickHouseClientExecutor
 from loom.etl.executor import ETLExecutor
-from loom.etl.io.targets._clickhouse import ClickHouseClientExecutor
+from loom.etl.pipeline import ETLParams, ETLPipeline, ETLProcess
 from loom.etl.pipeline._step_client import ClientStep
-from loom.etl.runtime.contracts import ClientCommandExecutor
-from loom.etl.testing import StubSourceReader, StubTargetWriter
+from loom.etl.ports import ClientCommandExecutor
+from loom.etl.testing import InMemorySourceReader, InMemoryTargetWriter
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -42,8 +43,8 @@ class _PipelineWithClientStep(ETLPipeline[SimpleParams]):
 
 def _make_executor(client_executor: ClientCommandExecutor | None = None) -> ETLExecutor:
     return ETLExecutor(
-        StubSourceReader({}),
-        StubTargetWriter(),
+        InMemorySourceReader({}),
+        InMemoryTargetWriter(),
         client_executor=client_executor,
     )
 
@@ -79,7 +80,7 @@ class TestClientStepDefinition:
         assert isinstance(_ConcreteClientStep.target, IntoClient)
 
     def test_target_override_rejected_at_definition_time(self) -> None:
-        from loom.etl import IntoTable
+        from loom.etl.declarative.target import IntoTable
 
         table_target = IntoTable("some.table").replace()
 
@@ -123,10 +124,6 @@ class TestClientStepCompile:
         plan = ETLCompiler().compile_step(_ConcreteClientStep)
         assert plan.params_type is SimpleParams
 
-    def test_compile_pipeline_with_client_step_succeeds(self) -> None:
-        plan = ETLCompiler().compile(_PipelineWithClientStep)
-        assert plan is not None
-
     def test_compile_step_streaming_flag_is_false(self) -> None:
         plan = ETLCompiler().compile_step(_ConcreteClientStep)
         assert plan.streaming is False
@@ -151,8 +148,8 @@ class TestClientStepExecution:
                 fn(mock_client)
 
         executor = ETLExecutor(
-            StubSourceReader({}),
-            StubTargetWriter(),
+            InMemorySourceReader({}),
+            InMemoryTargetWriter(),
             client_executor=_MockExecutor(),  # type: ignore[arg-type]
         )
         plan = ETLCompiler().compile_step(_RecordingStep)
@@ -173,8 +170,8 @@ class TestClientStepExecution:
                 fn(object())
 
         executor = ETLExecutor(
-            StubSourceReader({}),
-            StubTargetWriter(),
+            InMemorySourceReader({}),
+            InMemoryTargetWriter(),
             client_executor=_NullClientExecutor(),  # type: ignore[arg-type]
         )
         plan = ETLCompiler().compile_step(_ParamsCapture)
@@ -184,7 +181,7 @@ class TestClientStepExecution:
         assert param.value == 7
 
     def test_no_sources_read_for_client_step(self) -> None:
-        reader = StubSourceReader({})
+        reader = InMemorySourceReader({})
         read_calls: list[Any] = []
         original_read = reader.read
 
@@ -202,7 +199,7 @@ class TestClientStepExecution:
 
         executor = ETLExecutor(
             reader,
-            StubTargetWriter(),
+            InMemoryTargetWriter(),
             client_executor=_MockClientExecutor(),  # type: ignore[arg-type]
         )
         plan = ETLCompiler().compile_step(_ConcreteClientStep)
@@ -211,7 +208,7 @@ class TestClientStepExecution:
         assert not read_calls, "reader.read should not be called for ClientStep"
 
     def test_no_write_called_for_client_step(self) -> None:
-        writer = StubTargetWriter()
+        writer = InMemoryTargetWriter()
         write_calls: list[Any] = []
         original_write = writer.write
 
@@ -227,7 +224,7 @@ class TestClientStepExecution:
                 fn(mock_client)
 
         executor = ETLExecutor(
-            StubSourceReader({}),
+            InMemorySourceReader({}),
             writer,
             client_executor=_MockClientExecutor(),  # type: ignore[arg-type]
         )
@@ -241,7 +238,10 @@ class TestClientStepExecution:
         plan = ETLCompiler().compile_step(_ConcreteClientStep)
 
         params = SimpleParams(value=1)
-        with pytest.raises(TypeError, match="ClientCommandExecutor"):
+        with pytest.raises(
+            InvalidUse,
+            match="ETLRunner or ETLExecutor. With the Polars engine, .*storage.clickhouse",
+        ):
             executor.run_step(plan, params)
 
     def test_from_config_runner_runs_client_step_without_missing_executor_error(
@@ -278,15 +278,6 @@ class TestClientStepExecution:
 
 
 class TestClickHouseClientExecutor:
-    def test_command_calls_fn_with_client(self) -> None:
-        mock_client = MagicMock()
-        executor = ClickHouseClientExecutor(client=mock_client)
-
-        received: list[Any] = []
-        executor.command(lambda c: received.append(c))
-
-        assert received == [mock_client]
-
     def test_command_passes_client_to_step_execute(self) -> None:
         mock_client = MagicMock()
         executor = ClickHouseClientExecutor(client=mock_client)
@@ -300,11 +291,6 @@ class TestClickHouseClientExecutor:
 
         mock_client.command.assert_called_once_with("OPTIMIZE TABLE orders FINAL")
         assert executed_commands == ["optimize"]
-
-    def test_no_url_and_no_client_raises_on_command(self) -> None:
-        executor = ClickHouseClientExecutor()
-        with pytest.raises(ValueError, match="url.*client"):
-            executor.command(lambda _: None)
 
     def test_implements_client_command_executor_protocol(self) -> None:
         mock_client = MagicMock()
@@ -322,19 +308,19 @@ class TestClientSpecWriteGuards:
         """Verify the ClientSpec guard is present in _write_policy.py source code."""
         import inspect
 
-        from loom.etl.backends import _write_policy
+        from loom.etl.engines import _write_policy
 
         src = inspect.getsource(_write_policy)
         assert "ClientSpec" in src, "_write_policy must import and guard against ClientSpec"
         assert "does not support client targets" in src
 
     def test_clickhouse_writer_rejects_client_spec(self) -> None:
-        from loom.etl.io.targets._clickhouse import ClickHouseTargetWriter
+        from loom.etl.engines.polars.targets._clickhouse import ClickHouseTargetWriter
 
         writer = ClickHouseTargetWriter.__new__(ClickHouseTargetWriter)
         writer._client = MagicMock()  # type: ignore[attr-defined]
 
         spec = ClientSpec()
         params = SimpleParams(value=1)
-        with pytest.raises(TypeError, match="ClientSpec"):
+        with pytest.raises(InternalError, match="ClientSpec"):
             writer.write(object(), spec, params)

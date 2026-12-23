@@ -1,12 +1,17 @@
-"""The use-case execution kinds: ``Caller()``, ``Agent()``, ``Mcp()``, and the refused inputs."""
+"""The use-case execution kinds and the markers refused in constructors."""
 
 from __future__ import annotations
 
-from loom.core.execution import ExecutionKinds, ExecutionResolver, Kind, execution_identity
+from typing import cast
+
+from loom.core.authz import AuthzPolicy, ElevableScope
+from loom.core.execution import ExecutionContext, ExecutionKinds, ExecutionResolver, Kind
 from loom.core.identity import Identity
 from loom.core.use_case.markers import (
     _AgentMarker,
     _CallerMarker,
+    _DeliveryMarker,
+    _ElevableMarker,
     _ExistsMarker,
     _InputMarker,
     _LoadByIdMarker,
@@ -16,10 +21,18 @@ from loom.core.use_case.markers import (
 )
 
 CALLER = Kind("caller", singleton_safe=False, spelling=_CallerMarker.spelling)
+ELEVABLE = Kind("elevable", spelling=_ElevableMarker.spelling)
 AGENT = Kind("agent", spelling=_AgentMarker.spelling)
 MCP = Kind("mcp", spelling=_McpMarker.spelling)
 
-_INPUT_MARKERS = (_InputMarker, _QueryMarker, _LoadByIdMarker, _LoadMarker, _ExistsMarker)
+_INPUT_MARKERS = (
+    _InputMarker,
+    _QueryMarker,
+    _DeliveryMarker,
+    _LoadByIdMarker,
+    _LoadMarker,
+    _ExistsMarker,
+)
 
 
 class CallerResolver(ExecutionResolver):
@@ -28,26 +41,55 @@ class CallerResolver(ExecutionResolver):
     __slots__ = ()
 
     def resolve(self, declaration: object, annotation: object) -> Identity:
-        """Return :func:`~loom.core.execution.execution_identity`, failing closed."""
-        return execution_identity()
+        """Return :meth:`~loom.core.execution.ExecutionContext.identity`, failing closed."""
+        return ExecutionContext.identity()
 
 
-def declare_kinds(kinds: ExecutionKinds) -> None:
-    """Declare ``Caller()``, ``Agent()`` and ``Mcp()`` on *kinds*, bind ``Caller()``, refuse inputs.
+class ElevableResolver(ExecutionResolver):
+    """Resolve an elevation declaration to its scope for later use."""
 
-    ``Caller()`` is :data:`CALLER`, resolved by :class:`CallerResolver`;
-    ``Agent()`` is :data:`AGENT` and ``Mcp()`` is :data:`MCP`, whose resolvers
-    the AI runtime binds. A constructor declaring an input marker is refused.
+    __slots__ = ("_policy",)
+
+    def __init__(self, policy: AuthzPolicy | None) -> None:
+        self._policy = policy
+
+    def resolve(self, declaration: object, annotation: object) -> ElevableScope:
+        """Return the declared scope, which looks up its frame when called."""
+        return ElevableScope(cast(_ElevableMarker, declaration).scope, self._policy)
+
+
+class UseCaseKinds:
+    """Configure an execution registry for use-case markers and resolvers.
 
     Args:
-        kinds: The registry to declare on.
-
-    Raises:
-        RuntimeError: When *kinds* already has a ``Caller()`` resolver.
+        registry: The execution registry this configuration writes to.
     """
-    kinds.declare_type(_CallerMarker, CALLER)
-    kinds.declare_type(_AgentMarker, AGENT)
-    kinds.declare_type(_McpMarker, MCP)
-    for marker in _INPUT_MARKERS:
-        kinds.refuse(marker, f"{marker.spelling} declares an input of execute(), not a dependency")
-    kinds.bind(CALLER, CallerResolver())
+
+    __slots__ = ("_registry",)
+
+    def __init__(self, registry: ExecutionKinds) -> None:
+        self._registry = registry
+
+    def declare(self, policy: AuthzPolicy | None = None) -> None:
+        """Declare execution markers and refuse input markers in constructors.
+
+        This binds the caller and elevation resolvers. The AI runtime binds
+        the agent and MCP resolvers.
+
+        Args:
+            policy: The authorization policy captured by the elevation resolver.
+
+        Raises:
+            InvalidUse: When the registry already has a caller or elevation resolver.
+        """
+        registry = self._registry
+        registry.declare_type(_CallerMarker, CALLER)
+        registry.declare_type(_ElevableMarker, ELEVABLE)
+        registry.declare_type(_AgentMarker, AGENT)
+        registry.declare_type(_McpMarker, MCP)
+        for marker in _INPUT_MARKERS:
+            registry.refuse(
+                marker, f"{marker.spelling} declares an input of execute(), not a dependency"
+            )
+        registry.register(CALLER, CallerResolver())
+        registry.register(ELEVABLE, ElevableResolver(policy))

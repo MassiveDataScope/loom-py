@@ -11,18 +11,23 @@ import yaml
 from omegaconf import DictConfig, OmegaConf
 
 from loom.core.config import ConfigContext, ConfigError
-from loom.core.config.overrides import load_application_config
 from loom.core.environment import Environment
-from loom.core.persistence.database import DatabaseConfig
-from loom.core.persistence.stores import load_catalog
-from loom.streaming import Backend, FromTopic, IntoTable, Process, Router, StreamFlow, msg
+from loom.core.stores.database import DatabaseConfig
+from loom.streaming import (
+    FromTopic,
+    IntoTable,
+    IntoTopic,
+    Process,
+    Router,
+    StreamFlow,
+    TableEngine,
+    msg,
+)
 from loom.streaming.compiler import CompilationError, StreamingErrorCode, compile_flow
 from loom.streaming.nodes._table import ClickHouseSinkConfig
-from loom.streaming.nodes._table.config import (
-    resolve_clickhouse_table_config,
-    resolve_sqlalchemy_table_config,
-)
-from tests.helpers.persistence import record_catalogs
+from loom.streaming.nodes._table.config import TableSinkConfigs
+from tests.helpers.persistence import catalog_of, record_catalogs
+from tests.helpers.store_plugins import NO_PLUGIN
 
 from .cases import Order
 
@@ -34,17 +39,17 @@ def _context(stores: dict[str, Any], sink: dict[str, Any]) -> ConfigContext:
     return ConfigContext.from_dict({"stores": stores, "streaming": {"sinks": {"s": sink}}})
 
 
-def _node(backend: Backend) -> IntoTable[Order]:
-    return IntoTable(payload=Order, table="orders", backend=backend, name="s")
+def _node(backend: TableEngine) -> IntoTable[Order]:
+    return IntoTable(payload=Order, table="orders", engine=backend, name="s")
 
 
 class TestStoreSinkCompilation:
     def test_a_clickhouse_sink_takes_its_connection_from_the_store_it_names(self) -> None:
         ctx = _context({"events": _CLICKHOUSE_STORE}, {"store": "events", "insert_timeout": 3})
 
-        sink = resolve_clickhouse_table_config(
-            _node(Backend.CLICKHOUSE), ctx, load_catalog(ctx)
-        ).sink
+        sink = (
+            TableSinkConfigs(ctx, catalog_of(ctx)).clickhouse_of(_node(TableEngine.CLICKHOUSE)).sink
+        )
 
         assert isinstance(sink, ClickHouseSinkConfig)
         assert str(sink.connection.url) == "clickhouse://ch:8123/analytics"
@@ -53,26 +58,45 @@ class TestStoreSinkCompilation:
     def test_a_clickhouse_sink_refuses_a_sqlalchemy_store(self) -> None:
         ctx = _context({"warehouse": _SQLITE_STORE}, {"store": "warehouse"})
 
-        node = _node(Backend.CLICKHOUSE)
-        catalog = load_catalog(ctx)
+        node = _node(TableEngine.CLICKHOUSE)
+        catalog = catalog_of(ctx)
+        configs = TableSinkConfigs(ctx, catalog)
+
         with pytest.raises(ConfigError, match=r"stores\.warehouse\.backend is 'sqlalchemy'"):
-            resolve_clickhouse_table_config(node, ctx, catalog)
+            configs.clickhouse_of(node)
 
     def test_a_sqlalchemy_sink_refuses_a_clickhouse_store(self) -> None:
         ctx = _context({"events": _CLICKHOUSE_STORE}, {"store": "events"})
 
-        node = _node(Backend.SQLALCHEMY)
-        catalog = load_catalog(ctx)
+        node = _node(TableEngine.SQLALCHEMY)
+        catalog = catalog_of(ctx)
+        configs = TableSinkConfigs(ctx, catalog)
+
         with pytest.raises(ConfigError, match=r"stores\.events\.backend is 'clickhouse'"):
-            resolve_sqlalchemy_table_config(node, ctx, catalog)
+            configs.sqlalchemy_of(node)
 
     def test_a_clickhouse_sink_names_the_renamed_database_key(self) -> None:
         ctx = _context({"events": _CLICKHOUSE_STORE}, {"database": "events"})
 
-        node = _node(Backend.CLICKHOUSE)
-        catalog = load_catalog(ctx)
-        with pytest.raises(ValueError, match="'database' was renamed to 'store'"):
-            resolve_clickhouse_table_config(node, ctx, catalog)
+        node = _node(TableEngine.CLICKHOUSE)
+        catalog = catalog_of(ctx)
+        configs = TableSinkConfigs(ctx, catalog)
+
+        with pytest.raises(ConfigError, match="'database' was renamed to 'store'"):
+            configs.clickhouse_of(node)
+
+    def test_a_flow_compiles_with_the_store_plugins_it_is_given(
+        self, streaming_kafka_config_dict: dict[str, object]
+    ) -> None:
+        flow = StreamFlow(
+            name="plain",
+            source=FromTopic("in", payload=Order),
+            process=Process(IntoTopic("out", payload=Order)),
+        )
+        config = {**streaming_kafka_config_dict, "stores": {"warehouse": _SQLITE_STORE}}
+
+        with pytest.raises(ConfigError, match="Unknown store plugin 'sqlalchemy'"):
+            compile_flow(flow, config=config, installed=NO_PLUGIN)
 
     def test_a_flow_with_a_clickhouse_and_a_sqlalchemy_sink_compiles_from_a_file(
         self, tmp_path: Path, streaming_kafka_config: DictConfig
@@ -101,13 +125,16 @@ class TestStoreSinkCompilation:
                         "a": Process(
                             cast(
                                 Any,
-                                IntoTable(payload=Order, backend=Backend.CLICKHOUSE, name="clicks"),
+                                IntoTable(
+                                    payload=Order, engine=TableEngine.CLICKHOUSE, name="clicks"
+                                ),
                             )
                         )
                     },
                     default=Process(
                         cast(
-                            Any, IntoTable(payload=Order, backend=Backend.SQLALCHEMY, name="orders")
+                            Any,
+                            IntoTable(payload=Order, engine=TableEngine.SQLALCHEMY, name="orders"),
                         )
                     ),
                 )
@@ -115,7 +142,7 @@ class TestStoreSinkCompilation:
         )
 
         plan = compile_flow(
-            flow, config=load_application_config(str(path), environment=Environment.TEST)
+            flow, config=ConfigContext.for_application(str(path), environment=Environment.TEST)
         )
 
         sinks = list(plan.terminal_storage_sinks.values())
@@ -141,8 +168,8 @@ class TestStoreSinkCompilation:
             },
         }
 
-        def sink(backend: Backend, name: str) -> Process[Order, Any]:
-            return Process(cast(Any, IntoTable(payload=Order, backend=backend, name=name)))
+        def sink(backend: TableEngine, name: str) -> Process[Order, Any]:
+            return Process(cast(Any, IntoTable(payload=Order, engine=backend, name=name)))
 
         flow = StreamFlow(
             name="three_sinks",
@@ -151,10 +178,10 @@ class TestStoreSinkCompilation:
                 Router.by(
                     msg.payload.order_id,
                     routes={
-                        "a": sink(Backend.CLICKHOUSE, "clicks"),
-                        "b": sink(Backend.SQLALCHEMY, "refunds"),
+                        "a": sink(TableEngine.CLICKHOUSE, "clicks"),
+                        "b": sink(TableEngine.SQLALCHEMY, "refunds"),
                     },
-                    default=sink(Backend.SQLALCHEMY, "orders"),
+                    default=sink(TableEngine.SQLALCHEMY, "orders"),
                 )
             ),
         )
@@ -185,7 +212,7 @@ class TestStoreSinkCompilation:
         flow = StreamFlow(
             name="one_sink",
             source=FromTopic("in", payload=Order),
-            process=Process(cast(Any, _node(Backend.CLICKHOUSE))),
+            process=Process(cast(Any, _node(TableEngine.CLICKHOUSE))),
         )
 
         config = ConfigContext.from_dict(document)

@@ -18,14 +18,14 @@ def require_name(kind: str, name: str) -> None:
         ValueError: When *name* is empty or contains whitespace.
     """
     if not name or any(character.isspace() for character in name):
-        raise ValueError(f"A {kind} name must be non-empty and contain no whitespace: {name!r}.")
+        raise ValueError(f"A {kind} name must be non-empty and contain no whitespace.")
 
 
-class UnknownRole(LookupError):
+class UnknownRoleError(LookupError):
     """Raised when a role name is not declared in the catalog."""
 
 
-class UnknownPermission(LookupError):
+class UnknownPermissionError(LookupError):
     """Raised when a permission is not declared in the catalog."""
 
 
@@ -110,6 +110,55 @@ class CompositionRules:
         if self.ceiling is None:
             raise ValueError("ceiling is required: pass the creator's permissions, never None.")
 
+    def check_extensions(self, spec: RoleSpec, base_roles: Mapping[str, object]) -> None:
+        """Reject a custom role that extends a base role against these rules.
+
+        Args:
+            spec: The custom role as declared.
+            base_roles: Base role names; extensions of other names are not checked.
+
+        Raises:
+            ValueError: When *spec* extends a base role and base roles may not
+                be extended, or that base role is not extensible.
+        """
+        for extended in spec.extends:
+            if extended not in base_roles:
+                continue
+            if not self.may_extend_base:
+                raise ValueError("A custom role may not extend base roles.")
+            if extended in self.non_extensible:
+                raise ValueError("A base role that is not extensible cannot be extended.")
+
+    def custom_role(
+        self,
+        name: str,
+        permissions: frozenset[Permission],
+        namespace: str,
+        base_roles: Mapping[str, object],
+    ) -> Role:
+        """Build the custom role *name* under these rules.
+
+        Args:
+            name: Custom role name, without prefix or namespace.
+            permissions: Every permission the role holds, already flattened.
+            namespace: Where the custom role belongs.
+            base_roles: Base role names the custom role may not take.
+
+        Returns:
+            The role, named ``f"{custom_prefix}{namespace}/{name}"``.
+
+        Raises:
+            ValueError: When *permissions* exceed the ceiling, or the resulting
+                name is that of a base role or contains whitespace.
+        """
+        above = sorted(permission.name for permission in permissions - self.ceiling)
+        if above:
+            raise ValueError("A custom role may not hold permissions above the ceiling.")
+        effective = f"{self.custom_prefix}{namespace}/{name}"
+        if effective in base_roles:
+            raise ValueError("A custom role may not take the name of a base role.")
+        return Role(effective, permissions)
+
 
 class _Flattener:
     """Resolve ``extends`` into flat permission sets, detecting cycles and unknown names."""
@@ -138,64 +187,31 @@ class _Flattener:
             return self._bases[name]
         self._enter(name)
         spec = self._specs[name]
-        permissions = {permission for base in spec.extends for permission in self._base(name, base)}
-        permissions |= {
-            self._permission(name, permission) for permission in sorted(spec.permissions)
-        }
+        permissions = {permission for base in spec.extends for permission in self._base(base)}
+        permissions |= {self._permission(permission) for permission in sorted(spec.permissions)}
         self._visiting.pop()
         self._resolved[name] = frozenset(permissions)
         return self._resolved[name]
 
     def _enter(self, name: str) -> None:
         if name in self._visiting:
-            path = [*self._visiting[self._visiting.index(name) :], name]
-            raise ValueError(f"Role extends form a cycle: {' -> '.join(map(repr, path))}.")
+            raise ValueError("Role extends form a cycle.")
         self._visiting.append(name)
 
-    def _base(self, name: str, base: str) -> frozenset[Permission]:
+    def _base(self, base: str) -> frozenset[Permission]:
         if base not in self._specs and base not in self._bases:
-            raise ValueError(f"Role {name!r} extends unknown role {base!r}.")
+            raise ValueError("A role extends an unknown role.")
         return self._resolve(base)
 
-    def _permission(self, name: str, permission: str) -> Permission:
+    def _permission(self, permission: str) -> Permission:
         if permission not in self._declared:
-            raise ValueError(f"Role {name!r} uses undeclared permission {permission}.")
+            raise ValueError("A role uses an undeclared permission.")
         return self._declared[permission]
-
-
-def _check_extensions(
-    name: str, spec: RoleSpec, base_roles: Mapping[str, object], rules: CompositionRules
-) -> None:
-    for extended in spec.extends:
-        if extended not in base_roles:
-            continue
-        if not rules.may_extend_base:
-            raise ValueError(f"Custom role {name!r} may not extend base roles.")
-        if extended in rules.non_extensible:
-            raise ValueError(f"Base role {extended!r} is not extensible.")
-
-
-def _custom_role(
-    name: str,
-    permissions: frozenset[Permission],
-    rules: CompositionRules,
-    namespace: str,
-    base_roles: Mapping[str, object],
-) -> Role:
-    above = sorted(permission.name for permission in permissions - rules.ceiling)
-    if above:
-        raise ValueError(f"Custom role {name!r} exceeds the ceiling: {', '.join(above)}.")
-    effective = f"{rules.custom_prefix}{namespace}/{name}"
-    if effective in base_roles:
-        raise ValueError(
-            f"A base role is already named {effective!r}; custom roles never replace it."
-        )
-    return Role(effective, permissions)
 
 
 def _require_segment(kind: str, value: str) -> None:
     if not value or "/" in value:
-        raise ValueError(f"A {kind} must be non-empty and contain no '/': {value!r}.")
+        raise ValueError(f"A {kind} must be non-empty and contain no '/'.")
 
 
 class RoleCatalog:
@@ -227,12 +243,10 @@ class RoleCatalog:
         indexed: dict[str, Role] = {}
         for role in roles:
             if role.name in indexed:
-                raise ValueError(f"Role {role.name!r} is declared twice.")
+                raise ValueError("A role is declared twice.")
             undeclared = sorted(permission.name for permission in role.permissions - declared)
             if undeclared:
-                raise ValueError(
-                    f"Role {role.name!r} uses undeclared permissions: {', '.join(undeclared)}."
-                )
+                raise ValueError("A role uses undeclared permissions.")
             indexed[role.name] = role
         self._permissions = declared
         self._roles: Mapping[str, Role] = indexed
@@ -296,10 +310,10 @@ class RoleCatalog:
         declared = {permission.name: permission for permission in base.permissions}
         for name, spec in custom.items():
             _require_segment("custom role name", name)
-            _check_extensions(name, spec, base_roles, rules)
+            rules.check_extensions(spec, base_roles)
         flattened = _Flattener(custom, declared, base_roles).flatten()
         customs = [
-            _custom_role(name, flattened[name], rules, namespace, base_roles) for name in custom
+            rules.custom_role(name, flattened[name], namespace, base_roles) for name in custom
         ]
         return cls(base.permissions, [*base.roles, *customs])
 
@@ -331,12 +345,12 @@ class RoleCatalog:
             The declared role.
 
         Raises:
-            UnknownRole: When no role has that name.
+            UnknownRoleError: When no role has that name.
         """
         try:
             return self._roles[name]
         except KeyError:
-            raise UnknownRole(f"Role {name!r} is not declared in the catalog.") from None
+            raise UnknownRoleError(f"Role {name!r} is not declared in the catalog.") from None
 
     def permissions_of(self, name: str) -> frozenset[Permission] | None:
         """Return the permissions of role *name*, or ``None`` when undeclared.
@@ -361,12 +375,12 @@ class RoleCatalog:
             The role names; empty when no role includes it.
 
         Raises:
-            UnknownPermission: When *permission* is not declared.
+            UnknownPermissionError: When *permission* is not declared.
         """
         try:
             return self._holders[permission]
         except KeyError:
-            raise UnknownPermission(
+            raise UnknownPermissionError(
                 f"Permission {permission.name!r} is not declared in the catalog."
             ) from None
 
@@ -377,9 +391,9 @@ class RoleCatalog:
             permission: The permission about to be checked.
 
         Raises:
-            UnknownPermission: When *permission* is not declared.
+            UnknownPermissionError: When *permission* is not declared.
         """
         if permission not in self._permissions:
-            raise UnknownPermission(
+            raise UnknownPermissionError(
                 f"Permission {permission.name!r} is not declared in the catalog."
             )

@@ -17,7 +17,6 @@ from pydantic_ai.messages import (
     FunctionToolResultEvent,
     PartDeltaEvent,
     PartStartEvent,
-    RetryPromptPart,
     TextPart,
     TextPartDelta,
     ToolCallPart,
@@ -59,6 +58,8 @@ IGNORED_EVENT_KINDS: frozenset[str] = frozenset(
 """Engine event kinds with no loom counterpart; carried by no consumer."""
 
 _TOOL_RETRY = "the model was asked to retry the call"
+_RETRY_PROMPT_KIND = "retry-prompt"
+"""Part kind of a retry on pydantic-ai releases that still send it as its own part."""
 _OUTCOME_SUMMARIES: Mapping[str, str] = MappingProxyType(
     {
         "retried": _TOOL_RETRY,
@@ -127,7 +128,7 @@ def _summary(part: object) -> str:
 
 def _tool_result(event: FunctionToolResultEvent) -> AgentEvent:
     part = event.part
-    if isinstance(part, RetryPromptPart):
+    if part.part_kind == _RETRY_PROMPT_KIND:
         return ToolResultEvent(call_id=part.tool_call_id, ok=False, summary=_TOOL_RETRY)
     failure = _OUTCOME_SUMMARIES.get(getattr(part, "outcome", "success"))
     if failure is not None:

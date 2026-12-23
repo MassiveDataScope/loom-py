@@ -17,16 +17,19 @@ import yaml
 from celery.signals import worker_init, worker_shutdown
 
 from loom.celery.bootstrap import bootstrap_worker
-from loom.celery.constants import TASK_JOB_PREFIX
-from loom.core.backend.sqlalchemy import reset_registry
 from loom.core.command import Command
+from loom.core.discovery.base import AppComponents
+from loom.core.discovery.scanner import PackageScanner
+from loom.core.job.envelope import JobEnvelope
 from loom.core.job.job import Job
 from loom.core.model import BaseModel, ColumnField
-from loom.core.repository.abc.query import CursorResult, PaginationMode, QuerySpec
+from loom.core.stores.repository.query import CursorResult, PaginationMode, QuerySpec
 from loom.core.use_case.errors import UnservedModelError, UseCaseErrorCode
 from loom.core.use_case.invoker import ApplicationInvoker
 from loom.core.use_case.markers import LoadById
 from loom.core.use_case.use_case import UseCase
+from loom.stores.sqlalchemy.schema import reset_registry
+from loom.testing import make
 from tests.helpers.celery import WorkerDouble, isolated_signals
 
 
@@ -60,7 +63,7 @@ class _PageThroughOrders(UseCase[_Order, list[list[str]]]):
         pages: list[list[str]] = []
         cursor: str | None = None
         while True:
-            query = QuerySpec(pagination=PaginationMode.CURSOR, limit=2, cursor=cursor)
+            query = make(QuerySpec, pagination=PaginationMode.CURSOR, limit=2, cursor=cursor)
             page = cast(CursorResult[_Order], await self.main_repo.list_with_query(query))
             pages.append([order.label for order in page.items])
             if not page.has_next:
@@ -78,16 +81,32 @@ class _PageThroughOrdersJob(Job[list[list[str]]]):
 
 _isolated_signals = isolated_signals(worker_init, worker_shutdown)
 
+_WITH_MODELS = "acme_worker_models"
+_JOB_WITHOUT_MODEL = "acme_job_without_model"
+_USE_CASE_WITHOUT_MODEL = "acme_use_case_without_model"
+
 
 @pytest.fixture(autouse=True)
-def _reset_registry() -> Iterator[None]:
+def _reset_registry(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    by_package = {
+        _WITH_MODELS: AppComponents(
+            models=(_Order,),
+            use_cases=(_CountOrders, _PageThroughOrders),
+            jobs=(_LoadOrderJob, _PageThroughOrdersJob),
+        ),
+        _JOB_WITHOUT_MODEL: AppComponents(models=(), use_cases=(), jobs=(_LoadOrderJob,)),
+        _USE_CASE_WITHOUT_MODEL: AppComponents(models=(), use_cases=(_CountOrders,)),
+    }
+    monkeypatch.setattr(
+        PackageScanner, "discover", lambda self, agents=None: by_package[self._packages[0]]
+    )
     yield
     reset_registry()
 
 
-def _config(tmp_path: Path, *, discover: bool) -> str:
+def _config(tmp_path: Path, package: str) -> str:
     document: dict[str, Any] = {
-        "app": {"name": "worker"},
+        "app": {"name": "worker", "packages": [package]},
         "celery": {
             "broker_url": "memory://",
             "result_backend": "cache+memory://",
@@ -97,12 +116,10 @@ def _config(tmp_path: Path, *, discover: bool) -> str:
             "default": {
                 "backend": "sqlalchemy",
                 "url": f"sqlite+aiosqlite:///{tmp_path / 'worker.db'}",
-            }
+            },
+            "settings": {"cursors": {"signing": "ephemeral"}},
         },
-        "persistence": {"cursors": {"signing": "ephemeral"}},
     }
-    if discover:
-        document["app"]["discovery"] = {"mode": "modules", "modules": {"include": [__name__]}}
     path = tmp_path / "worker.yaml"
     path.write_text(yaml.safe_dump(document))
     return str(path)
@@ -110,7 +127,7 @@ def _config(tmp_path: Path, *, discover: bool) -> str:
 
 class TestWorkerModels:
     def test_a_job_loading_an_undeclared_model_fails_the_start_up(self, tmp_path: Path) -> None:
-        config = _config(tmp_path, discover=False)
+        config = _config(tmp_path, _JOB_WITHOUT_MODEL)
         with pytest.raises(UnservedModelError) as caught:
             bootstrap_worker(config, jobs=[_LoadOrderJob], environment="test")
 
@@ -118,14 +135,14 @@ class TestWorkerModels:
         assert issue.code is UseCaseErrorCode.UNSERVED_MODEL
         assert (issue.component, issue.field) == ("_LoadOrderJob", "order")
         assert caught.value.model is _Order
-        assert "app.discovery" in issue.message
+        assert "app.packages" in issue.message
 
     def test_a_main_repository_over_an_undeclared_model_fails_the_start_up(
         self, tmp_path: Path
     ) -> None:
-        config = _config(tmp_path, discover=False)
+        config = _config(tmp_path, _USE_CASE_WITHOUT_MODEL)
         with pytest.raises(UnservedModelError) as caught:
-            bootstrap_worker(config, use_cases=[_CountOrders], environment="test")
+            bootstrap_worker(config, environment="test")
 
         issue = caught.value.issue
         assert issue.code is UseCaseErrorCode.UNSERVED_MODEL
@@ -133,8 +150,8 @@ class TestWorkerModels:
         assert caught.value.model is _Order
 
     def test_a_declared_model_serves_cursor_pagination_to_a_job(self, tmp_path: Path) -> None:
-        result = bootstrap_worker(_config(tmp_path, discover=True), environment="test")
-        task = result.celery_app.tasks[f"{TASK_JOB_PREFIX}.{_PageThroughOrdersJob.__qualname__}"]
+        result = bootstrap_worker(_config(tmp_path, _WITH_MODELS), environment="test")
+        task = result.celery_app.tasks[JobEnvelope.wire_name_for(_PageThroughOrdersJob)]
 
         worker_init.send(sender=WorkerDouble())
         try:

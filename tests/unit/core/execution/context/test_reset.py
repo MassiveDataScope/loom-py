@@ -11,18 +11,12 @@ import asyncio
 
 import pytest
 
-from loom.core.execution import (
-    ExecutionContext,
-    ExecutionRequired,
-    ExecutionScope,
-    NoExecution,
-    current_execution,
-    execution_identity,
-)
+from loom.core.execution import ExecutionContext, ExecutionRequired, ExecutionScope, NoExecution
 from loom.core.identity import Identity
+from loom.testing import make
 
-_ALICE = Identity(subject="acme-alice", mechanism="test")
-_BOB = Identity(subject="acme-bob", mechanism="test")
+_ALICE = make(Identity, subject="acme-alice", mechanism="test")
+_BOB = make(Identity, subject="acme-bob", mechanism="test")
 
 
 class TestMisusedExecutionTokens:
@@ -34,10 +28,10 @@ class TestMisusedExecutionTokens:
         with pytest.raises(RuntimeError, match="misuse"):
             inner.close()
 
-        assert current_execution() is None
+        assert ExecutionContext.find_current() is None
         with pytest.raises(RuntimeError, match="misuse"):
             outer.close()
-        assert current_execution() is None
+        assert ExecutionContext.find_current() is None
 
     def test_leaving_out_of_order_never_brings_back_an_ended_caller(self) -> None:
         """``reset(outer)`` then ``reset(inner)`` would reinstall Alice after both ended."""
@@ -48,9 +42,9 @@ class TestMisusedExecutionTokens:
             with pytest.raises(RuntimeError, match="misuse"):
                 token.close()
 
-        assert current_execution() is None
+        assert ExecutionContext.find_current() is None
         with pytest.raises(ExecutionRequired):
-            execution_identity()
+            ExecutionContext.identity()
 
     def test_leaving_the_enclosing_execution_inside_no_execution_stays_closed(self) -> None:
         """The block does not reinstall Alice, whose token was already misused."""
@@ -61,42 +55,42 @@ class TestMisusedExecutionTokens:
             pytest.raises(RuntimeError, match="misuse"),
         ):
             token.close()
-        assert current_execution() is None
+        assert ExecutionContext.find_current() is None
 
         with pytest.raises(RuntimeError, match="misuse"):
             token.close()  # Alice's own ``finally``
-        assert current_execution() is None
+        assert ExecutionContext.find_current() is None
         with pytest.raises(ExecutionRequired):
-            execution_identity()
+            ExecutionContext.identity()
 
     def test_an_execution_left_open_inside_no_execution_closes_the_context(self) -> None:
         token = ExecutionContext.entered(_ALICE)
         with pytest.raises(RuntimeError, match="NoExecution"), NoExecution():
             ExecutionContext.entered(_BOB)
-        assert current_execution() is None
+        assert ExecutionContext.find_current() is None
         with pytest.raises(ExecutionRequired):
-            execution_identity()
+            ExecutionContext.identity()
 
         with pytest.raises(RuntimeError, match="misuse"):
             token.close()  # Alice's own ``finally`` meets the closed context
-        assert current_execution() is None
+        assert ExecutionContext.find_current() is None
 
     async def test_a_token_left_in_another_task_changes_neither_task(self) -> None:
         """The copied context holds the same execution, but the token belongs to its creator."""
         token = ExecutionContext.entered(_ALICE)
         try:
-            context = current_execution()
+            context = ExecutionContext.find_current()
 
             async def misuse() -> object:
                 with pytest.raises(ValueError):
                     token.close()
-                return current_execution()
+                return ExecutionContext.find_current()
 
             assert await asyncio.create_task(misuse()) is context
-            assert current_execution() is context
+            assert ExecutionContext.find_current() is context
         finally:
             token.close()
-        assert current_execution() is None
+        assert ExecutionContext.find_current() is None
 
     async def test_a_copied_task_leaving_after_its_parent_fails_closed(self) -> None:
         """The parent's ``close`` retires the token, so a late ``close`` in the copy closes it."""
@@ -107,27 +101,27 @@ class TestMisusedExecutionTokens:
             await task_may_leave.wait()
             with pytest.raises(RuntimeError, match="misuse"):
                 token.close()
-            assert current_execution() is None
+            assert ExecutionContext.find_current() is None
             with pytest.raises(ExecutionRequired):
-                execution_identity()
+                ExecutionContext.identity()
 
         task = asyncio.create_task(late_leave())
         token.close()
         task_may_leave.set()
         await task
-        assert current_execution() is None
+        assert ExecutionContext.find_current() is None
 
     def test_an_open_scope_refuses_a_second_entry_and_stays_open(self) -> None:
         scope = ExecutionScope(_ALICE)
         with scope:
             with pytest.raises(RuntimeError, match="already open"), scope:
                 pass
-            assert execution_identity() is _ALICE
-        assert current_execution() is None
+            assert ExecutionContext.identity() is _ALICE
+        assert ExecutionContext.find_current() is None
 
         with scope:
-            assert execution_identity() is _ALICE
-        assert current_execution() is None
+            assert ExecutionContext.identity() is _ALICE
+        assert ExecutionContext.find_current() is None
 
     def test_an_open_no_execution_refuses_a_second_entry(self) -> None:
         hidden = NoExecution()
@@ -135,5 +129,5 @@ class TestMisusedExecutionTokens:
             with hidden:
                 with pytest.raises(RuntimeError, match="already open"), hidden:
                     pass
-                assert current_execution() is None
-            assert execution_identity() is _ALICE
+                assert ExecutionContext.find_current() is None
+            assert ExecutionContext.identity() is _ALICE

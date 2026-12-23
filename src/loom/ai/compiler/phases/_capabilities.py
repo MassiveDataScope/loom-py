@@ -50,7 +50,7 @@ from loom.ai.errors import AgentCompilationError, AgentCompilationIssue, AgentEr
 from loom.ai.inference import InferenceTarget
 from loom.core.engine.compilable import Compilable
 from loom.core.model.redaction import Secret
-from loom.core.sql.config import SqlConfig, roles_need_identity_binding
+from loom.core.stores.sql.config import SqlConfig
 from loom.core.symbols import import_symbol
 from loom.core.use_case.registry import UseCaseRegistry
 
@@ -131,7 +131,7 @@ def compile_capabilities(
         mcp_servers=config.mcp_servers,
         a2a_agents=config.a2a_agents,
         source_path=source_path,
-        anonymous=_is_anonymous(spec.name, config),
+        anonymous=config.is_anonymous_allowed(spec.name),
         inference=inference,
         native_tools=native_tools,
         model_role=spec.model_role,
@@ -205,11 +205,6 @@ def _skill_collision_issues(
     return issues
 
 
-def _is_anonymous(agent_name: str, config: AiConfig) -> bool:
-    endpoint = config.endpoints.get(agent_name)
-    return endpoint is not None and endpoint.allow_anonymous
-
-
 def _compile_usecase(capability: UsecaseCapability, context: _Context) -> _HandlerResult:
     issues: list[AgentCompilationIssue] = []
     use_cases: list[type[Compilable]] = []
@@ -250,7 +245,7 @@ def _compile_sql(capability: SqlCapability, context: _Context) -> _HandlerResult
             )
         )
     binds_roles = not context.anonymous
-    if roles_need_identity_binding(connection.allowed_roles, mechanism_binds_roles=binds_roles):
+    if connection.needs_identity_binding(mechanism_binds_roles=binds_roles):
         issues.append(
             AgentErrorCode.SQL_CONNECTION_ROLES_UNBOUND.issue(
                 component=context.component, connection=capability.connection

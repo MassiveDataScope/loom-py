@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from loom.ai.compiler._plan import CompiledInstruction
+from loom.ai.compiler import CompiledInstruction
 from loom.ai.declarative import AgentSpecV1, InstructionBlock
 from loom.ai.errors import AgentCompilationIssue, AgentErrorCode
 

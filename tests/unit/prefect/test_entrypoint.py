@@ -70,7 +70,7 @@ class TestEntrypoint:
         assert meta.name == "daily-orders"
         assert meta.config_path == config_uri
         assert meta.source_file == entrypoint.__file__
-        assert meta.correlation_field == "run_date"
+        assert meta.run_key_field == "run_date"
         assert meta.tags == ("orders", "daily")
         assert flow_obj.retries == 3
         assert flow_obj.retry_delay_seconds == 30

@@ -5,10 +5,11 @@ from typing import Annotated
 import pytest
 
 from loom.core.model import BaseModel, ColumnField, Field, ScopedField
-from loom.core.model.introspection import get_column_fields, is_row_scoped, scope_columns
+from loom.core.model.introspection import ModelDeclaration, RowScope
 from loom.core.model.privilege import READ_WRITE, Privilege
 from loom.core.model.scoped import RowScoped, ScopeColumn
 from loom.core.model.types import Integer, String, Text
+from loom.testing import make
 from tests.unit.core.doubles import Plain
 
 
@@ -26,13 +27,13 @@ class TestRowScopePrivileges:
         assert frozenset(Privilege) == READ_WRITE
 
     def test_the_marker_adds_no_column_and_grants_read_write_by_default(self) -> None:
-        assert [c.column for c in scope_columns(Scoped)] == ["key", "editor"]
+        assert [c.column for c in make(RowScope, model=Scoped).columns()] == ["key", "editor"]
         assert Scoped.__scope_privileges__ == READ_WRITE
-        assert is_row_scoped(Scoped) is True
-        assert is_row_scoped(Plain) is False
+        assert make(ModelDeclaration, model=Scoped).is_row_scoped is True
+        assert make(ModelDeclaration, model=Plain).is_row_scoped is False
 
     def test_scope_columns_describe_each_scope_and_its_reach(self) -> None:
-        holder, editor = scope_columns(Scoped)
+        holder, editor = make(RowScope, model=Scoped).columns()
 
         assert holder == ScopeColumn(scope="holder", column="key", on="both", elevable=False)
         assert holder.is_boundary is True
@@ -40,7 +41,7 @@ class TestRowScopePrivileges:
         assert editor.is_boundary is False
 
     def test_an_unmarked_model_has_no_scope_columns(self) -> None:
-        assert scope_columns(Plain) == ()
+        assert make(RowScope, model=Plain).columns() == ()
 
     def test_c1_a_marked_table_without_a_boundary_scope_is_rejected(self) -> None:
         class NoBoundary(BaseModel, RowScoped):
@@ -48,8 +49,9 @@ class TestRowScopePrivileges:
             id: int = ColumnField(Integer, primary_key=True)
             editor: str = ScopedField(Text, scope="editor", on="write", elevable=True)
 
+        row_scope = make(RowScope, model=NoBoundary)
         with pytest.raises(ValueError, match=r"C1.*NoBoundary"):
-            scope_columns(NoBoundary)
+            row_scope.columns()
 
     def test_c1_two_boundary_scopes_are_rejected(self) -> None:
         class TwoBoundaries(BaseModel, RowScoped):
@@ -57,8 +59,9 @@ class TestRowScopePrivileges:
             a: int = ScopedField(Integer, primary_key=True, scope="a")
             b: int = ScopedField(Integer, primary_key=True, scope="b")
 
+        row_scope = make(RowScope, model=TwoBoundaries)
         with pytest.raises(ValueError, match=r"C1.*TwoBoundaries"):
-            scope_columns(TwoBoundaries)
+            row_scope.columns()
 
     def test_c2_elevable_is_only_allowed_on_write_scopes(self) -> None:
         class ReadElevable(BaseModel, RowScoped):
@@ -66,8 +69,9 @@ class TestRowScopePrivileges:
             key: int = ScopedField(Integer, primary_key=True, scope="holder")
             viewer: str = ScopedField(Text, scope="viewer", on="read", elevable=True)
 
+        row_scope = make(RowScope, model=ReadElevable)
         with pytest.raises(ValueError, match=r"C2.*ReadElevable.*viewer"):
-            scope_columns(ReadElevable)
+            row_scope.columns()
 
     @pytest.mark.parametrize("name", ["Holder", "my-scope", "1st", ""])
     def test_c3_scope_names_must_be_identifiers(self, name: str) -> None:
@@ -75,8 +79,9 @@ class TestRowScopePrivileges:
             __tablename__ = "bad_name"
             key: int = ScopedField(Integer, primary_key=True, scope=name)
 
+        row_scope = make(RowScope, model=BadName)
         with pytest.raises(ValueError, match=r"C3.*BadName.*key"):
-            scope_columns(BadName)
+            row_scope.columns()
 
     def test_c3_a_scope_name_cannot_repeat_within_a_table(self) -> None:
         class Repeated(BaseModel, RowScoped):
@@ -84,16 +89,18 @@ class TestRowScopePrivileges:
             key: int = ScopedField(Integer, primary_key=True, scope="holder")
             other: int = ScopedField(Integer, scope="holder", on="write")
 
+        row_scope = make(RowScope, model=Repeated)
         with pytest.raises(ValueError, match=r"C3.*Repeated.*other"):
-            scope_columns(Repeated)
+            row_scope.columns()
 
     def test_c4_scope_options_on_an_unmarked_model_are_rejected(self) -> None:
         class Unmarked(BaseModel):
             __tablename__ = "unmarked"
             key: int = ScopedField(Integer, primary_key=True, scope="holder")
 
+        row_scope = make(RowScope, model=Unmarked)
         with pytest.raises(ValueError, match=r"C4.*Unmarked.*key"):
-            scope_columns(Unmarked)
+            row_scope.columns()
 
 
 WRITE_ONLY = Field(on="write")
@@ -107,8 +114,9 @@ class TestRowScopeReach:
             key: int = ScopedField(Integer, primary_key=True, scope="holder")
             loose: Annotated[str, Text, WRITE_ONLY]
 
+        row_scope = make(RowScope, model=WriteOnly)
         with pytest.raises(ValueError, match=r"C4.*WriteOnly.*loose"):
-            scope_columns(WriteOnly)
+            row_scope.columns()
 
     def test_c4_elevable_without_a_scope_is_rejected(self) -> None:
         class Elevable(BaseModel, RowScoped):
@@ -116,8 +124,9 @@ class TestRowScopeReach:
             key: int = ScopedField(Integer, primary_key=True, scope="holder")
             loose: Annotated[str, Text, ELEVABLE]
 
+        row_scope = make(RowScope, model=Elevable)
         with pytest.raises(ValueError, match=r"C4.*Elevable.*loose"):
-            scope_columns(Elevable)
+            row_scope.columns()
 
     def test_c5_the_primary_key_must_contain_the_boundary_column(self) -> None:
         class PkWithoutBoundary(BaseModel, RowScoped):
@@ -125,8 +134,9 @@ class TestRowScopeReach:
             id: int = ColumnField(Integer, primary_key=True)
             key: int = ScopedField(Integer, scope="holder")
 
+        row_scope = make(RowScope, model=PkWithoutBoundary)
         with pytest.raises(ValueError, match=r"C5.*PkWithoutBoundary.*id"):
-            scope_columns(PkWithoutBoundary)
+            row_scope.columns()
 
     def test_c5_a_single_column_unique_without_the_boundary_is_rejected(self) -> None:
         class UniqueWithoutBoundary(BaseModel, RowScoped):
@@ -134,24 +144,30 @@ class TestRowScopeReach:
             key: int = ScopedField(Integer, primary_key=True, scope="holder")
             reference: str = ColumnField(Text, unique=True)
 
+        row_scope = make(RowScope, model=UniqueWithoutBoundary)
         with pytest.raises(ValueError, match=r"C5.*UniqueWithoutBoundary.*reference"):
-            scope_columns(UniqueWithoutBoundary)
+            row_scope.columns()
 
     def test_c8_the_boundary_column_cannot_be_nullable(self) -> None:
         class NullableBoundary(BaseModel, RowScoped):
             __tablename__ = "nullable_boundary"
-            key: int | None = ScopedField(Integer, primary_key=True, nullable=True, scope="holder")
+            key: int = ColumnField(primary_key=True)
+            owner: int | None = ScopedField(Integer, nullable=True, scope="holder")
 
-        with pytest.raises(ValueError, match=r"C8.*NullableBoundary.*key"):
-            scope_columns(NullableBoundary)
+        row_scope = make(RowScope, model=NullableBoundary)
+        with pytest.raises(ValueError, match=r"C8.*NullableBoundary.*owner"):
+            row_scope.columns()
 
     def test_c8_an_optional_boundary_in_the_primary_key_is_not_null_and_accepted(self) -> None:
         class OptionalBoundary(BaseModel, RowScoped):
             __tablename__ = "optional_boundary"
             key: int | None = ScopedField(Integer, primary_key=True, scope="holder")
 
-        assert [c.column for c in scope_columns(OptionalBoundary)] == ["key"]
-        assert get_column_fields(OptionalBoundary)["key"].field.nullable is False
+        assert [c.column for c in make(RowScope, model=OptionalBoundary).columns()] == ["key"]
+        assert (
+            make(ModelDeclaration, model=OptionalBoundary).column_fields["key"].field.nullable
+            is False
+        )
 
     def test_other_scope_columns_may_be_nullable(self) -> None:
         class NullableEditor(BaseModel, RowScoped):
@@ -159,4 +175,7 @@ class TestRowScopeReach:
             key: int = ScopedField(Integer, primary_key=True, scope="holder")
             editor: str | None = ScopedField(Text, nullable=True, scope="editor", on="write")
 
-        assert [c.column for c in scope_columns(NullableEditor)] == ["key", "editor"]
+        assert [c.column for c in make(RowScope, model=NullableEditor).columns()] == [
+            "key",
+            "editor",
+        ]

@@ -5,16 +5,7 @@ from dataclasses import dataclass, replace
 from typing import Any, Protocol, Self, TypeVar
 
 from loom.core.command.base import Command
-from loom.core.errors import RuleViolation
-from loom.core.use_case._predicates import (
-    is_present as _is_present,
-)
-from loom.core.use_case._predicates import (
-    predicate_is_present as _predicate_is_present,
-)
-from loom.core.use_case._predicates import (
-    resolve_from_command as _resolve_from_command,
-)
+from loom.core.errors import InvalidType, InvalidUse, InvalidValue, RuleViolationError, UnknownKey
 from loom.core.use_case.field_ref import FieldExpr, FieldRef
 
 __all__ = [
@@ -47,7 +38,7 @@ class Rule:
     Build rules with :meth:`check`, :meth:`forbid` and :meth:`require_present`.
 
     Args:
-        evaluator: Returns the violation message (``str``), a ``RuleViolation``,
+        evaluator: Returns the violation message (``str``), a ``RuleViolationError``,
             or ``None`` when the arguments are valid.
         field: Field a ``str`` violation is reported on.
         command_sources: Command fields whose values are passed to ``evaluator``.
@@ -69,19 +60,19 @@ class Rule:
     def check(
         cls,
         *targets: FieldRef,
-        via: Callable[..., str | RuleViolation | None],
+        via: Callable[..., str | RuleViolationError | None],
     ) -> Rule:
         """Validate fields with ``via``, which receives the targets' values.
 
-        ``via`` returns the violation message (``str``), a ``RuleViolation``, or
+        ``via`` returns the violation message (``str``), a ``RuleViolationError``, or
         ``None`` when the values are valid. Any other result, a ``bool``
         included, raises ``TypeError``.
 
         Raises:
-            ValueError: When no target is given.
+            InvalidValue: When no target is given.
         """
         if not targets:
-            raise ValueError("Rule.check(...) requires at least one target.")
+            raise InvalidValue("Rule.check(...) requires at least one target.")
         return cls(evaluator=via, field=targets[0].leaf, command_sources=tuple(targets))
 
     @classmethod
@@ -105,7 +96,7 @@ class Rule:
         absent = message or f"{target.leaf} is required"
 
         def _violation(command: Command, fields_set: frozenset[str], *_: Any) -> str | None:
-            return None if _is_present(command, fields_set, target) else absent
+            return None if target.is_present(command, fields_set) else absent
 
         return cls(
             evaluator=_violation,
@@ -129,10 +120,10 @@ class Rule:
         """Also pass these runtime context values.
 
         Raises:
-            ValueError: When no name is given.
+            InvalidValue: When no name is given.
         """
         if not names:
-            raise ValueError("Rule.from_params(...) requires at least one parameter name.")
+            raise InvalidValue("Rule.from_params(...) requires at least one parameter name.")
         return replace(self, param_names=(*self.param_names, *names))
 
     def when_present(self, predicate: FieldRef | FieldExpr) -> Rule:
@@ -148,14 +139,13 @@ class Rule:
         """Evaluate the rule against one command.
 
         Raises:
-            RuleViolation: When the evaluator reports a violation.
-            TypeError: When the evaluator returns anything else than a message,
-                a ``RuleViolation`` or ``None``.
-            ValueError: When a runtime context key the rule reads is missing.
+            RuleViolationError: When the evaluator reports a violation.
+            InvalidType: When the evaluator returns anything else than a message,
+                a ``RuleViolationError`` or ``None``.
+            InvalidUse: When the rule reads runtime context and none is given.
+            UnknownKey: When a runtime context key the rule reads is missing.
         """
-        if self.predicate is not None and not _predicate_is_present(
-            command, fields_set, self.predicate
-        ):
+        if self.predicate is not None and not self.predicate.is_present(command, fields_set):
             return
 
         args: list[Any] = []
@@ -164,13 +154,13 @@ class Rule:
         if self.include_fields_set:
             args.append(fields_set)
         for source in self.command_sources:
-            args.append(_resolve_from_command(command, source))
+            args.append(source.resolve(command))
 
         if self.param_names:
             if context is None:
-                raise ValueError("Rule.from_params(...) requires runtime context.")
+                raise InvalidUse("Rule.from_params(...) requires runtime context.")
             if missing := [n for n in self.param_names if n not in context]:
-                raise ValueError(f"Missing runtime context keys for rule: {', '.join(missing)}")
+                raise UnknownKey(f"Missing runtime context keys for rule: {', '.join(missing)}")
             args.extend(context[n] for n in self.param_names)
 
         result = self.evaluator(*args)
@@ -178,14 +168,14 @@ class Rule:
             self._raise_outcome(result, command)
 
     def _raise_outcome(self, result: object, command: Command) -> None:
-        if isinstance(result, RuleViolation):
+        if isinstance(result, RuleViolationError):
             raise result
         if isinstance(result, str):
-            raise RuleViolation(self._resolved_field(command), result)
-        raise TypeError(
+            raise RuleViolationError(self._resolved_field(command), result)
+        raise InvalidType(
             f"Rule.check on field '{self._resolved_field(command)}': the evaluator "
             f"returned {type(result).__name__}; return the violation message (str), "
-            "a RuleViolation, or None when the value is valid."
+            "a RuleViolationError, or None when the value is valid."
         )
 
     def _resolved_field(self, command: Command) -> str:

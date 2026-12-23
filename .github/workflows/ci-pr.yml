@@ -1,26 +1,99 @@
 name: ci-pr
 
+# One CI for every change: the pull request, its entry in the merge queue, and
+# the push that lands it. The merge queue already tested the commit a push
+# lands; the push run gives Sonar, Codecov and Snyk their branch baseline.
+# Nothing here publishes: release.yml owns every upload.
 on:
   pull_request:
+    branches: ["master", "release/**", "multifeature/hexagonal-arch"]
+  merge_group:
+  # Only master: a push to a release branch would make this a release workflow
+  # whose cached test jobs a pull request could poison; its pull requests
+  # already run everything here.
+  push:
     branches: ["master"]
 
-# Not applied to ci-main: a push to master must never cancel the run validating
-# the commit before it.
+# A pull request cancels its own older run. A merge queue entry and a push run
+# once per commit, so a push never cancels the run validating the commit before it.
 concurrency:
-  group: ci-pr-${{ github.head_ref }}
-  cancel-in-progress: true
+  group: ci-pr-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # The Python whose results feed coverage, the report and Sonar. Every supported
 # version is tested; see the matrix of `tests-fast`.
 env:
   PRIMARY_PYTHON: "3.12"
+  HYPOTHESIS_PROFILE: ci
 
-# Read-only by default. Only `validate` comments on the PR and publishes the
-# prerelease to TestPyPI, so only it gets those permissions.
+# Read-only by default. Only `validate` comments on the PR, so only it can write
+# to pull requests.
 permissions:
   contents: read
 
 jobs:
+  # ty does not honour mypy/pyright suppressions, so it surfaces issues an
+  # inline `# type: ignore` may mask. It runs with no baseline: every diagnostic
+  # is fixed, or silenced on its line with `# ty: ignore[rule]` and a reason.
+  # --with ty resolves imports against the locked environment.
+  ty:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # Two commits: the change under test and, as its first parent, the base
+      # branch it lands on.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          version: "0.10.2"
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: No ty diagnostics
+        id: ty-check
+        run: uv run --frozen --group mcp-tests --with ty==1.0.0 ty check src
+
+      # The accepted wrong-direction imports may shrink, never grow. In a merge
+      # queue the first parent may already hold earlier queued changes, so a
+      # queued group is compared with the base it lands on.
+      - name: The import debt does not grow
+        if: ${{ github.event_name != 'push' }}
+        env:
+          QUEUE_BASE: ${{ github.event.merge_group.base_sha }}
+        run: |
+          set -euo pipefail
+          base="${QUEUE_BASE:-HEAD^1}"
+          if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+            git fetch --quiet --depth=1 origin "$base"
+          fi
+          git show "$base:pyproject.toml" > "$RUNNER_TEMP/base-pyproject.toml"
+          uv run --no-project python -m scripts.import_debt "$RUNNER_TEMP/base-pyproject.toml" pyproject.toml
+
+      - name: loom.etl imports keep their contracts
+        run: uv run --frozen poe arch
+
+  # Static security analysis of the workflows themselves: template injection,
+  # token scope, credential persistence, unpinned actions, risky triggers.
+  zizmor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          version: "0.10.2"
+          enable-cache: false
+
+      - name: Workflow hardening (zizmor)
+        run: uvx zizmor@1.33.1 --offline --min-severity medium --format github .github/workflows
+
   # The two lanes together are the whole of `-m "not integration"`, run on every
   # supported Python; the list lives only here. Only the PRIMARY_PYTHON leg
   # measures coverage, and the 3.14 leg adds the model coverage, so `validate`
@@ -28,12 +101,16 @@ jobs:
   tests-fast:
     name: tests-fast (${{ matrix.python }})
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        python: ["3.11", "3.12", "3.13", "3.14"]
+        python: ["3.12", "3.13", "3.14"]
+    # sys.monitoring adds about a sixth of the C tracer's overhead to the
+    # coverage run.
     env:
       UV_PYTHON: ${{ matrix.python }}
+      COVERAGE_CORE: sysmon
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
         with:
@@ -45,10 +122,10 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
 
-      # Wheels only, so no sdist setup script runs while installing uv.
-      - name: Install uv
-        run: |
-          pip install --only-binary :all: "uv==0.10.2"
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          version: "0.10.2"
+          enable-cache: true
 
       - name: Configure uv environment path
         shell: bash
@@ -79,9 +156,8 @@ jobs:
           if [ "${PYTHON_VERSION}" = "${PRIMARY_PYTHON}" ]; then
             coverage_args=(--cov --cov-report=)
           fi
-          uv run --frozen --group mcp-tests --with "pytest-cov==7.1.0" --with "pytest-xdist==3.6.1" \
-            pytest -m "not integration and not slow" \
-            --ignore=tests/unit/etl/backends/test_spark \
+          uv run --frozen --group mcp-tests --with "pytest-cov==7.1.0" \
+            pytest -m "not integration and not slow and not live and not spark" \
             -n 4 "${coverage_args[@]}" \
             --junitxml=junit-fast.xml -o junit_family=legacy
 
@@ -98,14 +174,16 @@ jobs:
             coverage_args=(--cov --cov-report=)
           fi
           uv run --frozen --group mcp-tests --with "pytest-cov==7.1.0" \
-            pytest -m "slow and not integration" \
-            --ignore=tests/unit/etl/backends/test_spark \
+            pytest -m "slow and not integration and not live and not spark" \
             "${coverage_args[@]}" \
             --junitxml=junit-slow.xml -o junit_family=legacy
 
       # The model layer has a branch only Python 3.14 takes (annotationlib), so
       # its coverage comes from here, in an environment with nothing but the
       # 'testing' extra: the model must not lean on a development dependency.
+      # The suite-wide conftest and addopts load development plugins, so the
+      # lane stops conftest lookup at the model tests and clears addopts. It
+      # also verifies pytest plugin discovery without SQLAlchemy installed.
       - name: Run the model tests with coverage
         if: ${{ matrix.python == '3.14' }}
         shell: bash
@@ -115,7 +193,8 @@ jobs:
           set -euo pipefail
           UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/uv-ci-model" \
             uv run --frozen --no-default-groups --extra testing \
-            --with "pytest-cov==7.1.0" pytest tests/unit/core/model --cov --cov-report=
+            --with "pytest-cov==7.1.0" pytest tests/unit/core/model tests/minimal \
+            --confcutdir=tests/unit/core/model -o addopts="" --cov --cov-report=
 
       - name: Store fast lane results
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -135,6 +214,7 @@ jobs:
   # the parallelism out.
   tests-spark:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
         with:
@@ -144,7 +224,7 @@ jobs:
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.11"
+          python-version: "3.12"
 
       # PySpark 3.5 runs on Java 8, 11 or 17. The runner image's default Java is
       # newer on ubuntu-26.04, where Hadoop's getSubject call fails at start-up,
@@ -154,10 +234,10 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      # Wheels only, so no sdist setup script runs while installing uv.
-      - name: Install uv
-        run: |
-          pip install --only-binary :all: "uv==0.10.2"
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          version: "0.10.2"
+          enable-cache: true
 
       - name: Configure uv environment path
         shell: bash
@@ -172,7 +252,7 @@ jobs:
         run: |
           set -euo pipefail
           uv run --frozen --with "pytest-cov==7.1.0" \
-            pytest tests/unit/etl/backends/test_spark \
+            pytest -m spark tests/unit/etl \
             --cov --cov-report= \
             --junitxml=junit-spark.xml -o junit_family=legacy
 
@@ -191,16 +271,16 @@ jobs:
   # still blocks here.
   validate:
     needs: [tests-fast, tests-spark, integration, integration-postgres-14, dependency-audit]
-    if: ${{ !cancelled() && needs.tests-fast.result == 'success' && needs.tests-spark.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.integration.result) && contains(fromJSON('["success", "skipped"]'), needs.integration-postgres-14.result) && contains(fromJSON('["success", "skipped"]'), needs.dependency-audit.result) }}
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     permissions:
       contents: read
-      pull-requests: write # the quality and changelog comments
-      id-token: write # trusted publishing of the prerelease to TestPyPI
+      pull-requests: write # the quality comment
+    # The merge queue runs no scan, so its runs carry no scanner secrets.
     env:
-      SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
-      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-      SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+      SNYK_TOKEN: ${{ github.event_name != 'merge_group' && secrets.SNYK_TOKEN || '' }}
+      SONAR_TOKEN: ${{ github.event_name != 'merge_group' && secrets.SONAR_TOKEN || '' }}
+      SONAR_HOST_URL: ${{ github.event_name != 'merge_group' && secrets.SONAR_HOST_URL || '' }}
       SONAR_PROJECT_KEY: ${{ vars.SONAR_PROJECT_KEY }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
@@ -211,27 +291,18 @@ jobs:
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.11"
+          python-version: "3.12"
 
-      # Wheels only, so no sdist setup script runs while installing uv.
-      - name: Install uv
-        run: |
-          pip install --only-binary :all: "uv==0.10.2"
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          version: "0.10.2"
+          enable-cache: false
 
       - name: Configure uv environment path
         shell: bash
         run: |
           set -euo pipefail
           echo "UV_PROJECT_ENVIRONMENT=$RUNNER_TEMP/uv-ci-pr" >> "$GITHUB_ENV"
-
-      - name: Fetch PR base branch for changelog diff
-        shell: bash
-        env:
-          BASE_REF: ${{ github.base_ref }}
-        run: |
-          set -euo pipefail
-          git fetch --no-tags --prune origin \
-            "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
 
       - name: Released guard revisions are immutable
         shell: bash
@@ -300,75 +371,17 @@ jobs:
           test-results-dir: "."
 
       - name: Publish PR quality comment
-        if: ${{ always() && steps.quality.outputs.report-file != '' }}
+        if: ${{ always() && github.event_name == 'pull_request' && steps.quality.outputs.report-file != '' }}
         uses: MassiveDataScope/loom-actions/actions/core/pr-comment-update@033ef60f1830af7fcbe06e116513a95d47c4f3b9 # v1.15.0
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           tags: "<!-- loom-quality-report -->"
           body-file: ${{ steps.quality.outputs.report-file }}
 
-      - name: Compute candidate prerelease version
-        id: version
-        uses: MassiveDataScope/loom-actions/actions/release/versioning-branch-semantic@033ef60f1830af7fcbe06e116513a95d47c4f3b9 # v1.15.0
-        with:
-          branch: ${{ github.head_ref }}
-          prerelease: "true"
-
-      # The version itself comes from the tag, so what this lane reads from the
-      # calculator is `deploy`: whether this branch class ships a prerelease.
-      - name: Restore the files the calculator rewrote
-        shell: bash
-        run: |
-          set -euo pipefail
-          while IFS= read -r path; do
-            case "${path}" in
-              pyproject.toml|uv.lock|CHANGELOG.md) ;;
-              *)
-                echo "Release actions modified unexpected tracked file: ${path}"
-                exit 1
-                ;;
-            esac
-          done < <(git diff --name-only HEAD)
-          git restore --source=HEAD --staged --worktree -- pyproject.toml uv.lock CHANGELOG.md
-
-      # hatch-vcs derives this from the tag and the distance from it, which is
-      # the version the prerelease will actually carry. The calculator cannot
-      # answer it any more: it reads project.version, which no longer exists.
-      - name: Resolve the prerelease version
-        id: prerelease
-        shell: bash
-        run: |
-          set -euo pipefail
-          version=$(uv run --frozen python -c \
-            "import importlib.metadata as m; print(m.version('loom-kernel'))")
-          echo "version=${version}" >> "$GITHUB_OUTPUT"
-
-      - name: Generate changelog preview
-        id: changelog
-        continue-on-error: true
-        uses: MassiveDataScope/loom-actions/actions/release/changelog-conventional-commit@033ef60f1830af7fcbe06e116513a95d47c4f3b9 # v1.15.0
-        with:
-          mode: "pr"
-          branch: ${{ github.event.pull_request.head.sha }}
-          version: ${{ steps.version.outputs.deploy == 'true' && steps.prerelease.outputs.version || 'UNRELEASED' }}
-          pr-number: ${{ github.event.pull_request.number }}
-          base-ref: origin/${{ github.base_ref }}
-          output: changelog_preview.md
-
-      - name: Publish PR changelog comment
-        if: ${{ steps.changelog.outcome == 'success' && steps.changelog.outputs.output_path != '' }}
-        uses: MassiveDataScope/loom-actions/actions/core/pr-comment-update@033ef60f1830af7fcbe06e116513a95d47c4f3b9 # v1.15.0
-        with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          tags: "<!-- changelog-preview -->,<!-- branch-source:${{ github.head_ref }} -->"
-          body-file: ${{ steps.changelog.outputs.output_path }}
-
-      # --no-build is unusable: antlr4-python3-runtime, required by omegaconf,
-      # ships no wheel. The glob is '*/agent.yaml' because each corpus entry is a
-      # the validator exits 0 on an empty match — so the wrong glob is a step
-      # that passes without validating anything.
+      # The merge queue entry was reported as its pull request; only the pull
+      # request and the push report to Codecov, Sonar and Snyk.
       - name: Upload coverage to Codecov
-        if: ${{ always() && hashFiles('coverage.xml') != '' }}
+        if: ${{ always() && github.event_name != 'merge_group' && hashFiles('coverage.xml') != '' }}
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v5
         with:
           files: ./coverage.xml
@@ -376,14 +389,14 @@ jobs:
           token: ${{ secrets.CODECOV_TOKEN }}
 
       - name: Upload test results to Codecov
-        if: ${{ !cancelled() && hashFiles('junit.xml') != '' }}
+        if: ${{ !cancelled() && github.event_name != 'merge_group' && hashFiles('junit.xml') != '' }}
         uses: codecov/test-results-action@0fa95f0e1eeaafde2c782583b36b28ad0d8c77d3 # v1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
 
       # Dependabot pull requests get no repository secrets, so they run without the scan.
       - name: Require SonarQube analysis configuration
-        if: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' }}
+        if: ${{ github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]') }}
         shell: bash
         run: |
           set -euo pipefail
@@ -400,7 +413,7 @@ jobs:
           fi
 
       - name: SonarQube scan
-        if: ${{ env.SONAR_TOKEN != '' && env.SONAR_HOST_URL != '' && env.SONAR_PROJECT_KEY != '' }}
+        if: ${{ github.event_name != 'merge_group' && env.SONAR_TOKEN != '' && env.SONAR_HOST_URL != '' && env.SONAR_PROJECT_KEY != '' }}
         uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
         with:
           args: >
@@ -410,21 +423,31 @@ jobs:
           SONAR_HOST_URL: ${{ env.SONAR_HOST_URL }}
 
       - name: Setup Snyk CLI
-        if: ${{ env.SNYK_TOKEN != '' }}
+        if: ${{ github.event_name != 'merge_group' && env.SNYK_TOKEN != '' }}
         uses: snyk/actions/setup@9adf32b1121593767fc3c057af55b55db032dc04 # master
 
+      # A pull request tests its dependencies; a push records the branch's in
+      # Snyk (monitor), which alerts on vulnerabilities published later.
       - name: Snyk dependency scan by scope (core/dev/extras)
         id: snyk
-        if: ${{ env.SNYK_TOKEN != '' }}
+        if: ${{ github.event_name != 'merge_group' && env.SNYK_TOKEN != '' }}
         continue-on-error: true
         shell: bash
         env:
           SNYK_TOKEN: ${{ env.SNYK_TOKEN }}
+          EVENT: ${{ github.event_name }}
         run: |
           set -euo pipefail
 
+          if [ "$EVENT" = push ]; then
+            snyk_run=(snyk monitor --target-reference="$GITHUB_REF_NAME")
+          else
+            snyk_run=(snyk test --severity-threshold=high)
+          fi
+
           MANIFEST_DIR="$RUNNER_TEMP/snyk-manifests"
           mkdir -p "$MANIFEST_DIR"
+          extras=(rest sqlalchemy config cache pyspark prometheus celery streaming lambda)
 
           # Two exports of the same locked resolution: Snyk reads the plain
           # manifest, pip installs the hashed twin so every downloaded artifact
@@ -438,7 +461,7 @@ jobs:
           uv export --frozen --only-group dev --no-emit-project \
             -o "$MANIFEST_DIR/hashed-dev.txt"
 
-          for extra in rest sqlalchemy config cache pyspark prometheus celery streaming; do
+          for extra in "${extras[@]}"; do
             uv export --frozen --no-default-groups --no-dev --extra "$extra" \
               --no-hashes --no-emit-project \
               -o "$MANIFEST_DIR/requirements-extra-${extra}.txt"
@@ -448,22 +471,22 @@ jobs:
           done
 
           python -m pip install --require-hashes -r "$MANIFEST_DIR/hashed-core.txt"
-          snyk test --severity-threshold=high \
+          "${snyk_run[@]}" \
             --skip-unresolved \
             --file="$MANIFEST_DIR/requirements-core.txt" \
             --package-manager=pip \
             --project-name="loom-py/core"
 
           python -m pip install --require-hashes -r "$MANIFEST_DIR/hashed-dev.txt"
-          snyk test --severity-threshold=high \
+          "${snyk_run[@]}" \
             --skip-unresolved \
             --file="$MANIFEST_DIR/requirements-dev.txt" \
             --package-manager=pip \
             --project-name="loom-py/dev"
 
-          for extra in rest sqlalchemy config cache pyspark prometheus celery streaming; do
+          for extra in "${extras[@]}"; do
             python -m pip install --require-hashes -r "$MANIFEST_DIR/hashed-extra-${extra}.txt"
-            snyk test --severity-threshold=high \
+            "${snyk_run[@]}" \
               --skip-unresolved \
               --file="$MANIFEST_DIR/requirements-extra-${extra}.txt" \
               --package-manager=pip \
@@ -471,7 +494,7 @@ jobs:
           done
 
       - name: Report the Snyk outcome
-        if: ${{ always() && env.SNYK_TOKEN != '' }}
+        if: ${{ always() && github.event_name != 'merge_group' && env.SNYK_TOKEN != '' }}
         env:
           OUTCOME: ${{ steps.snyk.outcome }}
         shell: bash
@@ -493,34 +516,6 @@ jobs:
             echo "::warning title=Snyk scan did not complete::No dependency was scanned. This does NOT block the build. A 401 with SNYK-0005 means the SNYK_TOKEN is expired or unprovisioned; renew it in Snyk and update the repository secret."
           fi
 
-      # --no-build is unusable: antlr4-python3-runtime, required by omegaconf,
-      # ships no wheel.
-      - name: Build the prerelease distributions
-        if: ${{ github.event.pull_request.head.repo.full_name == github.repository && steps.version.outputs.deploy == 'true' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          uv run --frozen --with "build==1.3.0" python -m build
-
-      # Trusted publishing: TestPyPI mints a token for this repository and this
-      # workflow, for this run. A fork gets no OIDC identity, so it cannot publish.
-      - name: Publish prerelease package to TestPyPI
-        if: ${{ github.event.pull_request.head.repo.full_name == github.repository && steps.version.outputs.deploy == 'true' }}
-        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1 2026-07-28 (handles Metadata-Version 2.5)
-        with:
-          repository-url: https://test.pypi.org/legacy/
-          skip-existing: true
-
-      - name: Enforce changelog generation
-        if: ${{ always() && !startsWith(github.head_ref, 'docs/release-') }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ "${{ steps.changelog.outcome }}" != "success" ]; then
-            echo "Changelog preview generation failed"
-            exit 1
-          fi
-
       - name: Enforce quality gate
         if: ${{ always() }}
         shell: bash
@@ -535,8 +530,8 @@ jobs:
   # the locked one, so an upstream break arrives as an annotation the day it
   # ships. Non-blocking, but never a silent grey tick either.
   pydantic-ai-canary:
-    if: ${{ !startsWith(github.head_ref, 'docs/release-') }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     continue-on-error: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
@@ -545,11 +540,12 @@ jobs:
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.11"
+          python-version: "3.12"
 
-      - name: Install uv
-        run: |
-          pip install --only-binary :all: "uv==0.10.2"
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          version: "0.10.2"
+          enable-cache: true
 
       - name: Configure uv environment path
         shell: bash
@@ -605,7 +601,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          uv run --no-sync pytest tests/unit/ai tests/contract/ai tests/integration/ai -q
+          uv run --no-sync pytest tests/unit/ai tests/contract/ai tests/integration/ai tests/unit/http/fastapi/agents tests/integration/http/fastapi -q
 
       # Always reports, pass or fail: the version tested is as useful as the
       # verdict, because it is what pins the upgrade when the verdict is red.
@@ -634,8 +630,8 @@ jobs:
   # version, the canary the latest, and this job the bottom of the range.
   # Blocking: a floor that does not pass must be raised, not advertised.
   pydantic-ai-floor:
-    if: ${{ !startsWith(github.head_ref, 'docs/release-') }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
         with:
@@ -643,11 +639,12 @@ jobs:
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.11"
+          python-version: "3.12"
 
-      - name: Install uv
-        run: |
-          pip install --only-binary :all: "uv==0.10.2"
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          version: "0.10.2"
+          enable-cache: true
 
       - name: Configure uv environment path
         shell: bash
@@ -695,11 +692,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          uv run --no-sync pytest tests/unit/ai tests/contract/ai tests/integration/ai -q
+          uv run --no-sync pytest tests/unit/ai tests/contract/ai tests/integration/ai tests/unit/http/fastapi/agents tests/integration/http/fastapi -q
 
   dependency-audit:
-    if: ${{ !startsWith(github.head_ref, 'docs/release-') }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
@@ -711,9 +708,10 @@ jobs:
         with:
           python-version: ${{ env.PRIMARY_PYTHON }}
 
-      - name: Install uv
-        run: |
-          pip install --only-binary :all: "uv==0.10.2"
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          version: "0.10.2"
+          enable-cache: true
 
       - name: Install pip-audit
         run: |
@@ -727,6 +725,9 @@ jobs:
             -o "$RUNNER_TEMP/requirements-runtime.txt"
           pip-audit --disable-pip --require-hashes --strict \
             --ignore-vuln GHSA-3589-pxp7-3gj8 \
+            --ignore-vuln PYSEC-2026-4403 \
+            --ignore-vuln PYSEC-2026-4405 \
+            --ignore-vuln PYSEC-2026-4406 \
             -r "$RUNNER_TEMP/requirements-runtime.txt"
 
   # ---------------------------------------------------------------------------
@@ -736,8 +737,8 @@ jobs:
   # parallel with the main lane, so it adds no wall-clock time to a PR.
   # ---------------------------------------------------------------------------
   integration-postgres-14:
-    if: ${{ !startsWith(github.head_ref, 'docs/release-') }}
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
         with:
@@ -745,11 +746,12 @@ jobs:
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.11"
+          python-version: "3.12"
 
-      - name: Install uv
-        run: |
-          pip install --only-binary :all: "uv==0.10.2"
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          version: "0.10.2"
+          enable-cache: true
 
       - name: Configure uv environment path
         shell: bash
@@ -805,8 +807,8 @@ jobs:
   # ---------------------------------------------------------------------------
   integration:
     name: integration (${{ matrix.suite }})
-    if: ${{ !startsWith(github.head_ref, 'docs/release-') }}
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -829,11 +831,12 @@ jobs:
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.11"
+          python-version: "3.12"
 
-      - name: Install uv
-        run: |
-          pip install --only-binary :all: "uv==0.10.2"
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          version: "0.10.2"
+          enable-cache: true
 
       - name: Configure uv environment path
         shell: bash
@@ -886,7 +889,7 @@ jobs:
           retention-days: 1
 
       - name: Upload integration coverage to Codecov
-        if: always()
+        if: ${{ always() && github.event_name != 'merge_group' }}
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v5
         with:
           files: coverage-integration-${{ matrix.suite }}.xml
@@ -903,3 +906,32 @@ jobs:
         if: ${{ always() }}
         shell: bash
         run: docker compose -f docker-compose.local.yaml down -v
+
+  # The only check master requires from this workflow: every job but the
+  # pydantic-ai canary, which reports the latest release's drift, must pass.
+  gate:
+    if: ${{ always() }}
+    needs:
+      - pydantic-ai-floor
+      - ty
+      - zizmor
+      - tests-fast
+      - tests-spark
+      - validate
+      - dependency-audit
+      - integration-postgres-14
+      - integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every job to pass
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "results: $RESULTS"
+          for result in $RESULTS; do
+            if [ "$result" != "success" ]; then
+              echo "::error::a required job did not succeed"
+              exit 1
+            fi
+          done

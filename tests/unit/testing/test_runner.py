@@ -10,9 +10,9 @@ import pytest
 from loom.ai.abc import AgentHandle, McpHandle
 from loom.ai.errors import AgentRunError, AgentRunErrorCode
 from loom.composition._ai import AgentDepsFactory
-from loom.core.command import Command
+from loom.core.command import Command, Internal
 from loom.core.engine.plan import ExecutionPlan
-from loom.core.errors import NotFound, RuleViolation, RuleViolations
+from loom.core.errors import NotFound, RuleViolationError, RuleViolationsError
 from loom.core.identity import Identity
 from loom.core.model import LoomStruct
 from loom.core.use_case.markers import Agent, Caller, Input, LoadById, Mcp
@@ -27,6 +27,16 @@ from loom.testing.runner import AgentHandleDouble, DepsFactoryDouble, McpHandleD
 class Cmd(Command, frozen=True):
     email: str
     name: str
+
+
+class StrictTokenCmd(Command, frozen=True, forbid_unknown_fields=True):
+    email: str
+    token: Internal[str]
+
+
+class _TokenUseCase(UseCase[Any, str | None]):
+    async def execute(self, cmd: StrictTokenCmd = Input()) -> str | None:
+        return cmd.token
 
 
 class Entity:
@@ -67,7 +77,7 @@ def _always_fail_rule(
     fields_set: frozenset[str],
     context: dict[str, object] | None = None,
 ) -> None:
-    raise RuleViolation("email", "bad")
+    raise RuleViolationError("email", "bad")
 
 
 class _RuleFailUseCase(UseCase[Any, str]):
@@ -206,6 +216,11 @@ class TestUseCaseTestRun:
         result = await UseCaseTest(_SimpleUseCase()).with_command(cmd).run()
         assert result == "pre@corp.com"
 
+    async def test_run_with_command_leaves_internal_values_out_of_the_payload(self) -> None:
+        cmd = StrictTokenCmd(email="pre@corp.com", token="t")
+        result = await UseCaseTest(_TokenUseCase()).with_command(cmd).run()
+        assert result is None
+
     async def test_run_with_loaded_entity(self) -> None:
         entity = Entity(name="preloaded")
         result = await (
@@ -230,7 +245,7 @@ class TestUseCaseTestRun:
 class TestUseCaseTestErrors:
     async def test_rule_violation_propagated(self) -> None:
         test_case = UseCaseTest(_RuleFailUseCase()).with_input(email="bad@corp.com", name="X")
-        with pytest.raises(RuleViolations):
+        with pytest.raises(RuleViolationsError):
             await test_case.run()
 
     async def test_not_found_propagated(self) -> None:

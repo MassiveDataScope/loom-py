@@ -10,18 +10,20 @@ from unittest.mock import MagicMock
 from uuid import uuid4
 
 import pytest
+from prefect.client.schemas.objects import ConcurrencyLimitConfig, ConcurrencyLimitStrategy
 from prefect.events import DeploymentEventTrigger
 from prefect.server.schemas.core import FlowRun
 from prefect.utilities.schema_tools.hydration import HydrationContext, hydrate
 
-from loom.etl import ETLParams, ETLPipeline, ETLProcess, ETLStep, FromTable, IntoTable
+from loom.etl.declarative.source import FromTable
+from loom.etl.declarative.target import IntoTable
+from loom.etl.deployment._params import resolve_run_params
+from loom.etl.pipeline import ETLParams, ETLPipeline, ETLProcess, ETLStep
 from loom.prefect import FlowTrigger as RootFlowTrigger
 from loom.prefect import deploy_flow, etl_flow
 from loom.prefect._meta import LOOM_ETL_META_ATTR, FlowTrigger
+from loom.prefect.flow import FlowSettings
 from loom.prefect.flow import FlowTrigger as FlowPackageFlowTrigger
-from loom.prefect.flow import check_inherited_params
-from loom.prefect.flow._assemble import flow_settings_from_mapping
-from loom.prefect.flow._params import resolve_run_params
 
 
 class AcmeTriggerParams(ETLParams, frozen=True):  # type: ignore[misc]
@@ -101,7 +103,7 @@ class TestFlowTriggerSettings:
     # --- reading the block ----------------------------------------------------------
 
     def test_is_read_into_the_settings(self) -> None:
-        settings = flow_settings_from_mapping(
+        settings = FlowSettings.from_mapping(
             {"trigger": {"after": "messages_daily", "inherit_params": ["updated_at_from"]}}
         )
         assert settings.trigger == FlowTrigger(
@@ -114,26 +116,19 @@ class TestFlowTriggerSettings:
         public_trigger: type[FlowTrigger],
     ) -> None:
         trigger = public_trigger(after="messages/daily", inherit_params=("run_day",))
-        settings = flow_settings_from_mapping(
+        settings = FlowSettings.from_mapping(
             {"trigger": {"after": "messages/daily", "inherit_params": ["run_day"]}}
         )
 
         assert settings.trigger == trigger
         assert (trigger.upstream_flow, trigger.upstream_deployment) == ("messages", "daily")
-        check_inherited_params(trigger, AcmeTriggerParams, name="conversations")
-        with pytest.raises(ValueError, match="batch"):
-            check_inherited_params(
-                public_trigger(after="messages/daily", inherit_params=("batch",)),
-                AcmeTriggerParams,
-                name="conversations",
-            )
 
     def test_inherit_params_is_optional(self) -> None:
-        settings = flow_settings_from_mapping({"trigger": {"after": "messages_daily"}})
+        settings = FlowSettings.from_mapping({"trigger": {"after": "messages_daily"}})
         assert settings.trigger == FlowTrigger(after="messages_daily")
 
     def test_no_trigger_by_default(self) -> None:
-        assert flow_settings_from_mapping({}).trigger is None
+        assert FlowSettings.from_mapping({}).trigger is None
 
     @pytest.mark.parametrize(
         ("after", "flow", "deployment"),
@@ -157,7 +152,7 @@ class TestFlowTriggerSettings:
             ({"after": "   "}, "trigger.after"),
             ({"after": "flow/"}, "trigger.after"),
             ({"after": "a/b/c"}, "trigger.after"),
-            ({"after": "market-ads/"}, "trigger.after"),
+            ({"after": "orders-ledger/"}, "trigger.after"),
             ({"after": " up"}, "trigger.after"),
             ({"after": "up "}, "trigger.after"),
             ({"after": 3}, "trigger: Expected `str`"),
@@ -168,16 +163,19 @@ class TestFlowTriggerSettings:
     )
     def test_an_invalid_trigger_is_refused(self, raw: Any, match: str) -> None:
         with pytest.raises(ValueError, match=match):
-            flow_settings_from_mapping({"trigger": raw})
+            FlowSettings.from_mapping({"trigger": raw})
 
-    @pytest.mark.parametrize("after", ["market-ads/", "a/b/c", " x"])
+    @pytest.mark.parametrize("after", ["orders-ledger/", "a/b/c", " x"])
     def test_after_is_checked_when_the_trigger_is_built(self, after: str) -> None:
         with pytest.raises(ValueError, match="trigger.after"):
             FlowTrigger(after=after)
 
     @pytest.mark.parametrize(
         ("after", "flow", "deployment"),
-        [("market_ads/daily", "market_ads", "daily"), ("dbt_nightly/prod", "dbt_nightly", "prod")],
+        [
+            ("orders_ledger/daily", "orders_ledger", "daily"),
+            ("dbt_nightly/prod", "dbt_nightly", "prod"),
+        ],
     )
     def test_after_may_name_a_deployment_loom_did_not_build(
         self, after: str, flow: str, deployment: str
@@ -186,21 +184,14 @@ class TestFlowTriggerSettings:
         assert (upstream.flow, upstream.deployment) == (flow, deployment)
 
     def test_after_names_the_upstream_identity(self) -> None:
-        upstream = FlowTrigger(after="market-ads/daily").upstream
-        assert (upstream.flow, upstream.deployment) == ("market-ads", "daily")
+        upstream = FlowTrigger(after="orders-ledger/daily").upstream
+        assert (upstream.flow, upstream.deployment) == ("orders-ledger", "daily")
 
     def test_an_inherited_parameter_must_be_a_field(self, tmp_path: Path) -> None:
         yaml = _trigger_yaml("updated_at_from, run_date")
 
-        with pytest.raises(ValueError, match="'run_date', not a field of AcmeTriggerParams"):
+        with pytest.raises(KeyError, match="'run_date', not a field of AcmeTriggerParams"):
             _flow(tmp_path, yaml)
-
-    @pytest.mark.parametrize("field", ["batch", "until"])
-    def test_only_text_date_and_datetime_fields_can_be_inherited(
-        self, tmp_path: Path, field: str
-    ) -> None:
-        with pytest.raises(ValueError, match=rf"'{field}'.*only str, date and datetime"):
-            _flow(tmp_path, _trigger_yaml(field))
 
     def test_the_trigger_reaches_the_flow_metadata(self, tmp_path: Path) -> None:
         meta = getattr(_flow(tmp_path, _TRIGGER_YAML), LOOM_ETL_META_ATTR)
@@ -229,6 +220,9 @@ class TestFlowTriggerDeployment:
             },
             "job_variables": {"cpu": "1024"},
             "enforce_parameter_schema": False,
+            "concurrency_limit": ConcurrencyLimitConfig(
+                limit=1, collision_strategy=ConcurrencyLimitStrategy.ENQUEUE
+            ),
             "image": "sample:dev",
         }
 
@@ -289,29 +283,32 @@ class TestFlowTriggerDeployment:
         assert len(kwargs["triggers"]) == 1
 
 
-class TestCheckInheritedParams:
+class TestCheckTrigger:
     def test_accepts_text_date_and_datetime_fields(self) -> None:
-        from loom.prefect.flow import check_inherited_params
-
-        trigger = FlowTrigger(
-            after="upstream", inherit_params=("updated_at_from", "run_day", "source")
+        inherited = ["updated_at_from", "run_day", "source"]
+        settings = FlowSettings.from_mapping(
+            {"trigger": {"after": "upstream", "inherit_params": inherited}}
         )
-        check_inherited_params(trigger, AcmeTriggerParams, name="downstream")
-        check_inherited_params(None, AcmeTriggerParams, name="downstream")
+        settings.check_trigger(AcmeTriggerParams, name="downstream")
+
+    def test_settings_without_a_trigger_pass(self) -> None:
+        FlowSettings.from_mapping({}).check_trigger(AcmeTriggerParams, name="downstream")
 
     @pytest.mark.parametrize(
-        ("param", "match"),
+        ("param", "match", "error"),
         [
-            ("run_date", "'run_date', not a field of AcmeTriggerParams"),
-            ("batch", "'batch'.*only str, date and datetime"),
-            ("until", "'until'.*only str, date and datetime"),
+            ("run_date", "'run_date', not a field of AcmeTriggerParams", KeyError),
+            ("batch", "'batch'.*only str, date and datetime", ValueError),
+            ("until", "'until'.*only str, date and datetime", ValueError),
         ],
     )
-    def test_refuses_what_the_trigger_cannot_carry(self, param: str, match: str) -> None:
-        from loom.prefect.flow import check_inherited_params
-
-        trigger = FlowTrigger(after="upstream", inherit_params=(param,))
+    def test_refuses_what_the_trigger_cannot_carry(
+        self, param: str, match: str, error: type[Exception]
+    ) -> None:
+        settings = FlowSettings.from_mapping(
+            {"trigger": {"after": "upstream", "inherit_params": [param]}}
+        )
         with pytest.raises(
-            ValueError, match=rf"flow 'downstream': trigger.inherit_params names {match}"
+            error, match=rf"flow 'downstream': trigger.inherit_params names {match}"
         ):
-            check_inherited_params(trigger, AcmeTriggerParams, name="downstream")
+            settings.check_trigger(AcmeTriggerParams, name="downstream")

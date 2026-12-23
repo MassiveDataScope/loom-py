@@ -3,15 +3,15 @@
 from __future__ import annotations
 
 from loom.core.di.container import LoomContainer
-from loom.core.execution import ExecutionScope, execution_identity
-from loom.core.identity import Delegation, Identity, captured_delegation
+from loom.core.execution import ExecutionContext, ExecutionScope
+from loom.core.identity import Delegation, Identity, IdentityContext
 
 
 class AuditStamp:
     """A singleton that serves every caller: it reads the identity on each call."""
 
     def stamp(self, action: str) -> str:
-        return f"{execution_identity().subject}:{action}"
+        return f"{ExecutionContext.identity().subject}:{action}"
 
 
 def stamp_as(stamp: AuditStamp, caller: Identity) -> str:
@@ -37,4 +37,4 @@ def baskets(container: LoomContainer, caller: Identity) -> tuple[Basket, Basket,
 def captured_by_dispatch(caller: Identity) -> Delegation:
     """What a job dispatched inside an execution acting as *caller* carries."""
     with ExecutionScope(caller, what="dispatch"):
-        return captured_delegation()
+        return IdentityContext.current().delegation

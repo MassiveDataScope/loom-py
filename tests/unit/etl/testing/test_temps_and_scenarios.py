@@ -8,20 +8,14 @@ import msgspec
 import polars as pl
 import pytest
 
-from loom.etl import (
-    CheckpointScope,
-    ETLParams,
-    ETLStep,
-    FromTable,
-    FromTemp,
-    IntoTable,
-    IntoTemp,
-    Sources,
-    UpsertDeleteFlagError,
-    col,
-)
+from loom.etl.declarative.expr import col
+from loom.etl.declarative.source import FromTable, FromTemp, Sources
+from loom.etl.declarative.target import IntoTable, IntoTemp, UpsertDeleteFlagError
+from loom.etl.pipeline import ETLParams, ETLStep
 from loom.etl.schema._schema import LoomDtype
+from loom.etl.temp import TempScope
 from loom.etl.testing import ETLScenario, PolarsStepRunner, StepResult, StepRunnerProto
+from loom.testing import make
 
 
 class MinAmountParams(ETLParams):  # type: ignore[misc]
@@ -56,7 +50,7 @@ class EagerIntoTemp(ETLStep[MinAmountParams]):
 
 class PartA(ETLStep[MinAmountParams]):
     sources = Sources(raw=FromTable("raw.a"))
-    target = IntoTemp("parts", append=True)
+    target = IntoTemp("parts", is_fan_in=True)
 
     def execute(self, params: MinAmountParams, *, raw: Any) -> Any:  # type: ignore[override]
         return raw
@@ -64,7 +58,7 @@ class PartA(ETLStep[MinAmountParams]):
 
 class PartB(ETLStep[MinAmountParams]):
     sources = Sources(raw=FromTable("raw.b"))
-    target = IntoTemp("parts", append=True)
+    target = IntoTemp("parts", is_fan_in=True)
 
     def execute(self, params: MinAmountParams, *, raw: Any) -> Any:  # type: ignore[override]
         return raw
@@ -72,7 +66,7 @@ class PartB(ETLStep[MinAmountParams]):
 
 class KeepAcrossRetries(ETLStep[MinAmountParams]):
     sources = Sources(raw=FromTable("raw.orders"))
-    target = IntoTemp("kept", scope=CheckpointScope.CORRELATION)
+    target = IntoTemp("kept", scope=TempScope.RUN_KEY)
 
     def execute(self, params: MinAmountParams, *, raw: Any) -> Any:  # type: ignore[override]
         return raw
@@ -182,6 +176,17 @@ class TestSeedTemp:
 
         assert result.to_polars().to_dict(as_series=False) == {"id": [1], "amount": [10.0]}
 
+    def test_a_frame_seed_is_cast_to_the_declared_schema(self) -> None:
+        frame = pl.DataFrame({"id": ["1", "2"], "amount": [10.0, None]})
+        runner = PolarsStepRunner().seed_temp(
+            "normalized_orders", frame, schema={"id": LoomDtype.INT64}
+        )
+
+        result = runner.run(Enrich, make(MinAmountParams))
+
+        result.assert_schema({"id": LoomDtype.INT64})
+        assert result.to_polars()["id"].to_list() == [1]
+
     def test_seeding_the_alias_does_not_satisfy_from_temp(self) -> None:
         runner = PolarsStepRunner().seed_temp("orders", [(1, 10.0)], ["id", "amount"])
         runner.seed("orders", [(1, 10.0)], ["id", "amount"])
@@ -212,7 +217,7 @@ class TestIntoTempRejectsEagerFrames:
 
 # 4 ---------------------------------------------------------------------------
 class TestFanIn:
-    def test_two_writers_concatenate_and_align_to_the_first_schema(self) -> None:
+    def test_two_writers_concatenate_with_the_columns_of_both(self) -> None:
         runner = (
             PolarsStepRunner()
             .seed("raw.a", [(1, 10.0)], ["id", "amount"])
@@ -225,9 +230,9 @@ class TestFanIn:
         first.assert_count(1)
         assert result.temp_name == "parts"
         frame = result.to_polars().sort("id")
-        assert frame.columns == ["id", "amount"]
+        assert frame.columns == ["id", "amount", "extra"]
         assert frame.schema["amount"] == pl.Float64
-        assert frame.to_dict(as_series=False) == {"id": [1, 2], "amount": [10.0, None]}
+        assert frame.rows() == [(1, 10.0, None), (2, None, "x")]
 
 
 # 5 ---------------------------------------------------------------------------

@@ -8,27 +8,21 @@ from typing import Any
 
 import pytest
 
-from loom.core.di.container import LoomContainer
-from loom.core.di.scope import Scope as DiScope
 from loom.core.errors import Unauthenticated
-from loom.core.execution import ExecutionRequired, current_execution, execution_identity
-from loom.core.identity import (
-    ANONYMOUS,
-    Identity,
-    current_caller,
-    current_identity,
-)
+from loom.core.execution import ExecutionContext, ExecutionRequired
+from loom.core.identity import ANONYMOUS, Identity, IdentityContext
+from loom.core.job.callback import JobCallback
 from loom.core.job.job import Job
-from loom.core.repository.registration import classify_key
-from loom.core.use_case.factory import UseCaseFactory, main_repository
-from loom.core.use_case.kinds import declare_kinds
+from loom.core.tracing import get_trace_id
+from loom.core.use_case.factory import UseCaseFactory
 from loom.core.use_case.markers import Caller
 from loom.core.use_case.use_case import UseCase
 from loom.rest.model import RestInterface, RestRoute
+from loom.testing import make
 from tests.helpers.delegation import acting_as
 
-ALICE = Identity(subject="acme-alice", mechanism="test")
-BOB = Identity(subject="acme-bob", mechanism="test")
+ALICE = make(Identity, subject="acme-alice", mechanism="test")
+BOB = make(Identity, subject="acme-bob", mechanism="test")
 
 CALLERS = pytest.mark.parametrize(
     ("caller", "subject"),
@@ -53,7 +47,8 @@ class AcmeSession:
 
     def __init__(self, caller: Identity = Caller()) -> None:
         self.caller = caller
-        self.execution = current_execution()
+        self.execution = ExecutionContext.find_current()
+        self.trace_id = get_trace_id()
 
 
 class AcmeProbe(UseCase[Any, "AcmeProbe"]):
@@ -64,7 +59,7 @@ class AcmeProbe(UseCase[Any, "AcmeProbe"]):
         self.ran_in: object = None
 
     async def execute(self) -> AcmeProbe:
-        self.ran_in = current_execution()
+        self.ran_in = ExecutionContext.find_current()
         return self
 
 
@@ -76,7 +71,7 @@ class AcmeProbeJob(Job["AcmeProbeJob"]):
         self.ran_in: object = None
 
     async def execute(self) -> AcmeProbeJob:
-        self.ran_in = current_execution()
+        self.ran_in = ExecutionContext.find_current()
         return self
 
 
@@ -105,8 +100,8 @@ class AcmeRouted(UseCase[Any, dict[str, Any]]):
         return {
             "built_as": self.session.caller.subject,
             "runs_as": caller.subject,
-            "same_execution": self.session.execution is current_execution() is not None,
-            "ambient": current_identity().subject,
+            "same_execution": self.session.execution is ExecutionContext.find_current() is not None,
+            "ambient": IdentityContext.current().effective.subject,
         }
 
 
@@ -115,12 +110,12 @@ class AcmeBuiltAs(UseCase[Any, dict[str, Any]]):
 
     def __init__(self, caller: Identity = Caller()) -> None:
         self.caller = caller
-        self.built_in = current_execution()
+        self.built_in = ExecutionContext.find_current()
 
     async def execute(self) -> dict[str, Any]:
         return {
             "built_as": self.caller.subject,
-            "same_execution": self.built_in is current_execution() is not None,
+            "same_execution": self.built_in is ExecutionContext.find_current() is not None,
         }
 
 
@@ -142,7 +137,7 @@ class AcmeGreeting(UseCase[Any, dict[str, str]]):
         return {
             "greeting": self.greeter.greet(self.caller.subject),
             "runs_as": caller.subject,
-            "ambient": current_identity().subject,
+            "ambient": IdentityContext.current().effective.subject,
         }
 
 
@@ -165,21 +160,27 @@ class Seen:
     ambient: Identity
     handle: str
 
+    @classmethod
+    def now(cls) -> Seen:
+        """What a handle reading the execution identity at call time would get here."""
+        execution = ExecutionContext.find_current()
+        try:
+            handle = ExecutionContext.identity().subject
+        except (ExecutionRequired, Unauthenticated) as exc:
+            handle = type(exc).__name__
+        return make(
+            cls,
+            in_execution=execution is not None,
+            caller=IdentityContext.current().caller,
+            ambient=IdentityContext.current().effective,
+            handle=handle,
+        )
 
-def seen_now() -> Seen:
-    """What a handle reading the execution identity at call time (D2) would get here."""
-    execution = current_execution()
-    try:
-        handle = execution_identity().subject
-    except (ExecutionRequired, Unauthenticated) as exc:
-        handle = type(exc).__name__
-    return Seen(execution is not None, current_caller(), current_identity(), handle)
 
-
-AS_ALICE = Seen(in_execution=True, caller=ALICE, ambient=ALICE, handle=ALICE.subject)
+AS_ALICE = make(Seen, in_execution=True, caller=ALICE, ambient=ALICE, handle=ALICE.subject)
 """What a job callback alice's dispatch caused sees, built and called (D7 revised, T09a)."""
 
-NO_CALLER = Seen(in_execution=True, caller=None, ambient=ANONYMOUS, handle="Unauthenticated")
+NO_CALLER = make(Seen, in_execution=True, caller=None, ambient=ANONYMOUS, handle="Unauthenticated")
 """What a job callback whose dispatch had no caller sees: an execution acting as no one."""
 
 
@@ -187,28 +188,39 @@ class CallbackLog(list[tuple[str, Seen]]):
     """Each moment a callback recorded (``built``, ``on_success``, ``on_failure``)."""
 
 
-class AcmeCallback:
+class AcmeCallback(JobCallback):
     """A job callback built by the factory, recording what it saw when built and called."""
 
     def __init__(self, log: CallbackLog) -> None:
         self.log = log
-        log.append(("built", seen_now()))
+        log.append(("built", Seen.now()))
 
     def on_success(self, job_id: str, result: Any, **context: Any) -> None:
-        self.log.append(("on_success", seen_now()))
+        self.log.append(("on_success", Seen.now()))
 
-    def on_failure(self, job_id: str, exc_type: str, exc_msg: str, **context: Any) -> None:
-        self.log.append(("on_failure", seen_now()))
+    def on_failure(self, job_id: str, exc_type: str, exc_code: str | None, **context: Any) -> None:
+        self.log.append(("on_failure", Seen.now()))
 
 
 class AcmeAsyncCallback(AcmeCallback):
     async def on_success(self, job_id: str, result: Any, **context: Any) -> None:  # type: ignore[override]
-        self.log.append(("on_success", seen_now()))
+        self.log.append(("on_success", Seen.now()))
 
     async def on_failure(  # type: ignore[override]
-        self, job_id: str, exc_type: str, exc_msg: str, **context: Any
+        self, job_id: str, exc_type: str, exc_code: str | None, **context: Any
     ) -> None:
-        self.log.append(("on_failure", seen_now()))
+        self.log.append(("on_failure", Seen.now()))
+
+
+class AcmeSuccessOnlyCallback(JobCallback):
+    """A job callback overriding ``on_success`` alone: ``on_failure`` is the base's no-op."""
+
+    def __init__(self, log: CallbackLog) -> None:
+        self.log = log
+        log.append(("built", Seen.now()))
+
+    def on_success(self, job_id: str, result: Any, **context: Any) -> None:
+        self.log.append(("on_success", Seen.now()))
 
 
 CALLBACKS = pytest.mark.parametrize(
@@ -217,16 +229,18 @@ CALLBACKS = pytest.mark.parametrize(
 """Each test runs with a sync and an async callback."""
 
 
-class AcmeCallerCallback:
+class AcmeCallerCallback(JobCallback):
     """A job callback whose constructor declares ``Caller()``: its dispatcher's (D7)."""
 
     def __init__(self, log: CallbackLog, caller: Identity = Caller()) -> None:
-        log.append(("caller", seen_now()))
+        log.append(("caller", Seen.now()))
         self.caller = caller
 
     def on_success(self, job_id: str, result: Any, **context: Any) -> None: ...
 
-    def on_failure(self, job_id: str, exc_type: str, exc_msg: str, **context: Any) -> None: ...
+    def on_failure(
+        self, job_id: str, exc_type: str, exc_code: str | None, **context: Any
+    ) -> None: ...
 
 
 class AcmeRecordingFactory:
@@ -247,24 +261,12 @@ class AcmeRecordingFactory:
 # ---------------------------------------------------------------------------
 
 
-def probe_factory(log: CallbackLog) -> UseCaseFactory:
-    """A factory serving :class:`AcmeSession` per execution and ``log`` to callbacks."""
-    container = LoomContainer(classify_key=classify_key, implicit=main_repository)
-    declare_kinds(container.kinds)
-    container.register(AcmeSession, AcmeSession, scope=DiScope.REQUEST)
-    container.register(AcmeGreeter, AcmeGreeter, scope=DiScope.APPLICATION)
-    container.register_instance(CallbackLog, log)
-    factory = UseCaseFactory(container)
-    for built in (AcmeProbe, AcmeProbeJob, AcmeFailingJob, AcmeRouted, AcmeGreeting):
-        factory.register(built)
-    return factory
-
-
 class AcmeAuthenticator:
     """Authenticates every request as the identity it is given."""
 
     name = "acme"
     provides_roles = False
+    www_authenticate = "Bearer"
 
     def __init__(self, identity: Identity) -> None:
         self._identity = identity

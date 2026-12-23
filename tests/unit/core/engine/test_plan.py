@@ -4,7 +4,7 @@ import dataclasses
 
 import pytest
 
-from loom.core.engine.events import EventKind, RuntimeEvent
+from loom.core.engine.events import EventKind, ExecutionEvent
 from loom.core.engine.plan import (
     ComputeStep,
     ExecutionPlan,
@@ -14,7 +14,7 @@ from loom.core.engine.plan import (
     ParamBinding,
     RuleStep,
 )
-from loom.core.errors import RuleViolation
+from loom.core.errors import RuleViolationError
 from loom.core.use_case.markers import LookupKind, SourceKind
 
 # ---------------------------------------------------------------------------
@@ -225,14 +225,61 @@ class TestExecutionPlan:
             plan.compute_steps += (ComputeStep(_noop_compute),)  # type: ignore[misc]
 
 
+_LOCAL = "tests.unit.core.engine.conftest.snapshot_plan.<locals>."
+
+
+class TestExecutionPlanSnapshot:
+    def test_names_every_binding_and_step_by_qualified_name(
+        self, snapshot_plan: ExecutionPlan
+    ) -> None:
+        assert snapshot_plan.snapshot() == {
+            "caller_binding": None,
+            "compute_steps": [{"fn": f"{_LOCAL}_normalize"}],
+            "exists_steps": [
+                {
+                    "against": "owner_id",
+                    "entity_type": f"{_LOCAL}Product",
+                    "name": "taken",
+                    "on_missing": "return_false",
+                    "source_kind": "param",
+                    "source_name": "user_id",
+                }
+            ],
+            "input_binding": {"command_type": f"{_LOCAL}CreateProductCmd", "name": "cmd"},
+            "load_steps": [
+                {
+                    "against": "id",
+                    "entity_type": f"{_LOCAL}Product",
+                    "lookup_kind": "by_id",
+                    "name": "product",
+                    "on_missing": "raise",
+                    "profile": "detail",
+                    "source_kind": "param",
+                    "source_name": "user_id",
+                }
+            ],
+            "param_bindings": [{"annotation": "builtins.int", "name": "user_id"}],
+            "rule_steps": [{"fn": f"{_LOCAL}_rule_step_fn"}],
+            "use_case": f"{_LOCAL}SimpleUseCase",
+        }
+
+    def test_keys_are_sorted(self, snapshot_plan: ExecutionPlan) -> None:
+        keys = list(snapshot_plan.snapshot())
+        assert keys == sorted(keys)
+
+    def test_no_input_binding_is_none(self, snapshot_plan: ExecutionPlan) -> None:
+        result = dataclasses.replace(snapshot_plan, input_binding=None).snapshot()
+        assert result["input_binding"] is None
+
+
 # ---------------------------------------------------------------------------
-# RuntimeEvent
+# ExecutionEvent
 # ---------------------------------------------------------------------------
 
 
-class TestRuntimeEvent:
+class TestExecutionEvent:
     def test_minimal_event(self) -> None:
-        event = RuntimeEvent(kind=EventKind.EXEC_START, use_case_name="MyUseCase")
+        event = ExecutionEvent(kind=EventKind.EXEC_START, use_case_name="MyUseCase")
         assert event.kind == EventKind.EXEC_START
         assert event.use_case_name == "MyUseCase"
         assert event.step_name is None
@@ -241,8 +288,8 @@ class TestRuntimeEvent:
         assert event.error is None
 
     def test_full_event(self) -> None:
-        err = RuleViolation("field", "msg")
-        event = RuntimeEvent(
+        err = RuleViolationError("field", "msg")
+        event = ExecutionEvent(
             kind=EventKind.EXEC_ERROR,
             use_case_name="MyUseCase",
             step_name="Load User",
@@ -256,7 +303,7 @@ class TestRuntimeEvent:
         assert event.error is err
 
     def test_is_frozen(self) -> None:
-        event = RuntimeEvent(kind=EventKind.EXEC_DONE, use_case_name="X")
+        event = ExecutionEvent(kind=EventKind.EXEC_DONE, use_case_name="X")
         with pytest.raises(dataclasses.FrozenInstanceError):
             event.use_case_name = "Y"  # type: ignore[misc]
 

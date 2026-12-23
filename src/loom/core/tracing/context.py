@@ -17,12 +17,24 @@ Rules:
 
 from __future__ import annotations
 
+import re
 import uuid
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from contextvars import ContextVar, Token
 
 _trace_id: ContextVar[str | None] = ContextVar("_trace_id", default=None)
+_SAFE_TRACE_ID = re.compile(r"[\w.-]{1,128}", re.ASCII)
+
+
+def is_safe_trace_id(value: str) -> bool:
+    """Whether *value* can be written into a header, a log line or a SQL comment as it is.
+
+    True for 1 to 128 ASCII letters, digits, ``_``, ``.`` and ``-``. A trace
+    identifier may come from a client or a message, so whoever writes one into
+    text of another syntax asks this first.
+    """
+    return _SAFE_TRACE_ID.fullmatch(value) is not None
 
 
 def get_trace_id() -> str | None:
@@ -66,7 +78,7 @@ def reset_trace_id(token: Token[str | None]) -> None:
 
 
 @contextmanager
-def active_trace_id(tid: str | None) -> Iterator[None]:
+def active_trace_id(tid: str | None) -> Generator[None]:
     """Activate a trace identifier for the duration of a block.
 
     ``None`` leaves the context untouched, so a caller that may or may not

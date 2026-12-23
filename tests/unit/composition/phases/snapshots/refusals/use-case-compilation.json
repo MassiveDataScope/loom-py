@@ -1,7 +1,7 @@
 {
   "cause": {
     "message": "AcmeUncompilable.execute: only one Input() parameter is allowed",
-    "type": "loom.core.engine.compiler.CompilationError"
+    "type": "loom.core.engine.errors.CompilationError"
   },
   "message": "Bootstrap failed: AcmeUncompilable.execute: only one Input() parameter is allowed",
   "type": "loom.core.bootstrap.bootstrap.BootstrapError",

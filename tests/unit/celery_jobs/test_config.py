@@ -1,24 +1,15 @@
-"""Unit tests for CeleryConfig, JobConfig and create_celery_app."""
+"""Unit tests for Celery and job configuration."""
 
 from __future__ import annotations
-
-from unittest.mock import MagicMock, patch
 
 import msgspec
 import pytest
 
-from loom.celery.config import (
-    CeleryConfig,
-    CeleryRuntimeConfig,
-    create_celery_app,
-)
+from loom.celery.config import CeleryConfig, CeleryRuntimeConfig
 from loom.core.config.convert import convert_config
-from loom.core.job.config import JobConfig
+from loom.core.job.config import JobConfig, RetryConfig
 from loom.core.model.redaction import Dsn
-
-# ---------------------------------------------------------------------------
-# CeleryConfig
-# ---------------------------------------------------------------------------
+from loom.testing import make
 
 
 class TestCeleryConfig:
@@ -49,7 +40,7 @@ class TestCeleryConfig:
             "worker_concurrency": 8,
             "runtime": {"backend": "trio", "use_uvloop": True, "shutdown_timeout_ms": 1234},
         }
-        cfg = convert_config(raw, CeleryConfig, strict=False)
+        cfg = convert_config(raw, CeleryConfig, strict=False, environment=None)
         assert cfg.worker_concurrency == 8
         assert cfg.queues == []
         assert cfg.runtime.backend == "trio"
@@ -58,12 +49,63 @@ class TestCeleryConfig:
 
     def test_missing_required_field_raises(self) -> None:
         with pytest.raises(msgspec.ValidationError):
-            convert_config({"broker_url": "r://b"}, CeleryConfig, strict=False)
+            convert_config({"broker_url": "r://b"}, CeleryConfig, strict=False, environment=None)
 
     def test_queues_list_default_not_shared(self) -> None:
         cfg1 = CeleryConfig(broker_url=Dsn("r://b"), result_backend=Dsn("r://r"))
         cfg2 = CeleryConfig(broker_url=Dsn("r://b"), result_backend=Dsn("r://r"))
         assert cfg1.queues is not cfg2.queues
+
+    def test_the_application_takes_the_broker_and_the_result_backend(self) -> None:
+        cfg = make(
+            CeleryConfig, broker_url=Dsn("redis://b:6379/0"), result_backend=Dsn("redis://r:6379/1")
+        )
+
+        app = cfg.create_app()
+
+        assert (app.conf.broker_url, app.conf.result_backend) == (
+            "redis://b:6379/0",
+            "redis://r:6379/1",
+        )
+
+    def test_the_application_takes_every_other_field_of_the_config(self) -> None:
+        settings = {
+            "worker_concurrency": 8,
+            "worker_max_tasks_per_child": 30,
+            "worker_prefetch_multiplier": 3,
+            "task_always_eager": True,
+            "timezone": "Europe/Madrid",
+            "enable_utc": False,
+            "task_serializer": "pickle",
+            "result_serializer": "yaml",
+            "accept_content": ["json", "yaml"],
+            "task_default_queue": "heavy",
+        }
+        cfg = make(CeleryConfig, **settings)
+
+        app = cfg.create_app()
+
+        assert {key: app.conf[key] for key in settings} == settings
+
+    def test_without_queues_celery_creates_them_on_demand(self) -> None:
+        cfg = make(CeleryConfig)
+
+        app = cfg.create_app()
+
+        assert app.conf.task_queues is None
+
+    def test_the_queues_of_the_config_are_declared(self) -> None:
+        cfg = make(CeleryConfig, queues=["default", "heavy"])
+
+        app = cfg.create_app()
+
+        assert [queue.name for queue in app.conf.task_queues] == ["default", "heavy"]
+
+    def test_a_default_queue_that_is_not_declared_is_refused(self) -> None:
+        cfg = make(CeleryConfig, queues=["heavy"])
+
+        with pytest.raises(ValueError, match="task_default_queue is not declared"):
+            cfg.create_app()
 
 
 class TestCeleryRuntimeConfig:
@@ -81,105 +123,22 @@ class TestCeleryRuntimeConfig:
         assert cfg.shutdown_timeout_ms == 10
 
 
-# ---------------------------------------------------------------------------
-# JobConfig
-# ---------------------------------------------------------------------------
-
-
 class TestJobConfig:
-    def test_all_fields_default_to_none(self) -> None:
+    def test_all_fields_default_to_unset(self) -> None:
         cfg = JobConfig()
-        assert cfg.queue is None
-        assert cfg.retries is None
+        assert cfg.input_queue is None
+        assert cfg.retry == RetryConfig()
         assert cfg.countdown is None
         assert cfg.timeout is None
         assert cfg.priority is None
 
     def test_partial_config(self) -> None:
-        cfg = JobConfig(queue="heavy", retries=5)
-        assert cfg.queue == "heavy"
-        assert cfg.retries == 5
+        cfg = JobConfig(input_queue="heavy", retry=RetryConfig(max_attempts=5))
+        assert cfg.input_queue == "heavy"
+        assert cfg.retry.max_attempts == 5
         assert cfg.timeout is None
 
     def test_msgspec_convert_partial(self) -> None:
-        cfg = msgspec.convert({"queue": "prices"}, JobConfig, strict=False)
-        assert cfg.queue == "prices"
-        assert cfg.retries is None
-
-
-# ---------------------------------------------------------------------------
-# create_celery_app
-# ---------------------------------------------------------------------------
-
-
-class TestCreateCeleryApp:
-    def test_sets_broker_url(self) -> None:
-        cfg = CeleryConfig(
-            broker_url=Dsn("redis://b:6379/0"), result_backend=Dsn("redis://r:6379/1")
-        )
-        mock_celery_cls = MagicMock()
-        mock_app = MagicMock()
-        mock_celery_cls.return_value = mock_app
-
-        with patch("loom.celery.config.Celery", mock_celery_cls):
-            result = create_celery_app(cfg)
-
-        mock_app.conf.update.assert_called_once()
-        call_kwargs = mock_app.conf.update.call_args.kwargs
-        assert isinstance(call_kwargs["broker_url"], str)
-        assert isinstance(call_kwargs["result_backend"], str)
-        assert call_kwargs["broker_url"] == "redis://b:6379/0"
-        assert call_kwargs["result_backend"] == "redis://r:6379/1"
-        assert result is mock_app
-
-    def test_forwards_all_config_fields(self) -> None:
-        cfg = CeleryConfig(
-            broker_url=Dsn("redis://b/0"),
-            result_backend=Dsn("redis://r/1"),
-            worker_concurrency=8,
-            task_always_eager=True,
-            timezone="Europe/Madrid",
-        )
-        mock_celery_cls = MagicMock()
-        mock_app = MagicMock()
-        mock_celery_cls.return_value = mock_app
-
-        with patch("loom.celery.config.Celery", mock_celery_cls):
-            create_celery_app(cfg)
-
-        kwargs = mock_app.conf.update.call_args.kwargs
-        assert kwargs["worker_concurrency"] == 8
-        assert kwargs["task_always_eager"] is True
-        assert kwargs["timezone"] == "Europe/Madrid"
-
-    def test_queues_empty_does_not_set_task_queues(self) -> None:
-        cfg = CeleryConfig(broker_url=Dsn("redis://b/0"), result_backend=Dsn("redis://r/1"))
-        mock_celery_cls = MagicMock()
-        mock_app = MagicMock()
-        mock_celery_cls.return_value = mock_app
-
-        with patch("loom.celery.config.Celery", mock_celery_cls):
-            create_celery_app(cfg)
-
-        # task_queues must not be set when queues list is empty
-        assert not hasattr(mock_app.conf, "task_queues") or mock_app.conf.task_queues != []
-
-    def test_queues_non_empty_sets_task_queues(self) -> None:
-        cfg = CeleryConfig(
-            broker_url=Dsn("redis://b/0"),
-            result_backend=Dsn("redis://r/1"),
-            queues=["default", "heavy"],
-        )
-        mock_celery_cls = MagicMock()
-        mock_app = MagicMock()
-        mock_celery_cls.return_value = mock_app
-
-        with (
-            patch("loom.celery.config.Celery", mock_celery_cls),
-            patch("loom.celery.config.Queue") as mock_queue_cls,
-        ):
-            create_celery_app(cfg)
-
-        assert mock_queue_cls.call_count == 2
-        mock_queue_cls.assert_any_call("default")
-        mock_queue_cls.assert_any_call("heavy")
+        cfg = msgspec.convert({"input_queue": "prices"}, JobConfig, strict=False)
+        assert cfg.input_queue == "prices"
+        assert cfg.retry == RetryConfig()

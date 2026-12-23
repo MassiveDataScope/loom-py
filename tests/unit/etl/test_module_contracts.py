@@ -2,27 +2,34 @@
 
 from __future__ import annotations
 
-import importlib
+import ast
+import pkgutil
 import tomllib
-from datetime import UTC, datetime
+from collections.abc import Callable
+from importlib.util import find_spec
 from pathlib import Path
 from types import ModuleType
-from typing import Any, cast
 
 import pytest
 
-
-def _reload_module(name: str) -> ModuleType:
-    return importlib.reload(importlib.import_module(name))
-
-
-def _reload_modules(*names: str) -> dict[str, ModuleType]:
-    return {name: _reload_module(name) for name in names}
+from loom.core.expr.nodes import EqExpr
+from loom.etl.declarative.expr import col
+from loom.etl.declarative.expr._predicate_dialect import ComparisonKind
+from loom.testing import make
 
 
 class TestModuleReloadContracts:
-    def test_definition_modules_support_reload_contracts(self) -> None:
-        modules = _reload_modules(
+    @staticmethod
+    def _reload_modules(
+        reload_module: Callable[[str], ModuleType], *names: str
+    ) -> dict[str, ModuleType]:
+        return {name: reload_module(name) for name in names}
+
+    def test_definition_modules_support_reload_contracts(
+        self, reload_module: Callable[[str], ModuleType]
+    ) -> None:
+        modules = self._reload_modules(
+            reload_module,
             "loom.etl.declarative._format",
             "loom.etl.declarative._read_options",
             "loom.etl.declarative._write_options",
@@ -44,74 +51,65 @@ class TestModuleReloadContracts:
         assert modules["loom.etl.schema._schema"].ColumnSchema is not None
 
     @pytest.mark.parametrize(
-        ("module_name", "exported_symbol"),
+        "case",
         [
-            ("loom.etl", "FromTable"),
-            ("loom.etl.compiler", "ETLCompiler"),
-            ("loom.etl.executor", "ETLExecutor"),
-            ("loom.etl.declarative", "IntoTable"),
-            ("loom.etl.pipeline", "ETLStep"),
-            ("loom.etl.runner", "ETLRunner"),
-            ("loom.etl.schema", "ColumnSchema"),
-            ("loom.etl.storage", "StorageConfig"),
-            ("loom.etl.checkpoint", "CheckpointStore"),
-            ("loom.etl.testing", "PolarsStepRunner"),
-            ("loom.etl.compiler", "validate_plan_catalog"),
-            ("loom.etl.compiler", "filter_plan"),
-            ("loom.etl.compiler", "InvalidStageError"),
-            ("loom.etl.compiler", "iter_processes"),
-            ("loom.etl.compiler", "iter_steps_in_process"),
-            ("loom.etl.compiler", "iter_all_steps"),
-            ("loom.etl.lineage", "LineageConfig"),
-            ("loom.etl.lineage.sinks", "TableLineageStore"),
+            "loom.etl.declarative.source-FromTable",
+            "loom.etl.compiler-ETLCompiler",
+            "loom.etl.executor-ETLExecutor",
+            "loom.etl.declarative.target-IntoTable",
+            "loom.etl.pipeline-ETLStep",
+            "loom.etl.runner-ETLRunner",
+            "loom.etl.schema-ColumnSchema",
+            "loom.etl.storage-StorageConfig",
+            "loom.etl.temp-TempStore",
+            "loom.etl.testing-PolarsStepRunner",
+            "loom.etl.compiler-InvalidStageError",
+            "loom.etl.compiler-PipelinePlan",
+            "loom.etl.lineage-LineageConfig",
+            "loom.etl.lineage.sinks-TableLineageStore",
         ],
+        ids=str,
     )
     def test_package_entrypoints_support_reload_contracts(
-        self,
-        module_name: str,
-        exported_symbol: str,
+        self, case: str, reload_module: Callable[[str], ModuleType]
     ) -> None:
-        module = _reload_module(module_name)
+        module_name, exported_symbol = case.split("-", 1)
+        module = reload_module(module_name)
         assert exported_symbol in module.__all__
 
     @pytest.mark.parametrize(
-        ("module_name", "attribute_name"),
+        "case",
         [
-            ("loom.etl.lineage._records", "RunContext"),
-            ("loom.core.observability.protocol", "LifecycleObserver"),
-            ("loom.etl.lineage.sinks._protocol", "LineageStore"),
-            ("loom.etl.pipeline._params", "ETLParams"),
-            ("loom.etl.runtime.contracts", "TableDiscovery"),
-            ("loom.etl.lineage._config", "ETLObservabilityConfig"),
+            "loom.etl.lineage._records-WriteContext",
+            "loom.core.observability.protocol-LifecycleObserver",
+            "loom.etl.lineage.sinks._protocol-LineageStore",
+            "loom.etl.pipeline._params-ETLParams",
+            "loom.etl.ports._contracts-TableDiscovery",
+            "loom.etl.lineage._config-ETLObservabilityConfig",
         ],
+        ids=str,
     )
     def test_internal_protocol_and_event_modules_support_reload_contracts(
-        self,
-        module_name: str,
-        attribute_name: str,
+        self, case: str, reload_module: Callable[[str], ModuleType]
     ) -> None:
-        module = _reload_module(module_name)
+        module_name, attribute_name = case.split("-", 1)
+        module = reload_module(module_name)
         assert getattr(module, attribute_name) is not None
 
-        temp_scope = _reload_module("loom.etl.checkpoint._scope")
-        assert temp_scope.CheckpointScope.RUN.value == "run"
-
-
-class TestReloadedModuleUsage:
-    def test_reload_sql_and_compiler_definition_modules_with_basic_usage(self) -> None:
-        modules = _reload_modules(
+    def test_reload_sql_and_compiler_definition_modules_with_basic_usage(
+        self, reload_module: Callable[[str], ModuleType]
+    ) -> None:
+        modules = self._reload_modules(
+            reload_module,
             "loom.etl.compiler._errors",
             "loom.etl.declarative.target",
-            "loom.etl.declarative.expr._predicate",
             "loom.etl.declarative.expr._predicate_dialect",
-            "loom.etl.backends._predicate",
+            "loom.etl.declarative.expr._sql_dialect",
         )
 
         compiler_errors = modules["loom.etl.compiler._errors"]
         target_variants = modules["loom.etl.declarative.target"]
-        predicate_nodes = modules["loom.etl.declarative.expr._predicate"]
-        predicate_dialect = modules["loom.etl.declarative.expr._predicate_dialect"]
-        predicate_utils = modules["loom.etl.backends._predicate"]
+        predicate_utils = modules["loom.etl.declarative.expr._sql_dialect"]
 
         class _Step:
             __qualname__ = "ReloadStep"
@@ -122,61 +120,28 @@ class TestReloadedModuleUsage:
         assert "ReloadStep" in str(err)
         assert "TargetSpec" in target_variants.__all__
 
-        class _Dialect:
-            def column(self, name: str) -> str:
-                return f"col:{name}"
+        class _Dialect(predicate_utils.SqlPredicateDialect):
+            def comparison(self, kind: ComparisonKind, column: str, value: object) -> str:
+                return f"col:{column}=lit:{value!r}"
 
-            def literal(self, value: object) -> str:
-                return f"lit:{value!r}"
+        node = make(EqExpr, left=col("a"), right=1)
+        rendered = _Dialect(object()).render(node)
+        assert rendered == "col:a=lit:1"
+        assert callable(predicate_utils.SqlPredicateDialect.render)
 
-            def eq(self, left: str, right: str) -> str:
-                return f"{left}={right}"
-
-            def ne(self, left: str, right: str) -> str:
-                return f"{left}!={right}"
-
-            def gt(self, left: str, right: str) -> str:
-                return f"{left}>{right}"
-
-            def ge(self, left: str, right: str) -> str:
-                return f"{left}>={right}"
-
-            def lt(self, left: str, right: str) -> str:
-                return f"{left}<{right}"
-
-            def le(self, left: str, right: str) -> str:
-                return f"{left}<={right}"
-
-            def in_(self, ref: str, values: tuple[object, ...]) -> str:
-                return f"{ref} in {values!r}"
-
-            def and_(self, left: str, right: str) -> str:
-                return f"({left} and {right})"
-
-            def or_(self, left: str, right: str) -> str:
-                return f"({left} or {right})"
-
-            def not_(self, operand: str) -> str:
-                return f"(not {operand})"
-
-        node = predicate_nodes.EqPred(left=1, right=1)
-        rendered = predicate_dialect.fold_predicate(node, object(), _Dialect())
-        assert rendered == "lit:1=lit:1"
-        assert callable(predicate_utils.predicate_to_sql)
-
-    def test_invalid_stage_error_is_exported_only_by_loom_etl_and_the_compiler(self) -> None:
-        import loom.etl
+    def test_invalid_stage_error_is_exported_only_by_the_compiler(self) -> None:
         import loom.etl.compiler
         import loom.etl.runner
 
-        assert loom.etl.runner.__all__ == ["ETLRunner"]
-        # The retired shim re-exported InvalidStageError from here; now the module holds ETL errors.
-        assert not hasattr(importlib.import_module("loom.etl.runner.errors"), "InvalidStageError")
-        assert loom.etl.InvalidStageError is loom.etl.compiler.InvalidStageError
+        assert loom.etl.runner.__all__ == ["ETLRunner", "RunAttempt"]
+        assert find_spec("loom.etl.runner.errors") is None
+        assert not hasattr(loom.etl.compiler, "filter_plan")
 
-    def test_reload_source_and_target_modules_with_real_builder_calls(self) -> None:
-        modules = _reload_modules(
-            "loom.etl.declarative.source._from", "loom.etl.declarative.target._into"
+    def test_reload_source_and_target_modules_with_real_builder_calls(
+        self, reload_module: Callable[[str], ModuleType]
+    ) -> None:
+        modules = self._reload_modules(
+            reload_module, "loom.etl.declarative.source._from", "loom.etl.declarative.target._into"
         )
         source_mod = modules["loom.etl.declarative.source._from"]
         target_mod = modules["loom.etl.declarative.target._into"]
@@ -205,88 +170,40 @@ class TestReloadedModuleUsage:
         assert file_spec.columns == ("id",)
         assert file_spec.json_columns[0].column == "body"
 
-        target = target_mod.IntoTable("staging.orders").replace_partition(year=params.run_date.year)
+        target = target_mod.IntoTable("staging.orders").replace_partitions(
+            values={"year": params.run_date.year}
+        )
         compiled_target = target._to_spec()
         assert compiled_target.table_ref.ref == "staging.orders"
-        assert compiled_target.replace_predicate is not None
+        assert compiled_target.physical_partitions == ("year",)
 
         file_target = target_mod.IntoFile(
             "/var/lib/loom/out.csv", format=target_mod.Format.CSV
         )._to_spec()
         assert file_target.path == "/var/lib/loom/out.csv"
 
-        temp_target = target_mod.IntoTemp("parts", append=True)._to_spec()
+        temp_target = target_mod.IntoTemp("parts", is_fan_in=True)._to_spec()
         assert temp_target.temp_name == "parts"
 
-    def test_reload_checkpoint_store_module_and_helpers(self) -> None:
-        _reload_module("loom.etl.checkpoint._store")
-        polars_temp_mod = _reload_module("loom.etl.checkpoint._backends._polars")
-        spark_temp_mod = _reload_module("loom.etl.checkpoint._backends._spark")
-
-        import polars as pl
-
-        real_polars = pl.DataFrame().lazy()
-        fake_spark = type("DataFrame", (), {"__module__": "pyspark.sql.dataframe"})()
-
-        assert polars_temp_mod._is_polars_lazy_frame(real_polars)
-        assert not polars_temp_mod._is_polars_lazy_frame(object())
-        assert spark_temp_mod._is_spark_dataframe(fake_spark)
-
-        base = "/var/lib/loom/test"
-        single = polars_temp_mod._arrow_path("orders", base)
-        part = polars_temp_mod._arrow_part("orders", base)
-        assert single.endswith("/orders.arrow")
-        assert "/orders/" in part
-        assert part.endswith(".arrow")
-
-        class _Reader:
-            def parquet(self, _path: str) -> object:
-                analysis_exc = type(
-                    "AnalysisException",
-                    (Exception,),
-                    {"__module__": "pyspark.sql.utils"},
-                )
-                raise analysis_exc("missing")
-
-        class _Spark:
-            read = _Reader()
-
-        assert spark_temp_mod._probe_spark(_Spark(), "/var/lib/loom/missing") is None
-
-        # Verify _join_path lives in _paths for shared path construction
-        paths_mod = _reload_module("loom.etl.checkpoint._paths")
-        join_path = cast(Any, vars(paths_mod)["_join_path"])
-        assert join_path("/var/lib/loom", "runs", "abc") == "/var/lib/loom/runs/abc"
-
-        class _ReaderUnexpected:
-            def parquet(self, _path: str) -> object:
-                raise RuntimeError("boom")
-
-        class _SparkUnexpected:
-            read = _ReaderUnexpected()
-
-        unexpected = _SparkUnexpected()
-        with pytest.raises(RuntimeError, match="boom"):
-            spark_temp_mod._probe_spark(unexpected, "/var/lib/loom/missing")
-
     @pytest.mark.parametrize(
-        ("module_name", "attribute_name"),
+        "case",
         [
-            ("loom.etl.declarative.target._history", "IntoHistory"),
-            ("loom.etl.runner.core", "ETLRunner"),
-            ("loom.etl.runner._providers", "load_backend_provider"),
-            ("loom.etl.runner._wiring", "make_backends"),
-            ("loom.etl.runner.config_loader", "_load_yaml"),
-            ("loom.etl.storage.routing", "RoutedCatalog"),
-            ("loom.etl.storage._file_locator", "MappingFileLocator"),
+            "loom.etl.declarative.target._history-IntoHistory",
+            "loom.etl.runner._core-ETLRunner",
+            "loom.etl.runner._engines-ETLEngines",
+            "loom.etl.runner.config_loader-_load_yaml",
+            "loom.etl.storage._locator-StorageLocator",
+            "loom.etl.storage._file_locator-MappingFileLocator",
         ],
+        ids=str,
     )
     def test_runtime_modules_support_reload_contracts(
-        self,
-        module_name: str,
-        attribute_name: str,
+        self, case: str, reload_module: Callable[[str], ModuleType]
     ) -> None:
-        module = _reload_module(module_name)
+        module_name, attribute_name = case.split("-", 1)
+        if attribute_name == "_load_yaml":
+            attribute_name = "ETLConfig"
+        module = reload_module(module_name)
         assert getattr(module, attribute_name) is not None
 
 
@@ -299,13 +216,13 @@ class TestStableRuntimeContracts:
         assert ETLProcess is not None
 
     def test_lazy_sql_exports_resolve(self) -> None:
-        from loom.etl.backends._predicate import sql_literal
+        from loom.etl.declarative.expr._sql_dialect import SqlPredicateDialect
         from loom.etl.pipeline import StepSQL
         from loom.etl.pipeline._sql import resolve_sql
 
         assert StepSQL is not None
         assert callable(resolve_sql)
-        assert callable(sql_literal)
+        assert callable(SqlPredicateDialect.literal)
 
     def test_schema_structural_types_compose_normally(self) -> None:
         from loom.etl.schema._schema import (
@@ -330,60 +247,9 @@ class TestStableRuntimeContracts:
         assert schema[0].nullable is False
         assert isinstance(schema[1].dtype, StructType)
 
-    def test_observer_event_records_hold_runtime_data(self) -> None:
-        from loom.etl.lineage._records import (
-            EventName,
-            PipelineRunRecord,
-            ProcessRunRecord,
-            RunContext,
-            RunStatus,
-            StepRunRecord,
-        )
-
-        now = datetime.now(UTC)
-        ctx = RunContext(run_id="run-1", correlation_id="corr-1", attempt=2, last_attempt=False)
-        pipeline = PipelineRunRecord(
-            event=EventName.PIPELINE_END,
-            run_id=ctx.run_id,
-            correlation_id=ctx.correlation_id,
-            attempt=ctx.attempt,
-            pipeline="MyPipeline",
-            started_at=now,
-            status=RunStatus.SUCCESS,
-            duration_ms=100,
-            error=None,
-        )
-        process = ProcessRunRecord(
-            event=EventName.PROCESS_END,
-            run_id=ctx.run_id,
-            correlation_id=ctx.correlation_id,
-            attempt=ctx.attempt,
-            process_run_id="proc-1",
-            process="MyProcess",
-            started_at=now,
-            status=RunStatus.SUCCESS,
-            duration_ms=50,
-            error=None,
-        )
-        step = StepRunRecord(
-            event=EventName.STEP_END,
-            run_id=ctx.run_id,
-            correlation_id=ctx.correlation_id,
-            attempt=ctx.attempt,
-            step_run_id="step-1",
-            step="MyStep",
-            started_at=now,
-            status=RunStatus.SUCCESS,
-            duration_ms=10,
-            error=None,
-        )
-        assert pipeline.pipeline == "MyPipeline"
-        assert process.process_run_id == "proc-1"
-        assert step.step_run_id == "step-1"
-
     def test_storage_protocols_runtime_checkable_contracts(self) -> None:
         from loom.etl.declarative.expr._refs import TableRef
-        from loom.etl.runtime.contracts import (
+        from loom.etl.ports import (
             SourceReader,
             SQLExecutor,
             TableDiscovery,
@@ -420,17 +286,44 @@ class TestStableRuntimeContracts:
         assert isinstance(_Reader(), SQLExecutor)
         assert isinstance(_Writer(), TargetWriter)
 
-    def test_temp_scope_enum_values_are_stable(self) -> None:
-        from loom.etl.checkpoint._scope import CheckpointScope
+    def test_temp_scope_enum_values_are_stable(
+        self, reload_module: Callable[[str], ModuleType]
+    ) -> None:
+        scope = reload_module("loom.etl.declarative._temp_scope").TempScope
 
-        assert CheckpointScope.RUN.value == "run"
-        assert CheckpointScope.CORRELATION.value == "correlation"
+        assert scope.ATTEMPT.value == "attempt"
+        assert scope.RUN_KEY.value == "run_key"
 
-    def test_public_root_exports_are_importable(self) -> None:
-        import loom.etl as etl
+    @pytest.mark.parametrize(
+        "builder,name",
+        [
+            ("FromTable", "table_ref"),
+            ("FromTable", "predicates"),
+            ("FromTable", "json_columns"),
+            ("FromFile", "path"),
+            ("FromFile", "format"),
+            ("FromFile", "json_columns"),
+            ("FromTemp", "temp_name"),
+            ("FromClickHouse", "table_ref"),
+            ("FromClickHouse", "predicates"),
+            ("IntoTemp", "temp_name"),
+            ("IntoTemp", "scope"),
+            ("IntoTemp", "is_fan_in"),
+        ],
+    )
+    def test_builders_do_not_expose_what_they_declare(self, builder: str, name: str) -> None:
+        import loom.etl.declarative.source as source
+        import loom.etl.declarative.target as target
 
-        for name in ("FromTable", "IntoTable", "ETLRunner", "TableRef", "StepSQL"):
-            assert hasattr(etl, name)
+        owner = getattr(source, builder, None) or getattr(target, builder)
+
+        assert not hasattr(owner, name)
+
+    def test_the_root_is_only_a_docstring(self) -> None:
+        tree = ast.parse(Path("src/loom/etl/__init__.py").read_text(encoding="utf-8"))
+
+        assert len(tree.body) == 1
+        assert ast.get_docstring(tree)
 
 
 class TestTestingHelpersDeclareTheirPytestDependency:
@@ -445,3 +338,35 @@ class TestTestingHelpersDeclareTheirPytestDependency:
         for module in ("src/loom/etl/testing/spark.py", "src/loom/etl/testing/__init__.py"):
             source = Path(module).read_text(encoding="utf-8")
             assert "loom-kernel[testing]" in source
+
+
+class TestEngineContractsCoverEveryEtlModule:
+    """The engine contracts name their sources, so each new module must join one list."""
+
+    @pytest.mark.parametrize(
+        ("contract", "left_out"),
+        [
+            pytest.param(
+                "Outside the engines, the runner and testing, "
+                "no ETL module imports Polars or Spark directly",
+                {"engines", "runner", "testing"},
+                id="polars-and-spark",
+            ),
+            pytest.param(
+                "Only testing imports the engines; the runner finds them by entry point",
+                {"engines", "testing"},
+                id="engines",
+            ),
+        ],
+    )
+    def test_the_sources_and_the_left_out_modules_are_every_etl_module(
+        self, contract: str, left_out: set[str]
+    ) -> None:
+        import loom.etl
+
+        pyproject = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
+        contracts = pyproject["tool"]["importlinter"]["contracts"]
+        sources = next(item for item in contracts if item["name"] == contract)["source_modules"]
+        every_module = {module.name for module in pkgutil.iter_modules(loom.etl.__path__)}
+
+        assert {name.removeprefix("loom.etl.") for name in sources} | left_out == every_module

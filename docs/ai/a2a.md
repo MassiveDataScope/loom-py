@@ -7,16 +7,12 @@ published and no endpoint exists.
 | Direction | What it means | Status |
 |---|---|---|
 | **Outbound** | your agent delegates to a remote agent (`kind: a2a` capability) | wired end to end |
-| **Inbound** | other agents call *your* agent, and read its card | the surface exists; mounting it is a manual `bind_a2a_endpoints` call |
+| **Inbound** | other agents call *your* agent, and read its card | configured with `ai.a2a.expose` |
 
-```{admonition} Inbound mounting is not automatic yet
-:class: warning
-`create_app` wires the HTTP surface (`/run`, `/stream`, `/health`) but does
-**not** yet call `bind_a2a_endpoints`. Publishing an agent over A2A today
-means calling it yourself against the app you built. This is tracked work,
-not a design decision — the projection, the card and the server are complete
-and tested; only the automatic wiring in `auto.py` is outstanding.
-```
+Set `ai.a2a.base_url` and list the agents to publish in `ai.a2a.expose`. The
+FastAPI `create_app` function mounts their cards and JSON-RPC endpoints
+automatically. See [Publishing your agent](#inbound--publishing-your-agent)
+for the configuration example.
 
 ## Outbound — delegating to a remote agent
 
@@ -40,7 +36,7 @@ ai:
   a2a_agents:
     oncall:
       url: https://oncall.partner.example.com/a2a/rota
-      headers_ref: ${secrets:/loom/oncall/api-key}
+      headers_ref: ${secrets:oncall_api_key}
 ```
 
 `headers_ref` stores e.g. `X-API-Key=abc123`.
@@ -56,8 +52,28 @@ A delegation is a capability like any other, with none of the exemptions a
 - `policies.tool_timeout_ms` bounds the call;
 - it counts against `policies.max_iterations`;
 - it appears in the trace as a capability call under `Scope.TOOL`;
-- failure maps to `TOOL_UNAVAILABLE` or `TOOL_TIMEOUT` — infrastructure-class,
-  and therefore retriable.
+- delegation failures are infrastructure-class and retriable.
+
+A delegation reads the parts of a message or the artifacts of a completed task.
+It joins parts with newlines within each message or artifact, then joins the
+non-empty groups with newlines.
+
+| Part | Answer text |
+| --- | --- |
+| Text | The text as sent, including empty parts within a group. |
+| Data object whose only key is `result` | Read the value of `result` as data. |
+| String data | The string itself. |
+| Other data | Compact JSON, with numbers as the SDK delivers them. For example, `[1, 2]` becomes `[1.0,2.0]`. |
+| File or a part with no content | The whole reply is refused. |
+
+| Failure | Run code | Warning fields |
+| --- | --- | --- |
+| Task in any state other than completed, unsupported part, or blank answer | `TOOL_CALL_FAILED` (HTTP 500) | `loom.ai.tool_remote_agent_reply_unusable` records the tool and a fixed `loom.reason`. |
+| Card, connection, protocol, or reply decoding failure | `TOOL_UNAVAILABLE` (HTTP 503) | `loom.ai.tool_remote_agent_unreachable` records the tool, `error.type` and, for an HTTP status error, `http.response.status_code`. |
+| Tool deadline | `TOOL_TIMEOUT` (HTTP 504) | |
+
+The reply is untrusted data and reaches the model as a tool value. Delegation
+warnings omit the reply bytes and SDK traceback.
 
 The remote URL must be `https://`, with no credentials in its userinfo and no
 query string. Compilation refuses anything else, and the offending URL is
@@ -74,18 +90,18 @@ ai:
   a2a_agents:
     oncall:
       url: https://oncall.partner.example.com/a2a/rota
-      headers_ref: ${secrets:/loom/oncall/api-key}
+      headers_ref: ${secrets:oncall_api_key}
     market:
       url: https://market.partner.example.com/a2a
       auth:
         kind: bearer
-        token_ref: ${secrets:/loom/market/token}
+        token_ref: ${secrets:market_token}
     orders:
       url: https://orders.internal.example.com/a2a
       auth:
         kind: agent-session
         session_url: https://orders.internal.example.com/auth/agent/session
-        bootstrap_ref: ${secrets:/agents/prod/agent-sales}
+        bootstrap_ref: ${secrets:agent_sales}
 ```
 
 | Key | Meaning |
@@ -140,12 +156,11 @@ direction for a decision this consequential.
 
 Served per agent at `{prefix}/{name}/.well-known/agent-card.json` — `/a2a` by
 default. The path is **per agent** rather than at the deployment root, because
-`expose` is a list and one root path cannot serve N agents. It is also what lets
-the authentication exclusion match the card alone.
+`expose` is a list and one root path cannot serve N agents.
 
 ```json
 {
-  "protocolVersion": "1.0.0",
+  "protocolVersion": "0.3.0",
   "name": "incident-triage",
   "description": "Investigates production incidents by combining warehouse data, tools and a remote agent.",
   "url": "https://api.example.com/a2a/incident-triage",
@@ -189,7 +204,7 @@ guarantee is provable in the base wheel:
 | `policies` | — | not published |
 | `metadata` | — | **never published** — it carries owner, cost centre and ticket references |
 | `A2AConfig.base_url` | `url` | deployment fact |
-| what the runtime actually serves | `capabilities` | must match reality |
+| what the host actually serves | `capabilities` | must match reality |
 | the constant `("agent",)` | `skills[].tags` | **fixed**, never derived from `metadata` |
 | the authenticator actually in use | `securitySchemes` | derived, never a hardcoded guess |
 
@@ -224,14 +239,12 @@ continues a thread by sending back what it received.
 | The message carries | Answer |
 |---|---|
 | `contextId` absent or `""` | A fresh id is minted and echoed. |
-| `contextId` that is not a string, or longer than `CONVERSATION_ID_MAX_LENGTH` (128) | `-32602`, naming the field and the bound — never the value. No run, no span. |
+| `contextId` longer than 128 characters | `-32602`, naming the field and the bound. |
 | `taskId` non-empty | `-32001` `Task not found`: loom retains no task, so there is none to continue. Omit it. No run, no span. |
 | `taskId` `""` | Treated as absent. |
-| `taskId` that is not a string | `-32602`, naming the field. No run, no span. |
-| `referenceTaskIds`, `metadata` | Accepted and ignored. |
-
-`taskId` and `contextId` are checked before the message parts, so a message
-that continues a task answers `-32001` even without a text part.
+| Malformed message, including a non-string `taskId` or `contextId` | `-32602`, naming the first invalid path, before checking task or thread state. |
+| Valid `referenceTaskIds` or `metadata` | Accepted and ignored. |
+| A valid file or data part | `-32005` `Incompatible content types`, including a file with MIME type `text/plain`. |
 
 Two consequences follow from the id being the same value on both surfaces.
 For the same caller, the HTTP `conversation_id` and the A2A `contextId` of the
@@ -253,26 +266,64 @@ undeclared on that agent.
 
 ## Methods
 
-Transport is HTTPS + JSON-RPC 2.0, streaming over SSE.
+The endpoint serves A2A 0.3 over HTTPS and JSON-RPC 2.0, with SSE for
+streaming. A2A SDK 1.x clients read `protocolVersion: "0.3.0"` from the card
+and select their 0.3 transport.
 
-| Method | v1 | Notes |
-|---|---|---|
-| `SendMessage` | **yes** | Synchronous. Returns a `Message`, or a `Task` already terminal. |
-| `SendStreamingMessage` | **yes** | SSE, mapped one-for-one from the internal event union. |
-| `GetTask` | no | Needs persisted task state. |
-| `ListTasks` | no | idem |
-| `CancelTask` | no | Cancellation is expressed by disconnecting the stream. |
-| `SubscribeToTask` | no | Needs task persistence. |
-| push-notification config CRUD | no | idem |
+| A2A 0.3 method | Answer |
+|---|---|
+| `message/send` | Runs the agent and returns a terminal `Task`. |
+| `message/stream` | Starts with a `Task` and streams artifact and status updates over SSE. Disconnect to cancel the run. |
+| `tasks/get` | `-32001` Task not found |
+| `tasks/cancel` | `-32001` Task not found |
+| `tasks/resubscribe` | `-32001` Task not found |
+| `tasks/pushNotificationConfig/set` | `-32003` Push notification not supported |
+| `tasks/pushNotificationConfig/get` | `-32003` Push notification not supported |
+| `tasks/pushNotificationConfig/list` | `-32003` Push notification not supported |
+| `tasks/pushNotificationConfig/delete` | `-32003` Push notification not supported |
+| `agent/getAuthenticatedExtendedCard` | `-32004` This operation is not supported |
 
-Unsupported methods return a JSON-RPC error naming the method. The card already
-advertises their absence, so a conformant client never calls them.
+Task snapshots and updates are scoped to one request. Loom retains no task
+state for retrieval, cancellation, or resubscription by ID. The card offers
+neither push notifications nor an authenticated extended card.
 
-**"No tasks in v1" does not mean no `Task` objects on the wire.** A2A v1.0 is
-task-centric even when streaming, so task-shaped events do appear. It means **no
-persisted task state and no out-of-band retrieval**: those events live for the
-duration of the request and nothing is retained. That is precisely why this
-feature needs no storage.
+For methods it cannot serve, loom chooses the error from the method name
+alone. The SDK reference server validates parameters first and answers
+`-32600` for a malformed request. Loom returns the `tasks/resubscribe`
+error in a JSON body. The reference server reports it inside the stream.
+
+### Refusal order
+
+The first applicable row determines the answer.
+
+| Check | Refusal |
+|---|---|
+| Caller authentication | HTTP 401 or 503 before JSON-RPC. |
+| Body size | `-32602` with `id: null` for a body above the prompt byte limit plus 64 KiB, or a request-body transport refusal. |
+| UTF-8 and JSON grammar | `-32700` with `id: null` for invalid UTF-8 anywhere in the body, malformed JSON, or an escaped unpaired surrogate anywhere in the body. The JSON decoder rejects unpaired surrogates, including in unused fields. |
+| Object and readable ID | `-32600` with `id: null` for a non-object body or an unreadable ID. |
+| JSON-RPC envelope | `-32600` with the readable ID if `jsonrpc` is other than `"2.0"`, `method` is absent or is not a string, or `id` is absent or null. A valid ID is a string or integer. |
+| Method name | `-32601` for unknown names, including `""`, `tasks/list`, and `SendMessage`. Recognized methods the endpoint cannot serve return the error above without reading `params`. |
+| Message shape | `-32602` if the message is not admitted by the installed A2A 0.3 SDK model. The reason quotes the first invalid path, at most three levels below `params`, and omits the input value. |
+| Task | `-32001` for a non-empty `taskId`. |
+| Thread | `-32602` for a `contextId` longer than 128 characters. |
+| Part kind | `-32005` for any file or data part. |
+| Content | `-32602` for an empty `parts` list. |
+| Prompt size | `-32602` if the concatenated text exceeds the prompt limit in UTF-8 bytes. |
+
+These refusals start no run and open no agent-run span. JSON-RPC refusals
+return HTTP 200 with a JSON body, including refusals of `message/stream`.
+Once a run starts, a coded send failure returns `-32603` with the stable
+code. A stream failure emits a final status of `failed`.
+
+### Result
+
+The output artifact carries one data part in both send modes. A JSON
+object result becomes the part's `data` directly. A string, number,
+boolean, array, or null is carried as `{"result": <value>}`. The card
+advertises `application/json` as its output mode. Clients that need to
+distinguish a result of `1` from a result of `{"result": 1}` need the
+agent's declared output schema because both produce the same data part.
 
 ## Event mapping
 
@@ -282,7 +333,7 @@ internal event union. There is no second event set to keep in sync.
 | Internal event | A2A |
 |---|---|
 | `text_delta` | `TaskArtifactUpdateEvent` (append text part) |
-| `tool_call` | `TaskStatusUpdateEvent` (`working`, **opaque ordinal only** — `step 3/12`) |
+| `tool_call` | `TaskStatusUpdateEvent` (`working`, opaque ordinal such as `step 3/12`, with `messageId` `<taskId>-step-3`) |
 | `tool_result` | `TaskStatusUpdateEvent` (`working`, no summary, no payload) |
 | `final` | `TaskArtifactUpdateEvent` (output) + `TaskStatusUpdateEvent` (`completed`, final) |
 | `error` | `TaskStatusUpdateEvent` (`failed`, final, code in metadata) |
@@ -301,12 +352,13 @@ you already run**, unchanged. The agent layer defines no authentication of its
 own. An A2A caller is an identity like any other, and an anonymous one is
 refused unless that specific agent opted out.
 
-**Only the card is unauthenticated.** `bind_a2a_endpoints` registers the
-well-known card path as the sole authentication exclusion, and start-up fails if
-the deployment excludes any other path under the A2A or agents prefix.
-Exclusions are matched as **exact strings**, so a hand-written `/a2a` exclusion
-would silently open the entire invocation surface — which is why the guard
-exists rather than trusting the deployment to write the narrow one.
+**Only the card is unauthenticated.** The card route never asks for a caller;
+the JSON-RPC route asks the same lock every private route asks, before it reads
+the body, and answers a refusal with the same `401` or `503`. An agent whose
+endpoint sets `allow_anonymous` asks the mechanism too: it runs as `ANONYMOUS`
+only when the caller presents nothing, and still refuses a credential the
+mechanism refuses. No path list decides it, so no setting can open the
+invocation surface by accident.
 
 ### Untrusted input
 

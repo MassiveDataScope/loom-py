@@ -7,7 +7,7 @@ from typing import Literal
 
 import msgspec
 
-from loom.core.config import ConfigContext, ConfigKey, reject_retired_keys
+from loom.core.config import ConfigContext, ConfigSection
 from loom.core.connections.mongo import MongoConnection
 from loom.core.model import LoomFrozenStruct
 from loom.core.model.redaction import RedactedMap
@@ -54,14 +54,14 @@ def load_mongo_config(ctx: ConfigContext) -> MongoConfig:
         ConfigError: When the section is absent or invalid, or a source holds
             a retired key, naming its replacement.
     """
-    key = ConfigKey.MONGO.value
+    key = ConfigSection.MONGO.value
     raw = ctx.raw(key)
     if isinstance(raw, Mapping):
-        reject_retired_keys(raw.get("source"), f"{key}.source", MongoSourceConfig)
+        MongoSourceConfig.reject_retired(raw.get("source"), f"{key}.source")
         sources = raw.get("sources")
         if isinstance(sources, Mapping):
             for name, source in sources.items():
-                reject_retired_keys(source, f"{key}.sources.{name}", MongoSourceConfig)
+                MongoSourceConfig.reject_retired(source, f"{key}.sources.{name}")
     return ctx.section(key, MongoConfig)
 
 

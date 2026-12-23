@@ -21,7 +21,7 @@ except ImportError as exc:  # pragma: no cover
         "(loom-kernel[streaming]) installs bytewax only on Python < 3.13, because "
         "bytewax publishes no wheel for Python 3.13 or later; this interpreter is "
         f"Python {sys.version_info.major}.{sys.version_info.minor}. Install the "
-        'extra on Python < 3.13 (pin requires-python to ">=3.11,<3.13") or '
+        'extra on Python < 3.13 (pin requires-python to ">=3.12,<3.13") or '
         "install bytewax yourself."
     ) from exc
 else:

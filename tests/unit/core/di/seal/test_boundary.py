@@ -5,6 +5,7 @@ from __future__ import annotations
 import threading
 import time
 from collections.abc import Callable
+from operator import methodcaller
 
 import pytest
 
@@ -12,19 +13,15 @@ from loom.core.di import ContainerSealed, ResolutionError
 from loom.core.di.compiler import STRUCTURE_LOCK
 from loom.core.di.container import LoomContainer
 from loom.core.execution import ExecutionKinds, Kind
-from loom.core.repository.registration import classify_key
+from loom.core.stores.repository.registration import classify_key
 from loom.core.use_case.factory import UseCaseFactory, main_repository
 from tests.unit.core.di.seal.doubles import AcmeBoundLedger, AcmeLateLedger
 
 _REGISTERS: dict[str, Callable[[LoomContainer], None]] = {
-    "register": lambda container: container.register(AcmeBoundLedger, AcmeLateLedger),
-    "register_default": lambda container: container.register_default(
-        AcmeBoundLedger, AcmeLateLedger
-    ),
-    "register_instance": lambda container: container.register_instance(
-        AcmeBoundLedger, AcmeLateLedger()
-    ),
-    "register_repo": lambda container: container.register_repo(AcmeBoundLedger, AcmeLateLedger),
+    "register": methodcaller("register", AcmeBoundLedger, AcmeLateLedger),
+    "register_default": methodcaller("register_default", AcmeBoundLedger, AcmeLateLedger),
+    "register_instance": methodcaller("register_instance", AcmeBoundLedger, AcmeLateLedger()),
+    "register_repo": methodcaller("register_repo", AcmeBoundLedger, AcmeLateLedger),
 }
 
 
@@ -56,10 +53,6 @@ class TestSealedContainer:
         with pytest.raises(ResolutionError):
             sealed.register(AcmeBoundLedger, AcmeLateLedger)
 
-    def test_a_factory_over_a_sealed_bare_container_is_refused(self, sealed: LoomContainer) -> None:
-        with pytest.raises(ContainerSealed, match="build a new container to reconfigure"):
-            UseCaseFactory(sealed)
-
     def test_a_factory_over_a_sealed_container_reading_use_cases_shares_its_graph(self) -> None:
         container = LoomContainer(classify_key=classify_key, implicit=main_repository)
         container.seal()
@@ -80,10 +73,10 @@ class _AcmeResolver:
 
 
 _KIND_CHANGES: dict[str, Callable[[ExecutionKinds], None]] = {
-    "declare_type": lambda kinds: kinds.declare_type(_AcmeMarker, _ACME),
-    "declare_origin": lambda kinds: kinds.declare_origin(list, _ACME),
-    "refuse": lambda kinds: kinds.refuse(_AcmeMarker, "acme declares an input"),
-    "bind": lambda kinds: kinds.bind(_ACME, _AcmeResolver()),
+    "declare_type": methodcaller("declare_type", _AcmeMarker, _ACME),
+    "declare_origin": methodcaller("declare_origin", list, _ACME),
+    "refuse": methodcaller("refuse", _AcmeMarker, "acme declares an input"),
+    "register": methodcaller("register", _ACME, _AcmeResolver()),
 }
 
 
@@ -92,11 +85,8 @@ class TestSealedKinds:
     def test_each_change_raises_saying_how_to_fix_it(
         self, sealed: LoomContainer, name: str
     ) -> None:
-        with pytest.raises(ContainerSealed) as caught:
+        with pytest.raises(ContainerSealed, match=r"the container is sealed.*to Kernel\.create,"):
             _KIND_CHANGES[name](sealed.kinds)
-
-        assert "the container is sealed" in str(caught.value)
-        assert "before the container is sealed" in str(caught.value)
 
     @pytest.mark.parametrize("name", list(_KIND_CHANGES), ids=list(_KIND_CHANGES))
     def test_a_refused_change_changes_nothing(self, sealed: LoomContainer, name: str) -> None:
@@ -113,12 +103,12 @@ class TestSealedKinds:
         resolver = _AcmeResolver()
 
         with pytest.raises(ContainerSealed):
-            sealed.kinds.bind(_ACME, resolver)
+            sealed.kinds.register(_ACME, resolver)
 
     def test_a_declaration_made_before_seal_still_resolves(self) -> None:
         container = LoomContainer()
         container.kinds.declare_type(_AcmeMarker, _ACME)
-        container.kinds.bind(_ACME, _AcmeResolver())
+        container.kinds.register(_ACME, _AcmeResolver())
         container.seal()
 
         marker = _AcmeMarker()

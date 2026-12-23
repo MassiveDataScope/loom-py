@@ -7,9 +7,9 @@
 -- (mounted at /docker-entrypoint-initdb.d/).
 --
 -- Matrix (spec §2):
---   data role  -> GRANT SELECT ON <db>.* TO <rol>;
---   conn user  -> GRANT <rol> TO <usuario>;  (one per allowlisted role)
---   conn user  -> ALTER USER <usuario> DEFAULT ROLE NONE;  (no privileges without a role)
+--   data role  -> GRANT SELECT ON <db>.* TO <role>;
+--   conn user  -> GRANT <role> TO <user>;  (one per allowlisted role)
+--   conn user  -> ALTER USER <user> DEFAULT ROLE NONE;  (no privileges without a role)
 --   startup probe (nonexistent sentinel role) needs NO grant.
 
 -- ── Test database and table (heterogeneous types: serialization ground truth) ──

@@ -6,7 +6,8 @@ from typing import Any
 
 import pytest
 
-from loom.etl import ETLPipeline, ETLProcess, ETLStep, IntoTable
+from loom.etl.declarative.target import IntoTable
+from loom.etl.pipeline import ETLPipeline, ETLProcess, ETLStep
 from loom.etl.pipeline._generics import _extract_generic_arg
 from tests.unit.etl.doubles import RunDateETLParams
 
