@@ -186,8 +186,8 @@ platform_sessions = SessionManager(DatabaseConfig(url=Dsn(PLATFORM_URL)), store=
   query (psycopg's `?autocommit=true`) are outside what it checks; do not use either
   on a protected table.
 - The values travel as statement parameters, so `echo=True` and the text of a
-  `DBAPIError` include them. Set `stores.<name>.hide_parameters: true` when the boundary
-  or subject identifiers are sensitive. Admin and migration engines (the migrator, a
+  `DBAPIError` include them when `stores.<name>.hide_parameters` is `false`. It is `true` by
+  default; keep it when the boundary or subject identifiers are sensitive. Admin and migration engines (the migrator, a
   superuser URL) take it too, with `echo`, because they connect with the same section.
 - On this level loom sets values and nothing else; the policies, roles and grants are
   yours. Row-scoped tables, below, are the level where loom creates and checks them.

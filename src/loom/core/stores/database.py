@@ -186,7 +186,7 @@ class DatabaseConfig(ConnectionSettings, frozen=True, kw_only=True, forbid_unkno
             shown.
         echo: Log every statement.
         hide_parameters: Passed to SQLAlchemy's engine: bound parameters are left
-            out of its error messages and logs.
+            out of its error messages and logs unless this is ``False``.
         pool: Connection-pool keys; see :class:`PoolConfig`.
         connect_args: Passed to the driver's ``connect()`` as written. Secret
             names in it are hidden; ``user`` and ``password`` are refused, the
@@ -224,7 +224,7 @@ class DatabaseConfig(ConnectionSettings, frozen=True, kw_only=True, forbid_unkno
     username: str | None = None
     password: Secret[str] | None = None
     echo: bool = False
-    hide_parameters: bool = False
+    hide_parameters: bool = True
     pool: PoolConfig = msgspec.field(default_factory=PoolConfig)
     connect_args: RedactedMap = msgspec.field(default_factory=RedactedMap.empty)
     schema: SchemaConfig = msgspec.field(default_factory=SchemaConfig)
