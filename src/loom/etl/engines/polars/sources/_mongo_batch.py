@@ -304,19 +304,34 @@ class _CanonicalValuePlan:
             else:
                 converted = msgspec.convert(value, self.python_type, strict=False)
             if isinstance(converted, datetime.datetime):
-                utc = (
-                    converted.replace(tzinfo=datetime.UTC)
-                    if converted.tzinfo is None
-                    else converted.astimezone(datetime.UTC)
-                )
-                if self.python_type is datetime.date:
-                    return utc.date() if utc.time() == datetime.time() else None
-                return self._datetime_ticks(utc, sub_microsecond)
+                return self._from_datetime(converted, sub_microsecond)
         except (msgspec.ValidationError, OverflowError):
             return None
         if self.dtype == pl.UInt64 and cast(int, converted) > _UINT64_MAX:
             return None
         return converted
+
+    def _from_datetime(
+        self, value: datetime.datetime, sub_microsecond: int
+    ) -> datetime.date | int | None:
+        """Return the UTC date or ticks of *value*; a naive value is UTC.
+
+        Args:
+            value: Datetime to normalise.
+            sub_microsecond: Nanoseconds below the microsecond of *value*.
+
+        Returns:
+            The date for a date target at UTC midnight, the ticks for other targets,
+            or None when the value does not fit.
+        """
+        utc = (
+            value.replace(tzinfo=datetime.UTC)
+            if value.tzinfo is None
+            else value.astimezone(datetime.UTC)
+        )
+        if self.python_type is datetime.date:
+            return utc.date() if utc.time() == datetime.time() else None
+        return self._datetime_ticks(utc, sub_microsecond)
 
     def _datetime_ticks(self, utc: datetime.datetime, sub_microsecond: int) -> int | None:
         dtype = self.dtype
@@ -419,16 +434,7 @@ class _SchemaPlan:
 
         flagged = refusals.rows
         if declared_schema:
-            for index, doc in enumerate(batch):
-                if len(flagged) >= _MAX_RISKY_ROWS_REPORTED:
-                    break
-                if index in flagged:
-                    continue
-                notes = list(
-                    islice(self._shape_notes(doc, declared_schema), _MAX_RISKY_NOTES_PER_ROW)
-                )
-                if notes:
-                    flagged[index] = notes
+            self._flag_undeclared_shapes(batch, declared_schema, flagged)
 
         for notes in flagged.values():
             _log.warning(
@@ -436,6 +442,22 @@ class _SchemaPlan:
                 extra={ETLKey.TABLE: table, ETLKey.ISSUES: notes},
             )
         return refusals.count
+
+    def _flag_undeclared_shapes(
+        self,
+        batch: list[dict[str, Any]],
+        declared_schema: Mapping[str, pl.DataType],
+        flagged: dict[int, list[str]],
+    ) -> None:
+        """Add shape notes to *flagged* for unflagged rows, up to the row cap."""
+        for index, doc in enumerate(batch):
+            if len(flagged) >= _MAX_RISKY_ROWS_REPORTED:
+                break
+            if index in flagged:
+                continue
+            notes = list(islice(self._shape_notes(doc, declared_schema), _MAX_RISKY_NOTES_PER_ROW))
+            if notes:
+                flagged[index] = notes
 
     def _shape_notes(
         self, doc: dict[str, Any], declared_schema: Mapping[str, pl.DataType]
