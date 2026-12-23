@@ -396,6 +396,13 @@ class TestTypedDocumentColumns:
                 id="ns-past-max-tick-text",
             ),
             pytest.param(
+                "ns",
+                ["2026-01-02T12:00:00.123456789Z", "2026-01-02t12:00:00.123456789Z"],
+                [1767355200123456789, 1767355200123456789],
+                0,
+                id="ns-either-case-of-the-separator",
+            ),
+            pytest.param(
                 "ms",
                 ["1969-12-31T23:59:59.999Z", "2000-01-01T00:00:00Z"],
                 [-1, 946684800000],
