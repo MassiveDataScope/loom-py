@@ -81,7 +81,7 @@ class TestBuildSessionManager:
 
     @pytest.mark.parametrize(
         ("section", "hidden"),
-        [({}, False), ({"hide_parameters": True}, True)],
+        [({}, True), ({"hide_parameters": False}, False)],
         ids=["default", "set"],
     )
     def test_hide_parameters_reaches_the_engine(
