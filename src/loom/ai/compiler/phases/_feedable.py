@@ -4,7 +4,8 @@ A use case is feedable from a run when its compiled execution plan declares
 no primitive parameters, one ``Input()`` whose type builds from a payload,
 and every required, user-supplied Input name lies inside the set of names
 the host offers.  ``internal`` and ``calculated`` command fields are
-infrastructure-owned and never demanded; ``Caller()`` is injected by the
+infrastructure-owned: never demanded, and refused under an offered name,
+because the run would leave them empty.  ``Caller()`` is injected by the
 executor and never demanded either.
 
 Use cases are compiled by the bootstrap before the agent compiler runs, so
@@ -61,6 +62,12 @@ def feedable_input(
     declared = {info.name: info for info in msgspec.structs.fields(command_type)}
     fields = CommandFields.of(command_type)
     excluded = fields.by_name.keys() - fields.input.keys()
+    unfed = excluded & offered
+    if unfed:
+        return frozenset(), (
+            f"Input marks {', '.join(sorted(unfed))} as Internal or Computed, which the run "
+            "never fills: declare each as a normal field"
+        )
     extra = [
         name
         for name, info in declared.items()
