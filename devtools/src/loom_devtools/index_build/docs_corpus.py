@@ -1,8 +1,10 @@
 """loom-py's documentation, split into sections by heading.
 
 Markdown and reStructuredText pages under ``docs/`` are cut at their first three
-heading levels. Each section has a slug, ``<path from docs/>#<anchor>``, that
-stays the same while the page path and the heading text do.
+heading levels, once every MyST ``literalinclude`` holds the code it names: the
+index travels without the files it includes. Each section has a slug,
+``<path from docs/>#<anchor>``, that stays the same while the page path and the
+heading text do.
 """
 
 from __future__ import annotations
@@ -10,9 +12,11 @@ from __future__ import annotations
 import ast
 import re
 import unicodedata
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from fnmatch import fnmatch
+from functools import partial
+from itertools import takewhile
 from pathlib import Path, PurePosixPath
 from typing import Final, Self
 
@@ -24,6 +28,10 @@ SECTION_LEVELS: Final = 3
 _ATX_HEADING: Final = re.compile(r"^(?P<marks>#{1,6})[ \t]+(?P<title>.+?)(?:[ \t]+#+)?[ \t]*$")
 _FENCE: Final = re.compile(r"^ {0,3}(?P<fence>`{3,}(?=[^`]*$)|~{3,})(?P<info>.*)$")
 """A fence line; text after backticks may not hold a backtick, or it is no fence."""
+_LITERAL_INCLUDE: Final = re.compile(
+    r"^(?P<fence>`{3,})\{literalinclude\}[ \t]+(?P<target>\S+)[ \t]*$"
+)
+_DIRECTIVE_OPTION: Final = re.compile(r"^:(?P<name>[\w-]+):[ \t]*(?P<value>.*?)[ \t]*$")
 _RST_ADORNMENT: Final = re.compile(r"^([!-/:-@\[-`{-~])\1+$")
 _NOT_IN_MARKDOWN_ANCHOR: Final = re.compile(r"[^\w\- ]")
 _NOT_IN_RST_ANCHOR: Final = re.compile(r"[^a-z0-9]+")
@@ -67,6 +75,9 @@ class DocsCorpus:
 
         Raises:
             subprocess.CalledProcessError: ``docs`` is not inside a git work tree.
+            FileNotFoundError: A page includes a file that does not exist.
+            ValueError: A page includes an object its file does not define, or
+                uses a ``literalinclude`` option this reader does not support.
         """
         exclusions = _Exclusions.from_conf(docs / "conf.py")
         pages = GitCheckout(docs).tracked_files(*(f"*{suffix}" for suffix in _MARKUPS))
@@ -75,9 +86,80 @@ class DocsCorpus:
             if exclusions.excludes(relative):
                 continue
             path = docs / relative
-            lines = path.read_text(encoding="utf-8-sig").splitlines()
+            lines = list(_PageFile(docs, path).lines())
             sections.extend(_Page(relative, lines, _MARKUPS[path.suffix]).sections())
         return cls(tuple(sections))
+
+
+@dataclass(frozen=True, slots=True)
+class _PageFile:
+    """A page on disk, read with the code its ``literalinclude`` directives name."""
+
+    docs: Path
+    path: Path
+
+    def lines(self) -> Iterator[str]:
+        lines = iter(self.path.read_text(encoding="utf-8-sig").splitlines())
+        open_fence: str | None = None
+        for line in lines:
+            directive = _LITERAL_INCLUDE.match(line) if open_fence is None else None
+            if directive is None:
+                open_fence = _open_fence_after(open_fence, line)
+                yield line
+                continue
+            fence = directive["fence"]
+            options = takewhile(partial(_open_fence_after, fence), lines)
+            include = _LiteralInclude.from_options(self._included(directive["target"]), options)
+            yield f"{fence}{include.language}"
+            yield from include.code()
+            yield fence
+
+    def _included(self, target: str) -> Path:
+        """The file *target* names: from ``docs`` when it starts with ``/``, as in Sphinx."""
+        root = self.docs if target.startswith("/") else self.path.parent
+        return root / target.lstrip("/")
+
+
+@dataclass(frozen=True, slots=True)
+class _LiteralInclude:
+    """The code a ``literalinclude`` names: a file, or one top-level object of it."""
+
+    source: Path
+    language: str = ""
+    pyobject: str | None = None
+
+    @classmethod
+    def from_options(cls, source: Path, lines: Iterable[str]) -> Self:
+        """Read the option lines of the directive.
+
+        Raises:
+            ValueError: An option other than ``language`` and ``pyobject``, which
+                would change the code Sphinx shows.
+        """
+        options = {m["name"]: m["value"] for m in map(_DIRECTIVE_OPTION.match, lines) if m}
+        unsupported = options.keys() - {"language", "pyobject"}
+        if unsupported:
+            raise ValueError(f"literalinclude of {source}: unsupported {sorted(unsupported)}")
+        return cls(source, options.get("language", ""), options.get("pyobject"))
+
+    def code(self) -> list[str]:
+        """The lines of the file, or those of the object, decorators included.
+
+        Raises:
+            ValueError: The file defines no top-level class or function of that name.
+        """
+        text = self.source.read_text(encoding="utf-8")
+        lines = text.splitlines()
+        if self.pyobject is None:
+            return lines
+        for node in ast.parse(text).body:
+            if (
+                isinstance(node, ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef)
+                and node.name == self.pyobject
+            ):
+                start = min(n.lineno for n in (node, *node.decorator_list))
+                return lines[start - 1 : node.end_lineno]
+        raise ValueError(f"{self.source} defines no top-level {self.pyobject}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,24 +244,27 @@ def _markdown_headings(lines: Sequence[str]) -> Iterator[_Heading]:
     """ATX headings (``#`` to ``######``) outside fenced code blocks."""
     fence: str | None = None
     for index, line in enumerate(lines):
-        opening = _FENCE.match(line)
-        if opening:
-            fence = _fence_after(fence, opening["fence"], opening["info"])
-            continue
+        fence = _open_fence_after(fence, line)
         heading = _ATX_HEADING.match(line)
         if fence is None and heading:
             yield _Heading(index, index + 1, len(heading["marks"]), heading["title"])
 
 
-def _fence_after(open_fence: str | None, marker: str, info: str) -> str | None:
-    """The fence still open once a fence line of ``marker`` and ``info`` is read.
+def _open_fence_after(open_fence: str | None, line: str) -> str | None:
+    """The fence still open once ``line`` is read, or ``None``.
 
     As in CommonMark, only a bare fence of the opening character, at least as
     long as the opening one, closes it.
     """
+    fence = _FENCE.match(line)
+    if fence is None:
+        return open_fence
+    marker = fence["fence"]
     if open_fence is None:
         return marker
-    closes = marker[0] == open_fence[0] and len(marker) >= len(open_fence) and not info.strip()
+    closes = (
+        marker[0] == open_fence[0] and len(marker) >= len(open_fence) and not fence["info"].strip()
+    )
     return None if closes else open_fence
 
 
