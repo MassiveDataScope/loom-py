@@ -1743,8 +1743,10 @@ key raises `RunKeyBusy` and runs nothing. Let the launcher try it again.
   out, at most 60 seconds later; change it with `lease=`. Wait at least that long between
   retries. The clocks of the hosts must differ by less than a third of the lease.
 - An attempt that is frozen for longer than the lease can lose its key to the next one. It then
-  ends with `RunKeyTakenOver` and logs `loom.etl.run_key_taken_over`, but the steps it was
-  running still finish: their tables may be written twice. If it froze just before it deleted
+  ends with `RunKeyTakenOver` and logs `loom.etl.run_key_taken_over`. It checks the key before
+  each step and each write, and stops there. A write that was already under way still finishes,
+  and so does a step with a client target: those tables may be written twice. While the progress
+  store cannot answer, the check only logs `loom.etl.run_progress_save_failed`. If it froze just before it deleted
   the `RUN_KEY` temporaries of a run it had completed, it deletes those of the next run. When
   that run cannot find them, delete its progress object to start it from its first step.
 - An attempt killed right after its last step can leave `RUN_KEY` temporaries behind. The next

@@ -143,6 +143,15 @@ class StreamingSourceReader(Protocol):
 
 
 @runtime_checkable
+class SupportsRunKeyCheck(Protocol):
+    """Optional capability of an observer that holds the run key of the attempt."""
+
+    def check_run_key(self) -> None:
+        """Raise when the attempt lost its run key, so that it works no further."""
+        ...
+
+
+@runtime_checkable
 class JsonDecodeFailureRecognizer(Protocol):
     """Optional capability protocol for recognising a failed JSON column decode."""
 

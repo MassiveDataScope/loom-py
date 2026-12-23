@@ -11,6 +11,7 @@ from loom.etl.ports._contracts import (
     SourceReader,
     SQLExecutor,
     StreamingSourceReader,
+    SupportsRunKeyCheck,
     TableDiscovery,
     TargetWriter,
 )
@@ -23,6 +24,7 @@ __all__ = [
     "ETLEngine",
     "JsonDecodeFailureRecognizer",
     "RunBackends",
+    "SupportsRunKeyCheck",
     "SQLExecutor",
     "SourceReader",
     "StreamingSourceReader",
