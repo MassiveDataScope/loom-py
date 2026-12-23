@@ -179,6 +179,4 @@ async def _await_coro(coro: Coroutine[Any, Any, T]) -> T:
     return await coro
 
 
-AsyncWorker = AsyncBridge
-
-__all__ = ["AsyncBridge", "AsyncWorker", "build_backend_options"]
+__all__ = ["AsyncBridge", "build_backend_options"]
