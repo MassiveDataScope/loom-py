@@ -253,7 +253,17 @@ def _engine(*, retries: int, failure: _AttemptCounter) -> AgentEngine:
     )
 
 
-_NEWER_THAN_FLOOR = frozenset({"capability_load_delta", "model_settings_delta"})
+_NEWER_THAN_FLOOR = frozenset(
+    {
+        "capability_load_delta",
+        "model_settings_delta",
+        "deferred_tool_calls_wait_start",
+        "deferred_tool_calls_wait_end",
+        "compaction_start",
+        "compaction_end",
+        "model_response_rejected",
+    }
+)
 """Event kinds a pydantic-ai release newer than the declared floor introduced."""
 
 

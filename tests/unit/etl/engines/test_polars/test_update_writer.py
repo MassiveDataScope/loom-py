@@ -25,8 +25,8 @@ from .doubles import read_delta_table, seed_delta_table
 
 def _last_merge_metrics(root: Path, ref: str) -> dict[str, int]:
     dt = DeltaTable(str(table_path(root, TableRef(ref))))
-    history = dt.history(1)
-    return {k: int(v) for k, v in (history[0].get("operationMetrics") or {}).items()}
+    last_commit = next(iter(dt.history(1)))
+    return {k: int(v) for k, v in (last_commit.get("operationMetrics") or {}).items()}
 
 
 def _writer(root: Path) -> PolarsTargetWriter:

@@ -58,7 +58,7 @@ def _assert_written_with_route_settings(files: list[Path]) -> None:
 
 
 def _assert_commit_carries_metadata(path: Path) -> None:
-    last_commit = DeltaTable(str(path)).history(1)[0]
+    last_commit = next(iter(DeltaTable(str(path)).history(1)))
     assert last_commit["operation"] == "MERGE"
     for key, value in _COMMIT_METADATA.items():
         assert last_commit[key] == value
