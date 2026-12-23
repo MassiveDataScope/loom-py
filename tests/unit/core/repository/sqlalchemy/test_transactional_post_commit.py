@@ -10,7 +10,7 @@ from loom.core.engine.post_commit import PostCommitChannel
 from loom.core.errors import PostCommitError
 from loom.core.stores.repository.mutation import MutationEvent
 from loom.core.stores.uow.scope import InvocationScope
-from loom.stores.sqlalchemy.event import SqlalchemyKey
+from loom.stores.sqlalchemy.event import SqlalchemyEvent, SqlalchemyKey
 
 from ...conftest import RecordingSession
 from .conftest import OuterService, PostCommitService, ServiceWithMixedDependencies
@@ -52,8 +52,8 @@ class TestOwnedChannel:
     ) -> None:
         with pytest.raises(RuntimeError, match="boom"):
             await service.fail()
-
         fields = vars(caplog.records[-1])
+        assert fields["msg"] == SqlalchemyEvent.TRANSACTION_ROLLED_BACK
         assert fields[SqlalchemyKey.OWNER] == "PostCommitService"
         assert fields[SqlalchemyKey.METHOD] == "fail"
 

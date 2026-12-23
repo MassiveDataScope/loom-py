@@ -14,6 +14,7 @@ from typing import (
     runtime_checkable,
 )
 
+from loom.core.engine.post_commit import PostCommitChannel
 from loom.core.errors import (
     InternalError,
     InvalidType,
@@ -83,14 +84,12 @@ class _TransactionalCall:
             )
         return session_manager
 
-    def post_commit_hooks(self) -> tuple[SupportsPostCommit, ...]:
-        """Return the owner, then its attributes, that react to a committed transaction."""
+    def enqueue_hooks(self, channel: PostCommitChannel, events: tuple[MutationEvent, ...]) -> None:
+        """Enqueue in *channel* the hook of the owner, then of its attributes, with *events*."""
         dependencies = (value for value in vars(self.owner).values() if value is not self.owner)
-        return tuple(
-            candidate
-            for candidate in (self.owner, *dependencies)
-            if isinstance(candidate, SupportsPostCommit)
-        )
+        for hook in (self.owner, *dependencies):
+            if isinstance(hook, SupportsPostCommit):
+                channel.enqueue(partial(hook.on_transaction_committed, events))
 
 
 def transactional(
@@ -149,8 +148,7 @@ def transactional(
                 scope.mutations = []
                 result = await method(self, *args, **kwargs)
                 pending = tuple(scope.mutations)
-                for hook in call.post_commit_hooks():
-                    scope.post_commit.enqueue(partial(hook.on_transaction_committed, pending))
+                call.enqueue_hooks(scope.post_commit, pending)
         except (PostCommitError, StoresNotCommittedError):
             raise
         except Exception:

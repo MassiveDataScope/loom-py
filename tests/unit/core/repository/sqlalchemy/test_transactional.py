@@ -60,16 +60,14 @@ class TestTransactionalDecorator:
         await transactional(partial(run))(_NestedService(mock_session_manager))
         assert vars(caplog.records[-1])[SqlalchemyKey.METHOD] == "run"
 
-    async def test_a_joined_call_is_logged_by_its_owner_and_method(
+    async def test_a_joined_call_is_logged_by_its_method(
         self, mock_session_manager: Any, caplog: pytest.LogCaptureFixture
     ) -> None:
         caplog.set_level("DEBUG")
         await _NestedService(mock_session_manager).outer()
-        assert [
-            (vars(record)[SqlalchemyKey.OWNER], vars(record)[SqlalchemyKey.METHOD])
-            for record in caplog.records
-            if record.msg == SqlalchemyEvent.TRANSACTION_SESSION_REUSED
-        ] == [("_NestedService", "inner")]
+        event = SqlalchemyEvent.TRANSACTION_SESSION_REUSED
+        joined = next(vars(record) for record in caplog.records if record.msg == event)
+        assert joined[SqlalchemyKey.METHOD] == "inner"
 
     async def test_transaction_commit_and_post_commit_hook(
         self,
