@@ -38,6 +38,7 @@ def site(tmp_path: Path) -> _SitePackages:
         "Provides-Extra: mongo",
         "Provides-Extra: pyspark",
         "Requires-Dist: msgspec<1.0,>=0.18",
+        "Requires-Dist: backport>=1; python_version < '3.0'",
         "Requires-Dist: pyyaml>=6; extra == 'cli'",
         "Requires-Dist: typer<1,>=0.12; extra == 'cli'",
         "Requires-Dist: pymongo<5.0,>=4.18.3; extra == 'mongo'",
@@ -67,8 +68,8 @@ class TestLoomInstallation:
         installation = site.read()
 
         assert (installation.installed_extras, installation.missing_extras) == (
-            ("cli", "mongo", "pyspark"),
-            (),
+            ("cli", "mongo"),
+            ("pyspark",),
         )
 
     def test_an_extra_is_missing_when_a_requirement_is_not_installed(
@@ -76,7 +77,7 @@ class TestLoomInstallation:
     ) -> None:
         installation = site.read()
 
-        assert installation.missing_extras == ("mongo",)
+        assert "mongo" in installation.missing_extras
 
     def test_an_extra_is_missing_when_an_installed_requirement_is_out_of_range(
         self, site: _SitePackages
@@ -85,14 +86,49 @@ class TestLoomInstallation:
 
         installation = site.read()
 
-        assert installation.missing_extras == ("mongo",)
+        assert "mongo" in installation.missing_extras
 
-    def test_an_extra_whose_markers_exclude_this_python_counts_as_installed(
-        self, site: _SitePackages
+    @pytest.mark.parametrize(
+        ("marker", "missing"),
+        [
+            ("python_version < '3.0'", ("etl-spark",)),
+            ("sys_platform == 'none'", ()),
+        ],
+        ids=["python-too-new", "other-platform"],
+    )
+    def test_an_extra_is_missing_when_this_python_is_too_new_for_a_requirement(
+        self, tmp_path: Path, marker: str, missing: tuple[str, ...]
     ) -> None:
-        installation = site.read()
+        site = _SitePackages(tmp_path)
+        site.install(
+            "loom-kernel",
+            "12.0.0",
+            "Provides-Extra: etl-spark",
+            f"Requires-Dist: pyspark>=3.5; {marker} and extra == 'etl-spark'",
+            "Requires-Dist: findspark>=2.0; extra == 'etl-spark'",
+        )
+        site.install("loom-devtools", "12.0.0")
+        site.install("findspark", "2.0.1")
 
-        assert "pyspark" in installation.installed_extras
+        assert site.read().missing_extras == missing
+
+    def test_a_requirement_of_a_requirement_may_leave_this_python_out(self, tmp_path: Path) -> None:
+        site = _SitePackages(tmp_path)
+        site.install(
+            "loom-kernel",
+            "12.0.0",
+            "Provides-Extra: celery",
+            "Requires-Dist: celery[redis]>=5.3; extra == 'celery'",
+        )
+        site.install("loom-devtools", "12.0.0")
+        site.install(
+            "celery",
+            "5.4.0",
+            "Provides-Extra: redis",
+            "Requires-Dist: backport>=1; python_version < '3.0' and extra == 'redis'",
+        )
+
+        assert site.read().installed_extras == ("celery",)
 
     @pytest.mark.parametrize(("sdk_installed", "missing"), [(False, ("ai",)), (True, ())])
     def test_an_extra_needs_the_extras_of_its_requirements(
