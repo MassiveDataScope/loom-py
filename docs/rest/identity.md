@@ -631,7 +631,9 @@ app:
 
 A mounted application or router is listed by its mount path. The check runs at start-up,
 not in `loom check`, because these routes exist only once the application is built. It
-covers paths, not dependencies or middlewares.
+covers paths, not dependencies or middlewares, and it is a reminder, not a lock: it does not see a
+route added after start-up, for example in the lifespan of an included router, and a server that
+runs with its lifespan off skips it with the rest of loom's start-up.
 
 A middleware of your own that wants the caller reads it with
 `await RequestCaller.from_scope(scope).identity()`: it is verified once and kept for the
