@@ -1,5 +1,19 @@
 # Changelog
 
+## [12.1.0](https://github.com/MassiveDataScope/loom-py/compare/v12.0.0...v12.1.0) (2026-12-23)
+
+
+### Features
+
+* add loom-devtools, an MCP server that answers from the installed loom ([#944](https://github.com/MassiveDataScope/loom-py/issues/944)) ([0e98679](https://github.com/MassiveDataScope/loom-py/commit/0e9867916dc20b5bf808c14d191c58a47617d3fe))
+* **cli:** loom check reports as JSON with --format json ([#941](https://github.com/MassiveDataScope/loom-py/issues/941)) ([2d31aba](https://github.com/MassiveDataScope/loom-py/commit/2d31abafd08c5f831245d40338e79709abdfd362))
+* **cli:** other packages add loom subcommands through loom.cli.commands ([#942](https://github.com/MassiveDataScope/loom-py/issues/942)) ([1ff9f0c](https://github.com/MassiveDataScope/loom-py/commit/1ff9f0cc05b77aa9b70fcbf798157682979a7ae5))
+
+
+### Bug Fixes
+
+* **devtools:** report an extra this Python is too new for as missing ([#946](https://github.com/MassiveDataScope/loom-py/issues/946)) ([7ac505e](https://github.com/MassiveDataScope/loom-py/commit/7ac505eeebde6c70fc41f891a23bf3775b3dc5cd))
+
 ## [12.0.0](https://github.com/MassiveDataScope/loom-py/compare/v11.1.0...v12.0.0) (2026-12-23)
 
 **Upgrading from 11.x:** every breaking change and what to do is in the [upgrade guide](https://github.com/MassiveDataScope/loom-py/blob/v12.0.0/docs/migration/12.0.md).
