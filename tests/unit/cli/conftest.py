@@ -13,10 +13,13 @@ from pathlib import Path
 from typing import Any, Protocol
 
 import pytest
+import typer
 import uvicorn
 import yaml
 
+from loom.cli.plugins import InstalledCommands
 from loom.core.environment_variables import CONFIG_DIR_VARIABLE, ENVIRONMENT_VARIABLE
+from loom.core.plugins.entrypoints import InstalledEntryPoints
 from tests.helpers.aws_island import FakeAwsIsland
 from tests.helpers.lambda_services import lambda_service
 
@@ -457,3 +460,93 @@ def uvicorn_missing_a_dependency(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     monkeypatch.syspath_prepend(str(tmp_path))
     monkeypatch.delitem(sys.modules, "uvicorn")
     return missing
+
+
+@pytest.fixture
+def plugin_app() -> typer.Typer:
+    """A plugin with one command, ``hello``."""
+    plugin = typer.Typer()
+
+    @plugin.command("hello")
+    def hello() -> None:
+        typer.echo("hello from the plugin")
+
+    return plugin
+
+
+@pytest.fixture
+def unbuildable_app() -> typer.Typer:
+    """A plugin whose command annotates a parameter with a name that does not exist."""
+    plugin = typer.Typer()
+
+    def hello(name: str) -> None:
+        typer.echo(name)
+
+    hello.__annotations__["name"] = "Absent"
+    plugin.command("hello")(hello)
+    return plugin
+
+
+@pytest.fixture
+def loom_app() -> typer.Typer:
+    """A ``loom`` tree with one command and one group of its own, as the real one has."""
+    tree = typer.Typer(no_args_is_help=True)
+
+    @tree.command("check")
+    def check() -> None:
+        typer.echo("checked")
+
+    tree.add_typer(typer.Typer(), name="schema")
+    return tree
+
+
+@pytest.fixture
+def raising_module(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> str:
+    """A module whose import raises the exception the test parametrizes, as source.
+
+    Returns:
+        The module name.
+    """
+    name = "loom_cli_plugin_that_raises"
+    (tmp_path / f"{name}.py").write_text(f"raise {request.param}\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.delitem(sys.modules, name, raising=False)
+    return name
+
+
+class AddCommands(Protocol):
+    def __call__(self, installed: InstalledEntryPoints) -> list[str]: ...
+
+
+@pytest.fixture
+def add_commands(loom_app: typer.Typer) -> AddCommands:
+    """Add the commands of a set of entry points to ``loom_app``, returning the warnings."""
+
+    def _add(installed: InstalledEntryPoints) -> list[str]:
+        warnings: list[str] = []
+        InstalledCommands(installed).add_to(loom_app, warn=warnings.append)
+        return warnings
+
+    return _add
+
+
+@pytest.fixture
+def installed_plugins(tmp_path: Path) -> Path:
+    """A path holding a distribution that registers a working and a broken command.
+
+    Returns:
+        The directory to put on the import path.
+    """
+    (tmp_path / "greet_plugin.py").write_text(
+        "import typer\napp = typer.Typer(help='Say hello.')\n"
+        "@app.command()\ndef hello() -> None:\n    typer.echo('hello')\n"
+    )
+    dist_info = tmp_path / "greet_plugin-1.0.dist-info"
+    dist_info.mkdir()
+    (dist_info / "METADATA").write_text("Metadata-Version: 2.1\nName: greet-plugin\nVersion: 1.0\n")
+    (dist_info / "entry_points.txt").write_text(
+        "[loom.cli.commands]\ngreet = greet_plugin:app\nbroken = greet_plugin:missing\n"
+    )
+    return tmp_path
