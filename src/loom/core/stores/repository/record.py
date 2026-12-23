@@ -211,13 +211,8 @@ class WriteSchema:
     @property
     def create_input_names(self) -> set[str]:
         """Return the columns exposed in a generated create command."""
-        excluded = {
-            name
-            for name, fill in self.creation_fills.items()
-            if fill is not StoreFill.UUID4 or name in self.primary_key.names
-        }
-        excluded.update(name for name, info in self.columns.items() if info.field.derived)
-        return self.columns.keys() - excluded
+        derived = {name for name, info in self.columns.items() if info.field.derived}
+        return self.columns.keys() - self.creation_fills.keys() - derived
 
     def require_columns(self, values: Mapping[str, Any], fills: Mapping[str, StoreFill]) -> None:
         """Refuse required columns supplied by neither the command nor a fill."""
