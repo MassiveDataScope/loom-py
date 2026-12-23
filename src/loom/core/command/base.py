@@ -59,22 +59,29 @@ class _CommandMeta(msgspec.StructMeta):
             if marker is not None:
                 markers[field] = marker
                 if marker.patch:
-                    cls._require_unset_default(field, namespace.setdefault(field, msgspec.UNSET))
+                    namespace[field] = cls._unset_default(
+                        field, namespace.get(field, msgspec.UNSET)
+                    )
         return unresolved
 
     @staticmethod
-    def _require_unset_default(field: str, default: Any) -> None:
-        """Refuse a ``Patch`` default other than ``UNSET``: an update writes it when not sent."""
-        declared = (
-            (default.default, default.default_factory)
-            if isinstance(default, type(msgspec.field()))
-            else (default,)
-        )
-        if any(value not in (msgspec.UNSET, msgspec.NODEFAULT) for value in declared):
+    def _unset_default(field: str, default: Any) -> Any:
+        """Return the ``UNSET`` default of a ``Patch`` field, keeping the name it is encoded with.
+
+        Raises:
+            InvalidValue: When it declares another default, which an update would write.
+        """
+        name = None
+        declared = (default,)
+        if isinstance(default, type(msgspec.field())):
+            name = default.name
+            declared = (default.default, default.default_factory)
+        if any(value is not msgspec.UNSET and value is not msgspec.NODEFAULT for value in declared):
             raise InvalidValue(
                 f"{field}: a Patch field takes no default, because an update would write it "
                 "whenever the client does not send the field. Remove the default."
             )
+        return msgspec.field(default=msgspec.UNSET, name=name)
 
     @staticmethod
     def _refuse_unresolved_fields(

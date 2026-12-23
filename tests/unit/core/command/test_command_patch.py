@@ -70,7 +70,14 @@ class TestPatchCommand:
     def test_a_field_without_another_default_is_accepted(self, default: object) -> None:
         command = Command.define("RenameUser", [("name", Patch[str], default)], module=__name__)
 
-        assert command.__struct_fields__ == ("name",)
+        assert command().name is msgspec.UNSET
+
+    def test_a_field_keeps_the_name_it_is_encoded_with(self) -> None:
+        command = Command.define(
+            "RenameUser", [("name", Patch[str], msgspec.field(name="n"))], module=__name__
+        )
+
+        assert command.from_payload({"n": "Alice"})[0].name == "Alice"
 
     @pytest.mark.parametrize(
         "annotation", ["Patch[MissingLabel]", Patch["MissingLabel"]], ids=["string", "forward-ref"]
