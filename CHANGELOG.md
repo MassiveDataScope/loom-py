@@ -1,5 +1,124 @@
 # Changelog
 
+## [12.0.0](https://github.com/MassiveDataScope/loom-py/compare/v11.1.0...v12.0.0) (2026-12-23)
+
+**Upgrading from 11.x:** every breaking change and what to do is in the [upgrade guide](https://github.com/MassiveDataScope/loom-py/blob/v12.0.0/docs/migration/12.0.md).
+
+
+### ⚠ BREAKING CHANGES
+
+* **stores:** move the ports to loom.core.stores and every backend to loom.stores
+* **stores:** replace the persistence section with stores.settings
+* **stores:** turn cursor paging on by configuring stores.settings.cursors
+* **stores:** pin the transaction isolation of a store with isolation_level
+* **stores:** relations are read-only projections and writes refuse relation values
+* **stores:** store errors name fields and never row values
+* **repository:** one write contract decides what every store writes
+* **core:** Kernel is the only builder of the application core
+* **composition:** compose, check and serve an application through Project
+* **discovery:** find components by scanning app.packages
+* **config:** load every application configuration one way
+* **rest:** application creation goes through configuration
+* **rest:** a generated operation its store cannot serve refuses start-up
+* **rest:** FastAPI and Lambda honour one REST defaults declaration
+* **http:** move auth, errors, CORS and headers to loom.http, and FastAPI to loom.http.fastapi
+* **aws:** build AWS clients from AwsClientConfig behind one aws extra
+* **jobs:** one outcome model and one runner for every job transport
+* **jobs:** rename dispatch to dispatch_after_commit and add dispatch_now
+* **jobs:** discover job callbacks as JobCallback subclasses
+* **celery:** record a rejected job as failed, without requeue
+* **lambda:** settle each SQS message by the outcome of its job
+* **logging:** log with the standard library and name every event loom.*
+* **logging:** security events name the caller by a keyed hash
+* **etl:** loom.etl exports nothing; import each name from its sub-package
+* **etl:** rename checkpoint to temp for the data one step leaves another
+* **etl:** a run takes its attempt as one RunAttempt with a run key
+* **etl:** locate every table through one StorageLocator
+* **etl:** a retried step replaces its fan-in temp instead of adding rows
+* **prefect:** name the run key as the ETL core does and run one at a time per key
+* **testing:** rename the test factories and give each model one repository source
+* **rest:** a deployed application that authenticates declares the routes added by hand
+* **jobs:** a job that declares __retries__ is refused
+* **core:** a Patch field takes no default
+* **sql:** SQL errors and logs hide the values of the query
+* **ai:** a hook or loader that expects run data in an Internal or Computed field is refused
+* require Python 3.12
+
+### Features
+
+* **celery:** record a rejected job as failed, without requeue ([f43bdae](https://github.com/MassiveDataScope/loom-py/commit/f43bdaebeb6c5325db6b64034190eec2505858a1))
+* **cli:** loom deploy verify composes each Lambda function as at start-up ([f43bdae](https://github.com/MassiveDataScope/loom-py/commit/f43bdaebeb6c5325db6b64034190eec2505858a1))
+* **cli:** loom serve starts the application of a configuration directory ([f43bdae](https://github.com/MassiveDataScope/loom-py/commit/f43bdaebeb6c5325db6b64034190eec2505858a1))
+* **config:** find the configuration in LOOM_CONFIG_DIR or ./config ([f43bdae](https://github.com/MassiveDataScope/loom-py/commit/f43bdaebeb6c5325db6b64034190eec2505858a1))
+* **config:** open only the stores and secrets a service declares ([f43bdae](https://github.com/MassiveDataScope/loom-py/commit/f43bdaebeb6c5325db6b64034190eec2505858a1))
+* **discovery:** find components by scanning app.packages ([f43bdae](https://github.com/MassiveDataScope/loom-py/commit/f43bdaebeb6c5325db6b64034190eec2505858a1))
+* **etl:** a loom model is the schema of an ETL table ([f43bdae](https://github.com/MassiveDataScope/loom-py/commit/f43bdaebeb6c5325db6b64034190eec2505858a1))
+* **etl:** a run takes its attempt as one RunAttempt with a run key ([f43bdae](https://github.com/MassiveDataScope/loom-py/commit/f43bdaebeb6c5325db6b64034190eec2505858a1))
+* **etl:** maintenance checkpoints and cleans the Delta log ([f43bdae](https://github.com/MassiveDataScope/loom-py/commit/f43bdaebeb6c5325db6b64034190eec2505858a1))
+* **etl:** one coordinator runs a deployment for any launcher ([f43bdae](https://github.com/MassiveDataScope/loom-py/commit/f43bdaebeb6c5325db6b64034190eec2505858a1))
+* **http:** decide authentication at the matched route ([f43bdae](https://github.com/MassiveDataScope/loom-py/commit/f43bdaebeb6c5325db6b64034190eec2505858a1))
+* **http:** serve and advertise A2A 0.3 ([f43bdae](https://github.com/MassiveDataScope/loom-py/commit/f43bdaebeb6c5325db6b64034190eec2505858a1))
+* **jobs:** discover job callbacks as JobCallback subclasses ([f43bdae](https://github.com/MassiveDataScope/loom-py/commit/f43bdaebeb6c5325db6b64034190eec2505858a1))
+* **jobs:** one outcome model and one runner for every job transport ([f43bdae](https://github.com/MassiveDataScope/loom-py/commit/f43bdaebeb6c5325db6b64034190eec2505858a1))
+* **jobs:** rename dispatch to dispatch_after_commit and add dispatch_now ([f43bdae](https://github.com/MassiveDataScope/loom-py/commit/f43bdaebeb6c5325db6b64034190eec2505858a1))
+* **lambda:** settle each SQS message by the outcome of its job ([f43bdae](https://github.com/MassiveDataScope/loom-py/commit/f43bdaebeb6c5325db6b64034190eec2505858a1))
+* **logging:** publish the log names contract ([f43bdae](https://github.com/MassiveDataScope/loom-py/commit/f43bdaebeb6c5325db6b64034190eec2505858a1))
+* **logging:** security events name the caller by a keyed hash ([f43bdae](https://github.com/MassiveDataScope/loom-py/commit/f43bdaebeb6c5325db6b64034190eec2505858a1))
+* **model:** business keys and derived keys ([f43bdae](https://github.com/MassiveDataScope/loom-py/commit/f43bdaebeb6c5325db6b64034190eec2505858a1))
+* **model:** partial non-unique indexes with __partial_indexes__ ([f43bdae](https://github.com/MassiveDataScope/loom-py/commit/f43bdaebeb6c5325db6b64034190eec2505858a1))
+* **prefect:** name the run key as the ETL core does and run one at a time per key ([f43bdae](https://github.com/MassiveDataScope/loom-py/commit/f43bdaebeb6c5325db6b64034190eec2505858a1))
+* require Python 3.12 ([f43bdae](https://github.com/MassiveDataScope/loom-py/commit/f43bdaebeb6c5325db6b64034190eec2505858a1))
+* **rest:** a deployed application that authenticates declares the routes added by hand ([f43bdae](https://github.com/MassiveDataScope/loom-py/commit/f43bdaebeb6c5325db6b64034190eec2505858a1))
+* **rest:** a generated operation its store cannot serve refuses start-up ([f43bdae](https://github.com/MassiveDataScope/loom-py/commit/f43bdaebeb6c5325db6b64034190eec2505858a1))
+* **rest:** FastAPI and Lambda honour one REST defaults declaration ([f43bdae](https://github.com/MassiveDataScope/loom-py/commit/f43bdaebeb6c5325db6b64034190eec2505858a1))
+* **serverless:** declare every service, queue and job in one section ([f43bdae](https://github.com/MassiveDataScope/loom-py/commit/f43bdaebeb6c5325db6b64034190eec2505858a1))
+* **stores:** create_many skips existing rows by primary or business key ([f43bdae](https://github.com/MassiveDataScope/loom-py/commit/f43bdaebeb6c5325db6b64034190eec2505858a1))
+* **stores:** look up a repository by model or table through RepositoryCatalog ([f43bdae](https://github.com/MassiveDataScope/loom-py/commit/f43bdaebeb6c5325db6b64034190eec2505858a1))
+* **stores:** pin the transaction isolation of a store with isolation_level ([f43bdae](https://github.com/MassiveDataScope/loom-py/commit/f43bdaebeb6c5325db6b64034190eec2505858a1))
+* **stores:** turn cursor paging on by configuring stores.settings.cursors ([f43bdae](https://github.com/MassiveDataScope/loom-py/commit/f43bdaebeb6c5325db6b64034190eec2505858a1))
+* **testing:** build valid test instances with make ([f43bdae](https://github.com/MassiveDataScope/loom-py/commit/f43bdaebeb6c5325db6b64034190eec2505858a1))
+* **testing:** TestApp runs a test on the real composed application ([f43bdae](https://github.com/MassiveDataScope/loom-py/commit/f43bdaebeb6c5325db6b64034190eec2505858a1))
+
+
+### Bug Fixes
+
+* **ai:** a hook or loader that expects run data in an Internal or Computed field is refused ([f43bdae](https://github.com/MassiveDataScope/loom-py/commit/f43bdaebeb6c5325db6b64034190eec2505858a1))
+* **core:** a Patch field takes no default ([f43bdae](https://github.com/MassiveDataScope/loom-py/commit/f43bdaebeb6c5325db6b64034190eec2505858a1))
+* **errors:** loom messages never copy the text of a foreign failure ([f43bdae](https://github.com/MassiveDataScope/loom-py/commit/f43bdaebeb6c5325db6b64034190eec2505858a1))
+* **etl:** a retried step replaces its fan-in temp instead of adding rows ([f43bdae](https://github.com/MassiveDataScope/loom-py/commit/f43bdaebeb6c5325db6b64034190eec2505858a1))
+* **etl:** an attempt that lost its run key starts no other step or write ([f43bdae](https://github.com/MassiveDataScope/loom-py/commit/f43bdaebeb6c5325db6b64034190eec2505858a1))
+* **etl:** chained FromTable.where() calls add their predicates ([f43bdae](https://github.com/MassiveDataScope/loom-py/commit/f43bdaebeb6c5325db6b64034190eec2505858a1))
+* **etl:** ClickHouse sources bind predicate values as parameters ([f43bdae](https://github.com/MassiveDataScope/loom-py/commit/f43bdaebeb6c5325db6b64034190eec2505858a1))
+* **etl:** read DynamoDB numbers of up to 38 digits ([f43bdae](https://github.com/MassiveDataScope/loom-py/commit/f43bdaebeb6c5325db6b64034190eec2505858a1))
+* **jobs:** a job that declares __retries__ is refused ([f43bdae](https://github.com/MassiveDataScope/loom-py/commit/f43bdaebeb6c5325db6b64034190eec2505858a1))
+* **model:** mask secret-named entries in every struct display ([f43bdae](https://github.com/MassiveDataScope/loom-py/commit/f43bdaebeb6c5325db6b64034190eec2505858a1))
+* **sql:** SQL errors and logs hide the values of the query ([f43bdae](https://github.com/MassiveDataScope/loom-py/commit/f43bdaebeb6c5325db6b64034190eec2505858a1))
+* **stores:** store errors name fields and never row values ([f43bdae](https://github.com/MassiveDataScope/loom-py/commit/f43bdaebeb6c5325db6b64034190eec2505858a1))
+
+
+### Performance Improvements
+
+* **etl:** run the step plan once on every Polars write ([f43bdae](https://github.com/MassiveDataScope/loom-py/commit/f43bdaebeb6c5325db6b64034190eec2505858a1))
+
+
+### Code Refactoring
+
+* **aws:** build AWS clients from AwsClientConfig behind one aws extra ([f43bdae](https://github.com/MassiveDataScope/loom-py/commit/f43bdaebeb6c5325db6b64034190eec2505858a1))
+* **composition:** compose, check and serve an application through Project ([f43bdae](https://github.com/MassiveDataScope/loom-py/commit/f43bdaebeb6c5325db6b64034190eec2505858a1))
+* **config:** load every application configuration one way ([f43bdae](https://github.com/MassiveDataScope/loom-py/commit/f43bdaebeb6c5325db6b64034190eec2505858a1))
+* **core:** Kernel is the only builder of the application core ([f43bdae](https://github.com/MassiveDataScope/loom-py/commit/f43bdaebeb6c5325db6b64034190eec2505858a1))
+* **etl:** locate every table through one StorageLocator ([f43bdae](https://github.com/MassiveDataScope/loom-py/commit/f43bdaebeb6c5325db6b64034190eec2505858a1))
+* **etl:** loom.etl exports nothing; import each name from its sub-package ([f43bdae](https://github.com/MassiveDataScope/loom-py/commit/f43bdaebeb6c5325db6b64034190eec2505858a1))
+* **etl:** rename checkpoint to temp for the data one step leaves another ([f43bdae](https://github.com/MassiveDataScope/loom-py/commit/f43bdaebeb6c5325db6b64034190eec2505858a1))
+* **http:** move auth, errors, CORS and headers to loom.http, and FastAPI to loom.http.fastapi ([f43bdae](https://github.com/MassiveDataScope/loom-py/commit/f43bdaebeb6c5325db6b64034190eec2505858a1))
+* **logging:** log with the standard library and name every event loom.* ([f43bdae](https://github.com/MassiveDataScope/loom-py/commit/f43bdaebeb6c5325db6b64034190eec2505858a1))
+* **repository:** one write contract decides what every store writes ([f43bdae](https://github.com/MassiveDataScope/loom-py/commit/f43bdaebeb6c5325db6b64034190eec2505858a1))
+* **rest:** application creation goes through configuration ([f43bdae](https://github.com/MassiveDataScope/loom-py/commit/f43bdaebeb6c5325db6b64034190eec2505858a1))
+* **stores:** move the ports to loom.core.stores and every backend to loom.stores ([f43bdae](https://github.com/MassiveDataScope/loom-py/commit/f43bdaebeb6c5325db6b64034190eec2505858a1))
+* **stores:** relations are read-only projections and writes refuse relation values ([f43bdae](https://github.com/MassiveDataScope/loom-py/commit/f43bdaebeb6c5325db6b64034190eec2505858a1))
+* **stores:** replace the persistence section with stores.settings ([f43bdae](https://github.com/MassiveDataScope/loom-py/commit/f43bdaebeb6c5325db6b64034190eec2505858a1))
+* **testing:** rename the test factories and give each model one repository source ([f43bdae](https://github.com/MassiveDataScope/loom-py/commit/f43bdaebeb6c5325db6b64034190eec2505858a1))
+
 ## [11.1.0](https://github.com/MassiveDataScope/loom-py/compare/v11.0.1...v11.1.0) (2026-12-09)
 
 ### Features
