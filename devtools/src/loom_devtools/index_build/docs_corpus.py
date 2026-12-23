@@ -29,9 +29,10 @@ _ATX_HEADING: Final = re.compile(r"^(?P<marks>#{1,6})[ \t]+(?P<title>.+?)(?:[ \t
 _FENCE: Final = re.compile(r"^ {0,3}(?P<fence>`{3,}(?=[^`]*$)|~{3,})(?P<info>.*)$")
 """A fence line; text after backticks may not hold a backtick, or it is no fence."""
 _LITERAL_INCLUDE: Final = re.compile(
-    r"^(?P<fence>`{3,})\{literalinclude\}[ \t]+(?P<target>\S+)[ \t]*$"
+    r"^ {0,3}(?P<fence>`{3,}|~{3,})\{literalinclude\}[ \t]+(?P<target>\S+)[ \t]*$"
 )
-_DIRECTIVE_OPTION: Final = re.compile(r"^:(?P<name>[\w-]+):[ \t]*(?P<value>.*?)[ \t]*$")
+_BACKTICKS: Final = re.compile(r"`+")
+_DIRECTIVE_OPTION: Final = re.compile(r"^ {0,3}:(?P<name>[\w-]+):[ \t]*(?P<value>.*?)[ \t]*$")
 _RST_ADORNMENT: Final = re.compile(r"^([!-/:-@\[-`{-~])\1+$")
 _NOT_IN_MARKDOWN_ANCHOR: Final = re.compile(r"[^\w\- ]")
 _NOT_IN_RST_ANCHOR: Final = re.compile(r"[^a-z0-9]+")
@@ -110,9 +111,7 @@ class _PageFile:
             fence = directive["fence"]
             options = takewhile(partial(_open_fence_after, fence), lines)
             include = _LiteralInclude.from_options(self._included(directive["target"]), options)
-            yield f"{fence}{include.language}"
-            yield from include.code()
-            yield fence
+            yield from include.fenced_code()
 
     def _included(self, target: str) -> Path:
         """The file *target* names: from ``docs`` when it starts with ``/``, as in Sphinx."""
@@ -141,6 +140,13 @@ class _LiteralInclude:
         if unsupported:
             raise ValueError(f"literalinclude of {source}: unsupported {sorted(unsupported)}")
         return cls(source, options.get("language", ""), options.get("pyobject"))
+
+    def fenced_code(self) -> list[str]:
+        """The code as a Markdown block, its fence longer than any run of backticks inside."""
+        code = self.code()
+        longest = max(map(len, _BACKTICKS.findall("\n".join(code))), default=0)
+        fence = "`" * max(3, longest + 1)
+        return [f"{fence}{self.language}", *code, fence]
 
     def code(self) -> list[str]:
         """The lines of the file, or those of the object, decorators included.

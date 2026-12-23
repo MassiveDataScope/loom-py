@@ -137,6 +137,13 @@ class TestDocsCorpusLiteralIncludes:
         assert section.body.startswith("```\nfrom dataclasses import dataclass\n")
         assert section.body.endswith("    return Order(reference)\n```\n\nText after the file.")
 
+    def test_included_text_keeps_its_own_fences(self, corpus: DocsCorpus) -> None:
+        section = _section(corpus, "guides/includes.md#text-with-a-fence")
+
+        assert section.body == (
+            "````markdown\n```\n# not a heading: inside the included block\n```\n````"
+        )
+
     def test_a_directive_inside_a_code_block_is_text(self, corpus: DocsCorpus) -> None:
         section = _section(corpus, "guides/includes.md#shown-not-included")
 

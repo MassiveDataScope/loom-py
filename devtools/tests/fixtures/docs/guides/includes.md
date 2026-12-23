@@ -22,3 +22,9 @@ Text after the file.
 ```{literalinclude} nowhere.py
 ```
 ````
+
+## Text with a fence
+
+  ~~~{literalinclude} ../_examples/note.txt
+  :language: markdown
+  ~~~
