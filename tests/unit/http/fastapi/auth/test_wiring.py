@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 
 import pytest
 from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
 from loom.core.config.errors import ConfigError
 from loom.core.di.container import LoomContainer
@@ -15,9 +17,9 @@ from loom.http.fastapi._auth.wiring import ResolvedAuth
 from loom.http.fastapi.app import create_app
 from loom.testing import make
 from tests.helpers.authenticators import HeaderAuthenticator, RefusingAuthenticator
-from tests.helpers.composition import NO_DOCS, ProjectFactory
+from tests.helpers.composition import NO_DOCS, ProjectFactory, SignedCursors
 from tests.unit.http.doubles import DeclaredJwt, HmacConfig, JwtSection
-from tests.unit.http.fastapi.auth.doubles import UnresolvedClaimsProject
+from tests.unit.http.fastapi.auth.doubles import HandAdded, UnresolvedClaimsProject
 
 
 class TestJwtClaimSettings:
@@ -109,6 +111,81 @@ class TestDeployedClaims:
         app = create_app(config, environment=environment)
 
         assert isinstance(app, FastAPI)
+
+
+class TestHandAddedRoutes:
+    """A route loom did not mount, in an application that authenticates."""
+
+    @pytest.mark.parametrize(
+        "add",
+        [
+            HandAdded.route,
+            HandAdded.router,
+            HandAdded.prefixed_router,
+            HandAdded.mount,
+            HandAdded.websocket,
+        ],
+        ids=["route", "router", "prefixed-router", "mount", "websocket"],
+    )
+    def test_an_undeclared_one_refuses_a_deployed_start(
+        self, add: Callable[[FastAPI], None], unresolved_claims_project: UnresolvedClaimsProject
+    ) -> None:
+        app = create_app(unresolved_claims_project(unresolved=()), environment="production")
+        add(app)
+
+        with (
+            pytest.raises(ConfigError, match=r"loom\.rest\.E006: .* added by hand at /reports, so"),
+            TestClient(app),
+        ):
+            pass
+
+    @pytest.mark.parametrize(
+        ("environment", "declared", "silenced"),
+        [
+            ("production", ("/reports",), ()),
+            ("production", (), ("loom.rest.E006",)),
+            ("local", (), ()),
+        ],
+        ids=["declared", "silenced", "local"],
+    )
+    def test_one_is_served_where_the_check_does_not_apply(
+        self,
+        environment: str,
+        declared: tuple[str, ...],
+        silenced: tuple[str, ...],
+        unresolved_claims_project: UnresolvedClaimsProject,
+    ) -> None:
+        config = unresolved_claims_project(silenced, (), declared)
+        app = create_app(config, environment=environment)
+        HandAdded.route(app)
+
+        with TestClient(app) as client:
+            assert client.get("/reports").json() == "report"
+
+    def test_one_is_served_by_an_application_that_authenticates_no_one(
+        self, fixture_project: ProjectFactory, signed_cursors: SignedCursors
+    ) -> None:
+        config = fixture_project(
+            rest=NO_DOCS,
+            settings=signed_cursors.settings,
+            sections={
+                "secrets": signed_cursors.secrets,
+                "checks": {"silenced": ["loom.rest.E001"]},
+            },
+        )
+        app = create_app(config, environment="production")
+        HandAdded.route(app)
+
+        with TestClient(app) as client:
+            assert client.get("/reports").json() == "report"
+
+    def test_the_routes_loom_mounts_need_no_declaration(
+        self, unresolved_claims_project: UnresolvedClaimsProject
+    ) -> None:
+        app = create_app(unresolved_claims_project(unresolved=()), environment="production")
+
+        with TestClient(app) as client:
+            assert client.get("/health").status_code == 200
 
 
 class TestBoundAuthenticator:

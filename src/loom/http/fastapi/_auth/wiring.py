@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import inspect
-from collections.abc import Collection
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Self, cast
 
+from fastapi import routing
 from starlette.applications import Starlette
-from starlette.routing import Route
+from starlette.routing import BaseRoute, Route
 
 from loom.core.config.errors import ConfigError
 from loom.core.config.keys import ConfigSection
@@ -19,7 +20,7 @@ from loom.http.auth._jwt import JwtAuthenticator
 from loom.http.auth.abc import Authenticator
 from loom.http.auth.config import JwtAuthConfig, RestAuthConfig
 from loom.http.auth.middleware import AuthenticationMiddleware, RequestCaller
-from loom.rest.checks import AUDIENCE_CHECK, ISSUER_CHECK
+from loom.rest.checks import AUDIENCE_CHECK, HAND_ADDED_ROUTE_CHECK, ISSUER_CHECK
 
 if TYPE_CHECKING:
     from loom.core.checks import CheckRun
@@ -216,3 +217,58 @@ class ResolvedAuth:
                 "claims it carries."
             )
         return cast(Authenticator, self.authenticator)
+
+
+@dataclass(frozen=True, slots=True)
+class HandAddedRoutes:
+    """Tells the routes added by hand to one application from the ones loom mounted.
+
+    Args:
+        mounted: The routes loom mounted, compared by identity.
+        declared: The paths ``app.rest.hand_added_paths`` lists.
+    """
+
+    mounted: tuple[BaseRoute, ...]
+    declared: frozenset[str]
+
+    @classmethod
+    def after_mount(cls, app: Starlette, declared: Collection[str]) -> Self:
+        """Take every route *app* has now as loom's; any later one is added by hand."""
+        return cls(mounted=tuple(app.router.routes), declared=frozenset(declared))
+
+    def undeclared(self, app: Starlette) -> tuple[str, ...]:
+        """Return the sorted paths added by hand to *app* that the configuration does not list."""
+        own = {id(route) for route in self.mounted}
+        added = [route for route in app.router.routes if id(route) not in own]
+        paths = {self._path(route) for route in self._expanded(added)}
+        return tuple(sorted(paths - self.declared))
+
+    def require_declared(self, app: Starlette) -> None:
+        """Refuse an application holding a route added by hand and not declared.
+
+        Raises:
+            ConfigError: When a path added by hand is missing from
+                ``app.rest.hand_added_paths``.
+        """
+        paths = self.undeclared(app)
+        if paths:
+            raise ConfigError(
+                f"{HAND_ADDED_ROUTE_CHECK}: loom does not lock the routes added by hand at "
+                f"{', '.join(paths)}, so they answer without credentials unless their handler "
+                "asks for the caller. Lock each private one with RequestCaller.identity_for, "
+                "then list every path under app.rest.hand_added_paths."
+            )
+
+    @staticmethod
+    def _expanded(routes: Sequence[BaseRoute]) -> Iterable[object]:
+        """Replace each included router by its routes, under the prefix it was included with.
+
+        A FastAPI without ``iter_route_contexts`` copies them into the
+        application as it includes the router, so they are already here.
+        """
+        expand = getattr(routing, "iter_route_contexts", None)
+        return routes if expand is None else expand(routes)
+
+    @staticmethod
+    def _path(route: object) -> str:
+        return str(getattr(route, "path", None) or getattr(route, "host", None) or "/")

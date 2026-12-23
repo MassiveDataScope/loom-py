@@ -19,6 +19,11 @@ Each ``auth`` that ``E001`` reads is judged.
 
 ``loom.rest.E005``: a literal request middleware name has no unique scanned provider.
 
+``loom.rest.E006``: an application that authenticates serves a route added by
+hand that ``app.rest.hand_added_paths`` does not list. Loom locks only the
+routes it mounts. The routes exist once the application is built, so start-up
+judges them and ``loom check`` does not.
+
 ``loom.rest.W002``: a served route answers without credentials and changes
 state. It reads the routes the REST declarations serve: at ``loom check``,
 every served API the configuration deploys, read as start-up reads them, so a
@@ -36,7 +41,7 @@ commands compare the declarations with the interfaces served by every API.
 a writable connection. Only an omitted flag or its safe YAML boolean
 (``readonly: true`` or ``enabled: false``) rules out the finding.
 
-All read the keys as written and resolve no placeholder, so
+All but ``E006`` read the keys as written and resolve no placeholder, so
 ``loom check --deploy`` runs them in CI without the application's secrets. A
 value given by a placeholder is judged as written: ``jwt`` must be a literal
 mapping and ``custom`` the literal ``true``, since a placeholder may resolve
@@ -83,6 +88,9 @@ SELECTOR_CONFLICT_CHECK: Final = f"{_AREA}.E004"
 
 MIDDLEWARE_NAME_CHECK: Final = f"{_AREA}.E005"
 """Id of the check refusing a name with no unique scanned request middleware provider."""
+
+HAND_ADDED_ROUTE_CHECK: Final = f"{_AREA}.E006"
+"""Id of the start-up check refusing a route added by hand that is not declared."""
 
 PUBLIC_WRITE_CHECK: Final = f"{_AREA}.W002"
 """Id of the check warning that a served route changes state without credentials."""
