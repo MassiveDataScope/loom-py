@@ -13,7 +13,8 @@ way:
   test fails, unless the file is in a small allowlist with its
   reason. So does an alias (``import os as o``, ``from os import environ
   as e``) or ``getattr(os, ...)``, which would hide an access from the rule;
-- no source or document names a ``LOOM_*`` variable that loom does not own.
+- no source or document names a ``LOOM_*`` variable that loom does not own,
+  except an upgrade guide that tells how to replace a retired one.
 """
 
 from __future__ import annotations
@@ -47,6 +48,11 @@ _OWNED_ELSEWHERE = {
     "LOOM_PG_IT_URI": "the database loom's own integration tests run against",
     "LOOM_AWS_IT_URL": "the AWS emulator loom's own integration tests run against",
 }
+# LOOM_* names loom no longer reads, which only the upgrade guides name, with what replaced them.
+_RETIRED = {
+    "LOOM_CONFIG": "LOOM_CONFIG_DIR, from 12.0",
+}
+_UPGRADE_GUIDES = _ROOT / "docs" / "migration"
 _ENVIRON = frozenset({"os.environ", "environ"})
 _GETENV = frozenset({"os.getenv", "getenv"})
 
@@ -202,7 +208,7 @@ class TestEnvironmentContainment:
             f"{path.relative_to(_ROOT)}: {name}"
             for path in documents
             for name in set(_LOOM_NAME.findall(path.read_text(encoding="utf-8")))
-            if name not in known
+            if name not in known and not (name in _RETIRED and path.is_relative_to(_UPGRADE_GUIDES))
         )
 
         assert offenders == []
