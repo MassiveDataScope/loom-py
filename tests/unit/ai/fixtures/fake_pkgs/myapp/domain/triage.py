@@ -77,6 +77,21 @@ class RecordReviewedTriage(UseCase[Any, TriageRecorded]):
         return TriageRecorded(triage_id=cmd.interaction_id)
 
 
+class OwnedTriageCommand(Command, frozen=True, kw_only=True):
+    """Command expecting an offered name in a field the run never fills."""
+
+    output: TriageReport
+    subject: Internal[str]
+
+
+@use_case_key("incidents.record_owned_triage")
+class RecordOwnedTriage(UseCase[Any, TriageRecorded]):
+    """Refused: ``subject`` would stay empty."""
+
+    async def execute(self, cmd: OwnedTriageCommand = Input()) -> TriageRecorded:
+        return TriageRecorded(triage_id=cmd.subject)
+
+
 @use_case_key("incidents.record_triage_by_id")
 class RecordTriageById(UseCase[Any, TriageRecorded]):
     """Refused: declares a primitive parameter the run cannot bind."""

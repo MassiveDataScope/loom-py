@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from loom.core.command import Command, Internal
+from loom.core.command import Command, Computed, Internal
 from loom.core.identity import Identity
 from loom.core.use_case import Caller, Input, UseCase
 from loom.core.use_case.keys import use_case_key
@@ -77,6 +77,36 @@ class LoadWithOutput(UseCase[Any, bytes | None]):
     """Refused: ``output`` is offered to hooks, never to loaders."""
 
     async def execute(self, cmd: LoadWithOutputCommand = Input()) -> bytes | None:
+        return None
+
+
+class LoadOwnedThreadCommand(Command, frozen=True, kw_only=True):
+    """Command expecting an offered name in a field the run never fills."""
+
+    conversation_id: str
+    subject: Internal[str]
+
+
+@use_case_key("conversations.load_owned_thread")
+class LoadOwnedThread(UseCase[Any, bytes | None]):
+    """Refused: ``subject`` would stay empty and mix the threads of its owners."""
+
+    async def execute(self, cmd: LoadOwnedThreadCommand = Input()) -> bytes | None:
+        return None
+
+
+class LoadAgentThreadCommand(Command, frozen=True, kw_only=True):
+    """Command expecting an offered name in a computed field with a default."""
+
+    conversation_id: str
+    agent: Computed[str] = ""
+
+
+@use_case_key("conversations.load_agent_thread")
+class LoadAgentThread(UseCase[Any, bytes | None]):
+    """Refused: ``agent`` would keep its default."""
+
+    async def execute(self, cmd: LoadAgentThreadCommand = Input()) -> bytes | None:
         return None
 
 
