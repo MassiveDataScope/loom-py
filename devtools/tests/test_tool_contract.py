@@ -140,6 +140,11 @@ TOOL_CONTRACT: dict[str, Any] = {
                             "title": "Results",
                             "type": "array",
                         },
+                        "jobs_without_service": {
+                            "items": {"type": "string"},
+                            "title": "Jobs Without Service",
+                            "type": "array",
+                        },
                         "errors": {"title": "Errors", "type": "integer"},
                         "warnings": {"title": "Warnings", "type": "integer"},
                         "config_error": {
@@ -155,6 +160,7 @@ TOOL_CONTRACT: dict[str, Any] = {
                         "skipped",
                         "silenced",
                         "results",
+                        "jobs_without_service",
                         "errors",
                         "warnings",
                         "config_error",
@@ -251,20 +257,20 @@ TOOL_CONTRACT: dict[str, Any] = {
                     "type": "object",
                 },
                 "DocumentationSection": {
-                    "description": "A "
-                    "documentation "
-                    "section, "
-                    "whole; the "
-                    "slug is its "
-                    "page path "
-                    "and anchor.",
+                    "description": "A documentation section, whole, with links to the sections "
+                    "right under it.",
                     "properties": {
                         "slug": {"title": "Slug", "type": "string"},
                         "page_title": {"title": "Page Title", "type": "string"},
                         "heading": {"title": "Heading", "type": "string"},
                         "body": {"title": "Body", "type": "string"},
+                        "subsections": {
+                            "items": {"$ref": "#/$defs/SectionLink"},
+                            "title": "Subsections",
+                            "type": "array",
+                        },
                     },
-                    "required": ["slug", "page_title", "heading", "body"],
+                    "required": ["slug", "page_title", "heading", "body", "subsections"],
                     "title": "DocumentationSection",
                     "type": "object",
                 },
@@ -286,6 +292,16 @@ TOOL_CONTRACT: dict[str, Any] = {
                     },
                     "required": ["kind", "message"],
                     "title": "Failure",
+                    "type": "object",
+                },
+                "SectionLink": {
+                    "description": "A documentation section to read with ``docs_get``.",
+                    "properties": {
+                        "slug": {"title": "Slug", "type": "string"},
+                        "heading": {"title": "Heading", "type": "string"},
+                    },
+                    "required": ["slug", "heading"],
+                    "title": "SectionLink",
                     "type": "object",
                 },
             },
@@ -324,10 +340,7 @@ TOOL_CONTRACT: dict[str, Any] = {
         "output": {
             "$defs": {
                 "DocumentationMatch": {
-                    "description": "A documentation "
-                    "section a search "
-                    "found, with an "
-                    "excerpt around "
+                    "description": "A documentation section a search found, with an excerpt around "
                     "the match.",
                     "properties": {
                         "slug": {"title": "Slug", "type": "string"},
@@ -351,6 +364,81 @@ TOOL_CONTRACT: dict[str, Any] = {
             },
             "required": ["version_mismatch", "matches"],
             "title": "DocsSearchResult",
+            "type": "object",
+        },
+    },
+    "docs_get": {
+        "input": {
+            "type": "object",
+            "properties": {
+                "slug": {
+                    "description": "A slug of docs_search, of guides or of subsections.",
+                    "title": "Slug",
+                    "type": "string",
+                }
+            },
+            "required": ["slug"],
+            "title": "docs_getArguments",
+        },
+        "output": {
+            "$defs": {
+                "DocumentationSection": {
+                    "description": "A documentation section, whole, with links to the sections "
+                    "right under it.",
+                    "properties": {
+                        "slug": {"title": "Slug", "type": "string"},
+                        "page_title": {"title": "Page Title", "type": "string"},
+                        "heading": {"title": "Heading", "type": "string"},
+                        "body": {"title": "Body", "type": "string"},
+                        "subsections": {
+                            "items": {"$ref": "#/$defs/SectionLink"},
+                            "title": "Subsections",
+                            "type": "array",
+                        },
+                    },
+                    "required": ["slug", "page_title", "heading", "body", "subsections"],
+                    "title": "DocumentationSection",
+                    "type": "object",
+                },
+                "Failure": {
+                    "description": "Why a tool has no answer, and what to do about it.",
+                    "properties": {
+                        "kind": {
+                            "enum": [
+                                "not_found",
+                                "invalid_version",
+                                "usage_error",
+                                "unexpected_failure",
+                                "timeout",
+                            ],
+                            "title": "Kind",
+                            "type": "string",
+                        },
+                        "message": {"title": "Message", "type": "string"},
+                    },
+                    "required": ["kind", "message"],
+                    "title": "Failure",
+                    "type": "object",
+                },
+                "SectionLink": {
+                    "description": "A documentation section to read with ``docs_get``.",
+                    "properties": {
+                        "slug": {"title": "Slug", "type": "string"},
+                        "heading": {"title": "Heading", "type": "string"},
+                    },
+                    "required": ["slug", "heading"],
+                    "title": "SectionLink",
+                    "type": "object",
+                },
+            },
+            "description": "A documentation section, or not_found.",
+            "properties": {
+                "version_mismatch": {"title": "Version Mismatch", "type": "boolean"},
+                "section": {"anyOf": [{"$ref": "#/$defs/DocumentationSection"}, {"type": "null"}]},
+                "error": {"anyOf": [{"$ref": "#/$defs/Failure"}, {"type": "null"}]},
+            },
+            "required": ["version_mismatch", "section", "error"],
+            "title": "DocsSectionResult",
             "type": "object",
         },
     },
@@ -410,12 +498,19 @@ TOOL_CONTRACT: dict[str, Any] = {
                     "title": "Failure",
                     "type": "object",
                 },
+                "SectionLink": {
+                    "description": "A documentation section to read with ``docs_get``.",
+                    "properties": {
+                        "slug": {"title": "Slug", "type": "string"},
+                        "heading": {"title": "Heading", "type": "string"},
+                    },
+                    "required": ["slug", "heading"],
+                    "title": "SectionLink",
+                    "type": "object",
+                },
                 "UpgradeChange": {
-                    "description": "A breaking or "
-                    "behaviour change of "
-                    "one loom-kernel "
-                    "version, with its "
-                    "migrations.",
+                    "description": "A breaking or behaviour change of one loom-kernel version, "
+                    "with its migrations.",
                     "properties": {
                         "version": {"title": "Version", "type": "string"},
                         "kind": {"title": "Kind", "type": "string"},
@@ -432,12 +527,18 @@ TOOL_CONTRACT: dict[str, Any] = {
                     "type": "object",
                 },
             },
-            "description": "One page of the changes between two loom-kernel "
-            "versions, oldest first.",
+            "description": "One page of the changes between two loom-kernel versions, "
+            "oldest first.\n\n``guides`` are the migration guides of the "
+            "upgrade, the same on every page.",
             "properties": {
                 "version_mismatch": {"title": "Version Mismatch", "type": "boolean"},
                 "from_version": {"title": "From Version", "type": "string"},
                 "to_version": {"title": "To Version", "type": "string"},
+                "guides": {
+                    "items": {"$ref": "#/$defs/SectionLink"},
+                    "title": "Guides",
+                    "type": "array",
+                },
                 "changes": {
                     "items": {"$ref": "#/$defs/UpgradeChange"},
                     "title": "Changes",
@@ -455,6 +556,7 @@ TOOL_CONTRACT: dict[str, Any] = {
                 "version_mismatch",
                 "from_version",
                 "to_version",
+                "guides",
                 "changes",
                 "total",
                 "next_offset",
@@ -535,7 +637,7 @@ TOOL_CONTRACT: dict[str, Any] = {
             "type": "object",
             "properties": {
                 "name": {
-                    "description": "A public qualified name, e.g. loom.etl.Target.",
+                    "description": "A public qualified name, e.g. loom.core.use_case.UseCase.",
                     "title": "Name",
                     "type": "string",
                 }
@@ -557,9 +659,8 @@ TOOL_CONTRACT: dict[str, Any] = {
                     "type": "object",
                 },
                 "ApiSymbol": {
-                    "description": "A public symbol, whole, with "
-                    "what it extends, instantiates "
-                    "and calls and the reverse.",
+                    "description": "A public symbol, whole, with what it extends, instantiates and "
+                    "calls and the reverse.",
                     "properties": {
                         "name": {"title": "Name", "type": "string"},
                         "names": {"items": {"type": "string"}, "title": "Names", "type": "array"},

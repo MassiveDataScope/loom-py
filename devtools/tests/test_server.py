@@ -1,4 +1,4 @@
-"""The MCP server: the seven tools through the real protocol, in memory and over stdio."""
+"""The MCP server: the eight tools through the real protocol, in memory and over stdio."""
 
 from __future__ import annotations
 
@@ -22,6 +22,7 @@ TOOL_NAMES = [
     "check",
     "explain_check",
     "docs_search",
+    "docs_get",
     "upgrade_notes",
     "api_search",
     "api_get",
@@ -34,6 +35,8 @@ CALLS: list[tuple[str, dict[str, Any]]] = [
     ("explain_check", {"check_id": "loom.rest.E001"}),
     ("explain_check", {"check_id": "loom.rest.E999"}),
     ("docs_search", {"query": "audiences"}),
+    ("docs_get", {"slug": "migration/12.0.md#upgrade-to-120"}),
+    ("docs_get", {"slug": "guides/rest.md#nothing"}),
     ("upgrade_notes", {"from_version": "11.1.0"}),
     ("upgrade_notes", {"from_version": "eleven"}),
     ("api_search", {"query": "IntoHistory"}),
@@ -77,7 +80,7 @@ def client(tmp_path: Path, project: Path) -> Client:
 
 
 class TestInMemory:
-    async def test_lists_the_seven_tools_each_with_an_output_schema(self, client: Client) -> None:
+    async def test_lists_the_eight_tools_each_with_an_output_schema(self, client: Client) -> None:
         async with client:
             tools = (await client.list_tools()).tools
 

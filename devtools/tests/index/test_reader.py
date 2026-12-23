@@ -21,6 +21,7 @@ from loom_devtools.index.reader import (
     FullTextSearchUnavailableError,
     IndexSchemaError,
     RelatedSymbols,
+    SectionLink,
     SymbolMatch,
 )
 from loom_devtools.index.schema import META_TABLE, SCHEMA_VERSION, SYMBOLS_FTS_TABLE, MetaKey
@@ -235,6 +236,18 @@ class TestSearchSymbols:
             "loom.etl.IntoHistory.__init__",
         ]
 
+    def test_a_name_in_the_case_of_the_query_beats_the_same_name_in_another(
+        self, tmp_path: Path
+    ) -> None:
+        symbols = SmallIndex()
+        symbols.add_symbol("loom.a.Spec.job", ["loom.a.Spec.job"], kind="variable")
+        symbols.add_symbol("loom.b.Job", ["loom.b.Job"], kind="class", docstring="Work.")
+        index = DevtoolsIndex.open(symbols.write(tmp_path / "index.db"))
+
+        names = [index.search_symbols(query)[0].name for query in ("Job", "job")]
+
+        assert names == ["loom.b.Job", "loom.a.Spec.job"]
+
     def test_a_name_with_underscores_beats_a_docstring_repeating_it(
         self, index: DevtoolsIndex
     ) -> None:
@@ -366,6 +379,71 @@ class TestSymbol:
 
     def test_an_unknown_name_finds_nothing(self, index: DevtoolsIndex) -> None:
         assert index.symbol("loom.etl.Nowhere") is None
+
+
+class TestSection:
+    @pytest.fixture
+    def guide(self, tmp_path: Path) -> DevtoolsIndex:
+        """A page whose sections skip a level, followed by another page."""
+        docs = SmallIndex()
+        for slug, level in [
+            ("a.md#top", 1),
+            ("a.md#early", 3),
+            ("a.md#area", 2),
+            ("a.md#detail", 3),
+            ("a.md#other", 2),
+            ("b.md#next", 2),
+        ]:
+            docs.add_section(slug, "A", slug.partition("#")[2], "Text.", level=level)
+        return DevtoolsIndex.open(docs.write(tmp_path / "index.db"))
+
+    @pytest.mark.parametrize(
+        ("slug", "subsections"),
+        [
+            ("a.md#top", ["a.md#early", "a.md#area", "a.md#other"]),
+            ("a.md#area", ["a.md#detail"]),
+            ("a.md#other", []),
+        ],
+        ids=["a page", "stops at its level", "stops at its page"],
+    )
+    def test_it_links_the_sections_right_under_it(
+        self, guide: DevtoolsIndex, slug: str, subsections: list[str]
+    ) -> None:
+        section = guide.section(slug)
+
+        assert section is not None
+        assert [link.slug for link in section.subsections] == subsections
+
+    def test_an_unknown_slug_finds_nothing(self, guide: DevtoolsIndex) -> None:
+        assert guide.section("a.md#nowhere") is None
+
+
+class TestMigrationGuidesBetween:
+    @pytest.mark.parametrize(
+        ("from_version", "to_version", "versions"),
+        [
+            ("11.1.0", "13.0.0", ["12.0", "13.0"]),
+            ("11.1.0", None, ["12.0"]),
+            ("12.0.0", "12.1.0", []),
+            ("11.1.0", "12.0.0rc1", ["12.0"]),
+        ],
+        ids=["oldest first", "up to the indexed one", "already there", "a candidate"],
+    )
+    def test_it_links_the_first_section_of_each_guide(
+        self, tmp_path: Path, from_version: str, to_version: str | None, versions: list[str]
+    ) -> None:
+        docs = SmallIndex(loom_version="12.0.0")
+        docs.add_section("migration/index.md#guides", "Guides", "Guides", "", level=1)
+        for version in ("13.0", "12.0"):
+            docs.add_section(f"migration/{version}.md#top", version, version, "", level=1)
+            docs.add_section(f"migration/{version}.md#etl", version, "ETL", "")
+        index = DevtoolsIndex.open(docs.write(tmp_path / "index.db"))
+
+        guides = index.migration_guides_between(from_version, to_version)
+
+        assert guides == tuple(
+            SectionLink(f"migration/{version}.md#top", version) for version in versions
+        )
 
 
 class TestSearchDocs:
@@ -501,7 +579,7 @@ class TestPackagedIndex:
         ("query", "first"),
         [
             ("create_app", "create_app"),
-            ("IntoHistory", "loom.etl.IntoHistory"),
+            ("IntoHistory", "loom.etl.declarative.target.IntoHistory"),
             ("job_service", "loom.composition.AppConfig.job_service"),
         ],
     )
@@ -513,7 +591,7 @@ class TestPackagedIndex:
 
     def test_a_reexported_name_resolves_to_its_definition(self) -> None:
         with DevtoolsIndex.packaged() as index:
-            definition = index.symbol("loom.etl.LineageConfig")
+            definition = index.symbol("loom.etl.lineage.LineageConfig")
 
         assert definition is not None
         assert definition.defined_in == "loom.etl.lineage._config.LineageConfig"

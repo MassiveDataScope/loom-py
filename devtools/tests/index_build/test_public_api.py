@@ -554,12 +554,11 @@ class TestPublicApiOnThisRepository:
     @pytest.mark.parametrize(
         ("public_name", "defined_in"),
         [
-            ("loom.etl.LineageConfig", "loom.etl.lineage._config.LineageConfig"),
+            ("loom.etl.lineage.LineageConfig", "loom.etl.lineage._config.LineageConfig"),
             ("loom.streaming.ErrorEnvelope", "loom.streaming.core._errors.ErrorEnvelope"),
             ("loom.composition.SqlWiring", "loom.composition._sql.SqlWiring"),
-            ("loom.prefect.load_flow_config", "loom.prefect._config._load_flow_config"),
         ],
-        ids=["etl", "streaming", "composition", "private alias"],
+        ids=["etl", "streaming", "composition"],
     )
     def test_indexes_reexports_under_their_public_name(
         self, real_api: dict[str, PublicSymbol], public_name: str, defined_in: str
@@ -579,7 +578,6 @@ class TestPublicApiOnThisRepository:
             "loom.testing.LambdaWorker",
             "loom.testing.RepositoryIntegrationHarness",
             "loom.testing.ScenarioDict",
-            "loom.testing.build_repository_harness",
             "loom.celery.create_app",
             "loom.celery.bootstrap_worker",
             "loom.celery.WorkerBootstrapResult",
@@ -588,7 +586,6 @@ class TestPublicApiOnThisRepository:
             "loom.serverless.aws.lambda_.LambdaHandler",
             "loom.serverless.aws.lambda_.LambdaUnservedConfigError",
             "loom.serverless.aws.lambda_.S3Object",
-            "loom.prefect.load_flow_config",
         ]
 
         missing = [name for name in lazy_exports if name not in real_api]
@@ -640,12 +637,11 @@ class TestPublicApiOnThisRepository:
             ("loom.prometheus.scrape_response", "prometheus"),
             ("loom.core.checks.CHECK_ID", None),
             ("loom.etl.testing.loom_polars_runner", "etl-polars"),
-            ("loom.ai.engines.pydantic_ai.extras.a2a.build_a2a_http_client", "ai-a2a"),
+            ("loom.ai.engines.pydantic_ai.extras.a2a.RemoteAgent", "ai-a2a"),
             ("loom.ai.engines.pydantic_ai.providers.bedrock.MODEL_CLASS", "ai-bedrock"),
             ("loom.ai.engines.pydantic_ai.extras.mcp.RequestHookAuth", None),
-            ("loom.etl.LineageConfig", "etl-polars"),
-            ("loom.etl.engines.spark.engine.SparkEtlEngine", "etl-spark"),
-            ("loom.etl.OtelConfig", "etl-polars"),
+            ("loom.etl.lineage.LineageConfig", "etl-polars"),
+            ("loom.etl.engines.spark.engine.SparkETLEngine", "etl-spark"),
             ("loom.core.config.observability.OtelConfig", None),
             ("loom.ai.execution.McpSession", "ai-pydantic"),
             ("loom.ai.abc.McpSession", None),
@@ -658,10 +654,9 @@ class TestPublicApiOnThisRepository:
             "a2a",
             "provider",
             "mcp",
-            "etl root",
+            "etl lineage",
             "spark",
-            "etl reexport",
-            "its core definition",
+            "core config",
             "ai execution reexport",
             "its ai definition",
         ],

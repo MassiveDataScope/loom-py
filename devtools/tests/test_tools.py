@@ -50,6 +50,7 @@ class TestVersionMismatch:
             tools.info(),
             tools.explain_check("loom.rest.E001"),
             tools.docs_search("authentication"),
+            tools.docs_get("guides/rest.md#authentication"),
             tools.upgrade_notes("11.1.0"),
             tools.api_search("IntoHistory"),
             tools.api_get("loom.etl.IntoHistory"),
@@ -97,6 +98,28 @@ class TestSearches:
         ]
 
 
+class TestDocsGet:
+    def test_returns_the_section_whole_with_its_subsections(self, index: DevtoolsIndex) -> None:
+        tools = devtools_tools(index, Path.cwd())
+
+        guide = tools.docs_get("migration/12.0.md#upgrade-to-120").section
+
+        assert guide is not None
+        assert [link.model_dump() for link in guide.subsections] == [
+            {"slug": "migration/12.0.md#stores", "heading": "Stores"}
+        ]
+        stores = tools.docs_get(guide.subsections[0].slug).section
+        assert stores is not None
+        assert (stores.body, stores.subsections) == ("Rename the stores.", [])
+
+    def test_an_unknown_slug_is_a_not_found_answer(self, index: DevtoolsIndex) -> None:
+        found = devtools_tools(index, Path.cwd()).docs_get("guides/rest.md#nothing")
+
+        assert found.section is None
+        assert found.error is not None
+        assert found.error.kind == "not_found"
+
+
 class TestApiGet:
     def test_returns_the_definition_and_its_relations(self, index: DevtoolsIndex) -> None:
         found = devtools_tools(index, Path.cwd()).api_get("loom.etl.IntoHistory")
@@ -124,6 +147,7 @@ class TestUpgradeNotes:
             ("12.0.0", "behaviour", "Logs change level."),
         ]
         assert notes.changes[0].migrations == ["Use loom.names."]
+        assert [guide.slug for guide in notes.guides] == ["migration/12.0.md#upgrade-to-120"]
         assert (notes.to_version, notes.total, notes.next_offset, notes.truncated) == (
             "12.0.0",
             2,
@@ -263,6 +287,7 @@ def _document(results: list[dict[str, Any]], config_error: str | None = None) ->
             "skipped": [],
             "silenced": [],
             "results": results,
+            "jobs_without_service": ["SendInvoice"],
             "errors": len(results),
             "warnings": 0,
             "config_error": config_error,
@@ -283,6 +308,7 @@ class TestCheckReport:
             ["short"],
             False,
         )
+        assert report.jobs_without_service == ["SendInvoice"]
 
     def test_long_texts_and_too_many_results_are_cut_and_marked(self) -> None:
         long_text = "x" * (FINDING_TEXT_LIMIT * 2)

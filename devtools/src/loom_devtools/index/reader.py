@@ -88,6 +88,13 @@ WHERE {SYMBOLS_FTS_TABLE} MATCH :match
 ORDER BY EXISTS (
         SELECT 1 FROM {SYMBOL_NAMES_TABLE} AS named
         WHERE named.symbol_id = symbol.id AND (
+            named.qualified_name = :name
+            OR substr(named.qualified_name, -length(:name) - 1) = '.' || :name
+        )
+    ) DESC,
+    EXISTS (
+        SELECT 1 FROM {SYMBOL_NAMES_TABLE} AS named
+        WHERE named.symbol_id = symbol.id AND (
             lower(named.qualified_name) = lower(:name)
             OR lower(substr(named.qualified_name, -length(:name) - 1)) = lower('.' || :name)
         )
@@ -95,7 +102,10 @@ ORDER BY EXISTS (
     bm25({SYMBOLS_FTS_TABLE}, 10.0, 1.0, 1.0),
     principal.qualified_name
 LIMIT :limit"""
-"""Definitions with a public name ending in the query first, then bm25, names weighing most."""
+"""Definitions with a public name ending in the query first, the same case before any other.
+
+Then bm25, names weighing most.
+"""
 
 _OUTGOING: Final = _related_query(near="source_symbol", far="target_symbol")
 _INCOMING: Final = _related_query(near="target_symbol", far="source_symbol")
@@ -110,6 +120,9 @@ LIMIT :limit"""
 """Sections by bm25, the heading weighing most, then the page title."""
 
 _WORD: Final = re.compile(r"\w")
+
+_MIGRATION_GUIDE: Final = re.compile(r"migration/(?P<version>\d+\.\d+)\.md#")
+"""The start of the slugs of a migration guide, whose page is named after its version."""
 
 _Parameters: TypeAlias = Mapping[str, object] | Sequence[object]
 
@@ -203,13 +216,30 @@ class DocMatch:
 
 
 @dataclass(frozen=True, slots=True)
+class SectionLink:
+    """A documentation section by its *slug*, page path and anchor, and its heading."""
+
+    slug: str
+    heading: str
+
+
+@dataclass(frozen=True, slots=True)
 class DocSection:
-    """A documentation section, whole; *slug* is its page path and anchor."""
+    """A documentation section, whole.
+
+    Args:
+        slug: Its page path and anchor.
+        page_title: The title of its page.
+        heading: Its heading.
+        body: Its text up to the next section, its subsections left out.
+        subsections: The sections right under it, in page order.
+    """
 
     slug: str
     page_title: str
     heading: str
     body: str
+    subsections: tuple[SectionLink, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -314,8 +344,9 @@ class DevtoolsIndex:
         """Public definitions whose names, signature or docstring hold every word of *query*.
 
         When none holds them all and *query* has several words, those holding
-        any of them. A definition with a public name ending in *query* comes first; then
-        bm25 decides, a name weighing more than a signature or a docstring.
+        any of them. A definition with a public name ending in *query* comes first,
+        one written in the same case before the others; then bm25 decides, a
+        name weighing more than a signature or a docstring.
 
         Raises:
             ValueError: *limit* is not between 1 and ``MAX_LIMIT``.
@@ -381,6 +412,41 @@ class DevtoolsIndex:
         with _IndexFile.connect(self.path) as index_file:
             rows = index_file.matching(_SEARCH_DOCS, terms, {"limit": checked_limit})
         return tuple(DocMatch(*row) for row in rows)
+
+    def section(self, slug: str) -> DocSection | None:
+        """The documentation section *slug*, whole, or ``None``."""
+        with _IndexFile.connect(self.path) as index_file:
+            return index_file.section(slug)
+
+    def migration_guides_between(
+        self, from_version: str, to_version: str | None = None
+    ) -> tuple[SectionLink, ...]:
+        """The migration guides an upgrade between two versions goes through, oldest first.
+
+        Each is the first section of its page. A pre-release of a version
+        needs the guide of that version.
+
+        Args:
+            from_version: The version upgraded from.
+            to_version: The version upgraded to, by default the indexed one.
+
+        Raises:
+            packaging.version.InvalidVersion: A version is not a PEP 440 version.
+        """
+        after = Version(from_version)
+        up_to = Version(Version(to_version or self.loom_version).base_version)
+        with _IndexFile.connect(self.path) as index_file:
+            rows = index_file.rows(
+                f"SELECT slug, heading FROM {DOC_SECTIONS_TABLE} "
+                "WHERE slug LIKE 'migration/%' ORDER BY id",
+                (),
+            )
+        guides: dict[Version, SectionLink] = {}
+        for slug, heading in rows:
+            guide = _MIGRATION_GUIDE.match(slug)
+            if guide:
+                guides.setdefault(Version(guide["version"]), SectionLink(slug, heading))
+        return tuple(guides[version] for version in sorted(guides) if after < version <= up_to)
 
     def check_entry(self, check_id: str) -> CheckEntry | None:
         """The deploy check *check_id*, with its documentation section, or ``None``."""
@@ -517,11 +583,34 @@ class _IndexFile:
         )
 
     def section(self, slug: str) -> DocSection | None:
+        """The section *slug* with links to its subsections, or ``None``."""
         found = self.first(
-            f"SELECT slug, page_title, heading, body FROM {DOC_SECTIONS_TABLE} WHERE slug = ?",
+            f"SELECT id, level, page_title, heading, body FROM {DOC_SECTIONS_TABLE} WHERE slug = ?",
             (slug,),
         )
-        return None if found is None else DocSection(*found)
+        if found is None:
+            return None
+        section_id, level, page_title, heading, body = found
+        subsections = self._subsections(slug, section_id, level)
+        return DocSection(slug, page_title, heading, body, subsections)
+
+    def _subsections(self, slug: str, section_id: int, level: int) -> tuple[SectionLink, ...]:
+        """The sections right under *slug*: those below it with no other section in between."""
+        page = slug.partition("#")[0]
+        following = self.rows(
+            f"SELECT slug, heading, level FROM {DOC_SECTIONS_TABLE} "
+            "WHERE id > ? AND substr(slug, 1, instr(slug, '#') - 1) = ? ORDER BY id",
+            (section_id, page),
+        )
+        links: list[SectionLink] = []
+        shallowest: int | None = None
+        for each, heading, each_level in following:
+            if each_level <= level:
+                break
+            if shallowest is None or each_level <= shallowest:
+                links.append(SectionLink(each, heading))
+                shallowest = each_level
+        return tuple(links)
 
 
 def _full_text_terms(query: str) -> tuple[str, ...]:

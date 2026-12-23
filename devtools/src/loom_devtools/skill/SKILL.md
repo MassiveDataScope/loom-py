@@ -18,9 +18,10 @@ server, which answers for that exact version and works offline.
 | `api_search` | Find a public symbol by name or text. |
 | `api_get` | Read a symbol's signature, docstring, module, the extra it needs and its relations. |
 | `docs_search` | Search the documentation of the installed version (configuration keys, guides). |
+| `docs_get` | Read a section whole, by the slug `docs_search` or `upgrade_notes` gives. |
 | `check` | Run `loom check --deploy --format json` and get its findings. |
 | `explain_check` | Read what a check id means and how to fix it. |
-| `upgrade_notes` | List the breaking and behaviour changes between two versions, with their migrations. |
+| `upgrade_notes` | List the breaking and behaviour changes between two versions, and the migration guides that say how to apply them. |
 
 If `info` reports that the loom-kernel and loom-devtools versions differ, the
 answers describe the wrong version: align them (`loom-devtools` is pinned to
@@ -42,7 +43,8 @@ the same version as `loom-kernel`) before trusting `api_get` or
    `explain_check` before changing anything. A worker, ETL or streaming
    configuration passes `--skip app.rest`. The command needs the `cli` extra.
 6. When the project moves to another loom version, read `upgrade_notes`
-   between the two versions first and apply each migration it lists.
+   between the two versions first, then read each of its `guides` with
+   `docs_get`, following `subsections` for the areas the project uses.
 
 ## Use cases, rules and computes
 

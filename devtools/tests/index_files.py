@@ -125,8 +125,10 @@ class SmallIndex:
             docs_slug,
         )
 
-    def add_section(self, slug: str, page_title: str, heading: str, body: str) -> None:
-        """Add a documentation section of level 2."""
+    def add_section(
+        self, slug: str, page_title: str, heading: str, body: str, *, level: int = 2
+    ) -> None:
+        """Add a documentation section, after the ones already added."""
         self._section_count += 1
         self._add(
             f"INSERT INTO {DOC_SECTIONS_TABLE} VALUES (?, ?, ?, ?, ?, ?)",
@@ -134,7 +136,7 @@ class SmallIndex:
             slug,
             page_title,
             heading,
-            2,
+            level,
             body,
         )
 

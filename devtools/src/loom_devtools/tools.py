@@ -1,4 +1,4 @@
-"""DevtoolsTools: the seven MCP tools of loom-devtools, one method each.
+"""DevtoolsTools: the eight MCP tools of loom-devtools, one method each.
 
 The output models are the tools' contract: their names, fields and the JSON
 schemas they produce are stable, and changing them is a breaking change.
@@ -86,6 +86,7 @@ class CheckReport(_Output):
     skipped: list[CheckSkip]
     silenced: list[str]
     results: list[CheckFinding]
+    jobs_without_service: list[str]
     errors: int
     warnings: int
     config_error: str | None
@@ -115,6 +116,7 @@ class CheckReport(_Output):
                 )
                 for result in listed
             ],
+            jobs_without_service=list(document.jobs_without_service),
             errors=document.errors,
             warnings=document.warnings,
             config_error=config_error[:CONFIG_ERROR_LIMIT] or None,
@@ -133,13 +135,21 @@ class CheckOutcome(_Output):
     error: Failure | None
 
 
+class SectionLink(_Output):
+    """A documentation section to read with ``docs_get``."""
+
+    slug: str
+    heading: str
+
+
 class DocumentationSection(_Output):
-    """A documentation section, whole; the slug is its page path and anchor."""
+    """A documentation section, whole, with links to the sections right under it."""
 
     slug: str
     page_title: str
     heading: str
     body: str
+    subsections: list[SectionLink]
 
 
 class CheckDescription(_Output):
@@ -178,6 +188,14 @@ class DocsSearchResult(_Output):
     matches: list[DocumentationMatch]
 
 
+class DocsSectionResult(_Output):
+    """A documentation section, or not_found."""
+
+    version_mismatch: bool
+    section: DocumentationSection | None
+    error: Failure | None
+
+
 class UpgradeChange(_Output):
     """A breaking or behaviour change of one loom-kernel version, with its migrations."""
 
@@ -206,11 +224,15 @@ class UpgradeChange(_Output):
 
 
 class UpgradeNotes(_Output):
-    """One page of the changes between two loom-kernel versions, oldest first."""
+    """One page of the changes between two loom-kernel versions, oldest first.
+
+    ``guides`` are the migration guides of the upgrade, the same on every page.
+    """
 
     version_mismatch: bool
     from_version: str
     to_version: str
+    guides: list[SectionLink]
     changes: list[UpgradeChange]
     total: int
     next_offset: int | None
@@ -343,6 +365,28 @@ class DevtoolsTools:
             matches=[DocumentationMatch.model_validate(match) for match in matches],
         )
 
+    def docs_get(
+        self,
+        slug: Annotated[
+            str, Field(description="A slug of docs_search, of guides or of subsections.")
+        ],
+    ) -> DocsSectionResult:
+        """A documentation section, whole, with the slugs of the sections right under it."""
+        section = self.index.section(slug)
+        if section is None:
+            return DocsSectionResult(
+                version_mismatch=self._has_version_mismatch,
+                section=None,
+                error=self._describe_not_found(
+                    f"documentation section {slug}", "find its slug with docs_search"
+                ),
+            )
+        return DocsSectionResult(
+            version_mismatch=self._has_version_mismatch,
+            section=DocumentationSection.model_validate(section),
+            error=None,
+        )
+
     def upgrade_notes(
         self,
         from_version: Annotated[str, Field(description="The version upgraded from, e.g. 11.1.0.")],
@@ -352,15 +396,17 @@ class DevtoolsTools:
         offset: Annotated[int, Field(ge=0, description="Changes to skip, from next_offset.")] = 0,
         limit: Annotated[int, Field(ge=1, le=MAX_LIMIT, description="Most changes.")] = 20,
     ) -> UpgradeNotes:
-        """Breaking and behaviour changes after one version, with their migrations, paged."""
+        """Changes after one version, paged, and the migration guides to read with docs_get."""
         up_to = to_version or self.index.loom_version
         try:
             changes = self.index.changes_between(from_version, up_to)
+            guides = self.index.migration_guides_between(from_version, up_to)
         except InvalidVersion as exc:
             return UpgradeNotes(
                 version_mismatch=self._has_version_mismatch,
                 from_version=from_version,
                 to_version=up_to,
+                guides=[],
                 changes=[],
                 total=0,
                 next_offset=None,
@@ -374,6 +420,7 @@ class DevtoolsTools:
             version_mismatch=self._has_version_mismatch,
             from_version=from_version,
             to_version=up_to,
+            guides=[SectionLink.model_validate(guide) for guide in guides],
             changes=page,
             total=len(changes),
             next_offset=end if end < len(changes) else None,
@@ -396,7 +443,9 @@ class DevtoolsTools:
 
     def api_get(
         self,
-        name: Annotated[str, Field(description="A public qualified name, e.g. loom.etl.Target.")],
+        name: Annotated[
+            str, Field(description="A public qualified name, e.g. loom.core.use_case.UseCase.")
+        ],
     ) -> ApiSymbolResult:
         """Signature, docstring, module, required extra and relations of a public symbol."""
         definition = self.index.symbol(name)

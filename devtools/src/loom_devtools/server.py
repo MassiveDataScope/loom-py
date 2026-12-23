@@ -40,6 +40,7 @@ def build_server(tools: DevtoolsTools) -> MCPServer:
         tools.check,
         tools.explain_check,
         tools.docs_search,
+        tools.docs_get,
         tools.upgrade_notes,
         tools.api_search,
         tools.api_get,

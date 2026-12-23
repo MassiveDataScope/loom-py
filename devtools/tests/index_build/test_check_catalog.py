@@ -16,7 +16,9 @@ REPOSITORY = Path(__file__).resolve().parents[3]
 CURRENT_CHECK_IDS = [
     "loom.audit.W001",
     "loom.config.W001",
+    "loom.config.W002",
     "loom.cursors.E001",
+    "loom.cursors.E002",
     "loom.discovery.W001",
     "loom.logger.E001",
     "loom.logger.E002",
@@ -25,8 +27,16 @@ CURRENT_CHECK_IDS = [
     "loom.rest.E003",
     "loom.rest.E004",
     "loom.rest.E005",
+    "loom.rest.E006",
     "loom.rest.W001",
     "loom.rest.W002",
+    "loom.rest.W003",
+    "loom.rest.W004",
+    "loom.rest.W005",
+    "loom.secrets.E002",
+    "loom.secrets.E003",
+    "loom.secrets.E004",
+    "loom.secrets.W001",
 ]
 """Every check id of this repository, from its ``*_CHECK`` constants.
 

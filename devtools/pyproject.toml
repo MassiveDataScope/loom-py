@@ -106,6 +106,8 @@ select = [
     "SIM",
     "TID251",
 ]
+# As in the root: pydantic reads these aliases, and a type statement would rename their schemas.
+ignore = ["UP040"]
 
 [tool.ruff.lint.flake8-tidy-imports.banned-api]
 "unittest.mock".msg = "Double a port of ours instead (clean-code testing.md §3)."

@@ -45,6 +45,8 @@ def small_index() -> SmallIndex:
     index.add_section(
         "guides/rest.md#authentication", "REST", "Authentication", "JWT keys and audiences."
     )
+    index.add_section("migration/12.0.md#upgrade-to-120", "Upgrade", "Upgrade to 12.0", "", level=1)
+    index.add_section("migration/12.0.md#stores", "Upgrade", "Stores", "Rename the stores.")
     index.add_check(
         "loom.rest.E001",
         summary="REST needs authentication.",
