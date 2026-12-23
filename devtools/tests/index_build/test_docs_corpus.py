@@ -50,6 +50,7 @@ class TestDocsCorpusPages:
     def test_reads_markdown_and_restructuredtext_pages(self, corpus: DocsCorpus) -> None:
         assert {section.slug.split("#")[0] for section in corpus.sections} == {
             "guides/fences.md",
+            "guides/includes.md",
             "guides/jobs.md",
             "guides/setup.md",
             "reference/checks.rst",
@@ -120,6 +121,54 @@ class TestDocsCorpusMarkdown:
         )
 
 
+class TestDocsCorpusLiteralIncludes:
+    def test_an_object_is_included_with_its_decorators(self, corpus: DocsCorpus) -> None:
+        section = _section(corpus, "guides/includes.md#one-object")
+
+        assert section.body == (
+            "```python\n@dataclass(frozen=True)\nclass Order:\n"
+            "    # not a heading: a comment of the example\n    reference: str\n```\n\n"
+            "The order is immutable."
+        )
+
+    def test_a_file_is_included_whole(self, corpus: DocsCorpus) -> None:
+        section = _section(corpus, "guides/includes.md#whole-file")
+
+        assert section.body.startswith("```\nfrom dataclasses import dataclass\n")
+        assert section.body.endswith("    return Order(reference)\n```\n\nText after the file.")
+
+    def test_included_text_keeps_its_own_fences(self, corpus: DocsCorpus) -> None:
+        section = _section(corpus, "guides/includes.md#text-with-a-fence")
+
+        assert section.body == (
+            "````markdown\n```\n# not a heading: inside the included block\n```\n````"
+        )
+
+    def test_a_directive_inside_a_code_block_is_text(self, corpus: DocsCorpus) -> None:
+        section = _section(corpus, "guides/includes.md#shown-not-included")
+
+        assert section.body == "````markdown\n```{literalinclude} nowhere.py\n```\n````"
+
+    @pytest.mark.parametrize(
+        ("option", "message"),
+        [
+            pytest.param(":pyobject: Invoice", "defines no top-level Invoice", id="no-object"),
+            pytest.param(":lines: 1-3", "unsupported \\['lines'\\]", id="unsupported-option"),
+        ],
+    )
+    def test_an_include_it_cannot_reproduce_stops_the_build(
+        self, tmp_path: Path, option: str, message: str
+    ) -> None:
+        (tmp_path / "orders.py").write_text("class Order: ...\n", encoding="utf-8")
+        page = f"# Page\n\n```{{literalinclude}} orders.py\n{option}\n```\n"
+        (tmp_path / "page.md").write_text(page, encoding="utf-8")
+        _git(tmp_path, "init", "-q")
+        _git(tmp_path, "add", "-A")
+
+        with pytest.raises(ValueError, match=message):
+            DocsCorpus.read(tmp_path)
+
+
 class TestDocsCorpusRestructuredText:
     def test_levels_follow_the_order_in_which_adornments_appear(self, corpus: DocsCorpus) -> None:
         sections = [s for s in corpus.sections if s.slug.startswith("reference/checks.rst")]
@@ -155,6 +204,13 @@ class TestDocsCorpusOfTheRepository:
         slugs = [section.slug for section in DocsCorpus.read(REPOSITORY_DOCS).sections]
 
         assert len(slugs) == len(set(slugs))
+
+    def test_a_guide_carries_the_code_of_its_examples(self) -> None:
+        corpus = DocsCorpus.read(REPOSITORY_DOCS)
+
+        section = _section(corpus, "guides/ports-and-adapters.md#ports-in-use-case-constructors")
+
+        assert "```python\nclass InvoiceNotifier(Protocol):" in section.body
 
     def test_leaves_out_the_excluded_architecture_directory(self) -> None:
         sections = DocsCorpus.read(REPOSITORY_DOCS).sections
