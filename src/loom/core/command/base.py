@@ -9,7 +9,7 @@ import msgspec
 
 from loom.core.command.field import CommandField
 from loom.core.command.introspection import CommandFields
-from loom.core.errors import BoundaryValidationError, InvalidType
+from loom.core.errors import BoundaryValidationError, InvalidType, InvalidValue
 from loom.core.model import loom_type_of
 from loom.core.model.class_store import stored_on_class
 from loom.core.model.inference import ClassAnnotations
@@ -40,9 +40,12 @@ class _CommandMeta(msgspec.StructMeta):
             markers.update(getattr(base, "__command_fields__", {}))
         return markers
 
-    @staticmethod
+    @classmethod
     def _resolve_markers(
-        annotations: ClassAnnotations, namespace: dict[str, Any], markers: dict[str, CommandField]
+        cls,
+        annotations: ClassAnnotations,
+        namespace: dict[str, Any],
+        markers: dict[str, CommandField],
     ) -> dict[str, Exception]:
         unresolved: dict[str, Exception] = {}
         for field, raw in annotations.hints.items():
@@ -56,8 +59,29 @@ class _CommandMeta(msgspec.StructMeta):
             if marker is not None:
                 markers[field] = marker
                 if marker.patch:
-                    namespace.setdefault(field, msgspec.UNSET)
+                    namespace[field] = cls._unset_default(
+                        field, namespace.get(field, msgspec.UNSET)
+                    )
         return unresolved
+
+    @staticmethod
+    def _unset_default(field: str, default: Any) -> Any:
+        """Return the ``UNSET`` default of a ``Patch`` field, keeping the name it is encoded with.
+
+        Raises:
+            InvalidValue: When it declares another default, which an update would write.
+        """
+        name = None
+        declared: tuple[Any, ...] = (default,)
+        if isinstance(default, type(msgspec.field())):
+            name = default.name
+            declared = (default.default, default.default_factory)
+        if any(value is not msgspec.UNSET and value is not msgspec.NODEFAULT for value in declared):
+            raise InvalidValue(
+                f"{field}: a Patch field takes no default, because an update would write it "
+                "whenever the client does not send the field. Remove the default."
+            )
+        return msgspec.field(default=msgspec.UNSET, name=name)
 
     @staticmethod
     def _refuse_unresolved_fields(

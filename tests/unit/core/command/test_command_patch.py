@@ -8,7 +8,7 @@ import msgspec
 import pytest
 
 from loom.core.command import Command, Computed, Internal, Patch
-from loom.core.errors import InvalidType
+from loom.core.errors import InvalidType, InvalidValue
 from loom.testing import make
 
 
@@ -52,6 +52,32 @@ class TestPatchCommand:
         assert cmd.name is msgspec.UNSET
         assert cmd.tenant_id == 0
         assert fields_set == frozenset()
+
+    @pytest.mark.parametrize(
+        "default",
+        [None, "Alice", msgspec.field(default=None), msgspec.field(default_factory=str)],
+        ids=["none", "value", "field-default", "field-factory"],
+    )
+    def test_a_default_is_refused_at_definition(self, default: object) -> None:
+        with pytest.raises(InvalidValue, match="name: a Patch field takes no default"):
+            Command.define("RenameUser", [("name", Patch[str], default)], module=__name__)
+
+    @pytest.mark.parametrize(
+        "default",
+        [msgspec.UNSET, msgspec.field(default=msgspec.UNSET), msgspec.field(name="n")],
+        ids=["unset", "field-unset", "field-name"],
+    )
+    def test_a_field_without_another_default_is_accepted(self, default: object) -> None:
+        command = Command.define("RenameUser", [("name", Patch[str], default)], module=__name__)
+
+        assert command().name is msgspec.UNSET
+
+    def test_a_field_keeps_the_name_it_is_encoded_with(self) -> None:
+        command = Command.define(
+            "RenameUser", [("name", Patch[str], msgspec.field(name="n"))], module=__name__
+        )
+
+        assert command.from_payload({"n": "Alice"})[0].name == "Alice"
 
     @pytest.mark.parametrize(
         "annotation", ["Patch[MissingLabel]", Patch["MissingLabel"]], ids=["string", "forward-ref"]
