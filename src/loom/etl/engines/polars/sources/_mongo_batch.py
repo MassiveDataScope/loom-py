@@ -322,7 +322,10 @@ class _CanonicalValuePlan:
 
         Returns:
             The date for a date target at UTC midnight, the ticks for other targets,
-            or None when the value does not fit.
+            or None when the target cannot hold the value.
+
+        Raises:
+            OverflowError: When the UTC datetime is out of range.
         """
         utc = (
             value.replace(tzinfo=datetime.UTC)
