@@ -1,0 +1,9 @@
+{
+  "name": "loom-devtools-codegraph",
+  "private": true,
+  "description": "Pins the CodeGraph CLI that devtools/scripts/build-index.sh runs over a clean copy of src/",
+  "license": "Apache-2.0",
+  "dependencies": {
+    "@colbymchenry/codegraph": "0.9.3"
+  }
+}
