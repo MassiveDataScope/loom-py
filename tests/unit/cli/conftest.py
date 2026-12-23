@@ -16,6 +16,7 @@ import pytest
 import typer
 import uvicorn
 import yaml
+from typer.core import TyperCommand
 
 from loom.cli.plugins import InstalledCommands
 from loom.core.environment_variables import CONFIG_DIR_VARIABLE, ENVIRONMENT_VARIABLE
@@ -484,6 +485,14 @@ def unbuildable_app() -> typer.Typer:
 
     hello.__annotations__["name"] = "Absent"
     plugin.command("hello")(hello)
+    return plugin
+
+
+@pytest.fixture
+def standalone_app() -> typer.Typer:
+    """A plugin whose class builds one command but cannot hold it as a group."""
+    plugin = typer.Typer(cls=TyperCommand)  # type: ignore[arg-type]
+    plugin.command("hello")(lambda: None)
     return plugin
 
 

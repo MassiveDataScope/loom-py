@@ -133,6 +133,16 @@ class TestInstalledCommands:
         ]
         assert runner.invoke(loom_app, ["check"]).stdout == "checked\n"
 
+    def test_a_plugin_that_only_builds_as_a_standalone_command_is_skipped(
+        self, loom_app: typer.Typer, standalone_app: typer.Typer, add_commands: AddCommands
+    ) -> None:
+        installed = InstalledEntryPoints([LoadedEntryPoint("odd", COMMANDS_GROUP, standalone_app)])
+
+        warnings = add_commands(installed)
+
+        assert len(warnings) == 1
+        assert runner.invoke(loom_app, ["check"]).stdout == "checked\n"
+
     def test_a_malformed_entry_point_is_skipped_showing_it_as_written(
         self, add_commands: AddCommands
     ) -> None:

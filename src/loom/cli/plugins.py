@@ -79,7 +79,7 @@ class InstalledCommands:
 
     @staticmethod
     def _load(entry: EntryPoint) -> typer.Typer:
-        """Import the app *entry* names and build its commands.
+        """Import the app *entry* names and build it as a subcommand.
 
         What the module prints goes to stderr.
 
@@ -91,7 +91,9 @@ class InstalledCommands:
             with redirect_stdout(sys.stderr):
                 loaded = entry.load()
                 if isinstance(loaded, typer.Typer):
-                    get_command(loaded)
+                    parent = typer.Typer()
+                    parent.add_typer(loaded, name=entry.name)
+                    get_command(parent)
                     return loaded
         except ModuleNotFoundError as exc:
             missing = MissingDependency.from_import_error(exc, entry)

@@ -88,3 +88,5 @@ With that package installed, `loom greet --help` runs the plugin and
   the module and, when the metadata says, the extra that installs it), the object
   is not a `typer.Typer`, or its commands cannot be built, such as a parameter
   annotated with a name imported only under `TYPE_CHECKING`.
+- The help text of a plugin is not checked: text with malformed Rich markup makes
+  `loom --help` fail, while the commands themselves keep working.
