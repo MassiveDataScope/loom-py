@@ -629,6 +629,20 @@ class TestDeployManifest:
         warned = [line for line in result.stdout.splitlines() if "runs the job" in line]
         assert warned == ["WARNING no service runs the job AuditOrder"]
 
+    def test_the_json_check_lists_a_job_no_service_runs(
+        self, project: Project, declare: Declare
+    ) -> None:
+        root = project(declare(None, None, _SENDING_JOBS_SOURCE), _RECEIPTS_QUEUE)
+
+        result = runner.invoke(
+            app, ["check", "--deploy", "--env", "production", "--format", "json", str(root)]
+        )
+
+        document = json.loads(result.stdout)
+        assert (result.exit_code, document["errors"]) == (0, 0)
+        assert document["warnings"] == len(document["results"])
+        assert document["jobs_without_service"] == ["AuditOrder"]
+
     def test_an_event_service_lists_the_queues_its_job_sends_to(
         self, project: Project, declare: Declare
     ) -> None:
