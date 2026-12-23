@@ -28,23 +28,35 @@ version than the installed one: align both packages (`loom-devtools` is pinned t
 the same version as `loom-kernel`) before trusting `api_get` or
 `docs_search`.
 
+## Recipes
+
+Before you write one of these, read its recipe with `docs_get`. It is a whole
+example, code, test and project setup, that loom's own tests run. Adapt it, and
+look up only what it does not cover.
+
+| To write | Read |
+|---|---|
+| A use case, with computes, rules and its test | `recipes/use-case.md#use-case-recipe` |
+| An ETL step or pipeline, and its test | `recipes/etl-step.md#etl-step-recipe` |
+
 ## Workflow
 
 1. Start with `info`. Note the version and the extras: an API that needs a
    missing extra is not available until the project installs it.
-2. Before using a loom symbol you have not seen in this project, look it up
-   with `api_search` and read it with `api_get`. Names change between major
-   versions; do not write an import from memory.
-3. Before writing a configuration key, find it with `docs_search`. Do not
+2. Read the recipe of what you are about to write, if there is one.
+3. Before using a loom symbol that neither the recipe nor this project shows,
+   look it up with `api_search` and read it with `api_get`. Names change between
+   major versions; do not write an import from memory.
+4. Before writing a configuration key, find it with `docs_search`. Do not
    invent keys or sections.
-4. Write the code, following the criteria below.
-5. Run `loom check --deploy --format json` (the `check` tool) and fix what it
+5. Write the code, following the criteria below.
+6. Run `loom check --deploy --format json` (the `check` tool) and fix what it
    reports, repeating until no error remains. Read a finding with
    `explain_check` before changing anything. A worker, ETL or streaming
    configuration passes `--skip app.rest`. A job in `jobs_without_service` is
    one that no declared service runs: add it to a service unless another
    deployment runs it. The command needs the `cli` extra.
-6. When the project moves to another loom version, read `upgrade_notes`
+7. When the project moves to another loom version, read `upgrade_notes`
    between the two versions first, then read each of its `guides` with
    `docs_get`, following `subsections` for the areas the project uses.
 

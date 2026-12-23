@@ -62,6 +62,13 @@ Companion demo application:
 
 .. toctree::
    :maxdepth: 2
+   :caption: Recipes
+
+   recipes/use-case
+   recipes/etl-step
+
+.. toctree::
+   :maxdepth: 2
    :caption: Guides
 
    guides/ports-and-adapters
