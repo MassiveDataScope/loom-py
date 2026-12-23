@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from functools import partial, wraps
 from typing import (
@@ -83,12 +83,14 @@ class _TransactionalCall:
             )
         return session_manager
 
-    def post_commit_hooks(self) -> Iterator[SupportsPostCommit]:
-        """Yield the owner, then its attributes, that react to a committed transaction."""
+    def post_commit_hooks(self) -> tuple[SupportsPostCommit, ...]:
+        """Return the owner, then its attributes, that react to a committed transaction."""
         dependencies = (value for value in vars(self.owner).values() if value is not self.owner)
-        for candidate in (self.owner, *dependencies):
-            if isinstance(candidate, SupportsPostCommit):
-                yield candidate
+        return tuple(
+            candidate
+            for candidate in (self.owner, *dependencies)
+            if isinstance(candidate, SupportsPostCommit)
+        )
 
 
 def transactional(

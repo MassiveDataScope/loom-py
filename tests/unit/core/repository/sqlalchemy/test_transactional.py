@@ -9,7 +9,7 @@ from sqlalchemy import DateTime  # noqa: F401
 from loom.core.stores.repository import CursorCodec
 from loom.core.stores.repository.mutation import MutationEvent
 from loom.core.stores.uow.scope import InvocationScope
-from loom.stores.sqlalchemy.event import SqlalchemyKey
+from loom.stores.sqlalchemy.event import SqlalchemyEvent, SqlalchemyKey
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.transactional import transactional
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWork
@@ -59,6 +59,17 @@ class TestTransactionalDecorator:
         caplog.set_level("INFO")
         await transactional(partial(run))(_NestedService(mock_session_manager))
         assert vars(caplog.records[-1])[SqlalchemyKey.METHOD] == "run"
+
+    async def test_a_joined_call_is_logged_by_its_owner_and_method(
+        self, mock_session_manager: Any, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        caplog.set_level("DEBUG")
+        await _NestedService(mock_session_manager).outer()
+        assert [
+            (vars(record)[SqlalchemyKey.OWNER], vars(record)[SqlalchemyKey.METHOD])
+            for record in caplog.records
+            if record.msg == SqlalchemyEvent.TRANSACTION_SESSION_REUSED
+        ] == [("_NestedService", "inner")]
 
     async def test_transaction_commit_and_post_commit_hook(
         self,
