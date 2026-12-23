@@ -60,6 +60,15 @@ class TestReleasePleaseWritesTheRelease:
         version = (ROOT / "version.txt").read_text(encoding="utf-8").strip()
         assert manifest == {".": version}
 
+    def test_the_claude_plugin_carries_the_version_of_the_release(self) -> None:
+        """Claude Code updates an installed plugin only when its version changes."""
+        [plugin] = RELEASE_CONFIG["packages"]["."]["extra-files"]
+        manifest = json.loads((ROOT / plugin["path"]).read_text(encoding="utf-8"))
+        version = (ROOT / "version.txt").read_text(encoding="utf-8").strip()
+
+        assert (plugin["type"], plugin["jsonpath"]) == ("json", "$.version")
+        assert manifest["version"] == version
+
     def test_tags_are_plain_versions(self) -> None:
         config = RELEASE_CONFIG
         assert config["include-component-in-tag"] is False

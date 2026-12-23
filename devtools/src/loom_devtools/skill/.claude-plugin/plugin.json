@@ -1,0 +1,32 @@
+{
+  "name": "loom",
+  "version": "12.1.0",
+  "description": "Write, review and migrate loom-kernel code with the API, documentation and deploy checks of the installed version",
+  "author": {
+    "name": "MassiveDataScope",
+    "url": "https://github.com/MassiveDataScope"
+  },
+  "homepage": "https://loom-py.readthedocs.io/en/latest/guides/devtools.html",
+  "repository": "https://github.com/MassiveDataScope/loom-py",
+  "license": "Apache-2.0",
+  "keywords": [
+    "loom-kernel",
+    "python",
+    "mcp",
+    "etl",
+    "fastapi"
+  ],
+  "documentationUrl": "https://loom-py.readthedocs.io/en/latest/guides/devtools.html",
+  "supportUrl": "https://github.com/MassiveDataScope/loom-py/issues",
+  "mcpServers": {
+    "loom": {
+      "command": "uv",
+      "args": [
+        "run",
+        "loom",
+        "devtools",
+        "mcp"
+      ]
+    }
+  }
+}

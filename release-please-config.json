@@ -7,7 +7,14 @@
     ".": {
       "release-type": "simple",
       "package-name": "loom-kernel",
-      "changelog-path": "CHANGELOG.md"
+      "changelog-path": "CHANGELOG.md",
+      "extra-files": [
+        {
+          "type": "json",
+          "path": "devtools/src/loom_devtools/skill/.claude-plugin/plugin.json",
+          "jsonpath": "$.version"
+        }
+      ]
     }
   }
 }

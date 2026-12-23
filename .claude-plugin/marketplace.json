@@ -1,0 +1,15 @@
+{
+  "name": "loom",
+  "description": "Claude Code plugins for projects that use loom-kernel",
+  "owner": {
+    "name": "MassiveDataScope",
+    "url": "https://github.com/MassiveDataScope"
+  },
+  "plugins": [
+    {
+      "name": "loom",
+      "source": "./devtools/src/loom_devtools/skill",
+      "description": "Write, review and migrate loom-kernel code with the API, documentation and deploy checks of the installed version"
+    }
+  ]
+}

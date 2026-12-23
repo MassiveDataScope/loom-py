@@ -53,6 +53,32 @@ uv run loom devtools install --write --with-skill     # and copy the skill
 `.claude/skills/loom-kernel/SKILL.md`. `--project-dir DIR` sets up another
 directory than the working one.
 
+## Installing the Claude Code plugin
+
+In Claude Code, the `loom` plugin brings the same MCP server and the
+`loom-kernel` skill without writing files by hand. The project still needs
+`loom-devtools`, because the server runs in its environment. From the project
+directory:
+
+```bash
+uv add --dev loom-devtools
+claude plugin marketplace add MassiveDataScope/loom-py
+claude plugin install loom@loom --scope project
+```
+
+`--scope project` turns the plugin on in `.claude/settings.json`, so it starts
+only in this project. Without it the plugin is on in every project, and its
+server fails to start in those that lack `loom-devtools`.
+
+Use the plugin or `loom devtools install --with-skill`, not both: together they
+declare the server and the skill twice. The plugin does not write the `AGENTS.md` block.
+
+The plugin has the version of the loom-kernel release it comes with. To update it:
+
+```bash
+claude plugin update loom@loom --scope project
+```
+
 ## The tools
 
 | Tool | What it answers |
