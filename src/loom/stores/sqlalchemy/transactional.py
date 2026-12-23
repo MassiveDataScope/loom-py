@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
+from dataclasses import dataclass
 from functools import partial, wraps
 from typing import (
     Any,
@@ -39,6 +40,57 @@ P = ParamSpec("P")
 _log = logging.getLogger(__name__)
 
 
+@dataclass(frozen=True, slots=True)
+class _TransactionalCall:
+    """One call of a ``@transactional`` method: the object it runs on and the method's name."""
+
+    owner: Any
+    method_name: str
+
+    @property
+    def log_fields(self) -> dict[str, Any]:
+        """The fields that identify the call in every log record."""
+        return {
+            SqlalchemyKey.OWNER: self.owner.__class__.__name__,
+            SqlalchemyKey.METHOD: self.method_name,
+        }
+
+    def reject_repository_owner(self) -> None:
+        """Refuse a method of a repository.
+
+        Raises:
+            InvalidType: If the owner is a repository.
+        """
+        from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
+
+        if isinstance(self.owner, SQLAlchemyRepository):
+            raise InvalidType(
+                "@transactional is intended for service/orchestrator boundaries, "
+                "not repository methods.",
+            )
+
+    def require_session_manager(self) -> Any:
+        """Return the session manager of the owner.
+
+        Raises:
+            InvalidType: If the owner has none with a ``session()`` context manager.
+        """
+        session_manager = getattr(self.owner, "session_manager", None)
+        if session_manager is None or not callable(getattr(session_manager, "session", None)):
+            raise InvalidType(
+                f"{self.owner.__class__.__name__} must have a 'session_manager' attribute "
+                f"with a .session() context manager to use @transactional.",
+            )
+        return session_manager
+
+    def post_commit_hooks(self) -> Iterator[SupportsPostCommit]:
+        """Yield the owner, then its attributes, that react to a committed transaction."""
+        dependencies = (value for value in vars(self.owner).values() if value is not self.owner)
+        for candidate in (self.owner, *dependencies):
+            if isinstance(candidate, SupportsPostCommit):
+                yield candidate
+
+
 def transactional(
     method: Callable[Concatenate[Any, P], Awaitable[T]],
 ) -> Callable[Concatenate[Any, P], Awaitable[T]]:
@@ -71,24 +123,20 @@ def transactional(
         PostCommitError: If a hook failed after the commit.
     """
 
-    def method_name() -> str:
-        own_name = getattr(method, "__name__", None)
-        return own_name if isinstance(own_name, str) else qualified_name(method).rsplit(".", 1)[-1]
+    own_name = getattr(method, "__name__", None)
+    method_name = (
+        own_name if isinstance(own_name, str) else qualified_name(method).rsplit(".", 1)[-1]
+    )
 
     @wraps(method)
     async def wrapper(self: Any, *args: Any, **kwargs: Any) -> T:
-        _reject_repository_owner(self)
-        manager = _require_session_manager(self)
+        call = _TransactionalCall(self, method_name)
+        call.reject_repository_owner()
+        manager = call.require_session_manager()
         scope = InvocationScope.find_current()
         if scope is not None and not scope.closed:
             scope.require_enlisted(manager.store, manager)
-            _log.debug(
-                SqlalchemyEvent.TRANSACTION_SESSION_REUSED,
-                extra={
-                    SqlalchemyKey.OWNER: self.__class__.__name__,
-                    SqlalchemyKey.METHOD: method_name(),
-                },
-            )
+            _log.debug(SqlalchemyEvent.TRANSACTION_SESSION_REUSED, extra=call.log_fields)
             return await method(self, *args, **kwargs)
 
         try:
@@ -99,49 +147,17 @@ def transactional(
                 scope.mutations = []
                 result = await method(self, *args, **kwargs)
                 pending = tuple(scope.mutations)
-                dependencies = (value for value in vars(self).values() if value is not self)
-                for hook in (self, *dependencies):
-                    if isinstance(hook, SupportsPostCommit):
-                        scope.post_commit.enqueue(partial(hook.on_transaction_committed, pending))
+                for hook in call.post_commit_hooks():
+                    scope.post_commit.enqueue(partial(hook.on_transaction_committed, pending))
         except (PostCommitError, StoresNotCommittedError):
             raise
         except Exception:
-            _log.exception(
-                SqlalchemyEvent.TRANSACTION_ROLLED_BACK,
-                extra={
-                    SqlalchemyKey.OWNER: self.__class__.__name__,
-                    SqlalchemyKey.METHOD: method_name(),
-                },
-            )
+            _log.exception(SqlalchemyEvent.TRANSACTION_ROLLED_BACK, extra=call.log_fields)
             raise
         _log.info(
             SqlalchemyEvent.TRANSACTION_COMMITTED,
-            extra={
-                SqlalchemyKey.OWNER: self.__class__.__name__,
-                SqlalchemyKey.METHOD: method_name(),
-                SqlalchemyKey.MUTATION_COUNT: len(pending),
-            },
+            extra={**call.log_fields, SqlalchemyKey.MUTATION_COUNT: len(pending)},
         )
         return result
 
     return cast(Callable[Concatenate[Any, P], Awaitable[T]], wrapper)
-
-
-def _reject_repository_owner(owner: Any) -> None:
-    from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
-
-    if isinstance(owner, SQLAlchemyRepository):
-        raise InvalidType(
-            "@transactional is intended for service/orchestrator boundaries, "
-            "not repository methods.",
-        )
-
-
-def _require_session_manager(owner: Any) -> Any:
-    session_manager = getattr(owner, "session_manager", None)
-    if session_manager is None or not callable(getattr(session_manager, "session", None)):
-        raise InvalidType(
-            f"{owner.__class__.__name__} must have a 'session_manager' attribute "
-            f"with a .session() context manager to use @transactional.",
-        )
-    return session_manager
