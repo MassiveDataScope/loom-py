@@ -17,6 +17,9 @@ from packaging.version import Version
 KERNEL: Final = "loom-kernel"
 DEVTOOLS: Final = "loom-devtools"
 
+_THIS_PYTHON: Final = ".".join(platform.python_version_tuple()[:2])
+_OLDER_THAN_ANY_PYTHON: Final = "0"
+
 
 @dataclass(frozen=True, slots=True)
 class LoomInstallation:
@@ -27,7 +30,8 @@ class LoomInstallation:
         devtools_version: Installed version of loom-devtools.
         python_version: Version of the running Python.
         installed_extras: Extras of loom-kernel whose requirements are all installed.
-        missing_extras: Extras of loom-kernel with a requirement that is not.
+        missing_extras: Extras of loom-kernel with a requirement that is not, or
+            that supports only older Pythons.
         has_fts5: Whether this Python's sqlite3 can search with FTS5.
     """
 
@@ -44,8 +48,9 @@ class LoomInstallation:
 
         An extra counts as installed when every requirement it adds for this
         Python is installed within its range, with the extras it asks for:
-        ``pydantic-ai-slim[openai]`` needs what ``openai`` adds too. One whose
-        markers exclude this Python counts as installed.
+        ``pydantic-ai-slim[openai]`` needs what ``openai`` adds too. One with a
+        requirement that loom-kernel adds only for older Pythons is missing:
+        ``pyspark`` on Python 3.13 installs nothing.
 
         Raises:
             PackageNotFoundError: loom-kernel or loom-devtools is not installed.
@@ -53,7 +58,11 @@ class LoomInstallation:
         site = _Site(tuple(sys.path if path is None else path))
         kernel = site.required(KERNEL)
         extras = kernel.metadata.get_all("Provides-Extra") or []
-        missing = tuple(extra for extra in extras if not site.has_extra(kernel, extra))
+        missing = tuple(
+            extra
+            for extra in extras
+            if _is_python_too_new(kernel, extra) or not site.has_extra(kernel, extra)
+        )
         return cls(
             loom_version=kernel.version,
             devtools_version=site.required(DEVTOOLS).version,
@@ -100,12 +109,24 @@ class _Site:
         return next(iter(distributions(name=name, path=list(self.path))), None)
 
 
-def _is_added_by(requirement: Requirement, extra: str) -> bool:
-    """Whether *extra* adds *requirement* for this Python: base requirements are not added."""
+def _is_python_too_new(distribution: Distribution, extra: str) -> bool:
+    """Whether *extra* adds a requirement for older Pythons that it does not for this one."""
+    requirements = (Requirement(line) for line in distribution.requires or ())
+    return any(
+        _is_added_by(requirement, extra, _OLDER_THAN_ANY_PYTHON)
+        and not _is_added_by(requirement, extra)
+        for requirement in requirements
+    )
+
+
+def _is_added_by(requirement: Requirement, extra: str, python_version: str = _THIS_PYTHON) -> bool:
+    """Whether *extra* adds *requirement* for that Python: base requirements are not added."""
     marker = requirement.marker
     if marker is None:
         return False
-    return marker.evaluate({"extra": extra}) and not marker.evaluate({"extra": ""})
+    return marker.evaluate(
+        {"extra": extra, "python_version": python_version}
+    ) and not marker.evaluate({"extra": "", "python_version": python_version})
 
 
 def _has_fts5() -> bool:
