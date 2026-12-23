@@ -21,7 +21,7 @@ from loom.core.stores.event import StoresKey
 from loom.core.stores.profile import PoolMetricsSink, RuntimeProfile
 from loom.core.stores.uow.coordinator import ROLLBACK_TIMEOUT_S
 from loom.core.stores.uow.scope import InvocationScope
-from loom.core.tracing import get_trace_id
+from loom.core.tracing import get_trace_id, is_safe_trace_id
 from loom.stores.sqlalchemy._pool_metrics import instrumented_pool_class
 from loom.stores.sqlalchemy.engine import StoreEngine
 from loom.stores.sqlalchemy.event import SqlalchemyEvent, SqlalchemyKey
@@ -132,6 +132,9 @@ class SessionManager:
     def _inject_trace_ids(self) -> None:
         """Prefix every statement with ``/* trace_id=<id> */`` while a trace is active.
 
+        An identifier that could end the comment is left out
+        (:func:`~loom.core.tracing.is_safe_trace_id`).
+
         The ``before_cursor_execute`` listener is attached to the underlying
         sync engine so it fires for every SQL statement executed through the
         async engine.
@@ -147,7 +150,7 @@ class SessionManager:
             executemany: bool,
         ) -> tuple[str, Any]:
             tid = get_trace_id()
-            if tid:
+            if tid and is_safe_trace_id(tid):
                 statement = f"/* trace_id={tid} */ " + statement
             return statement, parameters
 

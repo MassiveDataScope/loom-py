@@ -142,3 +142,17 @@ class TestTraceIdInjection:
             with active_trace_id("review-42"):
                 await connection.execute(text("SELECT 1"))
         assert statements == ["/* trace_id=review-42 */ SELECT 1"]
+
+    @pytest.mark.parametrize(
+        "trace_id",
+        ["x */ SELECT 'injected' -- ", "review-42\n", "a" * 129],
+        ids=["comment-end", "newline", "too-long"],
+    )
+    async def test_an_identifier_unsafe_in_a_comment_is_left_out(
+        self, trace_id: str, bulk_session_manager: SessionManager, statements: list[str]
+    ) -> None:
+        async with bulk_session_manager.engine.connect() as connection:
+            with active_trace_id(trace_id):
+                await connection.execute(text("SELECT 1"))
+
+        assert statements == ["SELECT 1"]
