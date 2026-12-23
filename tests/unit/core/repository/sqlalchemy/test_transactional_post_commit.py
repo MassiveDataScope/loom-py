@@ -10,6 +10,8 @@ from loom.core.engine.post_commit import PostCommitChannel
 from loom.core.errors import PostCommitError
 from loom.core.stores.repository.mutation import MutationEvent
 from loom.core.stores.uow.scope import InvocationScope
+from loom.stores.sqlalchemy.event import SqlalchemyEvent, SqlalchemyKey
+from loom.testing import make
 
 from ...conftest import RecordingSession
 from .conftest import OuterService, PostCommitService, ServiceWithMixedDependencies
@@ -46,6 +48,16 @@ class TestOwnedChannel:
         assert log == ["session_closed"]
         assert PostCommitChannel.active_channel() is None
 
+    async def test_a_rollback_is_logged_by_its_owner_and_method(
+        self, service: PostCommitService, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        with pytest.raises(RuntimeError, match="boom"):
+            await service.fail()
+        fields = vars(caplog.records[-1])
+        assert fields["msg"] == SqlalchemyEvent.TRANSACTION_ROLLED_BACK
+        assert fields[SqlalchemyKey.OWNER] == "PostCommitService"
+        assert fields[SqlalchemyKey.METHOD] == "fail"
+
     async def test_failing_hook_raises_post_commit_error_after_the_others_ran(
         self, service: PostCommitService, log: list[str]
     ) -> None:
@@ -69,8 +81,6 @@ class TestOwnedChannel:
         await outer_service.execute()
 
         assert recording_session.count("commit") == 1
-        # The owner walk is one level deep: ``inner`` is a dependency of
-        # ``outer`` and runs once; it did not bind a channel of its own.
         assert log == ["body", "commit", "session_closed", "outer", "owner"]
 
 
@@ -102,9 +112,7 @@ class TestDependencyWalk:
     ) -> None:
         await mixed_dependency_service.execute()
 
-        # The plain collaborator (no hook), the plain value ``retries`` and the
-        # back-reference to the service itself add nothing to the walk.
         assert log == ["commit", "session_closed", "owner", "repository"]
         assert mixed_dependency_service.repository.events == (
-            MutationEvent(entity="incident", op="update", ids=(7,)),
+            make(MutationEvent, entity="incident", op="update", ids=(7,)),
         )
