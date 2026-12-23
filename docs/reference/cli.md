@@ -130,3 +130,40 @@ refused, the document keeps every result and adds the `config_error`.
   "config_error": null
 }
 ```
+
+## Running without the script
+
+`python -m loom.cli` runs the `loom` command, with the same arguments, where
+the `loom` script is not on the path:
+
+```bash
+python -m loom.cli check --deploy config/
+```
+
+## Commands from other packages
+
+A distribution adds a subcommand to `loom` by registering a `typer.Typer` in
+the `loom.cli.commands` entry-point group; the entry-point name becomes the
+subcommand:
+
+```toml
+[project.entry-points."loom.cli.commands"]
+greet = "greet_plugin.cli:app"
+```
+
+With that package installed, `loom greet --help` runs the plugin and
+`loom --help` lists it. The contract of the group:
+
+- The entry module is imported on every run of `loom`, whatever the command, so
+  it imports nothing heavy at module level; a command imports what it needs
+  inside its function. What the module prints to
+  `sys.stdout` while it loads goes to stderr.
+- A name loom already uses for one of its own commands is refused.
+- A plugin that cannot be used is skipped with a warning on stderr that names the
+  command and says why, and loom's own commands keep working. The reasons are: two
+  entry points register the name, importing it fails (a missing dependency names
+  the module and, when the metadata says, the extra that installs it), the object
+  is not a `typer.Typer`, or its commands cannot be built, such as a parameter
+  annotated with a name imported only under `TYPE_CHECKING`.
+- The help text of a plugin is not checked: text with malformed Rich markup makes
+  `loom --help` fail, while the commands themselves keep working.
