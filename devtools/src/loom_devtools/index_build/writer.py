@@ -249,14 +249,10 @@ class _IndexTables:
             if version is None:
                 raise ValueError(f"a change has no version: {change.text}")
             self._connection.execute(
-                f"INSERT INTO {CHANGES_TABLE} (version, major, minor, patch, pre, kind, area, "
-                "summary, migrations) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                f"INSERT INTO {CHANGES_TABLE} (version, kind, area, summary, migrations) "
+                "VALUES (?, ?, ?, ?, ?)",
                 (
                     str(version),
-                    version.major,
-                    version.minor,
-                    version.micro,
-                    "".join(map(str, version.pre)) if version.pre else None,
                     change.kind,
                     change.area,
                     change.summary,

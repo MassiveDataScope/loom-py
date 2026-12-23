@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from typing import Annotated, Final, Literal, TypeAlias
 
 from loom.cli.report import CheckReportDocument
-from packaging.version import InvalidVersion
+from packaging.version import InvalidVersion, Version
 from pydantic import BaseModel, ConfigDict, Field
 
 from loom_devtools.deploy_check import DeployCheckFailureKind, DeployCheckRun
@@ -402,16 +402,17 @@ class DevtoolsTools:
             changes = self.index.changes_between(from_version, up_to)
             guides = self.index.migration_guides_between(from_version, up_to)
         except InvalidVersion as exc:
-            return UpgradeNotes(
-                version_mismatch=self._has_version_mismatch,
-                from_version=from_version,
-                to_version=up_to,
-                guides=[],
-                changes=[],
-                total=0,
-                next_offset=None,
-                truncated=False,
-                error=Failure(kind="invalid_version", message=f"{exc}; use a version like 11.1.0"),
+            return self._without_notes(from_version, up_to, f"{exc}; use a version like 11.1.0")
+        if Version(up_to) < Version(from_version):
+            return self._without_notes(
+                from_version, up_to, f"{up_to} is older than {from_version}, the version it is from"
+            )
+        indexed = Version(self.index.loom_version)
+        if Version(up_to) > max(indexed, Version(indexed.base_version)):
+            return self._without_notes(
+                from_version,
+                up_to,
+                f"the index ends at {indexed}; install loom-devtools {up_to} to read its notes",
             )
         window = changes[offset : offset + limit]
         page = UpgradeChange.page_of([UpgradeChange.model_validate(change) for change in window])
@@ -466,6 +467,19 @@ class DevtoolsTools:
     @property
     def _has_version_mismatch(self) -> bool:
         return self.installation.has_version_mismatch(self.index.loom_version)
+
+    def _without_notes(self, from_version: str, to_version: str, reason: str) -> UpgradeNotes:
+        return UpgradeNotes(
+            version_mismatch=self._has_version_mismatch,
+            from_version=from_version,
+            to_version=to_version,
+            guides=[],
+            changes=[],
+            total=0,
+            next_offset=None,
+            truncated=False,
+            error=Failure(kind="invalid_version", message=reason),
+        )
 
     def _describe_not_found(self, missing: str, hint: str) -> Failure:
         return Failure(

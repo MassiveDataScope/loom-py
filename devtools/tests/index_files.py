@@ -150,15 +150,10 @@ class SmallIndex:
         migrations: Sequence[str] = (),
     ) -> None:
         """Add a change of *version*, after the ones already added."""
-        parsed = Version(version)
         self._add(
-            f"INSERT INTO {CHANGES_TABLE} (version, major, minor, patch, pre, kind, area, "
-            "summary, migrations) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            str(parsed),
-            parsed.major,
-            parsed.minor,
-            parsed.micro,
-            "".join(map(str, parsed.pre)) if parsed.pre else None,
+            f"INSERT INTO {CHANGES_TABLE} (version, kind, area, summary, migrations) "
+            "VALUES (?, ?, ?, ?, ?)",
+            str(Version(version)),
             kind,
             area,
             summary,

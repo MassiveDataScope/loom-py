@@ -224,13 +224,25 @@ class TestUpgradeNotes:
 
         assert (notes.to_version, notes.total, notes.error) == ("12.0.0", 2, None)
 
-    def test_an_invalid_version_is_a_structured_error(self, index: DevtoolsIndex) -> None:
-        notes = devtools_tools(index, Path.cwd()).upgrade_notes("eleven")
+    @pytest.mark.parametrize(
+        ("from_version", "to_version", "reason"),
+        [
+            ("eleven", None, "eleven"),
+            ("12.0.0", "11.0.0", "11.0.0 is older than 12.0.0"),
+            ("9" * 20, None, "is older than"),
+            ("11.1.0", "13.0.0", "the index ends at 12.0.0; install loom-devtools 13.0.0"),
+        ],
+        ids=["not a version", "backwards", "huge", "past the index"],
+    )
+    def test_a_range_without_notes_is_a_structured_error(
+        self, index: DevtoolsIndex, from_version: str, to_version: str | None, reason: str
+    ) -> None:
+        notes = devtools_tools(index, Path.cwd()).upgrade_notes(from_version, to_version)
 
-        assert notes.changes == []
+        assert (notes.changes, notes.guides) == ([], [])
         assert notes.error is not None
         assert notes.error.kind == "invalid_version"
-        assert "eleven" in notes.error.message
+        assert reason in notes.error.message
 
 
 @pytest.mark.anyio

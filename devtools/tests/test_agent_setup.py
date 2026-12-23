@@ -253,8 +253,14 @@ class TestWriteAgentsMd:
             (b"# Rules\n", b"# Rules\n\n" + AGENTS_BLOCK.encode()),
             (b"# Rules", b"# Rules\n\n" + AGENTS_BLOCK.encode()),
             (b"", AGENTS_BLOCK.encode()),
+            (
+                b"Ours sits in <!-- loom-devtools:start -->.\nKeep this.\n"
+                b"It ends at <!-- loom-devtools:end -->.\n",
+                b"Ours sits in <!-- loom-devtools:start -->.\nKeep this.\n"
+                b"It ends at <!-- loom-devtools:end -->.\n\n" + AGENTS_BLOCK.encode(),
+            ),
         ],
-        ids=["trailing-newline", "no-trailing-newline", "empty"],
+        ids=["trailing-newline", "no-trailing-newline", "empty", "markers-quoted-in-a-line"],
     )
     def test_appends_the_block_after_a_blank_line(
         self, setup: AgentSetup, tmp_path: Path, existing: bytes, expected: bytes

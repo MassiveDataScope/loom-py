@@ -86,10 +86,6 @@ TABLES_DDL: Final = (
     f"""CREATE TABLE {CHANGES_TABLE} (
         id INTEGER PRIMARY KEY,
         version TEXT NOT NULL,
-        major INTEGER NOT NULL,
-        minor INTEGER NOT NULL,
-        patch INTEGER NOT NULL,
-        pre TEXT,
         kind TEXT NOT NULL,
         area TEXT,
         summary TEXT NOT NULL,
@@ -111,6 +107,5 @@ TABLES_DDL: Final = (
 - ``checks``: the deploy check catalogue.
 - ``doc_sections`` and ``doc_sections_fts``, its external-content full-text index.
 - ``changes``: breaking and behaviour changes, in changelog order;
-  ``version`` is normalised and ``pre`` is its pre-release part (``rc1``) or
-  ``NULL``. ``migrations`` is a JSON array of strings, whole and in order.
+  ``version`` is normalised. ``migrations`` is a JSON array of strings, whole and in order.
 """

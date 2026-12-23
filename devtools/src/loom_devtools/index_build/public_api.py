@@ -23,9 +23,6 @@ from loom_devtools.index_build.source import (
     is_public_name,
 )
 
-DOCSTRING_LIMIT: Final = 2_000
-"""Longest docstring kept for a symbol, in characters."""
-
 VARIABLE_SIGNATURE_LIMIT: Final = 300
 """Longest signature kept for a variable, whose value may be a large literal."""
 
@@ -66,6 +63,9 @@ island that no extra of loom installs.
 """
 
 _OVERLOAD: Final = "overload"
+_PROPERTIES: Final = frozenset({"property", "cached_property"})
+_ACCESS_DECORATORS: Final = _PROPERTIES | {"classmethod", "staticmethod"}
+"""The decorators that change how a member is used, which its signature keeps."""
 
 
 class SymbolKind(StrEnum):
@@ -74,6 +74,7 @@ class SymbolKind(StrEnum):
     CLASS = "class"
     FUNCTION = "function"
     METHOD = "method"
+    PROPERTY = "property"
     VARIABLE = "variable"
 
 
@@ -85,8 +86,9 @@ class PublicSymbol:
         qualified_name: Dotted public path from ``loom``, through classes for members.
         kind: What the symbol is.
         module: Dotted name of the public module the path goes through.
-        signature: The definition line, rebuilt from the source.
-        docstring: The definition's docstring, cut at :data:`DOCSTRING_LIMIT`, or ``None``.
+        signature: The definition line, rebuilt from the source, after its
+            ``@property``, ``@cached_property``, ``@classmethod`` or ``@staticmethod``.
+        docstring: The definition's docstring, or ``None``.
         requires_extra: The loom extra importing it by this path needs, or ``None``:
             the exporting module's for a re-export when it has one, else the
             defining module's.
@@ -227,7 +229,7 @@ class _ModuleDefinitions:
                     kind=kind,
                     module=module.name,
                     signature=_signature(node),
-                    docstring=None if docstring is None else docstring[:DOCSTRING_LIMIT],
+                    docstring=docstring,
                     requires_extra=requires_extra,
                     defined_in=qualified_name,
                     definition_extra=requires_extra,
@@ -271,7 +273,7 @@ def _definitions(
             case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) if (
                 not in_class or is_public_name(name)
             ) and not _is_overload(statement):
-                kind = SymbolKind.METHOD if in_class else SymbolKind.FUNCTION
+                kind = _member_kind(statement) if in_class else SymbolKind.FUNCTION
                 yield f"{owner}.{name}", kind, statement, ast.get_docstring(statement)
             case ast.Assign() | ast.AnnAssign():
                 for name in assigned_names(statement):
@@ -281,11 +283,21 @@ def _definitions(
 
 
 def _is_overload(function: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
-    return any(
-        isinstance(decorator, ast.Name | ast.Attribute)
-        and (decorator.id if isinstance(decorator, ast.Name) else decorator.attr) == _OVERLOAD
+    return _OVERLOAD in _decorator_names(function)
+
+
+def _member_kind(function: ast.FunctionDef | ast.AsyncFunctionDef) -> SymbolKind:
+    is_property = not _PROPERTIES.isdisjoint(_decorator_names(function))
+    return SymbolKind.PROPERTY if is_property else SymbolKind.METHOD
+
+
+def _decorator_names(function: ast.FunctionDef | ast.AsyncFunctionDef) -> list[str]:
+    """The last name of each decorator written without a call, such as ``cached_property``."""
+    return [
+        decorator.id if isinstance(decorator, ast.Name) else decorator.attr
         for decorator in function.decorator_list
-    )
+        if isinstance(decorator, ast.Name | ast.Attribute)
+    ]
 
 
 def _signature(node: ast.stmt) -> str:
@@ -296,5 +308,8 @@ def _signature(node: ast.stmt) -> str:
         case ast.FunctionDef() | ast.AsyncFunctionDef():
             prefix = "async def" if isinstance(node, ast.AsyncFunctionDef) else "def"
             returns = "" if node.returns is None else f" -> {ast.unparse(node.returns)}"
-            return f"{prefix} {node.name}({ast.unparse(node.args)}){returns}"
+            access = "".join(
+                f"@{name}\n" for name in _decorator_names(node) if name in _ACCESS_DECORATORS
+            )
+            return f"{access}{prefix} {node.name}({ast.unparse(node.args)}){returns}"
     return ast.unparse(node)[:VARIABLE_SIGNATURE_LIMIT]

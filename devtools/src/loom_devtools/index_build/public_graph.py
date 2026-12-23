@@ -9,6 +9,7 @@ definitions are public is PublicApi's rule, not this module's. It only reads.
 
 from __future__ import annotations
 
+import builtins
 import sqlite3
 from collections.abc import Collection, Mapping
 from contextlib import closing
@@ -25,6 +26,8 @@ COLUMNS_READ: Final[Mapping[str, tuple[str, ...]]] = {
     "edges": ("source", "target", "kind"),
 }
 """The tables and columns of a CodeGraph SQLite that PublicGraph reads."""
+
+_BUILTIN_NAMES: Final = frozenset(dir(builtins))
 
 _SOURCE_ROOT: Final = PurePosixPath("src")
 _PACKAGE: Final = "loom"
@@ -60,6 +63,11 @@ class CodeGraphSymbol:
     qualified_name: str
 
     @property
+    def is_member_named_as_a_builtin(self) -> bool:
+        owner, _, name = self.qualified_name.rpartition("::")
+        return bool(owner) and name in _BUILTIN_NAMES
+
+    @property
     def dotted_name(self) -> str | None:
         """The dotted name of the symbol, or ``None`` outside the ``.py`` files of ``src/loom``.
 
@@ -85,10 +93,14 @@ class CodeGraphEdge:
     def relation_among(self, definitions: Collection[str]) -> Relation | None:
         """The edge by dotted names, or ``None`` unless both ends are in *definitions*.
 
-        An edge from a symbol to itself is ``None`` too. CodeGraph resolves a
-        call by name, so ``entry_point.load()`` inside ``load`` reads as
-        recursion; a real recursive call tells an agent nothing either.
+        CodeGraph resolves a call by name, so two more edges are ``None``. One
+        from a symbol to itself: ``entry_point.load()`` inside ``load`` reads as
+        recursion, and a real recursive call tells an agent nothing either. And
+        a call to a member named as a builtin: ``any(...)`` reads as a call to
+        the ``any`` method of some class.
         """
+        if self.kind is RelationKind.CALLS and self.target.is_member_named_as_a_builtin:
+            return None
         source = self.source.dotted_name
         target = self.target.dotted_name
         if source is None or target is None or source == target:

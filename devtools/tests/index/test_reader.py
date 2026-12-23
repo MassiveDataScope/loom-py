@@ -316,7 +316,10 @@ class TestSearchSymbols:
 
         assert [match.name for match in matches] == ["loom.etl.IntoHistory.__init__"]
 
-    @pytest.mark.parametrize("query", ['"', "()", "  ", "* - :"])
+    def test_a_nul_separates_words(self, index: DevtoolsIndex) -> None:
+        assert index.search_symbols("IntoHistory\0keys") == index.search_symbols("IntoHistory keys")
+
+    @pytest.mark.parametrize("query", ['"', "()", "  ", "* - :", "\0"])
     def test_a_query_without_words_finds_nothing(self, index: DevtoolsIndex, query: str) -> None:
         assert index.search_symbols(query) == ()
 
@@ -426,8 +429,9 @@ class TestMigrationGuidesBetween:
             ("11.1.0", None, ["12.0"]),
             ("12.0.0", "12.1.0", []),
             ("11.1.0", "12.0.0rc1", ["12.0"]),
+            ("12.0.0rc1", "12.0.0rc1", []),
         ],
-        ids=["oldest first", "up to the indexed one", "already there", "a candidate"],
+        ids=["oldest first", "up to the indexed one", "already there", "a candidate", "no upgrade"],
     )
     def test_it_links_the_first_section_of_each_guide(
         self, tmp_path: Path, from_version: str, to_version: str | None, versions: list[str]

@@ -423,8 +423,8 @@ class DevtoolsIndex:
     ) -> tuple[SectionLink, ...]:
         """The migration guides an upgrade between two versions goes through, oldest first.
 
-        Each is the first section of its page. A pre-release of a version
-        needs the guide of that version.
+        Each is the first section of its page. An upgrade into a pre-release
+        of a version needs the guide of that version.
 
         Args:
             from_version: The version upgraded from.
@@ -433,8 +433,10 @@ class DevtoolsIndex:
         Raises:
             packaging.version.InvalidVersion: A version is not a PEP 440 version.
         """
-        after = Version(from_version)
-        up_to = Version(Version(to_version or self.loom_version).base_version)
+        after, target = Version(from_version), Version(to_version or self.loom_version)
+        if target <= after:
+            return ()
+        up_to = Version(target.base_version)
         with _IndexFile.connect(self.path) as index_file:
             rows = index_file.rows(
                 f"SELECT slug, heading FROM {DOC_SECTIONS_TABLE} "
@@ -478,9 +480,7 @@ class DevtoolsIndex:
         up_to = Version(self.loom_version if to_version is None else to_version)
         with _IndexFile.connect(self.path) as index_file:
             rows = index_file.rows(
-                f"SELECT id, version, kind, area, summary, migrations FROM {CHANGES_TABLE} "
-                "WHERE (major, minor, patch) BETWEEN (?, ?, ?) AND (?, ?, ?)",
-                (after.major, after.minor, after.micro, up_to.major, up_to.minor, up_to.micro),
+                f"SELECT id, version, kind, area, summary, migrations FROM {CHANGES_TABLE}", ()
             )
         notes = sorted(
             (
@@ -616,11 +616,14 @@ class _IndexFile:
 def _full_text_terms(query: str) -> tuple[str, ...]:
     """The words of *query* as FTS5 quoted strings, so no character is an operator.
 
-    Inside quotes ``*``, ``-``, ``:`` and parentheses only separate tokens.
-    Words without a letter or digit are left out.
+    Inside quotes ``*``, ``-``, ``:`` and parentheses only separate tokens; a
+    NUL, which would end the query, separates words. Words without a letter
+    or digit are left out.
     """
     return tuple(
-        '"{}"'.format(term.replace('"', '""')) for term in query.split() if _WORD.search(term)
+        '"{}"'.format(term.replace('"', '""'))
+        for term in query.replace("\0", " ").split()
+        if _WORD.search(term)
     )
 
 

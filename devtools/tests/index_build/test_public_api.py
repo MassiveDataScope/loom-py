@@ -13,7 +13,6 @@ from pathlib import Path
 import pytest
 
 from loom_devtools.index_build.public_api import (
-    DOCSTRING_LIMIT,
     FALLBACK_EXTRAS,
     VARIABLE_SIGNATURE_LIMIT,
     ExtraDeclarations,
@@ -146,6 +145,9 @@ class TestPublicApiCriteria:
 
                 def open(self, *, force: bool = False) -> str: ...
 
+                @functools.cached_property
+                def label(self) -> str: ...
+
 
             async def pack(box: Box) -> None:
                 """Pack it."""
@@ -160,6 +162,7 @@ class TestPublicApiCriteria:
             "loom.pkg.Box.size": SymbolKind.VARIABLE,
             "loom.pkg.Box.__init__": SymbolKind.METHOD,
             "loom.pkg.Box.open": SymbolKind.METHOD,
+            "loom.pkg.Box.label": SymbolKind.PROPERTY,
             "loom.pkg.pack": SymbolKind.FUNCTION,
         }
 
@@ -229,7 +232,7 @@ class TestPublicApiCriteria:
 
         assert (symbols["loom.mod.parse"].signature, symbols["loom.mod.Item.name"].signature) == (
             "def parse(text: str | bytes) -> str | bytes",
-            "def name(self) -> str",
+            "@property\ndef name(self) -> str",
         )
 
 
@@ -257,8 +260,8 @@ class TestPublicApiDescriptions:
             "async def fetch(self, key: str, /, *keys: str, wait: float=1.0) -> bytes",
         ]
 
-    def test_reads_attribute_docstrings_and_truncates_long_ones(self, checkout: _Checkout) -> None:
-        long_text = "x" * (DOCSTRING_LIMIT + 50)
+    def test_reads_docstrings_whole_and_those_of_attributes(self, checkout: _Checkout) -> None:
+        long_text = "x" * 9_000
         checkout.write(
             "loom/mod.py",
             f'''
@@ -275,7 +278,7 @@ class TestPublicApiDescriptions:
 
         assert (symbols["loom.mod.LIMIT"].docstring, symbols["loom.mod.long"].docstring) == (
             "Upper bound.",
-            long_text[:DOCSTRING_LIMIT],
+            long_text,
         )
 
     def test_truncates_the_value_of_a_long_variable(self, checkout: _Checkout) -> None:

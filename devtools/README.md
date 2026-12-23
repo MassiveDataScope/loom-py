@@ -11,7 +11,8 @@ loom devtools --help
 ```
 
 loom-devtools is released with loom-kernel, under the same version, and depends
-on `loom-kernel[cli]` of exactly that version.
+on `loom-kernel[cli]` of exactly that version. The `check` tool needs Linux or
+macOS.
 
 ## Setting up a project for coding agents
 
@@ -69,24 +70,9 @@ throwaway git repository; they need `git` and `uv` on the `PATH`.
 `devtools/uv.lock` takes loom-kernel from the parent directory
 (`loom-kernel = { path = "..", editable = true }` in `[tool.uv.sources]`).
 
-The open question was whether that lock stays valid from one commit to the
-next, since the version of both packages is `X.Y.Z.devN` and the pin is
-`loom-kernel[cli]==X.Y.Z.devN`. It does. The lock records neither version: a
-path source is locked by its path, without a specifier, and both versions are
-dynamic. The spike, run in a throwaway worktree with devtools committed
-(`v11.0.1-473`), then an empty commit (`v11.0.1-474`):
-
-| Step | Command | Result |
-|---|---|---|
-| after the commit with devtools | `uv lock --check --no-cache` | exit 0 |
-| after an empty commit | `uv lock --check --no-cache` | exit 0 |
-| after an empty commit | `uv lock --no-cache`, then `diff` | lock identical |
-
-`--no-cache` matters: uv caches the metadata of a local project by its
-`pyproject.toml`, so a check run with the cache could pass without rebuilding
-anything. So the first option of the plan stands, and the second one
-(`uv pip install -e devtools` plus a hashed `requirements-dev.txt`) is not
-needed.
+The lock stays valid from one commit to the next: a path source is locked by
+its path, without a version, and both versions are dynamic. Check it with
+`uv lock --check --no-cache`; with the cache uv may not rebuild the metadata.
 
 The metadata of loom-devtools is dynamic: its version comes from `git
 describe` and its dependencies from `hatch_build.py`. So `[tool.uv]

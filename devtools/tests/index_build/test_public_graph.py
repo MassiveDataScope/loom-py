@@ -20,6 +20,7 @@ import pytest
 from loom_devtools.index_build import public_graph
 from loom_devtools.index_build.public_api import PublicApi
 from loom_devtools.index_build.public_graph import (
+    CodeGraphEdge,
     CodeGraphSchemaError,
     CodeGraphSymbol,
     PublicGraph,
@@ -148,6 +149,24 @@ class TestCodeGraphContract:
 
         with pytest.raises(CodeGraphSchemaError, match=rf"missing {re.escape(lacking)}$"):
             graph.relations(among=())
+
+
+class TestCodeGraphEdge:
+    @pytest.mark.parametrize(
+        ("target", "kept"),
+        [("Callbacks::any", False), ("Callbacks::send", True), ("compile", True)],
+        ids=["a member named as a builtin", "another member", "a function named as a builtin"],
+    )
+    def test_a_call_to_a_member_named_as_a_builtin_is_no_relation(
+        self, target: str, kept: bool
+    ) -> None:
+        source = CodeGraphSymbol("src/loom/plan.py", "build")
+        called = CodeGraphSymbol("src/loom/jobs.py", target)
+        definitions = {"loom.plan.build", f"loom.jobs.{target.replace('::', '.')}"}
+
+        relation = CodeGraphEdge(RelationKind.CALLS, source, called).relation_among(definitions)
+
+        assert (relation is not None) == kept
 
 
 class TestCodeGraphSymbol:

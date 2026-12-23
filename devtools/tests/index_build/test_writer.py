@@ -207,26 +207,21 @@ class TestIndexWriterDocs:
 
 
 class TestIndexWriterChanges:
-    def test_a_change_keeps_its_version_parts_and_every_migration(self, index: Path) -> None:
+    def test_a_change_keeps_its_version_and_every_migration(self, index: Path) -> None:
         rows = _rows(
             index,
-            "SELECT version, major, minor, patch, pre, kind, area, summary, migrations "
-            "FROM changes ORDER BY id",
+            "SELECT version, kind, area, summary, migrations FROM changes ORDER BY id",
         )
 
         assert [(*row[:-1], json.loads(str(row[-1]))) for row in rows] == [
             (
                 "12.0.0rc1",
-                12,
-                0,
-                0,
-                "rc1",
                 "breaking",
                 "rest",
                 "Routes need a name.",
                 ["name them.", "rename the rest."],
             ),
-            ("11.1.0", 11, 1, 0, None, "behaviour", None, "Logs go to stderr.", []),
+            ("11.1.0", "behaviour", None, "Logs go to stderr.", []),
         ]
 
 

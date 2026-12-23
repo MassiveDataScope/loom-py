@@ -41,7 +41,9 @@ the same version as `loom-kernel`) before trusting `api_get` or
 5. Run `loom check --deploy --format json` (the `check` tool) and fix what it
    reports, repeating until no error remains. Read a finding with
    `explain_check` before changing anything. A worker, ETL or streaming
-   configuration passes `--skip app.rest`. The command needs the `cli` extra.
+   configuration passes `--skip app.rest`. A job in `jobs_without_service` is
+   one that no declared service runs: add it to a service unless another
+   deployment runs it. The command needs the `cli` extra.
 6. When the project moves to another loom version, read `upgrade_notes`
    between the two versions first, then read each of its `guides` with
    `docs_get`, following `subsections` for the areas the project uses.

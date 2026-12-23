@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 import shutil
 import tempfile
 from dataclasses import dataclass
@@ -14,6 +15,10 @@ from typing import Any, Final
 
 BLOCK_START: Final = "<!-- loom-devtools:start -->"
 BLOCK_END: Final = "<!-- loom-devtools:end -->"
+_BLOCK_START_LINE: Final = re.compile(rf"^{re.escape(BLOCK_START)}(?=\r?$)", re.MULTILINE)
+_BLOCK_END_LINE: Final = re.compile(rf"^{re.escape(BLOCK_END)}(?=\r?$)", re.MULTILINE)
+"""The markers count only when alone on their line: elsewhere they are the project's text."""
+
 LOOM_SERVER: Final = {"command": "uv", "args": ["run", "loom", "devtools", "mcp"]}
 
 
@@ -141,15 +146,16 @@ class AgentSetup:
         return json.dumps(config, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
 
     def _updated_agents_md(self, text: str) -> str:
-        if BLOCK_START not in text and BLOCK_END not in text:
+        starts = list(_BLOCK_START_LINE.finditer(text))
+        ends = list(_BLOCK_END_LINE.finditer(text))
+        if not starts and not ends:
             return self._with_block_appended(text)
-        start, end = text.find(BLOCK_START), text.find(BLOCK_END)
-        if not (text.count(BLOCK_START) == text.count(BLOCK_END) == 1 and start < end):
+        if not (len(starts) == len(ends) == 1 and starts[0].start() < ends[0].start()):
             raise AgentSetupError(
                 f"{self.agents_md} must hold one {BLOCK_START} line followed by one"
                 f" {BLOCK_END} line"
             )
-        before, after = text[:start], text[end + len(BLOCK_END) :]
+        before, after = text[: starts[0].start()], text[ends[0].end() :]
         return before + self._marked_block(_line_ending_of(before + after)) + after
 
     def _with_block_appended(self, text: str) -> str:
