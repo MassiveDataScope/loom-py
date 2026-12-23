@@ -72,7 +72,7 @@ class _CommandMeta(msgspec.StructMeta):
             InvalidValue: When it declares another default, which an update would write.
         """
         name = None
-        declared = (default,)
+        declared: tuple[Any, ...] = (default,)
         if isinstance(default, type(msgspec.field())):
             name = default.name
             declared = (default.default, default.default_factory)
