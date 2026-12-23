@@ -116,6 +116,12 @@ Companion demo application:
 
 .. toctree::
    :maxdepth: 2
+   :caption: Upgrading
+
+   migration/12.0
+
+.. toctree::
+   :maxdepth: 2
    :caption: Reference
 
    reference/index
