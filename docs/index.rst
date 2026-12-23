@@ -68,6 +68,7 @@ Companion demo application:
    guides/business-keys
    guides/etl-models
    guides/logging
+   guides/devtools
 
 .. toctree::
    :maxdepth: 2

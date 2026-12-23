@@ -109,6 +109,44 @@ class GitRepository:
             self.git("tag", "-f", tag)
 
 
+WHEEL_AND_SDIST = json.dumps({"urls": [{"packagetype": "bdist_wheel"}, {"packagetype": "sdist"}]})
+SDIST_ONLY = json.dumps({"urls": [{"packagetype": "sdist"}]})
+
+
+@dataclass(frozen=True)
+class FakePyPI:
+    """A ``curl`` that gives one answer, or fails with the status ``fail``."""
+
+    path: Path
+
+    @classmethod
+    def create(cls, path: Path, status: str, body: str) -> FakePyPI:
+        path.mkdir()
+        pypi = cls(path)
+        (path / "answer.json").write_text(body)
+        curl = path / "curl"
+        curl.write_text(
+            "#!/bin/sh\n"
+            f'echo "$@" > "{pypi.asked}"\n'
+            f'[ "{status}" = fail ] && exit 7\n'
+            'while [ "$#" -gt 0 ]; do\n'
+            f'  [ "$1" = -o ] && cp "{path / "answer.json"}" "$2"\n'
+            "  shift\n"
+            "done\n"
+            f"printf %s {status}\n"
+        )
+        curl.chmod(0o755)
+        return pypi
+
+    @property
+    def asked(self) -> Path:
+        return self.path / "asked"
+
+    @property
+    def env(self) -> dict[str, str]:
+        return {"RUNNER_TEMP": str(self.path), "PATH": f"{self.path}:{os.environ['PATH']}"}
+
+
 class TestReleasePleaseWritesTheRelease:
     def test_it_runs_on_every_push_to_master_or_a_release_branch(self) -> None:
         assert _triggers("release.yml") == {"push": {"branches": ["master", "release/**"]}}
@@ -173,11 +211,6 @@ class TestOnlyMasterMakesTheLatestRelease:
 class TestARunKnowsItsRelease:
     """A run publishes the tag release-please created or the last one PyPI lacks."""
 
-    WHEEL_AND_SDIST = json.dumps(
-        {"urls": [{"packagetype": "bdist_wheel"}, {"packagetype": "sdist"}]}
-    )
-    SDIST_ONLY = json.dumps({"urls": [{"packagetype": "sdist"}]})
-
     @pytest.mark.parametrize(
         ("created", "tags", "pypi", "expected"),
         [
@@ -211,7 +244,7 @@ class TestARunKnowsItsRelease:
         assert passed, output
         assert f"tag={expected}\n" in output
         assert f"version={expected.removeprefix('v')}\n" in output
-        asked = tmp_path / "asked"
+        asked = tmp_path / "pypi" / "asked"
         if pypi is not None:
             assert asked.read_text().split()[-1] == "https://pypi.org/pypi/loom-kernel/12.0.0/json"
         else:
@@ -242,33 +275,116 @@ class TestARunKnowsItsRelease:
         repository.commit(*tags)
         for _ in range(later_commits):
             repository.commit()
-        fake_bin = tmp_path / "bin"
-        fake_bin.mkdir()
-        status, body = pypi or ("unexpected", "")
-        (tmp_path / "pypi.json").write_text(body)
-        curl = fake_bin / "curl"
-        curl.write_text(
-            "#!/bin/sh\n"
-            f'echo "$@" > "{tmp_path / "asked"}"\n'
-            f'[ "{status}" = fail ] && exit 7\n'
-            'while [ "$#" -gt 0 ]; do\n'
-            f'  [ "$1" = -o ] && cp "{tmp_path / "pypi.json"}" "$2"\n'
-            "  shift\n"
-            "done\n"
-            f"printf %s {status}\n"
-        )
-        curl.chmod(0o755)
+        fake = FakePyPI.create(tmp_path / "pypi", *(pypi or ("unexpected", "")))
         return _run_step(
             "release.yml",
             "release",
             "tag",
-            {
-                "CREATED": created,
-                "RUNNER_TEMP": str(tmp_path),
-                "PATH": f"{fake_bin}:{os.environ['PATH']}",
-            },
+            {"CREATED": created, **fake.env},
             tmp_path,
             cwd=repository.path,
+        )
+
+
+class TestLoomDevtoolsFollowsLoomKernel:
+    """loom-devtools ships after the loom-kernel it pins, and never holds it back."""
+
+    @pytest.mark.parametrize(
+        ("created", "last", "pypi", "expected"),
+        [
+            ("v12.1.0", "v12.1.0", ("unexpected", ""), "v12.1.0"),
+            ("", "v12.1.0", ("404", "{}"), "v12.1.0"),
+            ("", "v12.1.0", ("200", SDIST_ONLY), "v12.1.0"),
+            ("", "v12.1.0", ("200", WHEEL_AND_SDIST), ""),
+            ("", "v12.1.0", ("503", "{}"), ""),
+            ("", "v12.1.0", ("fail", ""), ""),
+            ("", "v12.0.0", ("404", "{}"), ""),
+            ("", "", ("unexpected", ""), ""),
+        ],
+        ids=[
+            "just-created",
+            "missing-on-pypi",
+            "partial-upload",
+            "complete-on-pypi",
+            "pypi-error",
+            "unreachable",
+            "older-than-devtools",
+            "no-release",
+        ],
+    )
+    def test_it_publishes_the_last_release_that_holds_it_and_pypi_lacks(
+        self, created: str, last: str, pypi: tuple[str, str], expected: str, tmp_path: Path
+    ) -> None:
+        repository = GitRepository.create(tmp_path / "repository")
+        repository.commit("v12.0.0")
+        (repository.path / "devtools").mkdir()
+        repository.commit("v12.1.0", files={"devtools/pyproject.toml": ""})
+        fake = FakePyPI.create(tmp_path / "pypi", *pypi)
+        passed, output = _run_step(
+            "release.yml",
+            "release",
+            "devtools",
+            {"CREATED": created, "LAST": last, **fake.env},
+            tmp_path,
+            cwd=repository.path,
+        )
+        assert passed, output
+        assert output.endswith(f"tag={expected}\n")
+
+    @pytest.mark.parametrize(
+        ("tag", "built", "passes"),
+        [
+            ("v12.1.0", "12.1.0", True),
+            ("v12.1.0", "12.1.1.dev1", False),
+            ("", "12.1.1.dev1", True),
+            ("", "12.1.0", False),
+        ],
+        ids=["release", "release-of-another-version", "dev-build", "dev-build-of-another-version"],
+    )
+    def test_it_carries_the_version_of_the_tag_or_of_its_loom_kernel(
+        self, tag: str, built: str, passes: bool, tmp_path: Path
+    ) -> None:
+        (tmp_path / "kernel").mkdir()
+        (tmp_path / "kernel" / "loom_kernel-12.1.1.dev1-py3-none-any.whl").touch()
+        (tmp_path / "dist").mkdir()
+        (tmp_path / "dist" / f"loom_devtools-{built}-py3-none-any.whl").touch()
+        env = {"TAG": tag, "RUNNER_TEMP": str(tmp_path)}
+        passed, output = _run_step(
+            "release.yml", "build-devtools", "version", env, tmp_path, cwd=tmp_path
+        )
+        assert passed is passes, output
+
+    @pytest.mark.parametrize("job", ["build", "released-guard", "publish", "dev-publish"])
+    def test_loom_kernel_waits_for_none_of_its_jobs(self, job: str) -> None:
+        assert not [need for need in _job("release.yml", job)["needs"] if "devtools" in need]
+
+    @pytest.mark.parametrize(
+        ("job", "kernel_job", "environment", "with_"),
+        [
+            ("publish-devtools", "publish", "pypi", {"skip-existing": True}),
+            (
+                "dev-publish-devtools",
+                "dev-publish",
+                "testpypi",
+                {"repository-url": "https://test.pypi.org/legacy/", "skip-existing": True},
+            ),
+        ],
+        ids=["pypi", "testpypi"],
+    )
+    def test_it_uploads_after_loom_kernel_with_the_oidc_identity(
+        self, job: str, kernel_job: str, environment: str, with_: dict[str, Any]
+    ) -> None:
+        upload = _job("release.yml", job)
+        assert upload["needs"] == ["release", "build-devtools", kernel_job]
+        assert upload["environment"] == environment
+        assert upload["permissions"] == {"id-token": "write"}
+        assert _step_using("release.yml", job, "pypa/gh-action-pypi-publish")["with"] == with_
+
+    def test_a_release_uploads_only_once_its_loom_kernel_is_on_pypi(self) -> None:
+        assert _job("release.yml", "publish-devtools")["if"] == (
+            "${{ !cancelled() && needs.release.outputs.devtools_tag != '' "
+            "&& needs.build-devtools.result == 'success' "
+            "&& (needs.publish.result == 'success' || needs.release.outputs.tag == '') }}"
         )
 
 
@@ -346,6 +462,7 @@ class TestTheTitleDecides:
             ("chore(deps): bump a", ""),
             ("chore(deps-dev): bump b", ""),
             ("fix(config,rls): x", ""),
+            ("feat(devtools): x", ""),
         ],
     )
     def test_a_conventional_title_with_known_scopes_passes(
