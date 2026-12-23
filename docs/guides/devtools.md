@@ -8,7 +8,7 @@ on the developer's machine, plus a command that sets a project up to use it.
 It is released with loom-kernel, under the same version, and depends on
 `loom-kernel[cli]` of exactly that version. What it says about loom comes from
 an index built for that version and shipped inside the package, so it needs no
-network.
+network. It is available from the first loom-kernel release after 12.0.0.
 
 ```{admonition} A development tool, not part of your application
 :class: note
@@ -23,9 +23,9 @@ Add it as a development dependency, then write the configuration:
 
 ```bash
 uv add --dev loom-devtools
-loom devtools install                          # print what it would write
-loom devtools install --write                  # write it
-loom devtools install --write --with-skill     # and copy the skill
+uv run loom devtools install                     # print what it would write
+uv run loom devtools install --write             # write it
+uv run loom devtools install --write --with-skill# and copy the skill
 ```
 
 `--write` changes two files, and running it again leaves the same bytes:
