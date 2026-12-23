@@ -48,14 +48,20 @@ class Workflow:
         return set(direct).union(*(self.all_needs(need) for need in direct))
 
     def allows(self, job: str, needs: Mapping[str, str]) -> bool:
-        """Whether the ``if`` of *job* holds in a run that was not cancelled.
+        """Whether GitHub starts *job* in a run that was not cancelled.
+
+        An ``if`` without ``cancelled()`` also needs every job it waits for to
+        have succeeded, as GitHub adds ``success()`` to it.
 
         Args:
             job: A job whose ``if`` only compares strings.
             needs: ``<job>.result`` and ``<job>.outputs.<name>`` to value; one
-                that is missing is empty, as in GitHub.
+                that is missing is empty, and a result ``success``.
         """
         condition = self.job(job)["if"].removeprefix("${{").removesuffix("}}").strip()
+        results = {needs.get(f"{need}.result", "success") for need in self.needs(job)}
+        if "cancelled()" not in condition and results != {"success"}:
+            return False
         condition = condition.replace("!cancelled()", "True")
         condition = condition.replace("&&", " and ").replace("||", " or ")
         condition = _NEED.sub(lambda need: repr(needs.get(f"{need[1]}.{need[2]}", "")), condition)

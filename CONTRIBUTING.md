@@ -30,8 +30,10 @@ is busy are built together, as the latest of them.
 A run also ships `loom-devtools` (`devtools/`), after the `loom-kernel` it pins
 and under the same version. A release asks for two approvals of the `pypi`
 environment, `loom-devtools`' once `loom-kernel` is published; the next run of
-the branch waits for both. When only `loom-devtools` failed, a re-run or the
-next push finishes it.
+the branch waits for both. When only `loom-devtools` failed, re-run the run; a
+later push also finishes its last release, but not one already followed by
+another, nor a dev build. If its build is broken at the tag, that version stays
+without `loom-devtools` and the fix goes in the next release.
 
 If a release run fails, re-run it: a run publishes the last release in its
 history whose wheel or sdist PyPI lacks, so the re-run, or the next push,

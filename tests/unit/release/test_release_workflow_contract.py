@@ -29,6 +29,7 @@ RELEASE_CONFIG = json.loads((ROOT / "release-please-config.json").read_text(enco
 
 WHEEL_AND_SDIST = json.dumps({"urls": [{"packagetype": "bdist_wheel"}, {"packagetype": "sdist"}]})
 SDIST_ONLY = json.dumps({"urls": [{"packagetype": "sdist"}]})
+WHEEL_ONLY = json.dumps({"urls": [{"packagetype": "bdist_wheel"}]})
 
 
 class TestReleasePleaseWritesTheRelease:
@@ -100,6 +101,7 @@ class TestARunKnowsItsRelease:
             ("", ["v12.0.0", "v12"], ("404", "{}"), "v12.0.0"),
             ("", ["v12.0.0"], ("200", WHEEL_AND_SDIST), ""),
             ("", ["v12.0.0"], ("200", SDIST_ONLY), "v12.0.0"),
+            ("", ["v12.0.0"], ("200", WHEEL_ONLY), "v12.0.0"),
             ("", ["v12"], None, ""),
             ("", ["v12.0.0rc1"], None, ""),
             ("", [], None, ""),
@@ -108,7 +110,8 @@ class TestARunKnowsItsRelease:
             "just-created",
             "missing-on-pypi",
             "complete-on-pypi",
-            "partial-upload",
+            "sdist-only",
+            "wheel-only",
             "major-tag-only",
             "prerelease-shaped",
             "no-release",
@@ -184,6 +187,7 @@ class TestLoomDevtoolsFollowsLoomKernel:
             ("v12.1.0", "v12.1.0", ("unexpected", ""), [], "v12.1.0"),
             ("", "v12.1.0", ("404", "{}"), [ASKED], "v12.1.0"),
             ("", "v12.1.0", ("200", SDIST_ONLY), [ASKED], "v12.1.0"),
+            ("", "v12.1.0", ("200", WHEEL_ONLY), [ASKED], "v12.1.0"),
             ("", "v12.1.0", ("200", WHEEL_AND_SDIST), [ASKED], ""),
             ("", "v12.1.0", ("503", "{}"), [ASKED], ""),
             ("", "v12.1.0", ("fail", ""), [ASKED], ""),
@@ -193,7 +197,8 @@ class TestLoomDevtoolsFollowsLoomKernel:
         ids=[
             "just-created",
             "missing-on-pypi",
-            "partial-upload",
+            "sdist-only",
+            "wheel-only",
             "complete-on-pypi",
             "pypi-error",
             "unreachable",
@@ -256,6 +261,7 @@ class TestLoomDevtoolsFollowsLoomKernel:
             "ref": "${{ steps.devtools.outputs.ref }}",
         }
         for job in ("devtools-index", "build-devtools"):
+            assert "devtools-release" in RELEASE.needs(job)
             checkout = RELEASE.step_using(job, "actions/checkout")
             assert checkout["with"]["ref"] == "${{ needs.devtools-release.outputs.ref }}"
 
@@ -329,21 +335,29 @@ class TestLoomDevtoolsFollowsLoomKernel:
         assert RELEASE.allows("publish-devtools", needs) is uploads
 
     @pytest.mark.parametrize(
-        ("built", "shipped", "uploads"),
+        ("built", "shipped", "kernel_upload", "uploads"),
         [
-            ("12.1.1.dev1", "12.1.1.dev1", True),
-            ("12.1.0", "12.1.1.dev1", False),
-            ("12.2.1.dev1", "12.1.1.dev1", False),
-            ("12.1.0", "", False),
+            ("12.1.1.dev1", "12.1.1.dev1", "success", True),
+            ("12.1.1.dev1", "12.1.1.dev1", "failure", False),
+            ("12.1.0", "12.1.1.dev1", "success", False),
+            ("12.2.1.dev1", "12.1.1.dev1", "success", False),
+            ("12.1.0", "", "success", False),
         ],
-        ids=["same-version", "built-a-release", "tagged-in-between", "loom-kernel-shipped-nothing"],
+        ids=[
+            "same-version",
+            "loom-kernel-upload-failed",
+            "built-a-release",
+            "tagged-in-between",
+            "loom-kernel-shipped-nothing",
+        ],
     )
     def test_a_dev_build_uploads_only_next_to_the_loom_kernel_it_pins(
-        self, built: str, shipped: str, uploads: bool
+        self, built: str, shipped: str, kernel_upload: str, uploads: bool
     ) -> None:
         needs = {
             "build-devtools.outputs.version": built,
             "dev-publish.outputs.version": shipped,
+            "dev-publish.result": kernel_upload,
         }
         assert RELEASE.allows("dev-publish-devtools", needs) is uploads
         assert RELEASE.job("build-devtools")["outputs"]["version"] == (

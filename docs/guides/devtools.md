@@ -23,9 +23,9 @@ Add it as a development dependency, then write the configuration:
 
 ```bash
 uv add --dev loom-devtools
-uv run loom devtools install                     # print what it would write
-uv run loom devtools install --write             # write it
-uv run loom devtools install --write --with-skill# and copy the skill
+uv run loom devtools install                          # print what it would write
+uv run loom devtools install --write                  # write it
+uv run loom devtools install --write --with-skill     # and copy the skill
 ```
 
 `--write` changes two files, and running it again leaves the same bytes:
