@@ -122,7 +122,7 @@ class GeneratedCrud:
                 default = msgspec.field(default_factory=field.default_factory)
             annotation = hints[name]
             if default is msgspec.UNSET:
-                if name in schema.required and name not in schema.creation_fills:
+                if name in schema.required:
                     default = msgspec.NODEFAULT
                 else:
                     annotation |= msgspec.UnsetType
