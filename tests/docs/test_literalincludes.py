@@ -57,6 +57,7 @@ class TestLiteralIncludes:
             assert pyobject in _top_level_names(target)
 
     def test_every_example_module_is_imported_by_a_docs_test(self) -> None:
-        tests = "".join(p.read_text(encoding="utf-8") for p in EXAMPLES.parent.glob("test_*.py"))
-        modules = {p.stem for p in EXAMPLES.glob("*.py")} - {"__init__"}
+        tests = "".join(p.read_text(encoding="utf-8") for p in EXAMPLES.parent.rglob("test_*.py"))
+        modules = {p.stem for p in EXAMPLES.glob("*.py") if not p.stem.startswith("test_")}
+        modules -= {"__init__", "conftest"}
         assert {m for m in modules if f"tests.docs.examples.{m} import" not in tests} == set()
