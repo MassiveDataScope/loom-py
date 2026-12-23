@@ -103,7 +103,6 @@ def referenced_keys(text: str, at: tuple[str, ...]) -> Iterator[tuple[str, ...]]
     """
     if INTERPOLATION not in text:
         return
-    from omegaconf._utils import split_key
     from omegaconf.grammar.gen.OmegaConfGrammarParser import OmegaConfGrammarParser as Grammar
     from omegaconf.grammar_parser import parse
 
@@ -121,14 +120,25 @@ def referenced_keys(text: str, at: tuple[str, ...]) -> Iterator[tuple[str, ...]]
             key = _key_argument(call.sequence().element()[0])
         else:
             continue
-        parts = split_key(key)
-        dots = next((index for index, part in enumerate(parts) if part), len(parts))
-        path = (*at[:-dots], *parts[dots:]) if dots else tuple(parts)
-        if path and INTERPOLATION in path[0]:
-            raise ConfigError(
-                f"{'.'.join(at)} names the section it copies with a placeholder: write it"
-            )
-        yield path
+        yield _absolute_path(key, at)
+
+
+def _absolute_path(key: str, at: tuple[str, ...]) -> tuple[str, ...]:
+    """The path *key* names, a relative key starting from *at*.
+
+    Raises:
+        ConfigError: When a placeholder names the section.
+    """
+    from omegaconf._utils import split_key
+
+    parts = split_key(key)
+    dots = next((index for index, part in enumerate(parts) if part), len(parts))
+    path = (*at[:-dots], *parts[dots:]) if dots else tuple(parts)
+    if path and INTERPOLATION in path[0]:
+        raise ConfigError(
+            f"{'.'.join(at)} names the section it copies with a placeholder: write it"
+        )
+    return path
 
 
 def _key_argument(element: Any) -> str:
