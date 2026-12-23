@@ -196,11 +196,11 @@ class TestOneAttemptAtATime:
         assert spans.of(Scope.PIPELINE, EventKind.START) == []
 
     @pytest.mark.parametrize(
-        ("step", "moment", "written"),
+        ("step", "moment", "started", "written"),
         [
-            ("AcmeExtract", EventKind.START, []),
-            ("AcmeExtract", EventKind.END, ["staging"]),
-            ("AcmePublish", EventKind.START, ["staging"]),
+            ("AcmeExtract", EventKind.START, ["AcmeExtract"], []),
+            ("AcmeExtract", EventKind.END, ["AcmeExtract"], ["staging"]),
+            ("AcmePublish", EventKind.START, ["AcmeExtract", "AcmePublish"], ["staging"]),
         ],
         ids=["before-the-first-write", "between-steps", "before-the-last-write"],
     )
@@ -208,9 +208,11 @@ class TestOneAttemptAtATime:
         self,
         coordinator: CoordinatorFactory,
         progress_store: InMemoryProgressStore,
+        spans: EventCollector,
         tmp_path: Path,
         step: str,
         moment: EventKind,
+        started: list[str],
         written: list[str],
     ) -> None:
         class AnotherAttempt:
@@ -221,8 +223,11 @@ class TestOneAttemptAtATime:
                     )
 
         with pytest.raises(RunKeyTakenOver):
-            coordinator(progress_store=progress_store).run(_DAY, observers=[AnotherAttempt()])
+            coordinator(progress_store=progress_store).run(
+                _DAY, observers=[AnotherAttempt(), spans]
+            )
 
+        assert [event.name for event in spans.of(Scope.STEP, EventKind.START)] == started
         assert [name for name in ("staging", "model") if (tmp_path / name).exists()] == written
 
     def test_a_store_that_fails_once_does_not_stop_the_attempt(
