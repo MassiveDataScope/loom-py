@@ -2,6 +2,8 @@
 
 ## [12.0.0](https://github.com/MassiveDataScope/loom-py/compare/v11.1.0...v12.0.0) (2026-12-23)
 
+**Upgrading from 11.x:** every breaking change and what to do is in the [upgrade guide](https://github.com/MassiveDataScope/loom-py/blob/v12.0.0/docs/migration/12.0.md).
+
 
 ### ⚠ BREAKING CHANGES
 
