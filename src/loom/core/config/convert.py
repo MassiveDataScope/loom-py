@@ -8,7 +8,7 @@ hook a dump of a secret, an address or a redacted mapping fails closed.
 from __future__ import annotations
 
 import re
-from typing import TYPE_CHECKING, Any, Final, TypeVar, cast, get_args, get_origin
+from typing import TYPE_CHECKING, Any, Final, TypeVar, get_args, get_origin
 
 import msgspec
 
@@ -105,7 +105,7 @@ class _Decoder:
         calls that dict an ``object`` in the error.
         """
         if isinstance(value, target):
-            return cast("Dsn | RedactedMap", value)
+            return value
         if target is Dsn:
             accepted: type[Any] = str
             expected = "str"
