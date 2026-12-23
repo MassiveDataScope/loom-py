@@ -8,6 +8,7 @@ an error remains.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -364,3 +365,135 @@ class TestCheckDeploy:
 
         assert result.exit_code == 1
         assert "app.code_path" in result.output
+
+
+@pytest.fixture
+def findings_of_every_kind() -> dict[str, Any]:
+    """A configuration with an error, a warning, a silenced id, checked and skipped paths."""
+    return {
+        "app": {
+            **_UNAUTHENTICATED_APP,
+            "rest": {**_UNAUTHENTICATED_APP["rest"], "docs_url": "/docs"},
+        },
+        "observability": {"log": {"format": "json"}},
+        "checks": {"silenced": ["loom.cursors.E001"]},
+    }
+
+
+class TestCheckDeployJson:
+    @pytest.mark.parametrize("name", ["json", "JSON"])
+    def test_the_report_is_one_json_document_on_stdout(
+        self,
+        tmp_path: Path,
+        write_config: WriteConfig,
+        findings_of_every_kind: dict[str, Any],
+        name: str,
+    ) -> None:
+        config = write_config(tmp_path / "app.yaml", findings_of_every_kind)
+
+        result = runner.invoke(
+            app, ["check", "--deploy", "--env", "production", "--format", name, str(config)]
+        )
+
+        assert (result.exit_code, result.stderr) == (1, "")
+        document = json.loads(result.stdout)
+        results = document.pop("results")
+        assert [(found["id"], found["level"]) for found in results] == [
+            ("loom.rest.E001", "error"),
+            ("loom.rest.W001", "warning"),
+        ]
+        assert all(found["message"] and found["hint"] for found in results)
+        assert document == {
+            "format_version": 1,
+            "environment": "production",
+            "checked": ["app.rest", "observability.log"],
+            "skipped": [
+                {"path": "app.entry_points", "reason": "not declared"},
+                {"path": "stores", "reason": "not declared"},
+                {"path": "stores.settings.cursors", "reason": "not declared"},
+            ],
+            "silenced": ["loom.cursors.E001"],
+            "jobs_without_service": [],
+            "errors": 1,
+            "warnings": 1,
+            "config_error": None,
+        }
+
+    def test_a_refused_trigger_keeps_the_findings_next_to_the_error(
+        self,
+        tmp_path: Path,
+        write_config: WriteConfig,
+        findings_of_every_kind: dict[str, Any],
+    ) -> None:
+        services = {"events": _trigger("eventbridge", job="Missing")}
+        config = write_config(
+            tmp_path / "app.yaml", {**findings_of_every_kind, "services": services}
+        )
+
+        result = runner.invoke(app, ["check", "--deploy", "--format", "json", str(config)])
+
+        document = json.loads(result.stdout)
+        assert (result.exit_code, document["errors"], document["warnings"]) == (1, 1, 1)
+        assert "names 'Missing', which is no discovered Job" in document["config_error"]
+
+    def test_what_an_application_module_prints_stays_out_of_the_document(
+        self, tmp_path: Path, write_config: WriteConfig, fresh_loom: FreshLoom
+    ) -> None:
+        (tmp_path / "src").mkdir()
+        (tmp_path / "src" / "noisy_checks.py").write_text("print('loading')\n", encoding="utf-8")
+        document = {"app": _SAFE_APP, "checks": {"modules": ["noisy_checks"]}}
+        config = write_config(tmp_path / "app.yaml", document)
+
+        result = fresh_loom("check", "--deploy", "--format", "json", str(config))
+
+        assert result.returncode == 0, result.stderr
+        assert json.loads(result.stdout)["config_error"] is None
+        assert "loading" in result.stderr
+
+    def test_a_configuration_that_does_not_load_is_a_document_with_its_error(
+        self, tmp_path: Path, write_config: WriteConfig
+    ) -> None:
+        config = write_config(tmp_path / "app.yaml", {"app": _SAFE_APP, "checks": {"silence": []}})
+
+        result = runner.invoke(app, ["check", "--deploy", "--format", "json", str(config)])
+
+        assert (result.exit_code, result.stderr) == (1, "")
+        assert json.loads(result.stdout) == {
+            "format_version": 1,
+            "environment": None,
+            "checked": [],
+            "skipped": [],
+            "silenced": [],
+            "results": [],
+            "jobs_without_service": [],
+            "errors": 0,
+            "warnings": 0,
+            "config_error": "the checks section is invalid: "
+            "Object contains unknown field `silence`",
+        }
+
+    @pytest.mark.parametrize(
+        ("arguments", "refusal"),
+        [
+            (("check", "--format", "json"), "only deploy checks exist"),
+            (
+                ("check", "--deploy", "--format", "json", "--skip", "loom.rest"),
+                "matches no check set",
+            ),
+            (("check", "--deploy", "--format", "yaml"), "'yaml' is not one of"),
+        ],
+        ids=["without-deploy", "unknown-skip-path", "unknown-format"],
+    )
+    def test_a_usage_error_writes_no_json(
+        self,
+        tmp_path: Path,
+        write_config: WriteConfig,
+        arguments: tuple[str, ...],
+        refusal: str,
+    ) -> None:
+        config = write_config(tmp_path / "app.yaml", {"app": _SAFE_APP})
+
+        result = runner.invoke(app, [*arguments, str(config)])
+
+        assert (result.exit_code, result.stdout) == (2, "")
+        assert refusal in result.stderr

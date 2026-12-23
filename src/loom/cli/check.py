@@ -16,15 +16,25 @@ the process does not run, as the worker and the runners do at startup.
 ``app.code_path`` (``src`` by default, relative to the first file) joins the
 import path as ``create_app`` adds it, so the modules of ``checks.modules``
 import here as they do at startup.
+
+``--format json`` writes one :class:`~loom.cli.report.CheckReportDocument`
+to stdout instead of the text report, with the same exit status; a usage
+error (status ``2``) writes none. What the application's modules print while
+they load goes to stderr.
 """
 
 from __future__ import annotations
 
+import sys
+from contextlib import nullcontext, redirect_stdout
+from enum import StrEnum
 from pathlib import Path
 from typing import Annotated
 
+import msgspec
 import typer
 
+from loom.cli.report import CheckReportDocument
 from loom.composition.project import Project
 from loom.core.checks import DeployReport
 from loom.core.config.errors import ConfigError
@@ -68,30 +78,60 @@ SkipOption = Annotated[
 ]
 
 
+class ReportFormat(StrEnum):
+    """How ``loom check`` writes its report."""
+
+    TEXT = "text"
+    JSON = "json"
+
+
+FormatOption = Annotated[
+    ReportFormat,
+    typer.Option(
+        "--format", case_sensitive=False, help="text for people, json for tools reading stdout."
+    ),
+]
+
+
 def check(
     config: ConfigArgument = None,
     deploy: Annotated[bool, typer.Option("--deploy", help="Run the deploy checks.")] = False,
     env: EnvOption = None,
     skip: SkipOption = None,
+    report_format: FormatOption = ReportFormat.TEXT,
 ) -> None:
     """Run the deploy checks against the configuration, for CI."""
     if not deploy:
         typer.echo("only deploy checks exist: run 'loom check --deploy [config]'.", err=True)
         raise typer.Exit(2)
-    try:
-        project, report = check_config(config or [], env, tuple(skip or ()))
-        for line in report.lines(project.environment):
-            typer.echo(line)
-        declared = ServicesConfig.declared_in(project.config)
-        queues = declared.consumed_queues(QueueConfig.declared_in(project.config))
-        if declared.has_job_triggers:
-            jobs = ServiceJobs.resolve(project.config, declared, project.discovered.jobs, queues)
-            for name in jobs.without_service.names:
-                typer.echo(f"WARNING no service runs the job {name}")
-    except ConfigError as exc:
-        typer.echo(str(exc), err=True)
-        raise typer.Exit(1) from exc
-    if report.errors:
+    as_json = report_format is ReportFormat.JSON
+    document = CheckReportDocument()
+    with redirect_stdout(sys.stderr) if as_json else nullcontext():
+        try:
+            project, report = check_config(config or [], env, tuple(skip or ()))
+            document = CheckReportDocument.from_report(report, project.environment)
+            if not as_json:
+                for line in report.lines(project.environment):
+                    typer.echo(line)
+            declared = ServicesConfig.declared_in(project.config)
+            queues = declared.consumed_queues(QueueConfig.declared_in(project.config))
+            if declared.has_job_triggers:
+                jobs = ServiceJobs.resolve(
+                    project.config, declared, project.discovered.jobs, queues
+                )
+                document = msgspec.structs.replace(
+                    document, jobs_without_service=jobs.without_service.names
+                )
+        except ConfigError as exc:
+            document = msgspec.structs.replace(document, config_error=str(exc))
+    if as_json:
+        typer.echo(document.to_json())
+    else:
+        for name in document.jobs_without_service:
+            typer.echo(f"WARNING no service runs the job {name}")
+        if document.config_error is not None:
+            typer.echo(document.config_error, err=True)
+    if document.is_failure:
         raise typer.Exit(1)
 
 
