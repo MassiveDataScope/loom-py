@@ -93,7 +93,7 @@ _STORED_TYPES: tuple[tuple[str, pa.Array, pl.DataType], ...] = (
     (
         "map",
         pa.array([[("k", 1)]], pa.map_(pa.string(), pa.int64())),
-        pl.List(pl.Struct({"key": pl.String(), "value": pl.Int64()})),
+        pl.Map(pl.String(), pl.Int64()),
     ),
 )
 

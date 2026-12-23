@@ -290,7 +290,7 @@ class ClickHouseSourceReader(SourceReader, ClientCommandExecutor):
                         batches += 1
             finally:
                 tmp.close()
-        return pl.scan_ipc(tmp.name, memory_map=False), rows, batches
+        return pl.scan_ipc(tmp.name), rows, batches
 
     @staticmethod
     def _write_arrow_chunk(writer: Any, chunk: Any) -> int:

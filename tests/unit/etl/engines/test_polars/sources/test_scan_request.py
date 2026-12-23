@@ -20,6 +20,7 @@ from tests.unit.etl.engines.test_polars.sources._doubles import CONTENTION_TIMEO
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from threading import Event
 
     from polars._typing import EngineType
 
@@ -133,13 +134,18 @@ class ScanContract:
         assert scan.request_limits()[0] == scan.unlimited_page_limit
 
     def test_completed_read_counts_raw_rows_across_batches(
-        self, scan: SourceScan, engine: EngineType, caplog: pytest.LogCaptureFixture
+        self,
+        scan: SourceScan,
+        engine: EngineType,
+        caplog: pytest.LogCaptureFixture,
+        read_completed: Event,
     ) -> None:
         caplog.set_level(logging.INFO)
         frame = scan.read(None).head(4).filter(_OPEN).head(1)
 
         frame.collect(engine=engine)
 
+        assert read_completed.wait(CONTENTION_TIMEOUT)
         [completed] = CapturedLog(caplog).named(ETLEvent.SOURCE_READ_COMPLETED)
         assert completed[ETLKey.ROWS] == 4
 

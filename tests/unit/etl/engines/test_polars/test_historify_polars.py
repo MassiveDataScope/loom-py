@@ -184,12 +184,12 @@ class TestAssertNoDateCollisions:
 class TestBackendHelpers:
     def test_filter_eq_with_dtype(self) -> None:
         frame = pl.DataFrame({"d": [date(2024, 1, 1), date(2024, 1, 2)]})
-        result = PolarsHistorifyOps().filter_eq(frame, "d", "2024-01-01", pl.Date)
+        result = PolarsHistorifyOps().filter_eq(frame, "d", date(2024, 1, 1), pl.Date)
         assert result["d"].to_list() == [date(2024, 1, 1)]
 
     def test_filter_ne_with_dtype(self) -> None:
         frame = pl.DataFrame({"d": [date(2024, 1, 1), date(2024, 1, 2)]})
-        result = PolarsHistorifyOps().filter_ne(frame, "d", "2024-01-01", pl.Date)
+        result = PolarsHistorifyOps().filter_ne(frame, "d", date(2024, 1, 1), pl.Date)
         assert result["d"].to_list() == [date(2024, 1, 2)]
 
     def test_null_col(self) -> None:

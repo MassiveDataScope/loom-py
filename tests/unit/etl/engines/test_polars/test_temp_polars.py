@@ -104,18 +104,9 @@ class TestTempPolarsWriter:
         }
         mock_fs.rename.assert_called_once()
 
-    @pytest.mark.parametrize(
-        ("base", "memory_map"),
-        [
-            ("s3://bucket/tmp", False),
-            ("r2://bucket/tmp", False),
-            ("S3://bucket/tmp", False),
-            ("abfss://container@account/tmp", False),
-            ("/local/tmp", True),
-        ],
-    )
-    def test_probe_memory_maps_a_local_file_and_never_declares_encryption(
-        self, monkeypatch: pytest.MonkeyPatch, base: str, memory_map: bool
+    @pytest.mark.parametrize("base", ["s3://bucket/tmp", "/local/tmp"])
+    def test_probe_never_declares_encryption(
+        self, monkeypatch: pytest.MonkeyPatch, base: str
     ) -> None:
         mock_fs = MagicMock()
         mock_fs.exists.return_value = True
@@ -125,4 +116,4 @@ class TestTempPolarsWriter:
 
         PolarsTempIO({"aws_server_side_encryption": "aws:kms"}).probe("orders", base, writer=None)
 
-        assert scans == [(f"{base}/orders.arrow", {"memory_map": memory_map})]
+        assert scans == [(f"{base}/orders.arrow", {"storage_options": None})]

@@ -187,7 +187,7 @@ class PolarsPhysicalTable:
     def schema(self) -> PolarsPhysicalSchema:
         """The schema of the stored table at the commit the handle holds."""
         empty = self.delta_table().schema().to_arrow().empty_table()
-        return PolarsPhysicalSchema(schema=cast(pl.DataFrame, pl.from_arrow(empty)).schema)
+        return PolarsPhysicalSchema(schema=pl.DataFrame(empty).schema)
 
     def partition_columns(self) -> tuple[str, ...]:
         """The columns the stored table is partitioned by, in order."""
