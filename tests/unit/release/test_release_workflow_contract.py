@@ -420,11 +420,7 @@ class TestOneCiForEveryChange:
         triggers = _triggers("ci-pr.yml")
         assert set(triggers) == {"pull_request", "merge_group", "push"}
         assert triggers["push"]["branches"] == ["master"]
-        assert triggers["pull_request"]["branches"] == [
-            "master",
-            "release/**",
-            "multifeature/hexagonal-arch",
-        ]
+        assert triggers["pull_request"]["branches"] == ["master", "release/**"]
 
     def test_it_is_the_only_test_workflow(self) -> None:
         assert not (WORKFLOWS / "ci-main.yml").exists()
