@@ -20,6 +20,7 @@ from loom.core.tracing.context import (
     active_trace_id,
     generate_trace_id,
     get_trace_id,
+    is_safe_trace_id,
     reset_trace_id,
     set_trace_id,
 )
@@ -28,6 +29,7 @@ __all__ = [
     "active_trace_id",
     "generate_trace_id",
     "get_trace_id",
+    "is_safe_trace_id",
     "reset_trace_id",
     "set_trace_id",
 ]

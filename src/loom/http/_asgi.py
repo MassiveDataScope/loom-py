@@ -26,7 +26,6 @@ Starlette, :mod:`loom.rest` or :mod:`loom.ai`.
 
 from __future__ import annotations
 
-import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from enum import StrEnum
@@ -35,7 +34,13 @@ from typing import Any, ClassVar, Final, Protocol, TypeVar
 
 import msgspec
 
-from loom.core.tracing import generate_trace_id, get_trace_id, reset_trace_id, set_trace_id
+from loom.core.tracing import (
+    generate_trace_id,
+    get_trace_id,
+    is_safe_trace_id,
+    reset_trace_id,
+    set_trace_id,
+)
 
 _Scope = dict[str, Any]
 _Receive = Callable[[], Awaitable[dict[str, Any]]]
@@ -58,7 +63,6 @@ _RESPONSE_START_MESSAGE: Final = "http.response.start"
 _CONTENT_LENGTH = "content-length"
 _RAW_CONTENT_LENGTH = _CONTENT_LENGTH.encode("ascii")
 _CLOSE_CONNECTION = (("connection", "close"),)
-_TRACE_ID_RE = re.compile(r"^[\w.-]{1,128}$", re.ASCII)
 
 WWW_AUTHENTICATE_HEADER = "WWW-Authenticate"
 """Header carrying the authentication challenge of a ``401`` response."""
@@ -439,7 +443,7 @@ class TraceIdMiddleware:
     def _accepted_trace_id(self, headers: list[tuple[bytes, bytes]]) -> str:
         """Return the caller's trace id when it is safe to echo, else a fresh one."""
         candidate = _extract_header(headers, self._header_bytes)
-        if candidate and _TRACE_ID_RE.match(candidate):
+        if candidate and is_safe_trace_id(candidate):
             return candidate
         return generate_trace_id()
 
