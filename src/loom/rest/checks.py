@@ -20,7 +20,7 @@ Each ``auth`` that ``E001`` reads is judged.
 ``loom.rest.E005``: a literal request middleware name has no unique scanned provider.
 
 ``loom.rest.E006``: an application that authenticates serves a route added by
-hand that ``app.rest.hand_added_paths`` does not list. Loom locks only the
+hand that ``app.rest.custom_routes`` does not list. Loom locks only the
 routes it mounts. The routes exist once the application is built, so start-up
 judges them and ``loom check`` does not.
 
@@ -89,7 +89,7 @@ SELECTOR_CONFLICT_CHECK: Final = f"{_AREA}.E004"
 MIDDLEWARE_NAME_CHECK: Final = f"{_AREA}.E005"
 """Id of the check refusing a name with no unique scanned request middleware provider."""
 
-HAND_ADDED_ROUTE_CHECK: Final = f"{_AREA}.E006"
+CUSTOM_ROUTE_CHECK: Final = f"{_AREA}.E006"
 """Id of the start-up check refusing a route added by hand that is not declared."""
 
 PUBLIC_WRITE_CHECK: Final = f"{_AREA}.W002"

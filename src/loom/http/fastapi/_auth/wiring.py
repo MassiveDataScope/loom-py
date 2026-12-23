@@ -20,7 +20,7 @@ from loom.http.auth._jwt import JwtAuthenticator
 from loom.http.auth.abc import Authenticator
 from loom.http.auth.config import JwtAuthConfig, RestAuthConfig
 from loom.http.auth.middleware import AuthenticationMiddleware, RequestCaller
-from loom.rest.checks import AUDIENCE_CHECK, HAND_ADDED_ROUTE_CHECK, ISSUER_CHECK
+from loom.rest.checks import AUDIENCE_CHECK, CUSTOM_ROUTE_CHECK, ISSUER_CHECK
 
 if TYPE_CHECKING:
     from loom.core.checks import CheckRun
@@ -220,12 +220,12 @@ class ResolvedAuth:
 
 
 @dataclass(frozen=True, slots=True)
-class HandAddedRoutes:
+class CustomRoutes:
     """Tells the routes added by hand to one application from the ones loom mounted.
 
     Args:
         mounted: The routes loom mounted, compared by identity.
-        declared: The paths ``app.rest.hand_added_paths`` lists.
+        declared: The paths ``app.rest.custom_routes`` lists.
     """
 
     mounted: tuple[BaseRoute, ...]
@@ -248,15 +248,15 @@ class HandAddedRoutes:
 
         Raises:
             ConfigError: When a path added by hand is missing from
-                ``app.rest.hand_added_paths``.
+                ``app.rest.custom_routes``.
         """
         paths = self.undeclared(app)
         if paths:
             raise ConfigError(
-                f"{HAND_ADDED_ROUTE_CHECK}: loom does not lock the routes added by hand at "
+                f"{CUSTOM_ROUTE_CHECK}: loom does not lock the routes added by hand at "
                 f"{', '.join(paths)}, so they answer without credentials unless their handler "
                 "asks for the caller. Lock each private one with RequestCaller.identity_for, "
-                "then list every path under app.rest.hand_added_paths."
+                "then list every path under app.rest.custom_routes."
             )
 
     @staticmethod

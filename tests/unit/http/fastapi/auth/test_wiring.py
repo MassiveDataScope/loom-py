@@ -19,7 +19,7 @@ from loom.testing import make
 from tests.helpers.authenticators import HeaderAuthenticator, RefusingAuthenticator
 from tests.helpers.composition import NO_DOCS, ProjectFactory, SignedCursors
 from tests.unit.http.doubles import DeclaredJwt, HmacConfig, JwtSection
-from tests.unit.http.fastapi.auth.doubles import HandAdded, UnresolvedClaimsProject
+from tests.unit.http.fastapi.auth.doubles import CustomRoute, UnresolvedClaimsProject
 
 
 class TestJwtClaimSettings:
@@ -113,17 +113,17 @@ class TestDeployedClaims:
         assert isinstance(app, FastAPI)
 
 
-class TestHandAddedRoutes:
+class TestCustomRoutes:
     """A route loom did not mount, in an application that authenticates."""
 
     @pytest.mark.parametrize(
         "add",
         [
-            HandAdded.route,
-            HandAdded.router,
-            HandAdded.prefixed_router,
-            HandAdded.mount,
-            HandAdded.websocket,
+            CustomRoute.route,
+            CustomRoute.router,
+            CustomRoute.prefixed_router,
+            CustomRoute.mount,
+            CustomRoute.websocket,
         ],
         ids=["route", "router", "prefixed-router", "mount", "websocket"],
     )
@@ -157,7 +157,7 @@ class TestHandAddedRoutes:
     ) -> None:
         config = unresolved_claims_project(silenced, (), declared)
         app = create_app(config, environment=environment)
-        HandAdded.route(app)
+        CustomRoute.route(app)
 
         with TestClient(app) as client:
             assert client.get("/reports").json() == "report"
@@ -174,7 +174,7 @@ class TestHandAddedRoutes:
             },
         )
         app = create_app(config, environment="production")
-        HandAdded.route(app)
+        CustomRoute.route(app)
 
         with TestClient(app) as client:
             assert client.get("/reports").json() == "report"

@@ -22,7 +22,7 @@ class UnresolvedClaimsProject:
         self,
         silenced: tuple[str, ...] = (),
         unresolved: tuple[str, ...] = ("audience", "issuer"),
-        hand_added_paths: tuple[str, ...] = (),
+        custom_routes: tuple[str, ...] = (),
     ) -> str:
         claims = {"audience": "${oc.env:NOPE_AUD,null}", "issuer": "${oc.env:NOPE_ISS,null}"}
         jwt = self.declared_jwt.section(
@@ -35,7 +35,7 @@ class UnresolvedClaimsProject:
             rest={
                 **NO_DOCS,
                 "auth": {"jwt": jwt},
-                "hand_added_paths": list(hand_added_paths),
+                "custom_routes": list(custom_routes),
             },
             settings=self.signed_cursors.settings,
             sections={
@@ -45,7 +45,7 @@ class UnresolvedClaimsProject:
         )
 
 
-class HandAdded:
+class CustomRoute:
     """Each way an application adds the path ``/reports`` beside loom's routes."""
 
     @staticmethod

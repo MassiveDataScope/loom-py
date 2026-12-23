@@ -624,7 +624,7 @@ public, once you have checked it:
 ```yaml
 app:
   rest:
-    hand_added_paths:
+    custom_routes:
       - /reports/{report_id}
       - /status
 ```

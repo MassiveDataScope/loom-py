@@ -53,7 +53,7 @@ from loom.core.use_case.factory import UseCaseFactory
 from loom.http._asgi import DEFAULT_MAX_BODY_BYTES, BodySizeLimitMiddleware, TraceIdMiddleware
 from loom.http._cors import CorsConfig
 from loom.http.auth.config import RestAuthConfig
-from loom.http.fastapi._auth.wiring import HandAddedRoutes, ResolvedAuth
+from loom.http.fastapi._auth.wiring import CustomRoutes, ResolvedAuth
 from loom.http.fastapi._error_handlers import register_error_handlers
 from loom.http.fastapi._health import HEALTH_PATH, HealthEndpoint
 from loom.http.fastapi._rest.router import FastAPIRouter
@@ -62,7 +62,7 @@ from loom.http.middleware import RequestMiddleware
 from loom.rest import _discovery
 from loom.rest._compiler import CompiledRoute, RestInterfaceCompiler
 from loom.rest._selection import InterfaceCompilationError, RouteSelection
-from loom.rest.checks import CHECKS, HAND_ADDED_ROUTE_CHECK
+from loom.rest.checks import CHECKS, CUSTOM_ROUTE_CHECK
 from loom.rest.model import RestApiDefaults
 
 if TYPE_CHECKING:
@@ -87,7 +87,7 @@ class RestConfig(_discovery.RawRestRouteConfig, kw_only=True, forbid_unknown_fie
 
     ``docs_public`` and ``health_public`` say whether the documentation and
     ``GET /health`` answer callers without credentials in an application
-    that authenticates; both do by default. ``hand_added_paths`` lists the
+    that authenticates; both do by default. ``custom_routes`` lists the
     paths of the routes the application adds beside loom's, which loom does
     not lock: a deployed application that authenticates refuses to start with
     one that is missing.
@@ -104,7 +104,7 @@ class RestConfig(_discovery.RawRestRouteConfig, kw_only=True, forbid_unknown_fie
     auth: RestAuthConfig = msgspec.field(default_factory=RestAuthConfig)
     cors: CorsConfig | None = None
     middleware: tuple[str, ...] = ()
-    hand_added_paths: tuple[str, ...] = ()
+    custom_routes: tuple[str, ...] = ()
     defaults: RestApiDefaults = msgspec.field(default_factory=RestApiDefaults)
 
     @classmethod
@@ -585,8 +585,8 @@ class FastAPIRuntime:
 
         @asynccontextmanager
         async def lifespan(served: FastAPI) -> AsyncGenerator[None]:
-            if auth.authenticates and declared.checks.enforces(HAND_ADDED_ROUTE_CHECK):
-                hand_added.require_declared(served)
+            if auth.authenticates and declared.checks.enforces(CUSTOM_ROUTE_CHECK):
+                custom_routes.require_declared(served)
             async with application.running():
                 yield
 
@@ -613,5 +613,5 @@ class FastAPIRuntime:
             declared.build_introspection(application.ai),
         )
         health.reject_collision(app)
-        hand_added = HandAddedRoutes.after_mount(app, rest_cfg.hand_added_paths)
+        custom_routes = CustomRoutes.after_mount(app, rest_cfg.custom_routes)
         return app
