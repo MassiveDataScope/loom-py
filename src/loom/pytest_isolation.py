@@ -50,7 +50,7 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         _PREFIXES_OPTION,
         help="prefixes of inherited variables to drop, besides AWS_*, loom's overrides, "
         "selectors and database passwords",
-        type="linelist",  # type: ignore[maybe-unrecognized-str-typeform]
+        type="linelist",
         default=[],
     )
 

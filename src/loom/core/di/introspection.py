@@ -108,6 +108,7 @@ class SignatureReader:
         Returns:
             The ``(parameter name, dependency)`` pairs, in signature order.
         """
+        init: Callable[..., object]
         if isinstance(built, FunctionType):
             init, first = built, 0
         elif inspect.isclass(built) and type(built).__call__ is type.__call__:
