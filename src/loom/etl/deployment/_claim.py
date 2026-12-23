@@ -176,7 +176,7 @@ class RunClaim:
             )
             self._save_or_log()
 
-    def confirm_held(self) -> None:
+    def check_run_key(self) -> None:
         """Renew the hold, to know that the key is still of this attempt.
 
         A store that cannot answer does not stop the attempt: the failure is logged.

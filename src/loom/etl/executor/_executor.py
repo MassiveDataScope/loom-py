@@ -63,10 +63,10 @@ from loom.etl.ports import (
     AgentBatchRunner,
     ClientCommandExecutor,
     JsonDecodeFailureRecognizer,
-    RunKeyHolder,
     SourceReader,
     SQLExecutor,
     StreamingSourceReader,
+    SupportsRunKeyCheck,
     TargetWriter,
 )
 from loom.etl.temp import TempStore
@@ -241,7 +241,7 @@ class ETLExecutor:
                        after all observers have received ``on_step_error`` and
                        ``on_step_end(FAILED)``.
         """
-        self._confirm_run_key()
+        self._check_run_key()
         attempt = attempt or RunAttempt.first()
         step_run_id = str(uuid7())
         _log.info(
@@ -424,11 +424,11 @@ class ETLExecutor:
             return self._reader.read_streaming(spec, params)
         return self._reader.read(spec, params)
 
-    def _confirm_run_key(self) -> None:
+    def _check_run_key(self) -> None:
         """Stop an attempt that lost its run key before it starts a step or a write."""
         for observer in self._observability.observers:
-            if isinstance(observer, RunKeyHolder):
-                observer.confirm_held()
+            if isinstance(observer, SupportsRunKeyCheck):
+                observer.check_run_key()
 
     def _write_target(
         self,
@@ -440,7 +440,7 @@ class ETLExecutor:
         streaming: bool,
         write_ctx: WriteContext,
     ) -> None:
-        self._confirm_run_key()
+        self._check_run_key()
         if isinstance(spec, (TempSpec, TempFanInSpec)):
             _log.info(
                 ETLEvent.TEMP_TARGET_WRITE_STARTED,
