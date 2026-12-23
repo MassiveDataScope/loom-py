@@ -950,8 +950,7 @@ jobs:
 
   # The index, the devtools checks and the distributions as release.yml builds
   # them, then the packages installed the way a user gets them. The full
-  # history serves hatch-vcs, which versions both packages, and the changelog
-  # attribution, which reads every release tag.
+  # history serves hatch-vcs, which versions both packages.
   devtools:
     needs: devtools-index
     runs-on: ubuntu-latest

@@ -509,25 +509,18 @@ TOOL_CONTRACT: dict[str, Any] = {
                     "type": "object",
                 },
                 "UpgradeChange": {
-                    "description": "A breaking or behaviour change of one loom-kernel version, "
-                    "with its migrations.",
+                    "description": "A breaking change of one loom-kernel version.",
                     "properties": {
                         "version": {"title": "Version", "type": "string"},
-                        "kind": {"title": "Kind", "type": "string"},
                         "area": {"anyOf": [{"type": "string"}, {"type": "null"}], "title": "Area"},
                         "summary": {"title": "Summary", "type": "string"},
-                        "migrations": {
-                            "items": {"type": "string"},
-                            "title": "Migrations",
-                            "type": "array",
-                        },
                     },
-                    "required": ["version", "kind", "area", "summary", "migrations"],
+                    "required": ["version", "area", "summary"],
                     "title": "UpgradeChange",
                     "type": "object",
                 },
             },
-            "description": "One page of the changes between two loom-kernel versions, "
+            "description": "One page of the breaking changes between two loom-kernel versions, "
             "oldest first.\n\n``guides`` are the migration guides of the "
             "upgrade, the same on every page.",
             "properties": {
@@ -549,7 +542,6 @@ TOOL_CONTRACT: dict[str, Any] = {
                     "anyOf": [{"type": "integer"}, {"type": "null"}],
                     "title": "Next Offset",
                 },
-                "truncated": {"title": "Truncated", "type": "boolean"},
                 "error": {"anyOf": [{"$ref": "#/$defs/Failure"}, {"type": "null"}]},
             },
             "required": [
@@ -560,7 +552,6 @@ TOOL_CONTRACT: dict[str, Any] = {
                 "changes",
                 "total",
                 "next_offset",
-                "truncated",
                 "error",
             ],
             "title": "UpgradeNotes",

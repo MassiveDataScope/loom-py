@@ -21,7 +21,7 @@ server, which answers for that exact version and works offline.
 | `docs_get` | Read a section whole, by the slug `docs_search` or `upgrade_notes` gives. |
 | `check` | Run `loom check --deploy --format json` and get its findings. |
 | `explain_check` | Read what a check id means and how to fix it. |
-| `upgrade_notes` | List the breaking and behaviour changes between two versions, and the migration guides that say how to apply them. |
+| `upgrade_notes` | List the breaking changes between two versions, and the migration guides that say how to apply them. |
 
 If `info` reports that the loom-kernel and loom-devtools versions differ, the
 answers describe the wrong version: align them (`loom-devtools` is pinned to

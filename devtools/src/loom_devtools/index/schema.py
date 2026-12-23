@@ -86,10 +86,8 @@ TABLES_DDL: Final = (
     f"""CREATE TABLE {CHANGES_TABLE} (
         id INTEGER PRIMARY KEY,
         version TEXT NOT NULL,
-        kind TEXT NOT NULL,
         area TEXT,
-        summary TEXT NOT NULL,
-        migrations TEXT NOT NULL
+        summary TEXT NOT NULL
     )""",
 )
 """Every table of the index, in creation order.
@@ -106,6 +104,5 @@ TABLES_DDL: Final = (
 - ``relations``: extends, instantiates and calls edges between ``symbols`` rows.
 - ``checks``: the deploy check catalogue.
 - ``doc_sections`` and ``doc_sections_fts``, its external-content full-text index.
-- ``changes``: breaking and behaviour changes, in changelog order;
-  ``version`` is normalised. ``migrations`` is a JSON array of strings, whole and in order.
+- ``changes``: breaking changes, in changelog order; ``version`` is normalised.
 """

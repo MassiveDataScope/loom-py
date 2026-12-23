@@ -34,15 +34,6 @@ _RELEASED = """\
 * **core:** `start` returns a string.
 """
 
-_UNRELEASED = """\
-# Unreleased
-
-## 💥 Breaking
-
-- **core:** `Engine` needs a store. **Migration:** pass one.
-
-"""
-
 _GUIDE = """\
 # Engines
 
@@ -68,10 +59,7 @@ def _write(path: Path, text: str) -> None:
 
 @pytest.fixture(scope="module")
 def checkout(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """The miniature package with one check and one guide, tagged ``v11.0.0``.
-
-    A later commit adds an unreleased change to the changelog.
-    """
+    """The miniature package with one check and one guide, committed."""
     repo = tmp_path_factory.mktemp("checkout")
     shutil.copytree(CODEGRAPH_FIXTURE / "minipkg" / "src", repo / "src")
     _write(repo / "src" / "loom" / "core" / "checks.py", _CHECKS_MODULE)
@@ -79,9 +67,6 @@ def checkout(tmp_path_factory: pytest.TempPathFactory) -> Path:
     _write(repo / "CHANGELOG.md", _RELEASED)
     _git(repo, "init", "-q")
     _commit(repo, "11.0.0")
-    _git(repo, "tag", "v11.0.0")
-    _write(repo / "CHANGELOG.md", _UNRELEASED + _RELEASED)
-    _commit(repo, "unreleased change")
     return repo
 
 
@@ -119,7 +104,7 @@ class TestIndexBuildCommand:
             ("relations", 10),
             ("checks", 1),
             ("doc_sections", 2),
-            ("changes", 2),
+            ("changes", 1),
         ],
     )
     def test_fills_every_table_from_the_checkout(self, index: Path, table: str, rows: int) -> None:
@@ -137,7 +122,7 @@ class TestIndexBuildCommand:
 
         assert slug == "guides/engines.md#deploy-checks"
 
-    def test_an_unreleased_change_belongs_to_the_version_built(self, index: Path) -> None:
-        version = _scalar(index, "SELECT version FROM changes WHERE summary LIKE '`Engine`%'")
+    def test_a_change_keeps_the_version_that_released_it(self, index: Path) -> None:
+        version = _scalar(index, "SELECT version FROM changes ")
 
-        assert version == "12.0.0rc1"
+        assert version == "11.0.0"

@@ -6,7 +6,6 @@ checkout; ``IndexWriter`` stores it in the tables of ``loom_devtools.index.schem
 
 from __future__ import annotations
 
-import json
 import os
 import sqlite3
 from collections import defaultdict
@@ -33,7 +32,7 @@ from loom_devtools.index.schema import (
     TABLES_DDL,
     MetaKey,
 )
-from loom_devtools.index_build.changelog import ChangeEntry, ChangelogHistory
+from loom_devtools.index_build.changelog import ChangeEntry, Changelog
 from loom_devtools.index_build.check_catalog import CheckCatalog
 from loom_devtools.index_build.docs_corpus import DocsCorpus
 from loom_devtools.index_build.public_api import PublicApi, PublicSymbol
@@ -54,7 +53,7 @@ class IndexContents:
         relations: The relations between their definitions.
         checks: Its deploy checks.
         docs: Its documentation sections.
-        changes: Its breaking and behaviour changes, each with its version.
+        changes: The breaking changes of each release.
     """
 
     loom_version: str
@@ -74,7 +73,7 @@ class IndexContents:
         Args:
             repo: The loom-py checkout.
             codegraph_db: The CodeGraph SQLite of its ``src``.
-            version: The version being built; unreleased changes belong to it.
+            version: The version being built.
             built_at: When the index is built.
 
         Raises:
@@ -96,7 +95,7 @@ class IndexContents:
             relations=PublicGraph(codegraph_db).relations(among=definitions),
             checks=CheckCatalog.read(source, docs),
             docs=docs,
-            changes=ChangelogHistory.from_repo(repo, loom_version).entries(),
+            changes=Changelog.read(repo).entries,
         )
 
 
@@ -110,7 +109,6 @@ class IndexWriter:
         """Write *contents* as one self-contained SQLite file: vacuumed, journal mode DELETE.
 
         Raises:
-            ValueError: A change has no version.
             KeyError: A relation names a definition that no symbol has.
         """
         partial = self._path.with_name(f"{self._path.name}.partial")
@@ -244,18 +242,7 @@ class _IndexTables:
         )
 
     def _insert_changes(self, changes: Sequence[ChangeEntry]) -> None:
-        for change in changes:
-            version = change.version
-            if version is None:
-                raise ValueError(f"a change has no version: {change.text}")
-            self._connection.execute(
-                f"INSERT INTO {CHANGES_TABLE} (version, kind, area, summary, migrations) "
-                "VALUES (?, ?, ?, ?, ?)",
-                (
-                    str(version),
-                    change.kind,
-                    change.area,
-                    change.summary,
-                    json.dumps(change.migrations, ensure_ascii=False),
-                ),
-            )
+        self._connection.executemany(
+            f"INSERT INTO {CHANGES_TABLE} (version, area, summary) VALUES (?, ?, ?)",
+            ((str(change.version), change.area, change.summary) for change in changes),
+        )

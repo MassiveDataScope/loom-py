@@ -17,12 +17,6 @@ from loom_devtools.deploy_check import DeployCheckFailureKind, DeployCheckRun
 from loom_devtools.index.reader import MAX_LIMIT, DevtoolsIndex
 from loom_devtools.installation import LoomInstallation
 
-UPGRADE_NOTES_CHARACTERS: Final = 60_000
-"""The most characters a page of upgrade notes carries without being marked truncated.
-
-Counted as the sum of the JSON lengths of the page's changes, as they are returned.
-"""
-
 CONFIG_ERROR_LIMIT: Final = 2_000
 """The most characters of a configuration error a check report carries."""
 
@@ -197,34 +191,15 @@ class DocsSectionResult(_Output):
 
 
 class UpgradeChange(_Output):
-    """A breaking or behaviour change of one loom-kernel version, with its migrations."""
+    """A breaking change of one loom-kernel version."""
 
     version: str
-    kind: str
     area: str | None
     summary: str
-    migrations: list[str]
-
-    @property
-    def characters(self) -> int:
-        """The length of its JSON, what ``UPGRADE_NOTES_CHARACTERS`` counts."""
-        return len(self.model_dump_json())
-
-    @classmethod
-    def page_of(cls, changes: list[UpgradeChange]) -> list[UpgradeChange]:
-        """The first *changes* whose JSON fits ``UPGRADE_NOTES_CHARACTERS``; at least one, whole."""
-        page: list[UpgradeChange] = []
-        used = 0
-        for change in changes:
-            used += change.characters
-            if page and used > UPGRADE_NOTES_CHARACTERS:
-                break
-            page.append(change)
-        return page
 
 
 class UpgradeNotes(_Output):
-    """One page of the changes between two loom-kernel versions, oldest first.
+    """One page of the breaking changes between two loom-kernel versions, oldest first.
 
     ``guides`` are the migration guides of the upgrade, the same on every page.
     """
@@ -236,7 +211,6 @@ class UpgradeNotes(_Output):
     changes: list[UpgradeChange]
     total: int
     next_offset: int | None
-    truncated: bool
     error: Failure | None
 
 
@@ -396,7 +370,7 @@ class DevtoolsTools:
         offset: Annotated[int, Field(ge=0, description="Changes to skip, from next_offset.")] = 0,
         limit: Annotated[int, Field(ge=1, le=MAX_LIMIT, description="Most changes.")] = 20,
     ) -> UpgradeNotes:
-        """Changes after one version, paged, and the migration guides to read with docs_get."""
+        """Breaking changes after one version, paged, and the guides to read with docs_get."""
         up_to = to_version or self.index.loom_version
         try:
             changes = self.index.changes_between(from_version, up_to)
@@ -414,19 +388,16 @@ class DevtoolsTools:
                 up_to,
                 f"the index ends at {indexed}; install loom-devtools {up_to} to read its notes",
             )
-        window = changes[offset : offset + limit]
-        page = UpgradeChange.page_of([UpgradeChange.model_validate(change) for change in window])
+        page = changes[offset : offset + limit]
         end = offset + len(page)
         return UpgradeNotes(
             version_mismatch=self._has_version_mismatch,
             from_version=from_version,
             to_version=up_to,
             guides=[SectionLink.model_validate(guide) for guide in guides],
-            changes=page,
+            changes=[UpgradeChange.model_validate(change) for change in page],
             total=len(changes),
             next_offset=end if end < len(changes) else None,
-            truncated=len(page) < len(window)
-            or sum(change.characters for change in page) > UPGRADE_NOTES_CHARACTERS,
             error=None,
         )
 
@@ -477,7 +448,6 @@ class DevtoolsTools:
             changes=[],
             total=0,
             next_offset=None,
-            truncated=False,
             error=Failure(kind="invalid_version", message=reason),
         )
 

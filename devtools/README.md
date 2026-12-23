@@ -216,8 +216,7 @@ uv run --project devtools --locked python -m loom_devtools.index_build \
     --repo . --codegraph <codegraph.db> --version <version> --out <index.db>
 ```
 
-which reads `src/loom`, `docs/`, `CHANGELOG.md` and the `vX.Y.Z` tags of the
-checkout (it needs the full history) and writes one SQLite file: built in a
+which reads `src/loom`, `docs/` and `CHANGELOG.md` of the checkout and writes one SQLite file: built in a
 `.partial` file next to `--out`, vacuumed, in journal mode `DELETE`, then
 moved over `--out`. The tables are those of `loom_devtools.index.schema`
 (`SCHEMA_VERSION = 1`):
@@ -231,7 +230,7 @@ moved over `--out`. The tables are those of `loom_devtools.index.schema`
 | `relations` | extends, instantiates or calls edge between two `symbols` rows |
 | `checks` | deploy check, with the documentation section that explains it |
 | `doc_sections`, `doc_sections_fts` | documentation section (FTS5 over it, Porter stemming) |
-| `changes` | breaking or behaviour change, with its version and its migrations as a JSON array |
+| `changes` | breaking change, with the version that released it |
 
 A check's `docs_slug` is a slug of `DocsCorpus`, the one owner of anchors:
 the first section citing the id, preferring `getting-started/`, `guides/` and

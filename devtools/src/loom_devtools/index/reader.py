@@ -6,7 +6,6 @@ running in several threads at once.
 
 from __future__ import annotations
 
-import json
 import re
 import sqlite3
 from collections.abc import Iterator, Mapping, Sequence
@@ -267,21 +266,17 @@ class CheckEntry:
 
 @dataclass(frozen=True, slots=True)
 class ChangeNote:
-    """A breaking or behaviour change of one loom-kernel version.
+    """A breaking change of one loom-kernel version.
 
     Args:
         version: The version it came with.
-        kind: ``breaking`` or ``behaviour``.
         area: The area the changelog gives it, if any.
         summary: Its first sentence.
-        migrations: Every migration it asks for, whole and in order.
     """
 
     version: str
-    kind: str
     area: str | None
     summary: str
-    migrations: tuple[str, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -479,16 +474,10 @@ class DevtoolsIndex:
         after = Version(from_version)
         up_to = Version(self.loom_version if to_version is None else to_version)
         with _IndexFile.connect(self.path) as index_file:
-            rows = index_file.rows(
-                f"SELECT id, version, kind, area, summary, migrations FROM {CHANGES_TABLE}", ()
-            )
+            rows = index_file.rows(f"SELECT id, version, area, summary FROM {CHANGES_TABLE}", ())
         notes = sorted(
-            (
-                Version(version),
-                row_id,
-                ChangeNote(version, kind, area, summary, tuple(json.loads(migrations))),
-            )
-            for row_id, version, kind, area, summary, migrations in rows
+            (Version(version), row_id, ChangeNote(version, area, summary))
+            for row_id, version, area, summary in rows
         )
         return tuple(note for version, _, note in notes if after < version <= up_to)
 

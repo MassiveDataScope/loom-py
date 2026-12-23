@@ -54,8 +54,8 @@ def small_index() -> SmallIndex:
         docs_slug="guides/rest.md#authentication",
     )
     index.add_change("11.1.0", "Before the range.")
-    index.add_change("12.0.0", "Renamed names.", area="names", migrations=["Use loom.names."])
-    index.add_change("12.0.0", "Logs change level.", kind="behaviour")
+    index.add_change("12.0.0", "Renamed names.", area="names")
+    index.add_change("12.0.0", "Logs change level.")
     return index
 
 

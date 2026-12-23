@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import sqlite3
 from contextlib import closing
 from dataclasses import replace
@@ -14,11 +13,11 @@ import pytest
 from packaging.version import Version
 
 from loom_devtools.index.schema import META_TABLE, SCHEMA_VERSION, MetaKey
-from loom_devtools.index_build.changelog import ChangeEntry, ChangeKind
+from loom_devtools.index_build.changelog import ChangeEntry
 from loom_devtools.index_build.check_catalog import CatalogedCheck, CheckCatalog, CheckLevel
 from loom_devtools.index_build.docs_corpus import DocsCorpus, DocSection
 from loom_devtools.index_build.public_api import PublicApi
-from loom_devtools.index_build.public_graph import PublicGraph
+from loom_devtools.index_build.public_graph import PublicGraph, Relation, RelationKind
 from loom_devtools.index_build.source import LoomSource
 from loom_devtools.index_build.writer import IndexContents, IndexWriter
 
@@ -42,16 +41,13 @@ _SECTIONS = (
         "guides/rest.md#deploy-checks", "REST", "Deploy checks", 2, "Checking before deploying."
     ),
 )
-_BREAKING = ChangeEntry(
-    ChangeKind.BREAKING,
-    "rest",
-    "**rest:** Routes need a name. **Migration:** name them. **Migration:** rename the rest.",
-    Version("12.0.0rc1"),
+_CHANGES = (
+    ChangeEntry(Version("12.0.0-rc.1"), "rest", "Routes need a name."),
+    ChangeEntry(Version("11.1.0"), None, "Logs go to stderr."),
 )
-_BEHAVIOUR = ChangeEntry(ChangeKind.BEHAVIOUR, None, "Logs go to stderr.", Version("11.1.0"))
 
 
-def _contents(changes: tuple[ChangeEntry, ...] = (_BREAKING, _BEHAVIOUR)) -> IndexContents:
+def _contents() -> IndexContents:
     source = LoomSource.read(MINIPKG)
     api = PublicApi.read(MINIPKG, source)
     definitions = {symbol.defined_in for symbol in api.symbols}
@@ -64,7 +60,7 @@ def _contents(changes: tuple[ChangeEntry, ...] = (_BREAKING, _BEHAVIOUR)) -> Ind
         relations=PublicGraph(CODEGRAPH_FIXTURE / "codegraph.db").relations(among=definitions),
         checks=CheckCatalog((_CHECK,)),
         docs=DocsCorpus(_SECTIONS),
-        changes=changes,
+        changes=_CHANGES,
     )
 
 
@@ -207,21 +203,12 @@ class TestIndexWriterDocs:
 
 
 class TestIndexWriterChanges:
-    def test_a_change_keeps_its_version_and_every_migration(self, index: Path) -> None:
-        rows = _rows(
-            index,
-            "SELECT version, kind, area, summary, migrations FROM changes ORDER BY id",
-        )
+    def test_a_change_keeps_its_version_area_and_summary(self, index: Path) -> None:
+        rows = _rows(index, "SELECT version, area, summary FROM changes ORDER BY id")
 
-        assert [(*row[:-1], json.loads(str(row[-1]))) for row in rows] == [
-            (
-                "12.0.0rc1",
-                "breaking",
-                "rest",
-                "Routes need a name.",
-                ["name them.", "rename the rest."],
-            ),
-            ("11.1.0", "behaviour", None, "Logs go to stderr.", []),
+        assert rows == [
+            ("12.0.0rc1", "rest", "Routes need a name."),
+            ("11.1.0", None, "Logs go to stderr."),
         ]
 
 
@@ -247,10 +234,10 @@ class TestIndexWriterFile:
     def test_a_failed_write_leaves_the_previous_file_alone(self, tmp_path: Path) -> None:
         path = tmp_path / "loom-index.db"
         path.write_text("previous", encoding="utf-8")
-        unreleased = ChangeEntry(ChangeKind.BREAKING, None, "Something changed.")
+        dangling = Relation("loom.missing.A", "loom.missing.B", RelationKind.CALLS)
 
-        with pytest.raises(ValueError, match="no version"):
-            IndexWriter(path).write(_contents(changes=(unreleased,)))
+        with pytest.raises(KeyError, match="loom.missing.A"):
+            IndexWriter(path).write(replace(_contents(), relations=(dangling,)))
 
         assert [each.name for each in tmp_path.iterdir()] == ["loom-index.db"]
         assert path.read_text(encoding="utf-8") == "previous"

@@ -46,7 +46,7 @@ fail() {
 checkout_at() {
     [[ -d "$1" ]] || fail "$1 is not a directory"
     git -C "$1" rev-parse --is-inside-work-tree >/dev/null 2>&1 ||
-        fail "$1 is not inside a git checkout; the index reads its files, tags and history with git"
+        fail "$1 is not inside a git checkout; the index lists the documentation with git"
     (cd "$1" && pwd)
 }
 

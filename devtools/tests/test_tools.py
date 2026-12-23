@@ -14,11 +14,9 @@ from loom_devtools.tools import (
     CONFIG_ERROR_LIMIT,
     FINDING_TEXT_LIMIT,
     REPORTED_RESULTS_LIMIT,
-    UPGRADE_NOTES_CHARACTERS,
     CheckReport,
 )
-from tests.index_files import SmallIndex
-from tests.tool_builders import INDEXED_VERSION, devtools_tools, small_index
+from tests.tool_builders import devtools_tools, small_index
 
 
 @pytest.fixture
@@ -142,18 +140,12 @@ class TestUpgradeNotes:
     def test_lists_the_changes_after_the_version(self, index: DevtoolsIndex) -> None:
         notes = devtools_tools(index, Path.cwd()).upgrade_notes("11.1.0")
 
-        assert [(change.version, change.kind, change.summary) for change in notes.changes] == [
-            ("12.0.0", "breaking", "Renamed names."),
-            ("12.0.0", "behaviour", "Logs change level."),
+        assert [(change.version, change.area, change.summary) for change in notes.changes] == [
+            ("12.0.0", "names", "Renamed names."),
+            ("12.0.0", None, "Logs change level."),
         ]
-        assert notes.changes[0].migrations == ["Use loom.names."]
         assert [guide.slug for guide in notes.guides] == ["migration/12.0.md#upgrade-to-120"]
-        assert (notes.to_version, notes.total, notes.next_offset, notes.truncated) == (
-            "12.0.0",
-            2,
-            None,
-            False,
-        )
+        assert (notes.to_version, notes.total, notes.next_offset) == ("12.0.0", 2, None)
 
     def test_pages_by_entries(self, index: DevtoolsIndex) -> None:
         tools = devtools_tools(index, Path.cwd())
@@ -166,58 +158,7 @@ class TestUpgradeNotes:
             "Renamed names.",
             "Logs change level.",
         ]
-        assert (first.next_offset, rest.next_offset, first.truncated) == (2, None, False)
-
-    def test_a_page_past_its_characters_is_cut_and_marked(self, tmp_path: Path) -> None:
-        synthetic = SmallIndex(loom_version=INDEXED_VERSION)
-        migration = "m" * (UPGRADE_NOTES_CHARACTERS // 4)
-        for number in range(6):
-            synthetic.add_change("12.0.0", f"Change {number}.", migrations=[migration])
-        index = DevtoolsIndex.open(synthetic.write(tmp_path / "index.db"))
-
-        notes = devtools_tools(index, tmp_path).upgrade_notes("11.1.0", limit=6)
-
-        assert (len(notes.changes), notes.total, notes.next_offset, notes.truncated) == (
-            3,
-            6,
-            3,
-            True,
-        )
-        assert notes.changes[0].migrations == [migration]
-
-    def test_an_entry_longer_than_a_page_still_comes_whole(self, tmp_path: Path) -> None:
-        synthetic = SmallIndex(loom_version=INDEXED_VERSION)
-        migration = "m" * (UPGRADE_NOTES_CHARACTERS + 1)
-        synthetic.add_change("12.0.0", "Huge.", migrations=[migration])
-        synthetic.add_change("12.0.0", "Next.")
-        index = DevtoolsIndex.open(synthetic.write(tmp_path / "index.db"))
-
-        notes = devtools_tools(index, tmp_path).upgrade_notes("11.1.0")
-
-        assert [change.migrations for change in notes.changes] == [[migration]]
-        assert (notes.next_offset, notes.truncated) == (1, True)
-
-    @pytest.mark.parametrize(
-        ("small_before", "limit"),
-        [(0, 1), (2, 3)],
-        ids=["alone in its window", "last of the changes, limit to spare"],
-    )
-    def test_an_entry_past_the_characters_marks_the_page_truncated(
-        self, tmp_path: Path, small_before: int, limit: int
-    ) -> None:
-        synthetic = SmallIndex(loom_version=INDEXED_VERSION)
-        for number in range(small_before):
-            synthetic.add_change("12.0.0", f"Small {number}.")
-        huge = "m" * 70_000
-        synthetic.add_change("12.0.0", "Huge.", migrations=[huge])
-        index = DevtoolsIndex.open(synthetic.write(tmp_path / "index.db"))
-
-        notes = devtools_tools(index, tmp_path).upgrade_notes(
-            "11.1.0", offset=small_before, limit=limit
-        )
-
-        assert [change.migrations for change in notes.changes] == [[huge]]
-        assert (notes.next_offset, notes.truncated) == (None, True)
+        assert (first.next_offset, rest.next_offset) == (2, None)
 
     def test_an_empty_to_version_means_the_indexed_one(self, index: DevtoolsIndex) -> None:
         notes = devtools_tools(index, Path.cwd()).upgrade_notes("11.1.0", to_version="")

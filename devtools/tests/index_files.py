@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import sqlite3
 from collections.abc import Mapping, Sequence
 from contextlib import closing
@@ -145,19 +144,14 @@ class SmallIndex:
         version: str,
         summary: str,
         *,
-        kind: str = "breaking",
         area: str | None = None,
-        migrations: Sequence[str] = (),
     ) -> None:
         """Add a change of *version*, after the ones already added."""
         self._add(
-            f"INSERT INTO {CHANGES_TABLE} (version, kind, area, summary, migrations) "
-            "VALUES (?, ?, ?, ?, ?)",
+            f"INSERT INTO {CHANGES_TABLE} (version, area, summary) VALUES (?, ?, ?)",
             str(Version(version)),
-            kind,
             area,
             summary,
-            json.dumps(list(migrations)),
         )
 
     def write(self, path: Path) -> Path:

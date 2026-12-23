@@ -106,13 +106,8 @@ def _small_index() -> SmallIndex:
     index.add_change("11.0.0", "Before the start.")
     index.add_change("11.1.0rc1", "A candidate of the start.")
     index.add_change("11.1.0", "The start itself.")
-    index.add_change("12.0.0", "Routes need a name.", area="rest", migrations=["Name them."])
-    index.add_change(
-        "12.0.0",
-        "Logs go to stderr.",
-        kind="behaviour",
-        migrations=["Read stderr. **Migration:** inline.", "Then the second."],
-    )
+    index.add_change("12.0.0", "Routes need a name.", area="rest")
+    index.add_change("12.0.0", "Logs go to stderr.")
     index.add_change("11.2.0.dev3", "A development build.", area="etl")
     index.add_change("12.0.0rc1", "Candidate.", area="cli")
     index.add_change("12.0.1", "After the installed one.")
@@ -547,15 +542,12 @@ class TestChangesBetween:
             "The start itself.",
         ]
 
-    def test_a_change_keeps_its_kind_area_and_every_migration(self, index: DevtoolsIndex) -> None:
+    def test_a_change_keeps_its_area_and_summary(self, index: DevtoolsIndex) -> None:
         changes = index.changes_between("12.0.0rc1")
 
-        assert changes[1] == ChangeNote(
-            version="12.0.0",
-            kind="behaviour",
-            area=None,
-            summary="Logs go to stderr.",
-            migrations=("Read stderr. **Migration:** inline.", "Then the second."),
+        assert changes == (
+            ChangeNote(version="12.0.0", area="rest", summary="Routes need a name."),
+            ChangeNote(version="12.0.0", area=None, summary="Logs go to stderr."),
         )
 
     def test_a_range_running_backwards_is_empty(self, index: DevtoolsIndex) -> None:
