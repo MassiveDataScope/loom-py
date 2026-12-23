@@ -267,6 +267,34 @@ class ServiceWithoutSessionManager:
         return "ok"
 
 
+class NestedService:
+    """Service whose transactional method calls another of its own."""
+
+    def __init__(self, session_manager: Any) -> None:
+        self.session_manager = session_manager
+
+    @transactional
+    async def inner(self) -> str:
+        return "inner"
+
+    @transactional
+    async def outer(self) -> str:
+        return await self.inner()
+
+
+class ServiceProbingItsRepository:
+    """Service that asks its repository whether the session is the caller's."""
+
+    def __init__(self, session_manager: Any, repository: Any) -> None:
+        self.session_manager = session_manager
+        self.repository = repository
+        self.inside: bool | None = None
+
+    @transactional
+    async def execute(self) -> None:
+        self.inside = self.repository.has_caller_scoped_session()
+
+
 @pytest.fixture
 def log() -> list[str]:
     return []
@@ -318,6 +346,23 @@ def repository_owner(
         model=dummy_model,
         cursor_codec=ephemeral_cursor_codec,
     )
+
+
+@pytest.fixture
+def nested_service(mock_session_manager: MockSessionManager) -> NestedService:
+    """Service that joins its own transaction."""
+    return NestedService(mock_session_manager)
+
+
+@pytest.fixture
+def probing_service(
+    mock_session_manager: MockSessionManager, dummy_model: type, ephemeral_cursor_codec: CursorCodec
+) -> ServiceProbingItsRepository:
+    """Service sharing its session manager with the repository it asks."""
+    repository: SQLAlchemyRepository[Any, Any] = SQLAlchemyRepository(
+        mock_session_manager, dummy_model, cursor_codec=ephemeral_cursor_codec
+    )
+    return ServiceProbingItsRepository(mock_session_manager, repository)
 
 
 @pytest.fixture

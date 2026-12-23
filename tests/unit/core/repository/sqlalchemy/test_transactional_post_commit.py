@@ -11,6 +11,7 @@ from loom.core.errors import PostCommitError
 from loom.core.stores.repository.mutation import MutationEvent
 from loom.core.stores.uow.scope import InvocationScope
 from loom.stores.sqlalchemy.event import SqlalchemyEvent, SqlalchemyKey
+from loom.testing import make
 
 from ...conftest import RecordingSession
 from .conftest import OuterService, PostCommitService, ServiceWithMixedDependencies
@@ -113,5 +114,5 @@ class TestDependencyWalk:
 
         assert log == ["commit", "session_closed", "owner", "repository"]
         assert mixed_dependency_service.repository.events == (
-            MutationEvent(entity="incident", op="update", ids=(7,)),
+            make(MutationEvent, entity="incident", op="update", ids=(7,)),
         )

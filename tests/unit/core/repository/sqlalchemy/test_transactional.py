@@ -6,17 +6,20 @@ from typing import Any
 import pytest
 from sqlalchemy import DateTime  # noqa: F401
 
-from loom.core.stores.repository import CursorCodec
 from loom.core.stores.repository.mutation import MutationEvent
 from loom.core.stores.uow.scope import InvocationScope
 from loom.stores.sqlalchemy.event import SqlalchemyEvent, SqlalchemyKey
-from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.transactional import transactional
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWork
 from loom.testing import make
 
 from ...conftest import RecordingSession
-from .conftest import RepositoryWithTransactionalMethod, ServiceWithoutSessionManager
+from .conftest import (
+    NestedService,
+    RepositoryWithTransactionalMethod,
+    ServiceProbingItsRepository,
+    ServiceWithoutSessionManager,
+)
 
 
 class _ServiceWithTransaction:
@@ -37,37 +40,26 @@ class _ServiceWithTransaction:
         return "ok"
 
 
-class _NestedService:
-    def __init__(self, session_manager: Any) -> None:
-        self.session_manager = session_manager
-
-    @transactional
-    async def inner(self) -> str:
-        return "inner"
-
-    @transactional
-    async def outer(self) -> str:
-        return await self.inner()
-
-
 class TestTransactionalDecorator:
     async def test_a_partial_is_logged_by_its_function_name(
-        self, mock_session_manager: Any, caplog: pytest.LogCaptureFixture
+        self, nested_service: NestedService, caplog: pytest.LogCaptureFixture
     ) -> None:
-        async def run(owner: _NestedService) -> None: ...
+        async def run(owner: NestedService) -> None: ...
 
         caplog.set_level("INFO")
-        await transactional(partial(run))(_NestedService(mock_session_manager))
+        await transactional(partial(run))(nested_service)
         assert vars(caplog.records[-1])[SqlalchemyKey.METHOD] == "run"
 
-    async def test_a_joined_call_is_logged_by_its_method(
-        self, mock_session_manager: Any, caplog: pytest.LogCaptureFixture
+    async def test_a_joined_call_is_logged_by_its_owner_and_method(
+        self, nested_service: NestedService, caplog: pytest.LogCaptureFixture
     ) -> None:
         caplog.set_level("DEBUG")
-        await _NestedService(mock_session_manager).outer()
-        event = SqlalchemyEvent.TRANSACTION_SESSION_REUSED
-        joined = next(vars(record) for record in caplog.records if record.msg == event)
-        assert joined[SqlalchemyKey.METHOD] == "inner"
+        await nested_service.outer()
+        assert [
+            (vars(record)[SqlalchemyKey.OWNER], vars(record)[SqlalchemyKey.METHOD])
+            for record in caplog.records
+            if record.msg == SqlalchemyEvent.TRANSACTION_SESSION_REUSED
+        ] == [("NestedService", "inner")]
 
     async def test_transaction_commit_and_post_commit_hook(
         self,
@@ -94,13 +86,9 @@ class TestTransactionalDecorator:
             assert scope.mutations is None
 
     async def test_nested_transaction_reuses_same_session(
-        self,
-        mock_session_manager: Any,
-        session_double: RecordingSession,
+        self, nested_service: NestedService, session_double: RecordingSession
     ) -> None:
-        service = _NestedService(mock_session_manager)
-
-        result = await service.outer()
+        result = await nested_service.outer()
 
         assert result == "inner"
         assert session_double.count("commit") == 1
@@ -131,44 +119,21 @@ class TestTransactionalOwnerContract:
         assert "session_manager" in message
 
 
-class _ServiceProbingItsRepository:
-    """Service that asks its repository whether the session is the caller's."""
-
-    def __init__(self, session_manager: Any, repository: Any) -> None:
-        self.session_manager = session_manager
-        self.repository = repository
-        self.inside: bool | None = None
-
-    @transactional
-    async def execute(self) -> None:
-        self.inside = self.repository.has_caller_scoped_session()
-
-
 class TestCallerScopedSessionProbe:
     """The probe a wrapper reads before detaching a read into its own task."""
 
     async def test_it_reports_the_session_the_decorator_binds(
-        self, mock_session_manager: Any, dummy_model: type, ephemeral_cursor_codec: CursorCodec
+        self, probing_service: ServiceProbingItsRepository
     ) -> None:
-        repository = SQLAlchemyRepository(
-            mock_session_manager, dummy_model, cursor_codec=ephemeral_cursor_codec
-        )
-        service = _ServiceProbingItsRepository(mock_session_manager, repository)
+        assert probing_service.repository.has_caller_scoped_session() is False
 
-        assert repository.has_caller_scoped_session() is False
+        await probing_service.execute()
 
-        await service.execute()
-
-        assert service.inside is True
+        assert probing_service.inside is True
 
     async def test_the_binding_does_not_leak_past_the_transaction(
-        self, mock_session_manager: Any, dummy_model: type, ephemeral_cursor_codec: CursorCodec
+        self, probing_service: ServiceProbingItsRepository
     ) -> None:
-        repository = SQLAlchemyRepository(
-            mock_session_manager, dummy_model, cursor_codec=ephemeral_cursor_codec
-        )
-        service = _ServiceProbingItsRepository(mock_session_manager, repository)
+        await probing_service.execute()
 
-        await service.execute()
-
-        assert repository.has_caller_scoped_session() is False
+        assert probing_service.repository.has_caller_scoped_session() is False
