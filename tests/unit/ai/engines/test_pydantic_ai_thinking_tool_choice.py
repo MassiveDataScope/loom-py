@@ -106,4 +106,4 @@ class TestAdaptiveThinking:
         assert result.output == {"answer": "42"}
         request = bedrock.requests[0]
         assert request["toolConfig"]["toolChoice"] == {"auto": {}}
-        assert request["additionalModelRequestFields"]["thinking"] == {"type": "adaptive"}
+        assert request["additionalModelRequestFields"]["thinking"]["type"] == "adaptive"

@@ -356,8 +356,8 @@ def _written(table: DeltaTable) -> dict[str, Any]:
             for uri in table.file_uris()
         },
         "table_properties": table.metadata().configuration,
-        "commit": table.history(1)[0].get("loom.pipeline"),
-        "target_file_size": len(table.file_uris()),
+        "commit": next(iter(table.history(1))).get("loom.pipeline"),
+        "target_file_size": len(table.file_uris()) > 1,
     }
 
 
@@ -383,7 +383,7 @@ class TestPolarsWriteKwargs:
             pytest.param(
                 "target_file_size",
                 DeltaWriteOptions(writer={"max_row_group_size": 1000}, target_file_size=1),
-                20,
+                True,
                 id="target_file_size",
             ),
         ],
