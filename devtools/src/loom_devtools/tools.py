@@ -240,9 +240,18 @@ class ApiRelations(_Output):
     total: int
 
 
+class ApiMember(_Output):
+    """A public member a class defines itself; read it whole with ``api_get``."""
+
+    name: str
+    signature: str
+    summary: str | None
+
+
 class ApiSymbol(_Output):
     """A public symbol, whole, with what it extends, instantiates and calls and the reverse.
 
+    ``members`` are those the class defines itself; the inherited ones are in what it extends.
     Relations are read from the source without running it, so some may be missing.
     """
 
@@ -254,6 +263,7 @@ class ApiSymbol(_Output):
     signature: str
     docstring: str | None
     requires_extra: str | None
+    members: list[ApiMember]
     outgoing: list[ApiRelations]
     incoming: list[ApiRelations]
 
@@ -422,7 +432,7 @@ class DevtoolsTools:
             str, Field(description="A public qualified name, e.g. loom.core.use_case.UseCase.")
         ],
     ) -> ApiSymbolResult:
-        """Signature, docstring, module, required extra and relations of a public symbol."""
+        """Signature, docstring, module, extra, class members and relations of a public symbol."""
         definition = self.index.symbol(name)
         if definition is None:
             return ApiSymbolResult(

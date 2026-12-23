@@ -16,7 +16,7 @@ server, which answers for that exact version and works offline.
 |---|---|
 | `info` | Read the installed loom-kernel and loom-devtools versions, the installed and missing extras, and whether the answers describe the installed loom-kernel (`version_mismatch`). |
 | `api_search` | Find a public symbol by name or text. |
-| `api_get` | Read a symbol's signature, docstring, module, the extra it needs and its relations; one that is not listed may still exist. |
+| `api_get` | Read a symbol's signature, docstring, module, the extra it needs and its relations; one that is not listed may still exist. A class comes with the signature of each member it defines. |
 | `docs_search` | Search the documentation of the installed version (configuration keys, guides). |
 | `docs_get` | Read a section whole, by the slug `docs_search` or `upgrade_notes` gives. |
 | `check` | Run `loom check --deploy --format json` and get its findings. |

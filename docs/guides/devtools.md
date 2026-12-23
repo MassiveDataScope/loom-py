@@ -64,7 +64,7 @@ directory than the working one.
 | `docs_get` | A documentation section, whole, with links to the sections right under it |
 | `upgrade_notes` | The breaking changes between two versions, and the migration guides to read with `docs_get` |
 | `api_search` | Public symbols by name or text |
-| `api_get` | The signature, docstring, module, required extra and relations of a public symbol |
+| `api_get` | The signature, docstring, module, required extra and relations of a public symbol, and the members a class defines itself |
 
 The relations of `api_get` (extends, instantiates, calls) are read from the
 source without running it, so some may be missing.

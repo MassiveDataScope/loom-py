@@ -23,6 +23,7 @@ from loom_devtools.index.reader import (
     RelatedSymbols,
     SectionLink,
     SymbolMatch,
+    SymbolMember,
 )
 from loom_devtools.index.schema import META_TABLE, SCHEMA_VERSION, SYMBOLS_FTS_TABLE, MetaKey
 from loom_devtools.installation import LoomInstallation
@@ -353,6 +354,32 @@ class TestSymbol:
 
         assert definition is not None
         assert definition.requires_extra == extra
+
+    def test_a_class_lists_the_members_it_defines(self, index: DevtoolsIndex) -> None:
+        definition = index.symbol("loom.etl.IntoHistory")
+
+        assert definition is not None
+        assert definition.members == (
+            SymbolMember(
+                "__init__",
+                "def __init__(self, keys: IntoHistoryKeys) -> None",
+                "Build an IntoHistory: IntoHistory keys, IntoHistory boundaries.",
+            ),
+        )
+
+    def test_a_nested_or_sibling_definition_is_not_a_member(self, tmp_path: Path) -> None:
+        rows = SmallIndex()
+        for name, kind in {
+            "loom.jobs.Job": "class",
+            "loom.jobs.Job.Meta": "class",
+            "loom.jobs.Job.Meta.queue": "variable",
+            "loom.jobs.JobService": "class",
+        }.items():
+            rows.add_symbol(name, [name], kind=kind)
+        definition = DevtoolsIndex.open(rows.write(tmp_path / "index.db")).symbol("loom.jobs.Job")
+
+        assert definition is not None
+        assert [member.name for member in definition.members] == ["Meta"]
 
     def test_relations_name_the_other_end_by_its_public_name(self, index: DevtoolsIndex) -> None:
         definition = index.symbol("loom.etl.IntoHistory")

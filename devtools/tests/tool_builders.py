@@ -41,6 +41,13 @@ def small_index() -> SmallIndex:
         docstring="Write a target table as history.",
         requires_extra="etl-polars",
     )
+    index.add_symbol(
+        "loom.etl._target.IntoHistory.keep",
+        ["loom.etl.IntoHistory.keep"],
+        kind="method",
+        signature="def keep(self, days: int) -> IntoHistory",
+        docstring="Keep this many days.",
+    )
     index.add_relation(history, target, "extends")
     index.add_section(
         "guides/rest.md#authentication", "REST", "Authentication", "JWT keys and audiences."

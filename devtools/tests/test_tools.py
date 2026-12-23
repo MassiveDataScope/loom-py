@@ -129,6 +129,18 @@ class TestApiGet:
             ("extends", ["loom.etl.Target"])
         ]
 
+    def test_a_class_comes_with_its_members(self, index: DevtoolsIndex) -> None:
+        found = devtools_tools(index, Path.cwd()).api_get("loom.etl.IntoHistory")
+
+        assert found.symbol is not None
+        assert [member.model_dump() for member in found.symbol.members] == [
+            {
+                "name": "keep",
+                "signature": "def keep(self, days: int) -> IntoHistory",
+                "summary": "Keep this many days.",
+            }
+        ]
+
     def test_an_unknown_name_is_a_not_found_answer(self, index: DevtoolsIndex) -> None:
         found = devtools_tools(index, Path.cwd()).api_get("loom.etl.Nothing")
 
