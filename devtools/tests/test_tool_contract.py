@@ -649,10 +649,26 @@ TOOL_CONTRACT: dict[str, Any] = {
                     "title": "ApiRelations",
                     "type": "object",
                 },
+                "ApiMember": {
+                    "description": "A public member a class defines itself; read it whole with "
+                    "``api_get``.",
+                    "properties": {
+                        "name": {"title": "Name", "type": "string"},
+                        "signature": {"title": "Signature", "type": "string"},
+                        "summary": {
+                            "anyOf": [{"type": "string"}, {"type": "null"}],
+                            "title": "Summary",
+                        },
+                    },
+                    "required": ["name", "signature", "summary"],
+                    "title": "ApiMember",
+                    "type": "object",
+                },
                 "ApiSymbol": {
                     "description": "A public symbol, whole, with what it extends, instantiates and "
-                    "calls and the reverse.\n\nRelations are read from the source without "
-                    "running it, so some may be missing.",
+                    "calls and the reverse.\n\n``members`` are those the class defines itself; "
+                    "the inherited ones are in what it extends.\nRelations are read from the "
+                    "source without running it, so some may be missing.",
                     "properties": {
                         "name": {"title": "Name", "type": "string"},
                         "names": {"items": {"type": "string"}, "title": "Names", "type": "array"},
@@ -667,6 +683,11 @@ TOOL_CONTRACT: dict[str, Any] = {
                         "requires_extra": {
                             "anyOf": [{"type": "string"}, {"type": "null"}],
                             "title": "Requires Extra",
+                        },
+                        "members": {
+                            "items": {"$ref": "#/$defs/ApiMember"},
+                            "title": "Members",
+                            "type": "array",
                         },
                         "outgoing": {
                             "items": {"$ref": "#/$defs/ApiRelations"},
@@ -688,6 +709,7 @@ TOOL_CONTRACT: dict[str, Any] = {
                         "signature",
                         "docstring",
                         "requires_extra",
+                        "members",
                         "outgoing",
                         "incoming",
                     ],

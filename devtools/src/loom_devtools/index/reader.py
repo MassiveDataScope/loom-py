@@ -109,6 +109,13 @@ Then bm25, names weighing most.
 _OUTGOING: Final = _related_query(near="source_symbol", far="target_symbol")
 _INCOMING: Final = _related_query(near="target_symbol", far="source_symbol")
 
+_MEMBERS: Final = f"""SELECT substr(defined_in, length(:owner) + 2), signature, docstring
+FROM {SYMBOLS_TABLE}
+WHERE defined_in > :owner || '.' AND defined_in < :owner || '/'
+    AND instr(substr(defined_in, length(:owner) + 2), '.') = 0
+ORDER BY defined_in"""
+"""The definitions right under ``:owner``; ``/`` is the character after ``.``."""
+
 _SEARCH_DOCS: Final = f"""SELECT section.slug, section.page_title, section.heading,
     snippet({DOC_SECTIONS_FTS_TABLE}, 2, '', '', '…', {EXCERPT_TOKENS})
 FROM {DOC_SECTIONS_FTS_TABLE}
@@ -175,6 +182,21 @@ class RelatedSymbols:
 
 
 @dataclass(frozen=True, slots=True)
+class SymbolMember:
+    """A public member a class defines itself.
+
+    Args:
+        name: Its name within the class.
+        signature: Its signature as written, its decorators included.
+        summary: The first line of its docstring, if it has one.
+    """
+
+    name: str
+    signature: str
+    summary: str | None
+
+
+@dataclass(frozen=True, slots=True)
 class SymbolDefinition:
     """A public definition, whole.
 
@@ -188,6 +210,7 @@ class SymbolDefinition:
         docstring: Its docstring, if it has one.
         requires_extra: The loom-kernel extra importing it needs, if any: by the
             public name asked for, else by *name*.
+        members: What a class defines itself, by name; none for any other kind.
         outgoing: What it extends, instantiates and calls, by kind.
         incoming: What extends, instantiates and calls it, by kind.
     """
@@ -200,6 +223,7 @@ class SymbolDefinition:
     signature: str
     docstring: str | None
     requires_extra: str | None
+    members: tuple[SymbolMember, ...]
     outgoing: tuple[RelatedSymbols, ...]
     incoming: tuple[RelatedSymbols, ...]
 
@@ -377,6 +401,7 @@ class DevtoolsIndex:
                 f"WHERE symbol_id = ? ORDER BY {_NAME_ORDER}",
                 (symbol_id,),
             )
+            members = index_file.members(defined_in) if kind == "class" else ()
             outgoing = index_file.related(_OUTGOING, symbol_id)
             incoming = index_file.related(_INCOMING, symbol_id)
         (name, module, principal_extra), *_ = names
@@ -390,6 +415,7 @@ class DevtoolsIndex:
             signature=signature,
             docstring=docstring,
             requires_extra=extra_by_name.get(qualified_name, principal_extra),
+            members=members,
             outgoing=outgoing,
             incoming=incoming,
         )
@@ -561,6 +587,13 @@ class _IndexFile:
                 f"this Python's sqlite3 cannot read the index's full-text tables ({exc}); "
                 "loom-devtools needs SQLite built with FTS5"
             ) from exc
+
+    def members(self, owner: str) -> tuple[SymbolMember, ...]:
+        """The public members of the class defined at *owner*, inherited ones left out."""
+        return tuple(
+            SymbolMember(name, signature, _summary_of(docstring))
+            for name, signature, docstring in self.rows(_MEMBERS, {"owner": owner})
+        )
 
     def related(self, query: str, symbol_id: int) -> tuple[RelatedSymbols, ...]:
         """The relations *query*, ``_OUTGOING`` or ``_INCOMING``, finds for *symbol_id*."""
