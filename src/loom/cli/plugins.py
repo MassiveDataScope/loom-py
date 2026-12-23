@@ -15,7 +15,7 @@ from importlib.metadata import EntryPoint
 from typing import Final
 
 import typer
-from typer.main import get_command, get_command_name
+from typer.main import get_command, get_group
 
 from loom.core.errors import InternalError
 from loom.core.plugins.entrypoints import (
@@ -106,10 +106,4 @@ class InstalledCommands:
     @staticmethod
     def _names_of(app: typer.Typer) -> frozenset[str]:
         """The command and group names *app* already has, as typer names them."""
-        commands = {
-            info.name or get_command_name(info.callback.__name__)
-            for info in app.registered_commands
-            if info.callback is not None
-        }
-        groups = {info.name for info in app.registered_groups if info.name}
-        return frozenset(commands | groups)
+        return frozenset(get_group(app).commands)
