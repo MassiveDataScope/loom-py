@@ -15,17 +15,16 @@ CATALOG = json.loads(
 )
 
 
-def test_the_catalog_lists_the_directory_that_holds_the_skill() -> None:
-    [entry] = CATALOG["plugins"]
+class TestClaudePlugin:
+    def test_the_catalog_lists_the_directory_that_holds_the_skill(self) -> None:
+        sources = {entry["name"]: REPOSITORY / entry["source"] for entry in CATALOG["plugins"]}
 
-    assert (REPOSITORY / entry["source"]).resolve() == PLUGIN
-    assert (PLUGIN / "SKILL.md").is_file()
+        assert sources["loom"].resolve() == PLUGIN
+        assert (PLUGIN / "SKILL.md").is_file()
 
+    def test_the_catalog_and_the_manifest_agree_on_the_name(self) -> None:
+        """The installation id takes the first and the skill prefix the second."""
+        assert (CATALOG["name"], MANIFEST["name"]) == ("loom", "loom")
 
-def test_the_catalog_and_the_manifest_agree_on_the_name() -> None:
-    """The installation id takes the first and the skill prefix the second."""
-    assert (CATALOG["name"], CATALOG["plugins"][0]["name"], MANIFEST["name"]) == ("loom",) * 3
-
-
-def test_the_plugin_starts_the_server_that_install_writes() -> None:
-    assert MANIFEST["mcpServers"] == {"loom": LOOM_SERVER}
+    def test_the_plugin_starts_the_server_that_install_writes(self) -> None:
+        assert MANIFEST["mcpServers"] == {"loom": LOOM_SERVER}

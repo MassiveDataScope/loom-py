@@ -70,8 +70,9 @@ claude plugin install loom@loom --scope project
 only in this project. Without it the plugin is on in every project, and its
 server fails to start in those that lack `loom-devtools`.
 
-Use the plugin or `loom devtools install --with-skill`, not both: together they
-declare the server and the skill twice. The plugin does not write the `AGENTS.md` block.
+Use the plugin or `loom devtools install --write`, not both: together they
+declare the server twice, and with `--with-skill` the skill too. The plugin does
+not write the `AGENTS.md` block.
 
 The plugin has the version of the loom-kernel release it comes with. To update it:
 
