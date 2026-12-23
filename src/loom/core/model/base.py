@@ -2,7 +2,7 @@ from contextlib import suppress
 from typing import Any, ClassVar
 
 import msgspec
-from msgspec import UNSET, UnsetType
+from msgspec import UNSET
 
 from loom.core.errors import InvalidType
 from loom.core.model.field import ColumnFieldSpec
@@ -95,10 +95,7 @@ class LoomStructMeta(msgspec.StructMeta):
         for attr_name, value in namespace.items():
             if isinstance(value, ColumnFieldSpec):
                 columns[attr_name] = value
-                default = value.field.default
-                defaults[attr_name] = (
-                    msgspec.field(default_factory=default) if callable(default) else default
-                )
+                defaults[attr_name] = LoomStructMeta._struct_default(value)
                 continue
 
             if isinstance(value, Relation):
@@ -109,11 +106,7 @@ class LoomStructMeta(msgspec.StructMeta):
                 continue
 
             defaults[attr_name] = UNSET
-            if attr_name in hints:
-                hint = hints[attr_name]
-                hints[attr_name] = (
-                    annotations.resolve(hint) if isinstance(hint, str) else hint
-                ) | UnsetType
+            annotations.admit_unset(attr_name)
 
         has_local_key_derivation = any(spec.field.derived is not None for spec in columns.values())
         has_inherited_key_derivation = any(getattr(base, _DERIVES_KEY, False) for base in bases)
@@ -142,6 +135,12 @@ class LoomStructMeta(msgspec.StructMeta):
         """The column names of this model, one attribute per column field."""
         names: ColumnNames = getattr(cls, _COLUMN_NAMES)
         return names
+
+    @staticmethod
+    def _struct_default(spec: ColumnFieldSpec) -> Any:
+        """Return the struct default *spec* declares; a callable one becomes a default factory."""
+        default = spec.field.default
+        return msgspec.field(default_factory=default) if callable(default) else default
 
     @staticmethod
     def _deriving_post_init(application_post_init: Any) -> Any:

@@ -72,6 +72,25 @@ class Field:
         primary_key_count: int,
     ) -> None:
         """Refuse inconsistent column metadata before inferring its nullability."""
+        self._check_fill_sources(name)
+        self._check_now_fills(name, python_type=python_type, column_type=column_type)
+        if self.fill_on_create is not None and runtime_default is not msgspec.UNSET:
+            raise InvalidType(f"{name}: a creation fill requires an UNSET default")
+        if self.primary_key and self.nullable:
+            raise InvalidType(f"{name}: primary key cannot be nullable")
+        self._check_creation_type(
+            name, python_type=python_type, primary_key_count=primary_key_count
+        )
+        if (
+            not self.primary_key
+            and not self.is_store_filled
+            and self.nullable is not None
+            and self.nullable != admits_none
+        ):
+            raise InvalidType(f"{name}: nullable contradicts the annotation")
+
+    def _check_fill_sources(self, name: str) -> None:
+        """Refuse an unsupported update fill and more than one producer of the created value."""
         if self.server_onupdate is not None and self.fill_on_update is None:
             raise InvalidType(f"{name}: server_onupdate only supports NOW")
         producers = sum(
@@ -81,6 +100,11 @@ class Field:
             raise InvalidType(
                 f"{name}: derived, autoincrement and server_default are mutually exclusive"
             )
+
+    def _check_now_fills(
+        self, name: str, *, python_type: type, column_type: ColumnType | None
+    ) -> None:
+        """Refuse a NOW fill on a key or derived field, or on a column that holds no time."""
         update = self.fill_on_update
         if update is not None and (self.primary_key or self.derived is not None):
             raise InvalidType(
@@ -89,16 +113,17 @@ class Field:
         creation = self.fill_on_create
         if creation is StoreFill.NOW and self.primary_key:
             raise InvalidType(f"{name}: primary key cannot declare a NOW creation fill")
-        if StoreFill.NOW in (creation, update):
-            kind = _NOW_COLUMN_KINDS.get(python_type)
-            if kind is None or (column_type is not None and column_type.kind != kind):
-                raise InvalidType(
-                    f"{name}: NOW requires date, time or datetime matching the column type"
-                )
-        if creation is not None and runtime_default is not msgspec.UNSET:
-            raise InvalidType(f"{name}: a creation fill requires an UNSET default")
-        if self.primary_key and self.nullable:
-            raise InvalidType(f"{name}: primary key cannot be nullable")
+        if StoreFill.NOW not in (creation, update):
+            return
+        kind = _NOW_COLUMN_KINDS.get(python_type)
+        if kind is None or (column_type is not None and column_type.kind != kind):
+            raise InvalidType(
+                f"{name}: NOW requires date, time or datetime matching the column type"
+            )
+
+    def _check_creation_type(self, name: str, *, python_type: type, primary_key_count: int) -> None:
+        """Refuse a generated creation value whose column cannot hold it."""
+        creation = self.fill_on_create
         if creation is StoreFill.GENERATED_ID:
             if not self.primary_key:
                 raise InvalidType(f"{name}: autoincrement requires a primary key")
@@ -110,13 +135,6 @@ class Field:
             raise InvalidType(f"{name}: OBJECT_ID requires a str primary key")
         if creation is StoreFill.UUID4 and python_type not in (str, UUID):
             raise InvalidType(f"{name}: UUID4 requires str or UUID")
-        if (
-            not self.primary_key
-            and not self.is_store_filled
-            and self.nullable is not None
-            and self.nullable != admits_none
-        ):
-            raise InvalidType(f"{name}: nullable contradicts the annotation")
 
     def with_inferred_nullability(self, annotation_nullable: bool) -> Field:
         """Resolve an undeclared ``nullable`` from the annotation; primary keys stay NOT NULL."""

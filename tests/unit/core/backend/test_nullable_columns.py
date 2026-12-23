@@ -249,6 +249,27 @@ class TestColumnDeclarations:
                 False,
                 id="E3",
             ),
+            pytest.param(
+                str,
+                ColumnField(primary_key=True, autoincrement=True),
+                "autoincrement requires int",
+                False,
+                id="autoincrement-type",
+            ),
+            pytest.param(
+                int,
+                ColumnField(server_default=ServerDefault.UUID4),
+                "UUID4 requires str or UUID",
+                False,
+                id="uuid4-type",
+            ),
+            pytest.param(
+                str | None,
+                ColumnField(primary_key=True, autoincrement=True, nullable=True),
+                "primary key cannot be nullable",
+                False,
+                id="nullable-key-before-creation-type",
+            ),
         ],
     )
     def test_inconsistent_declaration_raises(
