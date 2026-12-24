@@ -85,7 +85,7 @@ In `tests/conftest.py`:
 
 - `replace_by` and `replace_partitions("day")` delete the stored rows of every day in
   the batch, so the batch must bring those days complete. When a load brings only the
-  new rows of a day, read the whole day again or use `upsert`.
+  new rows of a day, read the whole day again from the source table.
 - A table seeded with `delta_root` has no partitions, so `replace_partitions`
   refuses it: let a first run of the step create the table.
 - The runner seeds a `FromMongo` source by its attribute name, without

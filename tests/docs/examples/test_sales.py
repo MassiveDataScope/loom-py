@@ -52,7 +52,9 @@ class TestBuildDailySales:
             ("shop_id", "sold_on", "amount", "loaded_on"),
         )
         runner.seed(
-            "staging.shops", [("s1", "Madrid", MARCH_2)], ("shop_id", "city", "snapshot_date")
+            "staging.shops",
+            [("s1", "Vigo", MARCH_1), ("s1", "Madrid", MARCH_2)],
+            ("shop_id", "city", "snapshot_date"),
         )
         runner.seed(
             "mart.daily_sales",
