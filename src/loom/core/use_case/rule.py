@@ -94,7 +94,7 @@ class Rule(CommandReads):
         return cls(
             evaluator=_violation,
             field=field or target.leaf,
-            command_sources=(target,),
+            required=target,
             include_command=True,
             include_fields_set=True,
         )

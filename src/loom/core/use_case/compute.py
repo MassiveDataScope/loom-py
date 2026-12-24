@@ -26,8 +26,9 @@ class _ComputeSpec(CommandReads):
     def problem(self, command_type: type[Any], param_names: Collection[str]) -> str | None:
         """Why the target cannot be set, or a declared value cannot be read, or ``None``."""
         fields = getattr(command_type, "__struct_fields__", None)
-        if fields is not None and self.target.leaf not in fields:
-            return f"Compute.set: {command_type.__name__} has no field {self.target.leaf!r}"
+        target = ".".join(self.target.path)
+        if fields is not None and target not in fields:
+            return f"Compute.set: {command_type.__name__} has no field {target!r}"
         return CommandReads.problem(self, command_type, param_names)
 
     def from_params(self, *names: str) -> _ComputeSpec:

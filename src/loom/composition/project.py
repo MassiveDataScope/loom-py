@@ -23,9 +23,7 @@ from loom.core.config.keys import FASTAPI_ENTRY, INTERPOLATION
 from loom.core.config.loader import convert_section
 from loom.core.config.secrets import SecretCatalog
 from loom.core.discovery.scanner import PackageScanner
-from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.declared_observers import check_written_execution_observers
-from loom.core.engine.errors import CompilationError
 from loom.core.environment import Environment, select_config_sources
 from loom.core.job.config import JobShutdown
 from loom.core.locator import DEFAULT_CODE_PATH, add_code_path
@@ -320,23 +318,10 @@ class Project:
         self.discovered.check_installers(self.config)
         for model in self.discovered.models:
             ModelKeys.business_key(model)
-        self._check_use_cases()
+        self.discovered.check_compilables()
         JobShutdown.check_written(self.config)
         check_written_execution_observers(self.config)
         return report
-
-    def _check_use_cases(self) -> None:
-        """Compile every use case and job start-up compiles.
-
-        Raises:
-            ConfigError: When one does not compile.
-        """
-        compiler = UseCaseCompiler()
-        for component in self.discovered.compilables:
-            try:
-                compiler.compile(component)
-            except CompilationError as exc:
-                raise ConfigError(str(exc)) from exc
 
     def for_startup(self, *, log_stream: TextIO | None = None) -> Project:
         """A new project start-up composes from this one's configuration, observability included.

@@ -91,6 +91,7 @@ class _SignatureBindings:
     delivery_binding: DeliveryBinding | None = None
     query_binding: QueryBinding | None = None
     detected: list[str] = field(default_factory=list)
+    names: set[str] = field(default_factory=set)
 
 
 class UseCaseCompiler:
@@ -219,6 +220,7 @@ class UseCaseCompiler:
 
         bindings = _SignatureBindings()
         for parameter in ExecuteSignature(use_case_type).parameters:
+            bindings.names.add(parameter.name)
             self._collect_binding_from_parameter(use_case_type, parameter, bindings)
 
         bindings.load_steps, bindings.exists_steps = self._readable_lookups(use_case_type, bindings)
@@ -449,9 +451,8 @@ class UseCaseCompiler:
                 f"{use_case_type.__qualname__} declares {declared} but execute has no Input(), "
                 "so they would never run"
             )
-        names = {parameter.name for parameter in ExecuteSignature(use_case_type).parameters}
         for step in steps:
-            problem = step.problem(bindings.input_binding.command_type, names)
+            problem = step.problem(bindings.input_binding.command_type, bindings.names)
             if problem is not None:
                 raise CompilationError(f"{use_case_type.__qualname__}.{declared}: {problem}")
 

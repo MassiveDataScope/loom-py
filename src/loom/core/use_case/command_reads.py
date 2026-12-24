@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Collection, Iterator, Mapping
 from dataclasses import dataclass
-from typing import Any
+from datetime import date
+from decimal import Decimal
+from typing import Any, Final, get_origin
+from uuid import UUID
 
 import msgspec
 
@@ -12,6 +15,8 @@ from loom.core.command.base import Command
 from loom.core.errors import InvalidUse, UnknownKey
 from loom.core.model.inference import Annotation
 from loom.core.use_case.field_ref import FieldExpr, FieldRef
+
+_KNOWN_OWNERS: Final = (msgspec.Struct, str, int, float, bytes, date, Decimal, UUID)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -27,6 +32,7 @@ class CommandReads:
         include_command: Pass the command as the first argument.
         include_fields_set: Pass the set of fields the caller provided.
         predicate: The function runs only when this field or expression is present.
+        required: Field whose presence the function itself checks; not passed to it.
     """
 
     command_sources: tuple[FieldRef, ...] = ()
@@ -34,6 +40,7 @@ class CommandReads:
     include_command: bool = False
     include_fields_set: bool = False
     predicate: FieldRef | FieldExpr | None = None
+    required: FieldRef | None = None
 
     def applies_to(self, command: Command, fields_set: frozenset[str]) -> bool:
         """Whether the predicate, if any, is present in *command*."""
@@ -68,7 +75,11 @@ class CommandReads:
 
     def problem(self, command_type: type[Any], param_names: Collection[str]) -> str | None:
         """Why a declared value cannot be read, or ``None`` when all of them can."""
-        for reference in (*self.command_sources, *self._references_of(self.predicate)):
+        for reference in (
+            *self.command_sources,
+            *self._references_of(self.predicate),
+            *self._references_of(self.required),
+        ):
             if (problem := self._reference_problem(reference, command_type)) is not None:
                 return problem
         for name in self.param_names:
@@ -86,14 +97,21 @@ class CommandReads:
 
     @staticmethod
     def _reference_problem(reference: FieldRef, command_type: type[Any]) -> str | None:
-        """Why *reference* names nothing in *command_type*; only struct types are followed."""
+        """Why *reference* names nothing in *command_type*.
+
+        A path is followed through structs and ends at a plain value; anything else,
+        such as a ``dict`` or a union of structs, may hold any name.
+        """
         owner: Any = command_type
         for name in reference.path:
-            if not (isinstance(owner, type) and issubclass(owner, msgspec.Struct)):
+            known = get_origin(owner) or owner
+            if not (isinstance(known, type) and issubclass(known, _KNOWN_OWNERS)):
                 return None
-            if not hasattr(owner, name):
+            if not hasattr(known, name):
                 written = ".".join((f"F({command_type.__name__})", *reference.path))
-                return f"{written}: {owner.__name__} has no field {name!r}"
+                return f"{written}: {known.__name__} has no field {name!r}"
+            if not issubclass(known, msgspec.Struct):
+                return None
             types = {field.name: field.type for field in msgspec.structs.fields(owner)}
             owner = Annotation(types.get(name)).without_optional
         return None

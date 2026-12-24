@@ -93,6 +93,16 @@ class TestDeclaredReads:
                 id="nested",
             ),
             pytest.param(
+                Rule.check(F(Signup).email.host, via=str),
+                r"F\(Signup\)\.email\.host: str has no field 'host'",
+                id="below-a-plain-value",
+            ),
+            pytest.param(
+                Rule.require_present(F(Signup).mail).from_command(),
+                "Signup has no field 'mail'",
+                id="required-with-the-command",
+            ),
+            pytest.param(
                 Rule.check(F(Signup).email, via=str).from_params("tenant"),
                 r"from_params\('tenant'\): execute has no parameter 'tenant'",
                 id="parameter",
@@ -119,6 +129,11 @@ class TestDeclaredReads:
                 Compute.set(F(Signup).domain).from_command(F(Signup).email),
                 r"Compute\.set: Signup has no field 'domain'",
                 id="target-property",
+            ),
+            pytest.param(
+                Compute.set(F(Signup).address.slug).from_command(F(Signup).email),
+                r"Compute\.set: Signup has no field 'address\.slug'",
+                id="nested-target",
             ),
             pytest.param(
                 Compute.set(F(Signup).slug).from_command(F(Signup).mail),

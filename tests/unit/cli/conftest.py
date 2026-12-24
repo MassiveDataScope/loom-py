@@ -82,6 +82,19 @@ def overlay_project(tmp_path: Path, write_config: WriteConfig) -> Path:
 
 
 @pytest.fixture
+def findings_of_every_kind() -> dict[str, Any]:
+    """A configuration with an error, a warning, a silenced id, checked and skipped paths."""
+    return {
+        "app": {
+            **_UNAUTHENTICATED_APP,
+            "rest": {**_UNAUTHENTICATED_APP["rest"], "docs_url": "/docs"},
+        },
+        "observability": {"log": {"format": "json"}},
+        "checks": {"silenced": ["loom.cursors.E001"]},
+    }
+
+
+@pytest.fixture
 def fresh_loom() -> FreshLoom:
     """Run the CLI in a subprocess with optional dependencies blocked."""
 
