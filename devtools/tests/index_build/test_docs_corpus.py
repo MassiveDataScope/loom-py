@@ -13,7 +13,7 @@ from loom_devtools.index_build.docs_corpus import DocsCorpus, DocSection
 
 FIXTURE_DOCS = Path(__file__).resolve().parents[1] / "fixtures" / "docs"
 REPOSITORY_DOCS = Path(__file__).resolve().parents[3] / "docs"
-SKILL = Path(__file__).resolve().parents[2] / "src" / "loom_devtools" / "skill" / "SKILL.md"
+SKILL_FILES = Path(__file__).resolve().parents[2] / "src" / "loom_devtools" / "skill"
 
 
 def _git(repo: Path, *args: str) -> None:
@@ -207,12 +207,18 @@ class TestDocsCorpusOfTheRepository:
 
         assert len(slugs) == len(set(slugs))
 
-    def test_the_skill_names_recipes_that_exist(self) -> None:
-        named = set(re.findall(r"`(recipes/[^`]+)`", SKILL.read_text(encoding="utf-8")))
-        slugs = {section.slug for section in DocsCorpus.read(REPOSITORY_DOCS).sections}
+    @pytest.mark.parametrize("name", ["SKILL.md", "agents_block.md"])
+    def test_the_instructions_name_every_recipe(self, name: str) -> None:
+        instructions = (SKILL_FILES / name).read_text(encoding="utf-8")
+        recipes = {
+            section.slug
+            for section in DocsCorpus.read(REPOSITORY_DOCS).sections
+            if section.level == 1 and section.slug.startswith("recipes/")
+        }
 
-        assert named
-        assert named <= slugs
+        named = set(re.findall(r"`(recipes/[^`]+)`", instructions))
+
+        assert named == recipes
 
     def test_a_guide_carries_the_code_of_its_examples(self) -> None:
         corpus = DocsCorpus.read(REPOSITORY_DOCS)
