@@ -117,6 +117,11 @@ class TestApplySchemaStructuralCasts:
             (["{}"], pl.String(), pl.Map(pl.String, pl.Int64)),
             ([{"a": 1}], pl.Map(pl.String, pl.Int64), pl.String()),
             ([[{"key": "a", "value": 1}]], _ENTRIES, pl.Map(pl.String, pl.Int64)),
+            (
+                [{"a": {"x": 1.0}}],
+                pl.Map(pl.String, _POINT),
+                pl.List(pl.Struct({"key": pl.String, "value": pl.String})),
+            ),
         ],
         ids=[
             "struct to string",
@@ -129,6 +134,7 @@ class TestApplySchemaStructuralCasts:
             "string to map",
             "map to string",
             "entries, whose keys may repeat, to map",
+            "map of structs to entries of strings",
         ],
     )
     def test_a_cast_that_loses_values_is_refused_naming_the_column(

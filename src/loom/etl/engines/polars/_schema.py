@@ -104,6 +104,9 @@ def _is_lossy(source: pl.DataType | DataTypeClass, target: pl.DataType | DataTyp
         return _is_lossy(source.inner, target.inner)
     if isinstance(source, pl.Map) and isinstance(target, pl.Map):
         return _is_lossy(source.key, target.key) or _is_lossy(source.value, target.value)
+    if isinstance(source, pl.Map) and isinstance(target, pl.List):
+        entry = pl.Struct({"key": source.key, "value": source.value})
+        return _is_lossy(entry, target.inner)
     if isinstance(target, pl.Map):
         return isinstance(source, pl.List) or source == pl.String
     return (isinstance(source, pl.Struct | pl.List | pl.Map) and target == pl.String) or (

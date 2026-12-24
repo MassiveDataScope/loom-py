@@ -9,7 +9,8 @@ from polars.datatypes import DataTypeClass
 
 _ISO_DATE: Final = "%Y-%m-%d"
 _ISO_DATETIME: Final = "%Y-%m-%dT%H:%M:%S%.f"
-_UTC_OFFSET: Final = r"(?:Z|[+-]\d{2}(?::?\d{2})?)"
+_UTC_OFFSET: Final = r" ?(?:[Zz]|[+-]\d{2}(?::?\d{2})?)"
+_FULL_UTC_OFFSET: Final = r" ?([+-]\d{2}:?\d{2})$"
 _WITHOUT_SECONDS: Final = rf"^([^T]+T\d{{2}}:\d{{2}})({_UTC_OFFSET})?$"
 
 
@@ -81,18 +82,21 @@ def _parse_datetime(expr: pl.Expr, target: Any, *, strict: bool) -> pl.Expr:
     if zone is None:
         local = text.str.replace(f"{_UTC_OFFSET}$", "")
         return _strptime(local, _ISO_DATETIME, pl.Datetime(unit), strict=strict)
-    offset = text.str.replace("Z$", "+00:00")
-    instant = _strptime(offset, f"{_ISO_DATETIME}%z", pl.Datetime(unit, "UTC"), strict=strict)
+    # Polars reads "%z" loosely, "+02::00" too; only a well-formed offset gets the "|".
+    offset = text.str.replace("[Zz]$", "+00:00").str.replace(_FULL_UTC_OFFSET, "|${1}")
+    instant = _strptime(offset, f"{_ISO_DATETIME}|%z", pl.Datetime(unit, "UTC"), strict=strict)
     return instant.dt.convert_time_zone(zone)
 
 
 def _strptime(text: pl.Expr, pattern: str, dtype: pl.Datetime, *, strict: bool) -> pl.Expr:
-    parsed = text.str.strptime(dtype, pattern, strict=strict)
     if dtype.time_unit != "ns":
-        return parsed
-    # Polars parses a year nanoseconds cannot hold into another year; the cast refuses it.
-    micros = text.str.strptime(pl.Datetime("us", dtype.time_zone), pattern, strict=strict)
-    return pl.when(micros.cast(dtype, strict=strict).is_not_null()).then(parsed)
+        return text.str.strptime(dtype, pattern, strict=strict)
+    # Polars wraps an instant nanoseconds cannot hold into another year instead of refusing it.
+    nanos = text.str.strptime(dtype, pattern, strict=False)
+    micros = text.str.strptime(pl.Datetime("us", dtype.time_zone), pattern, strict=False)
+    fits = nanos.dt.cast_time_unit("us").eq_missing(micros)
+    refused = pl.concat_str(text, pl.lit(" is out of range"))
+    return pl.when(fits).then(text).otherwise(refused).str.strptime(dtype, pattern, strict=strict)
 
 
 __all__ = ["cast_expr"]

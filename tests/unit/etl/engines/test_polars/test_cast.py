@@ -38,6 +38,10 @@ class TestCastExpr:
             ("2024-01-31T10:20:30", pl.Datetime("ns"), datetime(2024, 1, 31, 10, 20, 30)),
             ("2024-01-31T10:20:30+02:00", _UTC, datetime(2024, 1, 31, 8, 20, 30, tzinfo=UTC)),
             ("2024-01-31T10:20Z", _UTC, datetime(2024, 1, 31, 10, 20, tzinfo=UTC)),
+            ("2024-01-31T10:20:30 +02:00", _US, datetime(2024, 1, 31, 10, 20, 30)),
+            ("2024-01-31T10:20:30 +02:00", _UTC, datetime(2024, 1, 31, 8, 20, 30, tzinfo=UTC)),
+            ("2024-01-31T10:20:30z", _US, datetime(2024, 1, 31, 10, 20, 30)),
+            ("2024-01-31T10:20:30z", _UTC, datetime(2024, 1, 31, 10, 20, 30, tzinfo=UTC)),
         ],
     )
     def test_iso_text_is_read_as_a_date_or_datetime(
@@ -53,7 +57,11 @@ class TestCastExpr:
             ("2024-01-31", _US),
             ("2024-01-31T10:00:00", _UTC),
             ("2024-01-31T10:00:00+02:", _UTC),
+            ("2024-01-31T10:00:00+02::00", _UTC),
+            ("2024-01-31T10:00:00+02 00", _UTC),
             ("2500-01-01T00:00:00", pl.Datetime("ns")),
+            ("2262-04-11T23:47:16.854775808", pl.Datetime("ns")),
+            ("2262-04-11T23:47:16.854775808Z", pl.Datetime("ns", "UTC")),
         ],
         ids=[
             "day first",
@@ -61,7 +69,11 @@ class TestCastExpr:
             "a date for a datetime",
             "no offset",
             "half an offset",
+            "an offset with two colons",
+            "an offset with a space",
             "a year out of range",
+            "a nanosecond out of range",
+            "a nanosecond out of range with an offset",
         ],
     )
     def test_other_text_raises_or_becomes_null(self, text: str, target: pl.DataType) -> None:
@@ -69,6 +81,23 @@ class TestCastExpr:
             _cast(text, pl.String(), target)
 
         assert _cast(text, pl.String(), target, strict=False) is None
+
+    @pytest.mark.parametrize(
+        ("text", "nanoseconds"),
+        [
+            ("2262-04-11T23:47:16.854775807", 2**63 - 1),
+            ("1677-09-21T00:12:43.145224193", -(2**63) + 1),
+        ],
+        ids=["last", "first"],
+    )
+    @pytest.mark.parametrize("strict", [True, False])
+    def test_the_limits_of_nanoseconds_are_read_exactly(
+        self, text: str, nanoseconds: int, strict: bool
+    ) -> None:
+        frame = pl.DataFrame({"a": [text]})
+        cast = cast_expr(pl.col("a"), pl.String(), pl.Datetime("ns"), strict=strict)
+
+        assert frame.select(cast.to_physical()).item() == nanoseconds
 
     @pytest.mark.parametrize(
         ("value", "source", "target", "expected"),
