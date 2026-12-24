@@ -10,6 +10,7 @@ import polars as pl
 from loom.etl.declarative.source import FileSourceSpec, JsonColumnSpec, TableSourceSpec
 from loom.etl.schema._schema import ColumnSchema
 
+from ._cast import cast_expr
 from ._frame import FrameT
 from ._json_decoder import JsonDecoder
 from ._predicate import PolarsPredicateDialect
@@ -42,9 +43,11 @@ class PolarsDeclaredRead:
         if self.columns:
             shaped = shaped.select(list(self.columns))
         if self.schema:
+            sources = shaped.collect_schema()
+            targets = {column.name: frame_type_to_polars(column.dtype) for column in self.schema}
             shaped = shaped.with_columns(
-                pl.col(column.name).cast(frame_type_to_polars(column.dtype))
-                for column in self.schema
+                cast_expr(pl.col(name), sources.get(name, target), target)
+                for name, target in targets.items()
             )
         if self.json_columns:
             shaped = shaped.with_columns(

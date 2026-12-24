@@ -1,6 +1,6 @@
 """Fixtures for ETL Polars integration tests.
 
-Requires ``polars>=1.0`` and ``deltalake>=0.25`` to be installed.
+Requires ``polars>=2.2`` and ``deltalake>=0.25`` to be installed.
 The entire package is skipped automatically when either is absent.
 """
 

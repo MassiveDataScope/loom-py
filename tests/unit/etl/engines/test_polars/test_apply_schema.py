@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 import polars as pl
 import pytest
@@ -58,6 +58,15 @@ class TestApplySchema:
         out = PolarsPhysicalSchema(schema).align(frame, SchemaMode.STRICT).collect()
         assert out["ts"].dtype == pl.Datetime("ns", "UTC")
 
+    def test_iso_text_is_written_to_the_temporal_types_of_the_table(self) -> None:
+        schema = pl.Schema({"day": pl.Date, "stay": pl.Struct({"at": pl.Datetime("us")})})
+        frame = _frame(day=["2024-01-31"], stay=[{"at": "2024-01-31T10:00:00"}])
+
+        out = PolarsPhysicalSchema(schema).align(frame, SchemaMode.STRICT).collect()
+
+        assert out.schema == schema
+        assert out.row(0) == (date(2024, 1, 31), {"at": datetime(2024, 1, 31, 10)})
+
     def test_struct_cast_is_recursive(self) -> None:
         schema = pl.Schema(
             {"point": pl.Struct({"x": pl.Float64, "meta": pl.Struct({"z": pl.Int64})})}
@@ -90,6 +99,7 @@ class TestApplySchema:
 
 
 _POINT = pl.Struct({"x": pl.Float64})
+_ENTRIES = pl.List(pl.Struct({"key": pl.String, "value": pl.Int64}))
 
 
 class TestApplySchemaStructuralCasts:
@@ -104,6 +114,14 @@ class TestApplySchemaStructuralCasts:
             ([None], pl.String(), pl.List(pl.Int64)),
             ([{"p": {"x": 1.0}}], pl.Struct({"p": _POINT}), pl.Struct({"p": pl.String})),
             ([[{"x": 1.0}]], pl.List(_POINT), pl.List(pl.String)),
+            (["{}"], pl.String(), pl.Map(pl.String, pl.Int64)),
+            ([{"a": 1}], pl.Map(pl.String, pl.Int64), pl.String()),
+            ([[{"key": "a", "value": 1}]], _ENTRIES, pl.Map(pl.String, pl.Int64)),
+            (
+                [{"a": {"x": 1.0}}],
+                pl.Map(pl.String, _POINT),
+                pl.List(pl.Struct({"key": pl.String, "value": pl.String})),
+            ),
         ],
         ids=[
             "struct to string",
@@ -113,9 +131,13 @@ class TestApplySchemaStructuralCasts:
             "all-null string to list",
             "nested struct to string",
             "list of structs to list of strings",
+            "string to map",
+            "map to string",
+            "entries, whose keys may repeat, to map",
+            "map of structs to entries of strings",
         ],
     )
-    def test_a_cast_between_text_and_a_struct_or_list_is_refused_naming_the_column(
+    def test_a_cast_that_loses_values_is_refused_naming_the_column(
         self,
         mode: SchemaMode,
         values: list[object],

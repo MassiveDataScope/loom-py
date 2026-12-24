@@ -70,11 +70,11 @@ class PolarsPhysicalSchema:
     def _refuse_lossy_casts(self, frame_schema: pl.Schema) -> None:
         """Refuse a frame column whose cast to the table's type would lose its values.
 
-        Refused, at any depth of a ``Struct`` or ``List``: a ``Struct`` or ``List``
-        cast to ``String``, and a ``String`` cast to a ``Struct`` or ``List``. The
-        check is by dtype, so an all-null ``String`` column is refused for a ``List``
-        too. A top-level ``String`` column the aligner decodes as JSON text is not
-        refused.
+        Refused, at any depth of a ``Struct``, ``List`` or ``Map``: one of them cast to
+        ``String``, a ``String`` cast to one of them, and a ``List`` cast to a ``Map``,
+        which keeps one entry of a repeated key. The check is by dtype, so an all-null
+        ``String`` column is refused for a ``List`` too. A top-level ``String`` column
+        the aligner decodes as JSON text is not refused.
 
         Raises:
             SchemaError: Naming the first such column and both types.
@@ -102,7 +102,14 @@ def _is_lossy(source: pl.DataType | DataTypeClass, target: pl.DataType | DataTyp
         )
     if isinstance(source, pl.List) and isinstance(target, pl.List):
         return _is_lossy(source.inner, target.inner)
-    return (isinstance(source, pl.Struct | pl.List) and target == pl.String) or (
+    if isinstance(source, pl.Map) and isinstance(target, pl.Map):
+        return _is_lossy(source.key, target.key) or _is_lossy(source.value, target.value)
+    if isinstance(source, pl.Map) and isinstance(target, pl.List):
+        entry = pl.Struct({"key": source.key, "value": source.value})
+        return _is_lossy(entry, target.inner)
+    if isinstance(target, pl.Map):
+        return isinstance(source, pl.List) or source == pl.String
+    return (isinstance(source, pl.Struct | pl.List | pl.Map) and target == pl.String) or (
         source == pl.String and isinstance(target, pl.Struct | pl.List)
     )
 
@@ -187,7 +194,7 @@ class PolarsPhysicalTable:
     def schema(self) -> PolarsPhysicalSchema:
         """The schema of the stored table at the commit the handle holds."""
         empty = self.delta_table().schema().to_arrow().empty_table()
-        return PolarsPhysicalSchema(schema=cast(pl.DataFrame, pl.from_arrow(empty)).schema)
+        return PolarsPhysicalSchema(schema=pl.DataFrame(empty).schema)
 
     def partition_columns(self) -> tuple[str, ...]:
         """The columns the stored table is partitioned by, in order."""
