@@ -9,8 +9,8 @@ from polars.datatypes import DataTypeClass
 
 _ISO_DATE: Final = "%Y-%m-%d"
 _ISO_DATETIME: Final = "%Y-%m-%dT%H:%M:%S%.f"
-_UTC_OFFSET: Final = r" ?(?:[Zz]|[+-]\d{2}(?::?\d{2})?)"
-_ENDS_IN_UTC_OFFSET: Final = r"\d ?[+-]\d{2}:?\d{2}$"
+_UTC_OFFSET: Final = r" *(?:[Zz]|[+-]\d{2}(?::?\d{2})?)"
+_ENDS_IN_UTC_OFFSET: Final = r"\d *[+-]\d{2}:?\d{2}$"
 _WITHOUT_SECONDS: Final = rf"^([^T]+T\d{{2}}:\d{{2}})({_UTC_OFFSET})?$"
 
 
@@ -83,7 +83,7 @@ def _parse_datetime(expr: pl.Expr, target: Any, *, strict: bool) -> pl.Expr:
         local = text.str.replace(f"{_UTC_OFFSET}$", "")
         return _strptime(local, _ISO_DATETIME, pl.Datetime(unit), strict=strict)
     # Polars reads "%z" loosely, "+02::00" too.
-    offset = text.str.replace(" ?[Zz]$", "+00:00")
+    offset = text.str.replace(" *[Zz]$", "+00:00")
     well_formed = _refuse_unless(offset.str.contains(_ENDS_IN_UTC_OFFSET), offset)
     instant = _strptime(well_formed, f"{_ISO_DATETIME}%z", pl.Datetime(unit, "UTC"), strict=strict)
     return instant.dt.convert_time_zone(zone)
