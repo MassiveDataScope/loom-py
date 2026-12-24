@@ -10,12 +10,14 @@ import pytest
 
 from loom.core.config import ConfigContext
 from loom.core.discovery.base import AppComponents
+from loom.etl.checks import CHECKS
 from loom.etl.declarative.source import FromTable
 from loom.etl.declarative.target import IntoTable
 from loom.etl.pipeline import ETLParams, ETLPipeline, ETLProcess, ETLStep
 from tests.helpers.deploy_checks import DeployReportFactory
 
 _STORAGE = ConfigContext.from_dict({"storage": {}})
+_NO_STORAGE = ConfigContext.from_dict({})
 
 
 class _RunParams(ETLParams):
@@ -46,12 +48,16 @@ class _Misnamed(ETLProcess[_RunParams]):
     steps = [_CopyMisnamed]
 
 
-class _SharedBase(ETLPipeline[Any]):
-    """Declares no process, so there is nothing to compile."""
+class _SharedBase(ETLPipeline):  # type: ignore[type-arg]
+    """Declares neither params nor processes; the pipelines that extend it do."""
 
 
-class _Sound(ETLPipeline[_RunParams]):
+class _Sound(_SharedBase, ETLPipeline[_RunParams]):
     processes = [_Prices]
+
+
+class _WithoutParams(ETLPipeline):  # type: ignore[type-arg]
+    """Declares neither params nor processes, and nothing extends it."""
 
 
 class _BrokenDaily(ETLPipeline[_RunParams]):
@@ -63,31 +69,42 @@ class _BrokenMonthly(ETLPipeline[_RunParams]):
 
 
 class TestPipelineChecks:
+    @pytest.mark.parametrize("config", [_STORAGE, _NO_STORAGE], ids=["storage", "no-storage"])
     def test_every_pipeline_that_does_not_compile_is_named(
-        self, deploy_report: DeployReportFactory
+        self, deploy_report: DeployReportFactory, config: ConfigContext
     ) -> None:
-        scan = partial(AppComponents.from_classes, (_BrokenDaily, _Sound, _BrokenMonthly))
+        scan = partial(
+            AppComponents.from_classes, (_BrokenDaily, _Sound, _BrokenMonthly, _WithoutParams)
+        )
 
-        (result,) = deploy_report(_STORAGE, scan=scan).results
+        (result,) = deploy_report(config, scan=scan, application=CHECKS).results
 
-        error = "_CopyMisnamed.execute: source(s) ['products'] declared in sources but missing"
         assert result.id == "loom.etl.E001"
-        assert [part.partition(" as ")[0] for part in result.message.split(" | ")] == [
-            f"_BrokenDaily: {error}",
-            f"_BrokenMonthly: {error}",
+        assert [part.partition(":")[0] for part in result.message.split(" | ")] == [
+            "_BrokenDaily",
+            "_BrokenMonthly",
+            "_WithoutParams",
         ]
+        assert "_CopyMisnamed.execute: source(s) ['products'] declared in sources" in result.message
 
-    def test_pipelines_that_compile_report_nothing(
-        self, deploy_report: DeployReportFactory
-    ) -> None:
-        scan = partial(AppComponents.from_classes, (_SharedBase, _Sound))
-
-        assert deploy_report(_STORAGE, scan=scan).results == ()
-
-    @pytest.mark.parametrize("classes", [(), (_SharedBase,)], ids=["none", "only-a-base"])
-    def test_storage_without_a_pipeline_warns_that_none_was_checked(
-        self, deploy_report: DeployReportFactory, classes: tuple[type[Any], ...]
+    @pytest.mark.parametrize(
+        ("config", "classes", "ids"),
+        [
+            pytest.param(_STORAGE, (_SharedBase, _Sound), [], id="sound"),
+            pytest.param(_STORAGE, (), ["loom.etl.W001"], id="storage-without-pipelines"),
+            pytest.param(_STORAGE, (_SharedBase,), ["loom.etl.W001"], id="storage-with-a-base"),
+            pytest.param(_NO_STORAGE, (), [], id="no-storage"),
+        ],
+    )
+    def test_only_storage_without_a_pipeline_warns(
+        self,
+        deploy_report: DeployReportFactory,
+        config: ConfigContext,
+        classes: tuple[type[Any], ...],
+        ids: list[str],
     ) -> None:
         scan = partial(AppComponents.from_classes, classes)
 
-        assert [r.id for r in deploy_report(_STORAGE, scan=scan).results] == ["loom.etl.W001"]
+        report = deploy_report(config, scan=scan, application=CHECKS)
+
+        assert [result.id for result in report.results] == ids

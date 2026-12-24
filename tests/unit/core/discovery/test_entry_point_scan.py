@@ -403,8 +403,7 @@ class TestEmptyGroupInLoomCheck:
         assert (
             "skipped: app.entry_points (left out by the process), "
             "app.rest (left out by the process), observability.log (not declared), "
-            "storage (not declared), stores (not declared), "
-            "stores.settings.cursors (not declared)\n"
+            "stores (not declared), stores.settings.cursors (not declared)\n"
             "0 error(s), 0 warning(s)\n"
         ) in result.output
 

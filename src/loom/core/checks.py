@@ -14,8 +14,8 @@ logged. A check returns a :class:`Finding` when the configuration is unsafe,
 
 A check registers in a :class:`CheckSet`. Each ``loom.deploy_checks``
 entry point targets a ``CHECKS`` set and is named by the dotted configuration
-path whose settings its checks judge (``"observability.log"``, ``storage``,
-``stores``, ``"stores.settings.cursors"``, ``"app.rest"``); a package that ships checks
+path whose settings its checks judge (``"observability.log"``, ``stores``,
+``"stores.settings.cursors"``, ``"app.rest"``); a package that ships checks
 registers there too. A set is imported only when the process uses its path:
 the path is declared in the configuration or the process requires it, and the
 process does not leave it out (:class:`CheckScope`). A third-party module a
@@ -95,9 +95,6 @@ SILENCED_KEY: Final = "checks.silenced"
 
 DEPLOY_CHECKS_GROUP: Final = "loom.deploy_checks"
 """Entry-point group whose entries name a configuration path and target its :class:`CheckSet`."""
-
-CHECK_ONLY_PATHS: Final = frozenset({ConfigSection.STORAGE.value})
-"""Paths judged by ``loom check`` alone: start-up compiles only the pipeline it launches."""
 
 _HTTP_SOURCE: Final = "http"
 
@@ -437,8 +434,8 @@ class _Selection:
     skipped: tuple[SkippedCheck, ...]
 
     @classmethod
-    def choose(cls, run: CheckRun, scope: CheckScope) -> _Selection:
-        """Load the installed sets *scope* uses, then add the application's set.
+    def choose(cls, run: CheckRun, scope: CheckScope, also: tuple[CheckSet, ...]) -> _Selection:
+        """Load the installed sets *scope* uses, then add *also* and the application's set.
 
         Raises:
             ModuleNotFoundError: When a used set misses a module of loom.
@@ -461,8 +458,9 @@ class _Selection:
                 loaded = entry.load()
                 loaded.add_to(checks)
                 used.append(loaded)
-        run.application.add_to(checks)
-        used.append(run.application)
+        for given in (*also, run.application):
+            given.add_to(checks)
+            used.append(given)
         return cls(
             checks=checks,
             sets=tuple(dict.fromkeys(used)),
@@ -616,8 +614,12 @@ class CheckRun:
         """Whether the environment is deployed and *check_id* is not silenced."""
         return self.environment.is_deployed and check_id not in self.silenced
 
-    def run(self, scope: CheckScope = UNSCOPED) -> DeployReport:
+    def run(self, scope: CheckScope = UNSCOPED, *, also: tuple[CheckSet, ...] = ()) -> DeployReport:
         """Import application checks and run the checks of every path *scope* uses.
+
+        Args:
+            scope: The configuration paths the process uses.
+            also: Sets that run whatever the scope, which no entry point installs.
 
         Raises:
             ConfigError: When the checks section, its modules or silenced ids are
@@ -628,7 +630,7 @@ class CheckRun:
         """
         self._written.import_modules()
         silenced = self.silenced
-        selection = _Selection.choose(self, scope)
+        selection = _Selection.choose(self, scope, also)
         judged = replace(self, prepared=selection.prepared(self, scope))
         results = tuple(
             CheckResult(id=check_id, message=finding.message, hint=finding.hint)
@@ -646,9 +648,6 @@ class CheckRun:
     def enforce(self, scope: CheckScope = UNSCOPED) -> DeployReport | None:
         """Run at startup when deployed, logging silences and warnings.
 
-        The paths of :data:`CHECK_ONLY_PATHS` are left out, so their check sets
-        are not imported.
-
         Returns:
             The report, or ``None`` when the environment runs no check.
 
@@ -661,7 +660,7 @@ class CheckRun:
                 ChecksEvent.DEPLOY_SKIPPED, extra={LogField.ENVIRONMENT: str(self.environment)}
             )
             return None
-        report = self.run(replace(scope, excluded=scope.excluded | CHECK_ONLY_PATHS))
+        report = self.run(scope)
         if report.silenced:
             _logger.warning(
                 ChecksEvent.DEPLOY_SILENCED,
@@ -688,7 +687,6 @@ _ = (_config_checks, _secret_checks)
 
 __all__ = [
     "CHECK_ID",
-    "CHECK_ONLY_PATHS",
     "DEPLOY_CHECKS",
     "MODULES_KEY",
     "SILENCED_KEY",

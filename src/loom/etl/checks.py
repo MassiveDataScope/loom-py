@@ -1,4 +1,4 @@
-"""Checks of the ETL pipelines, for ``loom check`` only.
+"""Checks of the ETL pipelines, which ``Project.check`` runs and start-up never imports.
 
 ``loom.etl.E001`` compiles every pipeline ``app.packages`` discovers, as its
 launch does, and reports each one that does not compile. ``loom.etl.W001``
@@ -12,7 +12,7 @@ configuration resolves.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, cast
 
 from loom.core.checks import CheckSet, Finding
 from loom.core.config.keys import ConfigSection
@@ -31,12 +31,12 @@ NO_PIPELINE_CHECK: Final = "loom.etl.W001"
 _PACKAGES_KEY: Final = f"{ConfigSection.APP}.packages"
 
 
-def _discovered_pipelines(run: CheckRun) -> tuple[object, ...]:
-    """The discovered pipelines that declare processes; a shared base declares none."""
+def _discovered_pipelines(run: CheckRun) -> tuple[type[ETLPipeline[Any]], ...]:
+    """The discovered pipelines; a base others extend, with no process of its own, is not one."""
     return tuple(
         found
         for found in run.discovered.classes
-        if issubclass(found, ETLPipeline) and found.processes
+        if issubclass(found, ETLPipeline) and (found.processes or not found.__subclasses__())
     )
 
 
@@ -48,8 +48,7 @@ def _broken_pipelines(run: CheckRun) -> Finding | None:
     """Return a finding naming every pipeline that does not compile, with its first error."""
     compiler = ETLCompiler()
     errors: list[str] = []
-    pipeline: Any
-    for pipeline in run.prepared_for(CHECKS):
+    for pipeline in cast("tuple[type[ETLPipeline[Any]], ...]", run.prepared_for(CHECKS)):
         try:
             compiler.compile(pipeline)
         except ETLCompilationError as exc:
@@ -64,8 +63,8 @@ def _broken_pipelines(run: CheckRun) -> Finding | None:
 
 @CHECKS.register_run_check(NO_PIPELINE_CHECK)
 def _no_pipeline(run: CheckRun) -> Finding | None:
-    """Return a finding when the scan of ``app.packages`` found no pipeline."""
-    if run.prepared_for(CHECKS):
+    """Return a finding when ``storage`` is declared and the scan found no pipeline."""
+    if run.config.raw(ConfigSection.STORAGE) is None or run.prepared_for(CHECKS):
         return None
     return Finding(
         message=f"{ConfigSection.STORAGE} is declared but {_PACKAGES_KEY} finds no ETL pipeline, "

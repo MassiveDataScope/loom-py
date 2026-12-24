@@ -110,8 +110,9 @@ storage:
   defaults: {table_path: {uri: s3://lake}}
 ```
 
-A misspelt column or an `execute()` parameter that matches no source fails the
-check (`loom.etl.E001`), instead of the launch. Each pipeline reports its first
+An `execute()` parameter that matches no source, or a `columns()` name its model
+does not declare, fails the check (`loom.etl.E001`) instead of the launch. The
+body of `execute()` is not run, so a wrong column inside it needs a test. Each pipeline reports its first
 error. A `storage` section with no pipeline discovered is a warning
 (`loom.etl.W001`). The values of `FromConfig`, the agents of `WithAgent` and
 the tables of the catalog are validated at launch.
