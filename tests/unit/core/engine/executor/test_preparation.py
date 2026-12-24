@@ -180,22 +180,27 @@ class TestLoads:
         assert exc_info.value.entity == "AcmeUser"
         assert exc_info.value.id == 99
 
-    async def test_no_dependencies_raises(self, executor: UseCaseExecutor) -> None:
-        use_case = AcmeWithLoadUseCase()
-        with pytest.raises(RuntimeError, match=r"has no repository to read from.*with_deps\("):
-            await executor.execute(
-                use_case,
-                params={"user_id": 1},
-            )
-
-    async def test_missing_repo_type_raises(self, executor: UseCaseExecutor) -> None:
-        use_case = AcmeWithLoadUseCase()
-        with pytest.raises(RuntimeError, match="No repository registered"):
-            await executor.execute(
-                use_case,
-                params={"user_id": 1},
-                dependencies={},
-            )
+    @pytest.mark.parametrize("dependencies", [None, {str: object()}])
+    @pytest.mark.parametrize(
+        ("use_case", "params", "declared"),
+        [
+            (AcmeWithLoadUseCase(), {"user_id": 1}, "LoadById"),
+            (AcmeWithLoadByFieldUseCase(), {"email": "a@corp.com"}, "Load"),
+            (AcmeWithExistsUseCase(), {"email": "a@corp.com"}, "Exists"),
+        ],
+    )
+    async def test_a_lookup_without_a_repository_says_how_to_give_it_one(
+        self,
+        executor: UseCaseExecutor,
+        use_case: UseCase[Any, Any],
+        params: dict[str, Any],
+        declared: str,
+        dependencies: dict[type[Any], Any] | None,
+    ) -> None:
+        with pytest.raises(
+            RuntimeError, match=rf"^{declared}\(AcmeUser\) has no repository.*with_deps\("
+        ):
+            await executor.execute(use_case, params=params, dependencies=dependencies)
 
     async def test_repo_resolver_error_is_not_silenced(self, make_executor: MakeExecutor) -> None:
         def _resolver(_: type[Any]) -> Any:

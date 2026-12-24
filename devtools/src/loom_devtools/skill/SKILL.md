@@ -25,14 +25,15 @@ server, which answers for that exact version and works offline.
 
 If `version_mismatch` is true, the index was built from another loom-kernel
 version than the installed one: align both packages (`loom-devtools` is pinned to
-the same version as `loom-kernel`) before trusting `api_get` or
-`docs_search`.
+the same version as `loom-kernel`) before trusting `api_get`,
+`docs_search` or `docs_get`.
 
 ## Recipes
 
 Before you write one of these, read its recipe with `docs_get`. It is a whole
-example, code, test and project setup, that loom's own tests run. Adapt it, and
-look up only what it does not cover.
+example, code, test and project setup, that loom's own tests run; when the
+answer lists `subsections`, the code is in them. Adapt it, and look up only what
+it does not cover.
 
 | To write | Read |
 |---|---|
@@ -50,8 +51,8 @@ look up only what it does not cover.
 3. Before using a loom symbol that neither the recipe nor this project shows,
    look it up with `api_search` and read it with `api_get`. Names change between
    major versions; do not write an import from memory.
-4. Before writing a configuration key, find it with `docs_search`. Do not
-   invent keys or sections.
+4. Before writing a configuration key that neither shows, find it with
+   `docs_search`. Do not invent keys or sections.
 5. Write the code, following the criteria below.
 6. Run `loom check --deploy --format json` (the `check` tool) and fix what it
    reports, repeating until no error remains. Read a finding with
@@ -78,13 +79,13 @@ look up only what it does not cover.
 - Prefer the input markers to manual loading: `LoadById` and `Load` fetch an
   entity before `execute()`, `Exists` checks one without loading it. Their
   `on_missing` policy decides what a miss gives: `OnMissing.RAISE` raises
-  `NotFound` (404 over HTTP), `RETURN_NONE` injects `None`, `RETURN_FALSE`
-  injects `False`. Defaults differ by marker; read them with `api_get`.
+  `NotFound` (404 over HTTP), `RETURN_NONE` makes a load inject `None`,
+  `RETURN_FALSE` makes `Exists` inject `False`. Defaults differ by marker; read them with `api_get`.
 - Inputs are a `Command`; use `Patch[T]` for fields of a partial update.
 - To call another use case, inject `ApplicationInvoker`; do not import and
   instantiate the other use case.
 - A short, local `if` can be clearer than a `Rule`. Use the DSL when the
-  validation is reusable, declarative or must run before any loading.
+  validation is reusable, declarative or must run before `execute()`.
 - Set `read_only = True` on a use case that never writes, so no transaction
   is opened.
 
@@ -124,8 +125,9 @@ look up only what it does not cover.
   a gateway, a port's adapter). Write one installer per area or configuration
   section, never one per class.
 - An installer with settings of its own extends `ConfiguredInstaller`, naming
-  its `section` and `settings_type`; a missing or wrong section is a
-  `ConfigError` at start-up and in `loom check --deploy`.
+  its `section` and `settings_type`; a wrong section, or a missing one whose
+  settings have no defaults, is a `ConfigError` at start-up and in
+  `loom check --deploy`.
 - A resource that opens and closes (a pool, a client) is declared in
   `Installer.resources`, so the application opens and closes it in order.
 - Test doubles replace dependencies through `loom.testing.Override`, never by
@@ -142,7 +144,7 @@ look up only what it does not cover.
 - To accept a finding on purpose, list its id under `checks.silenced` in the
   file of the environment that accepts it, with the reason next to it. Do not
   work around a check by other means.
-- Tests run with `LOOM_ENV=test` (a session fixture in `conftest.py`).
+- Tests run with `LOOM_ENV=test` (an autouse fixture in `conftest.py`).
 
 ## Data types
 
@@ -226,7 +228,7 @@ It is unrelated to MCP inside a running loom application:
 1. Look for what loom already solves: validation inside `execute()`, manual
    fetches, hand-written routes where a `RestInterface` fits, ad-hoc task
    queues where a `Job` fits.
-2. Confirm each recommended API with `api_get` for the installed version.
+2. Confirm with `api_get` each recommended API that no recipe shows.
 3. Propose the smallest rewrite with loom's primitives, showing before and
    after.
 4. A long or multi-purpose `execute()` is a reason to split by

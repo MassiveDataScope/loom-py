@@ -210,13 +210,15 @@ class TestDocsCorpusOfTheRepository:
     @pytest.mark.parametrize("name", ["SKILL.md", "agents_block.md"])
     def test_the_instructions_name_every_recipe(self, name: str) -> None:
         instructions = (SKILL_FILES / name).read_text(encoding="utf-8")
-        pages = {f"recipes/{page.name}" for page in (REPOSITORY_DOCS / "recipes").glob("*.md")}
-        slugs = {section.slug for section in DocsCorpus.read(REPOSITORY_DOCS).sections}
+        recipes = {
+            section.slug
+            for section in DocsCorpus.read(REPOSITORY_DOCS).sections
+            if section.level == 1 and section.slug.startswith("recipes/")
+        }
 
         named = set(re.findall(r"`(recipes/[^`]+)`", instructions))
 
-        assert named <= slugs
-        assert {slug.partition("#")[0] for slug in named} == pages
+        assert named == recipes
 
     def test_a_guide_carries_the_code_of_its_examples(self) -> None:
         corpus = DocsCorpus.read(REPOSITORY_DOCS)
