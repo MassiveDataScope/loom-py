@@ -69,13 +69,14 @@ it does not cover.
 - **`UseCase`** holds one business operation. Its `execute()` contains the
   business decision; inputs arrive already loaded, derived and validated.
 - **`Compute`** derives or normalises a command field (trim a name, derive a
-  subtotal). Computes run first, in declaration order.
-- **`Rule`** validates before `execute()` runs: `Rule.check` for one field,
-  `Rule.forbid` for an invariant across fields, `.when_present` for a `Patch`
-  field that may not have been sent. A failing rule raises a rule violation
-  and `execute()` never runs.
-- The order is fixed: computes, then rules, then `execute()`. Do not repeat a
-  rule's validation inside `execute()`.
+  subtotal). Computes run after the declared entities are loaded, in
+  declaration order.
+- **`Rule`** validates before `execute()` runs: `Rule.check` passes one or
+  more fields to a validator, `Rule.forbid` refuses when a condition holds,
+  `.when_present` is for a `Patch` field that may not have been sent. A failing
+  rule raises a rule violation and `execute()` never runs.
+- The order is fixed: loading, then computes, then rules, then `execute()`. Do
+  not repeat a rule's validation inside `execute()`.
 - Prefer the input markers to manual loading: `LoadById` and `Load` fetch an
   entity before `execute()`, `Exists` checks one without loading it. Their
   `on_missing` policy decides what a miss gives: `OnMissing.RAISE` raises
@@ -126,7 +127,7 @@ it does not cover.
   section, never one per class.
 - An installer with settings of its own extends `ConfiguredInstaller`, naming
   its `section` and `settings_type`; a wrong section, or a missing one whose
-  settings have no defaults, is a `ConfigError` at start-up and in
+  settings have a required field, is a `ConfigError` at start-up and in
   `loom check --deploy`.
 - A resource that opens and closes (a pool, a client) is declared in
   `Installer.resources`, so the application opens and closes it in order.

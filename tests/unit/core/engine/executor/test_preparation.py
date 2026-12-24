@@ -16,7 +16,13 @@ import pytest
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.executor import ParameterBindingError, UseCaseExecutor
 from loom.core.engine.plan import ParamBinding
-from loom.core.errors import MissingCaller, NotFound, RuleViolationError, RuleViolationsError
+from loom.core.errors import (
+    InvalidUse,
+    MissingCaller,
+    NotFound,
+    RuleViolationError,
+    RuleViolationsError,
+)
 from loom.core.identity import ANONYMOUS
 from loom.core.use_case.markers import Input
 from loom.core.use_case.use_case import UseCase
@@ -198,7 +204,9 @@ class TestLoads:
         dependencies: dict[type[Any], Any] | None,
     ) -> None:
         with pytest.raises(
-            RuntimeError, match=rf"^{declared}\(AcmeUser\) has no repository.*with_deps\("
+            InvalidUse,
+            match=rf"^{declared}\(AcmeUser\) has no repository"
+            r".*dependencies={AcmeUser: repository}.*with_deps\(AcmeUser, repository\)",
         ):
             await executor.execute(use_case, params=params, dependencies=dependencies)
 
