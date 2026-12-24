@@ -70,6 +70,19 @@ class TestScopedPostgres:
             async with nowhere.running(TestApp(Category), tmp_path):
                 pass
 
+    @pytest.mark.parametrize("target", ["database", "dsn", "host", "port", "service"])
+    async def test_a_store_that_connects_elsewhere_is_refused_before_connecting(
+        self, target: str, tmp_path: Path
+    ) -> None:
+        nowhere = make(ScopedPostgres, admin_url="postgresql+asyncpg://nobody@localhost:1/none")
+        elsewhere = TestApp(Invoice).with_store_config(
+            connect_args={target: "existing"}, schema={"scopes": {"tenant": "identity.tenant"}}
+        )
+
+        with pytest.raises(ConfigError, match=f"connect_args: {target} would connect outside"):
+            async with nowhere.running(elsewhere, tmp_path):
+                pass
+
     def _read_by(self, reader: str) -> TestApp:
         return TestApp(Invoice).with_store_config(
             schema={"scopes": {"tenant": "identity.tenant"}, "audit": {"reader": reader}}

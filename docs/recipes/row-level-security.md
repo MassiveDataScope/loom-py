@@ -43,7 +43,8 @@ Then run `pytest tests/test_billing.py`. Without the URL, the tests are skipped.
 
 **Your own configuration** needs the same `scopes`, `mode: external` and the names
 of the schema, its roles and its users: copy the block in
-[Configuration](../rest/postgres-rls.md#configuration).
+[Configuration](../rest/postgres-rls.md#configuration) and replace its `scopes`
+with `tenant: identity.tenant`.
 
 **What usually goes wrong**
 
