@@ -25,9 +25,9 @@ Project setup, once per project: the `pyproject.toml` and `tests/conftest.py` of
 
 **What usually goes wrong**
 
-- A queue may deliver a message twice, and a failed job runs again from the start.
-  Make each effect repeatable: a key the provider recognises, a row that is created
-  once.
+- A queue may deliver a message twice, even at the same time, and a job that is retried
+  runs again from the start. Make each effect repeatable: a key the provider
+  recognises, a write that ignores the row that exists.
 - `dispatch_after_commit` sends the next job only if this one succeeds.
   `dispatch_now` sends it at once, even if this one fails later.
 - The queue is `__input_queue__`; `__queue__` is refused. `__output_queues__` sends

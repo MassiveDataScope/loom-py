@@ -4,7 +4,7 @@ from loom.core.command import Command
 from loom.core.job import Job
 from loom.core.job.service import JobService
 from loom.core.model import BaseModel, ColumnField
-from loom.core.stores.repository import RepoFor
+from loom.core.stores.repository import OnConflict, RepoFor
 from loom.core.use_case import Input
 from tests.docs.examples.mailing import Mailer
 
@@ -34,8 +34,7 @@ class ArchiveReceipt(Job[None]):
         self._receipts = receipts
 
     async def execute(self, command: ReceiptRequested = Input()) -> None:
-        if not await self._receipts.exists_by("order_id", command.order_id):
-            await self._receipts.create(command)
+        await self._receipts.create_many((command,), on_conflict=OnConflict.IGNORE)
 
 
 class SendReceipt(Job[None]):
