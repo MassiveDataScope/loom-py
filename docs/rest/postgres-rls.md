@@ -1792,6 +1792,9 @@ loom cannot enforce these; the product must.
 
 ## Testing it
 
+To test your own tables, use {class}`~loom.testing.scoped_postgres.ScopedPostgres` as the
+[row-level security recipe](../recipes/row-level-security.md) does.
+
 loom's own integration tests run against a real Postgres with forced policies and
 application users without `BYPASSRLS`:
 

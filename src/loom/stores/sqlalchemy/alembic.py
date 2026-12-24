@@ -16,7 +16,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import TYPE_CHECKING, Final
@@ -32,6 +32,7 @@ from loom.core.config.application import AppConfig, LoadedConfig
 from loom.core.discovery.scanner import PackageScanner
 from loom.core.errors import InvalidValue
 from loom.core.locator import add_code_path
+from loom.core.model import BaseModel
 from loom.core.model.audited import AuditedTables
 from loom.core.model.introspection import ModelDeclaration
 from loom.core.model.scoped import ScopedTable, ScopedTables
@@ -150,11 +151,27 @@ class StoreSchema:
                 SqlalchemyEvent.STORES_NOT_LOADED,
                 extra={StoresKey.STORE: store, SqlalchemyKey.SKIPPED_STORES: skipped},
             )
+        return cls._from_models(models, database, path=spec.path, store=store)
+
+    @classmethod
+    def _from_models(
+        cls,
+        models: Sequence[type[BaseModel]],
+        database: DatabaseConfig,
+        *,
+        path: str,
+        store: StoreKey,
+    ) -> StoreSchema:
+        """Compile *models*, all of *store*, with its *database* section, read from *path*.
+
+        Raises:
+            ConfigError: When the section lacks a key its models need, naming it.
+        """
         schema = database.schema
         metadata = MetaData(
-            naming_convention=configured_naming_convention(schema.naming_convention, path=spec.path)
+            naming_convention=configured_naming_convention(schema.naming_convention, path=path)
         )
-        if (name := schema.validated_name(spec.path)) is not None:
+        if (name := schema.validated_name(path)) is not None:
             metadata.info[SCHEMA_KEY] = name
         compilation = SqlCompilation.for_metadata(metadata)
         compilation.compile_all(*models, store=store)
@@ -165,11 +182,11 @@ class StoreSchema:
             metadata=metadata,
             database=database,
             bootstrap=(
-                BootstrapConfig.from_schema_config(schema, spec.path) if scoped or audited else None
+                BootstrapConfig.from_schema_config(schema, path) if scoped or audited else None
             ),
             scoped=scoped,
             scope_sources=(
-                DeferredScopedSettings(schema.scopes, path=spec.path).declared_bindings(scoped)
+                DeferredScopedSettings(schema.scopes, path=path).declared_bindings(scoped)
                 if scoped
                 else {}
             ),

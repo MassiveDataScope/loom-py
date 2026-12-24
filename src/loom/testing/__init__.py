@@ -30,6 +30,7 @@ if TYPE_CHECKING:
     from loom.testing.lambda_http import LambdaTestClient
     from loom.testing.lambda_jobs import LambdaWorker
     from loom.testing.repository_harness import RepositoryIntegrationHarness, ScenarioDict
+    from loom.testing.scoped_postgres import ScopedPostgres
 
 __all__ = [
     "AgentHandleDouble",
@@ -55,6 +56,7 @@ __all__ = [
     "RepositoryCall",
     "RepositoryIntegrationHarness",
     "ScenarioDict",
+    "ScopedPostgres",
     "SqlGrantHandleDouble",
     "TestApp",
     "UseCaseTest",
@@ -118,6 +120,11 @@ _TEST_APP = _LazyExport(
     ("polyfactory", "sqlalchemy", "aiosqlite"),
     "{name} requires loom-kernel[testing,sqlalchemy] to run a test application.",
 )
+_SCOPED_POSTGRES = _LazyExport(
+    ("loom.testing.scoped_postgres",),
+    ("polyfactory", "sqlalchemy", "alembic"),
+    "{name} requires loom-kernel[testing,sqlalchemy] and asyncpg to run on Postgres.",
+)
 _LAZY_EXPORTS: Final = {
     "HttpTestHarness": _LazyExport(
         ("loom.testing.http_harness",),
@@ -132,6 +139,7 @@ _LAZY_EXPORTS: Final = {
         "Install loom-kernel[lambda,testing] to test Lambda HTTP functions.",
     ),
     "LambdaWorker": _LazyExport(("loom.testing.lambda_jobs",)),
+    "ScopedPostgres": _SCOPED_POSTGRES,
     "TestApp": _TEST_APP,
     **dict.fromkeys(("SampleFactory", "make"), _DATA),
     **dict.fromkeys(("JwtTestAuth", "jwt_test_auth"), _JWT),
