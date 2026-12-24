@@ -51,11 +51,14 @@ class TestScopedPostgres:
         assert kept == [(foreign_role,)]
 
     @pytest.mark.integration
-    async def test_the_credentials_of_the_store_are_not_used(
+    async def test_the_login_and_target_of_the_store_are_not_used(
         self, admin_url: str, tmp_path: Path
     ) -> None:
         superuser = TestApp(Invoice).with_store_config(
-            username="postgres", password="loom", schema={"scopes": {"tenant": "identity.tenant"}}
+            username="postgres",
+            password="loom",
+            connect_args={"server_settings": {"database": "absent"}},
+            schema={"scopes": {"tenant": "identity.tenant"}},
         )
 
         async with make(ScopedPostgres, admin_url=admin_url).running(superuser, tmp_path) as app:
@@ -68,19 +71,6 @@ class TestScopedPostgres:
 
         with pytest.raises(ConfigError, match="ScopedPostgres runs need scoped or audited"):
             async with nowhere.running(TestApp(Category), tmp_path):
-                pass
-
-    @pytest.mark.parametrize("target", ["database", "dsn", "host", "port", "service"])
-    async def test_a_store_that_connects_elsewhere_is_refused_before_connecting(
-        self, target: str, tmp_path: Path
-    ) -> None:
-        nowhere = make(ScopedPostgres, admin_url="postgresql+asyncpg://nobody@localhost:1/none")
-        elsewhere = TestApp(Invoice).with_store_config(
-            connect_args={target: "existing"}, schema={"scopes": {"tenant": "identity.tenant"}}
-        )
-
-        with pytest.raises(ConfigError, match=f"connect_args: {target} would connect outside"):
-            async with nowhere.running(elsewhere, tmp_path):
                 pass
 
     def _read_by(self, reader: str) -> TestApp:

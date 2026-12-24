@@ -7,14 +7,13 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import Any
 
 from sqlalchemy import make_url, text
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
 from loom.composition.application import Application
-from loom.core.config import ConfigError
 from loom.core.stores.catalog import DEFAULT_STORE, SQLALCHEMY_BACKEND, StoreCatalog
 from loom.core.stores.database import DatabaseConfig
 from loom.stores.sqlalchemy.alembic import StoreSchema
@@ -46,10 +45,6 @@ class ScopedPostgres:
 
     admin_url: str
 
-    _TARGET_ARGS: ClassVar[frozenset[str]] = frozenset(
-        {"database", "dsn", "host", "port", "service"}
-    )
-
     @asynccontextmanager
     async def running(self, app: TestApp, directory: Path) -> AsyncGenerator[Application]:
         """Create the database, start *app* on it and yield the application.
@@ -59,18 +54,19 @@ class ScopedPostgres:
 
         Args:
             app: The application, with ``schema.scopes`` in its store config.
-                The names of the schema and its roles are set here.
+                The names of the schema and its roles are set here, and its
+                login and ``connect_args`` are ignored: the run chooses where to connect.
             directory: Where the application keeps its files; pytest's ``tmp_path``.
 
         Raises:
-            ConfigError: When no model of *app* is scoped or audited, or when the
-                ``connect_args`` of its store choose another server or database.
+            ConfigError: When no model of *app* is scoped or audited.
         """
         name = f"loom_test_{secrets.token_hex(4)}"
         password = secrets.token_urlsafe(16)
         named = app.with_store_config(
             username=None,
             password=None,
+            connect_args={},
             schema={**app._store_config.get("schema", {}), **self._schema_section(name)},
         )
         superuser = self._url(name)
@@ -78,11 +74,9 @@ class ScopedPostgres:
         store = StoreCatalog.from_config(project.config, installed=project.installed).require(
             DEFAULT_STORE, backend=SQLALCHEMY_BACKEND, purpose="ScopedPostgres"
         )
-        database = store.decode(DatabaseConfig)
-        self._refuse_other_target(database, store.path)
         schema = StoreSchema._from_models(
             named.recipe(project).discovered.models,
-            database,
+            store.decode(DatabaseConfig),
             path=store.path,
             store=DEFAULT_STORE,
         )
@@ -102,14 +96,6 @@ class ScopedPostgres:
             await self._execute(
                 f'DROP DATABASE "{name}" WITH (FORCE)',
                 *(f'DROP ROLE "{role}"' for role in created_roles),
-            )
-
-    def _refuse_other_target(self, database: DatabaseConfig, path: str) -> None:
-        refused = sorted(self._TARGET_ARGS.intersection(database.client_options()))
-        if refused:
-            raise ConfigError(
-                f"{path}.connect_args: {', '.join(refused)} would connect outside the "
-                "database that ScopedPostgres creates; remove it from the test's store config"
             )
 
     def _schema_section(self, name: str) -> dict[str, Any]:
