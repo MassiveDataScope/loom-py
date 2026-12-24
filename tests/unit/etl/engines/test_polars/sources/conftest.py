@@ -44,24 +44,35 @@ _TABLE = "orders"
 
 
 class _ReadCompletion(logging.Handler):
-    """Sets ``logged`` when a source logs the end of its read."""
+    """Sets ``logged`` while every read a source started has logged its end."""
 
     def __init__(self) -> None:
         super().__init__()
         self.logged = Event()
+        self._open_reads = 0
 
     def emit(self, record: logging.LogRecord) -> None:
-        if record.getMessage() == ETLEvent.SOURCE_READ_COMPLETED:
-            self.logged.set()
+        match record.getMessage():
+            case ETLEvent.SOURCE_QUERY_STARTED:
+                self._open_reads += 1
+                self.logged.clear()
+            case ETLEvent.SOURCE_READ_COMPLETED:
+                self._open_reads -= 1
+                if self._open_reads <= 0:
+                    self.logged.set()
 
 
 @pytest.fixture
 def read_completed(caplog: pytest.LogCaptureFixture) -> Iterator[Event]:
-    """Set once ``caplog`` holds the end of a read; the streaming engine may close it late."""
+    """Set once ``caplog`` holds the end of every read; an engine may close one late.
+
+    The test ends when its reads do, so none logs its end in the next test.
+    """
     completion = _ReadCompletion()
     root = logging.getLogger()
     root.addHandler(completion)
     yield completion.logged
+    assert completion.logged.wait(CONTENTION_TIMEOUT)
     root.removeHandler(completion)
 
 

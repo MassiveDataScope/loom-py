@@ -50,6 +50,7 @@ class TestScanRequest:
         assert rows.to_dicts() == [{"id": 2}]
 
 
+@pytest.mark.usefixtures("read_completed")
 @pytest.mark.parametrize("engine", ["in-memory", "streaming"], ids=["in-memory", "streaming"])
 class ScanContract:
     @pytest.mark.parametrize(
