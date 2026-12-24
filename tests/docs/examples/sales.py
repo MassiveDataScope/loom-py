@@ -1,4 +1,4 @@
-"""Snapshot the orders of MongoDB every day and build the sales tables from them."""
+"""Snapshot the shops of MongoDB and build the daily and monthly sales."""
 
 from datetime import date
 
@@ -16,41 +16,45 @@ class SalesParams(ETLParams):
     run_date: date
 
 
-class OrderDocument:
-    """The fields read from each document of the ``orders`` collection."""
+class ShopDocument:
+    """The fields read from each document of the ``shops`` collection."""
 
-    order_id: str
     shop_id: str
-    sold_on: date
-    amount: float
+    city: str
 
 
-class SnapshotOrders(ETLStep[SalesParams]):
+class SnapshotShops(ETLStep[SalesParams]):
     """Store the whole collection in the partition of the run day."""
 
-    orders = FromMongo("orders").with_schema(OrderDocument)
-    target = IntoTable("staging.orders").replace_partitions("snapshot_date")
+    shops = FromMongo("shops").with_schema(ShopDocument)
+    target = IntoTable("staging.shops").replace_partitions(
+        values={"snapshot_date": params.run_date}
+    )
 
-    def execute(self, params: SalesParams, *, orders: pl.LazyFrame) -> pl.LazyFrame:
-        return orders.with_columns(snapshot_date=pl.lit(params.run_date))
+    def execute(self, params: SalesParams, *, shops: pl.LazyFrame) -> pl.LazyFrame:
+        return shops.with_columns(snapshot_date=pl.lit(params.run_date))
 
 
 class BuildDailySales(ETLStep[SalesParams]):
-    """Replace the days the snapshot has; the table is not partitioned by day."""
+    """Replace the days that arrived in this run; a day that did not arrive stays."""
 
-    orders = (
-        FromTable("staging.orders")
-        .where(col("snapshot_date") == params.run_date)
+    tickets = (
+        FromTable("raw.tickets")
+        .where(col("loaded_on") == params.run_date)
         .columns("shop_id", "sold_on", "amount")
     )
-    shops = FromTable("raw.shops").columns("shop_id", "city")
+    shops = (
+        FromTable("staging.shops")
+        .where(col("snapshot_date") == params.run_date)
+        .columns("shop_id", "city")
+    )
     target = IntoTable("mart.daily_sales").replace_by("sold_on")
 
     def execute(
-        self, params: SalesParams, *, orders: pl.LazyFrame, shops: pl.LazyFrame
+        self, params: SalesParams, *, tickets: pl.LazyFrame, shops: pl.LazyFrame
     ) -> pl.LazyFrame:
         return (
-            orders.join(shops, on="shop_id", how="left")
+            tickets.join(shops, on="shop_id", how="left")
             .group_by("sold_on", "city")
             .agg(pl.col("amount").sum())
         )
@@ -77,9 +81,9 @@ class BuildMonthlySales(ETLStep[SalesParams]):
 
 
 class SalesProcess(ETLProcess[SalesParams]):
-    """Each step reads what the one before wrote."""
+    """Steps run in order."""
 
-    steps = [SnapshotOrders, BuildDailySales, BuildMonthlySales]
+    steps = [SnapshotShops, BuildDailySales, BuildMonthlySales]
 
 
 class SalesPipeline(ETLPipeline[SalesParams]):

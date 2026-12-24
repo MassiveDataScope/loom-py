@@ -10,7 +10,7 @@ from tests.docs.examples.sales import (
     BuildDailySales,
     BuildMonthlySales,
     SalesParams,
-    SnapshotOrders,
+    SnapshotShops,
 )
 
 FEBRUARY = date(2026, 2, 27)
@@ -27,36 +27,37 @@ def runner(tmp_path: Path) -> PolarsStepRunner:
     return PolarsStepRunner(delta_root=tmp_path)
 
 
-class TestSnapshotOrders:
-    def test_marks_every_order_with_the_run_day(self) -> None:
+class TestSnapshotShops:
+    def test_replaces_the_partition_of_the_run_day(self) -> None:
         """A MongoDB source is seeded by its attribute name, without ``delta_root``."""
-        runner = PolarsStepRunner().seed(
-            "orders",
-            [("o1", "s1", MARCH_1, 10.0)],
-            ("order_id", "shop_id", "sold_on", "amount"),
-        )
+        runner = PolarsStepRunner().seed("shops", [("s1", "Madrid")], ("shop_id", "city"))
 
-        result = runner.run(SnapshotOrders, RUN)
+        result = runner.run(SnapshotShops, RUN)
 
         assert result.to_polars()["snapshot_date"].to_list() == [MARCH_2]
+        assert runner.resolved_predicate == "(snapshot_date = '2026-03-02')"
 
 
 class TestBuildDailySales:
-    def test_replaces_the_days_of_the_snapshot_and_keeps_the_others(
+    def test_replaces_the_days_that_arrived_and_keeps_the_others(
         self, runner: PolarsStepRunner
     ) -> None:
         runner.seed(
-            "staging.orders",
+            "raw.tickets",
             [
                 ("s1", MARCH_1, 10.0, MARCH_2),
                 ("s1", MARCH_1, 5.0, MARCH_2),
                 ("s1", MARCH_1, 99.0, MARCH_1),
             ],
-            ("shop_id", "sold_on", "amount", "snapshot_date"),
+            ("shop_id", "sold_on", "amount", "loaded_on"),
         )
-        runner.seed("raw.shops", [("s1", "Madrid")], ("shop_id", "city"))
         runner.seed(
-            "mart.daily_sales", [(FEBRUARY, "Madrid", 7.0), (MARCH_1, "Madrid", 1.0)], DAILY
+            "staging.shops", [("s1", "Madrid", MARCH_2)], ("shop_id", "city", "snapshot_date")
+        )
+        runner.seed(
+            "mart.daily_sales",
+            [(FEBRUARY, "Madrid", 7.0), (MARCH_1, "Madrid", 1.0), (MARCH_1, "Lugo", 3.0)],
+            DAILY,
         )
 
         runner.run(BuildDailySales, RUN)
@@ -66,16 +67,17 @@ class TestBuildDailySales:
 
 
 class TestBuildMonthlySales:
-    def test_replaces_only_the_month_of_the_run(self, runner: PolarsStepRunner) -> None:
-        """The first run creates the table partitioned; a seeded table would not be."""
-        runner.seed(
-            "mart.daily_sales", [(FEBRUARY, "Madrid", 7.0), (MARCH_1, "Madrid", 1.0)], DAILY
-        )
+    def test_empties_a_month_left_without_sales_and_keeps_the_others(
+        self, runner: PolarsStepRunner
+    ) -> None:
+        """The first runs create the table partitioned; a seeded table would not be."""
+        february = (FEBRUARY, "Madrid", 7.0)
+        runner.seed("mart.daily_sales", [february, (MARCH_1, "Madrid", 1.0)], DAILY)
         runner.run(BuildMonthlySales, SalesParams(run_date=FEBRUARY))
         runner.run(BuildMonthlySales, RUN)
-        runner.seed("mart.daily_sales", [(MARCH_1, "Madrid", 15.0)], DAILY)
+        runner.seed("mart.daily_sales", [february], DAILY)
 
         runner.run(BuildMonthlySales, RUN)
 
-        sales = runner.table("mart.monthly_sales").to_polars().select(MONTHLY).sort("month")
-        assert sales.rows() == [(2026, 2, "Madrid", 7.0), (2026, 3, "Madrid", 15.0)]
+        sales = runner.table("mart.monthly_sales").to_polars().select(MONTHLY)
+        assert sales.rows() == [(2026, 2, "Madrid", 7.0)]

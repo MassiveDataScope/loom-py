@@ -2,14 +2,14 @@
 
 Two Polars pipelines and their tests: one merges a day of a table into another,
 the other snapshots a MongoDB collection and replaces days and months. Copy the
-one with your write mode, change the names, and replace `tests.docs.examples`
+closer one, set your write mode, change the names, and replace `tests.docs.examples`
 with your own package. loom's tests run this code.
 
 **Needs** the `etl-polars` and `testing` extras, and `pytest`.
 
 **Choose the write mode** of `IntoTable` by what a second run must do:
 
-| The run brings | Write mode | With an empty batch |
+| The run brings | Write mode | An empty batch, on a table that exists |
 |---|---|---|
 | The whole table | `replace()` | Empties the table; `replace(allow_empty=False)` refuses |
 | Whole partitions, whichever the batch holds | `replace_partitions("year", "month")` | Changes nothing |
@@ -20,8 +20,14 @@ with your own package. loom's tests run this code.
 | Changes to rows that exist | `update(keys=("id",))` | Changes nothing |
 | Only new rows | `append()`; a second run duplicates them | Changes nothing |
 
-`replace_partitions` creates a missing table partitioned by its columns and
-refuses a table that is not. `replace_by` creates it without partitions.
+When the params name the partition, prefer `values=`: a rerun that finds nothing
+clears what the first one wrote. `replace_partitions` refuses a table that is not
+partitioned by its columns.
+
+A write to a missing table raises `SchemaNotFoundError` unless the configuration has
+`storage.missing_table_policy: create` or the target has
+`schema_mode=SchemaMode.OVERWRITE`. Then `replace_partitions` creates it
+partitioned by its columns, and `replace_by` without partitions.
 
 ## Merge the changed rows
 
