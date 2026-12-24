@@ -38,6 +38,8 @@ look up only what it does not cover.
 |---|---|
 | A use case, with computes, rules and its test | `recipes/use-case.md#use-case-recipe` |
 | An ETL step or pipeline, and its test | `recipes/etl-step.md#etl-step-recipe` |
+| A job that reads a queue, and its test | `recipes/job.md#job-recipe` |
+| A client or adapter with its settings, bound by an installer | `recipes/installer.md#installer-recipe` |
 
 ## Workflow
 

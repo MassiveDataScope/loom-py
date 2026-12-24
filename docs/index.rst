@@ -66,6 +66,8 @@ Companion demo application:
 
    recipes/use-case
    recipes/etl-step
+   recipes/job
+   recipes/installer
 
 .. toctree::
    :maxdepth: 2
