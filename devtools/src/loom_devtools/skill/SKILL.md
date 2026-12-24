@@ -38,6 +38,7 @@ look up only what it does not cover.
 |---|---|
 | A use case, with computes, rules and its test | `recipes/use-case.md#use-case-recipe` |
 | An ETL step or pipeline, and its test | `recipes/etl-step.md#etl-step-recipe` |
+| A table each tenant sees only its rows of (row-level security), and its test | `recipes/row-level-security.md#row-level-security-recipe` |
 
 ## Workflow
 
