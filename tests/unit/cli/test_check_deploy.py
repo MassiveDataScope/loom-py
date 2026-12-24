@@ -24,15 +24,46 @@ from tests.unit.cli.conftest import (
     _QUEUE_URL,
     _SAFE_APP,
     _UNAUTHENTICATED_APP,
+    Declare,
     FreshLoom,
+    Project,
+    SetKey,
     WriteConfig,
     _trigger,
 )
 
 runner = CliRunner()
 
+_MISSPELT_RULE_SOURCE = """\
+from loom.core.use_case import F, Input, Rule, UseCase
+from PACKAGE.api import InvoiceArrived, Order
+
+
+class RegisterInvoice(UseCase[Order, None]):
+    rules = (Rule.check(F(InvoiceArrived).numbr, via=str),)
+
+    async def execute(self, invoice: InvoiceArrived = Input()) -> None:
+        return None
+"""
+_MISSPELT_RULE_ERROR = (
+    "RegisterInvoice.rules: F(InvoiceArrived).numbr: InvoiceArrived has no field 'numbr'"
+)
+
 
 class TestCheckDeploy:
+    @pytest.mark.usefixtures("clear_builtin_resolvers")
+    def test_a_use_case_that_does_not_compile_fails(
+        self, project: Project, declare: Declare
+    ) -> None:
+        config = project(declare(None, None, _MISSPELT_RULE_SOURCE))
+
+        result = runner.invoke(app, ["check", "--deploy", str(config)])
+
+        assert (result.exit_code, result.output.splitlines()[-1]) == (
+            1,
+            "RegisterInvoice.rules: F(InvoiceArrived).numbr: InvoiceArrived has no field 'numbr'",
+        )
+
     def test_a_clean_configuration_passes(self, overlay_project: Path) -> None:
         result = runner.invoke(
             app, ["check", "--deploy", "--env", "production", str(overlay_project)]
@@ -48,6 +79,27 @@ class TestCheckDeploy:
 
         assert result.exit_code == 1
         assert "loom.rest.E001" in result.output
+
+    @pytest.mark.usefixtures("clear_builtin_resolvers")
+    def test_a_use_case_only_a_yaml_route_brings_is_compiled(
+        self, project: Project, declare: Declare, package: str
+    ) -> None:
+        declare(None, None, _MISSPELT_RULE_SOURCE)
+        (project.root / "src" / package / "declared.py").rename(
+            project.root / "src" / f"{package}_routed.py"
+        )
+        route = {
+            "use_case": f"{package}_routed:RegisterInvoice",
+            "method": "POST",
+            "path": "",
+        }
+        config = project(
+            SetKey("app.rest.interfaces.invoices", {"prefix": "/invoices", "routes": [route]})
+        )
+
+        result = runner.invoke(app, ["check", "--deploy", str(config)])
+
+        assert (result.exit_code, result.output.splitlines()[-1]) == (1, _MISSPELT_RULE_ERROR)
 
     def test_without_env_the_selector_variable_picks_the_overlay(
         self, overlay_project: Path, monkeypatch: pytest.MonkeyPatch
@@ -365,19 +417,6 @@ class TestCheckDeploy:
 
         assert result.exit_code == 1
         assert "app.code_path" in result.output
-
-
-@pytest.fixture
-def findings_of_every_kind() -> dict[str, Any]:
-    """A configuration with an error, a warning, a silenced id, checked and skipped paths."""
-    return {
-        "app": {
-            **_UNAUTHENTICATED_APP,
-            "rest": {**_UNAUTHENTICATED_APP["rest"], "docs_url": "/docs"},
-        },
-        "observability": {"log": {"format": "json"}},
-        "checks": {"silenced": ["loom.cursors.E001"]},
-    }
 
 
 class TestCheckDeployJson:

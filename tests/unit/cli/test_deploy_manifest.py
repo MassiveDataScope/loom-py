@@ -885,16 +885,6 @@ class TestDeployManifest:
                 "GetOrderByReference.execute annotations cannot be resolved",
                 id="unresolvable-execute-annotation",
             ),
-            pytest.param(
-                "services.invoices_in.trigger.job",
-                "SettleInvoice",
-                _UNRESOLVABLE_JOB_SOURCE,
-                "services.invoices_in",
-                "SettleInvoice.execute annotations cannot be resolved "
-                "(name 'InvoiceArrived' is not defined); import the names they use at runtime, "
-                "not only under TYPE_CHECKING\n",
-                id="unresolvable-event-trigger-job",
-            ),
         ],
     )
     def test_a_broken_declaration_refuses_the_manifest_as_an_app_fault(
@@ -914,6 +904,23 @@ class TestDeployManifest:
         assert (result.exit_code, result.stdout) == (1, "")
         assert f"{where} cannot be composed" in result.stderr
         assert message in result.stderr
+
+    def test_a_job_that_does_not_compile_refuses_the_manifest(
+        self, project: Project, declare: Declare
+    ) -> None:
+        broken = declare(
+            "services.invoices_in.trigger.job", "SettleInvoice", _UNRESOLVABLE_JOB_SOURCE
+        )
+
+        result = self._manifest(project(broken))
+
+        assert (result.exit_code, result.stdout, result.stderr) == (
+            1,
+            "",
+            "SettleInvoice.execute annotations cannot be resolved "
+            "(name 'InvoiceArrived' is not defined); import the names they use at runtime, "
+            "not only under TYPE_CHECKING\n",
+        )
 
     @pytest.mark.parametrize("service", ["public", "admin", "worker", "invoices_in", "alerts"])
     def test_a_broken_declaration_refuses_the_manifest_of_every_service(
