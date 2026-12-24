@@ -68,6 +68,7 @@ Companion demo application:
    recipes/etl-step
    recipes/job
    recipes/installer
+   recipes/row-level-security
 
 .. toctree::
    :maxdepth: 2

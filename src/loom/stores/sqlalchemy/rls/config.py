@@ -115,6 +115,18 @@ class BootstrapConfig:
         return self.auditor or f"{self.schema}_auditor"
 
     @property
+    def role_names(self) -> tuple[str, ...]:
+        """Every database role the bootstrap creates."""
+        return (
+            self.roles.owner,
+            self.roles.migrator,
+            self.names.readers,
+            self.names.writers,
+            self.auditor_role,
+            *self.database_users,
+        )
+
+    @property
     def bypass_users(self) -> tuple[str, ...]:
         """The declared users with ``access="bypass"``, in declaration order."""
         return tuple(name for name, spec in self.database_users.items() if spec.access == "bypass")
@@ -136,14 +148,7 @@ class BootstrapConfig:
         sql_identifier(self.names.guard, max_length=MAX_GUARD_LENGTH)
         for table in (self.names.version_table, self.names.data_version_table):
             sql_identifier(table, max_length=MAX_VERSION_TABLE_LENGTH)
-        roles = (
-            self.roles.owner,
-            self.roles.migrator,
-            self.names.readers,
-            self.names.writers,
-            self.auditor_role,
-            *self.database_users,
-        )
+        roles = self.role_names
         for name in roles:
             sql_identifier(name)
         repeated = sorted({name for name in roles if roles.count(name) > 1})

@@ -107,6 +107,10 @@ that matter, `with_components(*classes)` composes more classes and
 returns a modified copy. The yielded application exposes its repositories by
 model, `app.repositories[Customer]`.
 
+SQLite has no row-level security. When a model is `RowScoped`, run the same
+`TestApp` on Postgres with `ScopedPostgres`; the
+[row-level security recipe](../recipes/row-level-security.md) shows the whole test.
+
 ## Test data
 
 `make(Model, **fields)` builds a valid, real instance of any dataclass or
