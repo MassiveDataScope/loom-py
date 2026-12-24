@@ -41,9 +41,9 @@ look up only what it does not cover.
 
 ## Workflow
 
-1. Start with `info`. Note the version and the extras: an API that needs a
-   missing extra is not available until the project installs it.
-2. Read the recipe of what you are about to write, if there is one.
+1. Read the recipe of what you are about to write, if there is one.
+2. Call `info` when an import fails or an extra may be missing: an API that needs
+   a missing extra is not available until the project installs it.
 3. Before using a loom symbol that neither the recipe nor this project shows,
    look it up with `api_search` and read it with `api_get`. Names change between
    major versions; do not write an import from memory.

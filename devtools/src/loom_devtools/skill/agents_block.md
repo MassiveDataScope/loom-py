@@ -1,4 +1,10 @@
-This project uses loom-kernel. Use the `loom-devtools` MCP server for the API of the installed version: start with `info`, and look up every loom symbol with `api_search` and `api_get` before using it.
-Read the documentation of the installed version with `docs_search`; never invent configuration keys or read `LOOM_ENV` by hand.
+This project uses loom-kernel. The `loom-devtools` MCP server answers for the installed version.
+Before writing loom code, read the matching recipe with `docs_get`: a whole example with its test, which loom's own tests run.
+- use case with rules: `recipes/use-case.md#use-case-recipe`
+- ETL step or pipeline: `recipes/etl-step.md#etl-step-recipe`
+- job that reads a queue: `recipes/job.md#job-recipe`
+- client or adapter with its settings: `recipes/installer.md#installer-recipe`
+- rows of each tenant or user (RLS): `recipes/row-level-security.md#row-level-security-recipe`
+Look up with `api_search`, `api_get` and `docs_search` only what the recipe and this project do not show. Never invent configuration keys or read `LOOM_ENV` by hand.
 Before finishing a change, run `loom check --deploy` (the `check` tool) and fix every error it reports.
 When upgrading loom-kernel, read `upgrade_notes` and follow each migration guide it links with `docs_get`.

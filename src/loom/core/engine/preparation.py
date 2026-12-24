@@ -352,7 +352,11 @@ class ArgumentBinder:
         if repo is not None:
             return repo
         if dependencies is None and self._repo_resolver is None:
-            raise InvalidUse(f"No dependencies provided for {marker}({entity_type.__name__})")
+            name = entity_type.__name__
+            raise InvalidUse(
+                f"{marker}({name}) has no repository to read from. In a UseCaseTest, add one "
+                f"with with_deps({name}, repository); with_main_repo does not serve it."
+            )
         raise InvalidUse(f"No repository registered for entity type '{entity_type.__name__}'")
 
 

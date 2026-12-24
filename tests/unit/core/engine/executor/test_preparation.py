@@ -182,7 +182,7 @@ class TestLoads:
 
     async def test_no_dependencies_raises(self, executor: UseCaseExecutor) -> None:
         use_case = AcmeWithLoadUseCase()
-        with pytest.raises(RuntimeError, match="No dependencies provided"):
+        with pytest.raises(RuntimeError, match=r"has no repository to read from.*with_deps\("):
             await executor.execute(
                 use_case,
                 params={"user_id": 1},
