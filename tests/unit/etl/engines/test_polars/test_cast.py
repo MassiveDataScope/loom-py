@@ -59,6 +59,9 @@ class TestCastExpr:
             ("2024-01-31T10:00:00+02:", _UTC),
             ("2024-01-31T10:00:00+02::00", _UTC),
             ("2024-01-31T10:00:00+02 00", _UTC),
+            ("2024-01-31T10:00:00|+02::00", _UTC),
+            ("2024-01-31T10:00:00|+02:00", _UTC),
+            ("2024-01-31T10:00:00+02 +02:00", _UTC),
             ("2500-01-01T00:00:00", pl.Datetime("ns")),
             ("2262-04-11T23:47:16.854775808", pl.Datetime("ns")),
             ("2262-04-11T23:47:16.854775808Z", pl.Datetime("ns", "UTC")),
@@ -71,6 +74,9 @@ class TestCastExpr:
             "half an offset",
             "an offset with two colons",
             "an offset with a space",
+            "a bar and an offset with two colons",
+            "a bar before the offset",
+            "two offsets",
             "a year out of range",
             "a nanosecond out of range",
             "a nanosecond out of range with an offset",
@@ -86,7 +92,7 @@ class TestCastExpr:
         ("text", "nanoseconds"),
         [
             ("2262-04-11T23:47:16.854775807", 2**63 - 1),
-            ("1677-09-21T00:12:43.145224193", -(2**63) + 1),
+            ("1677-09-21T00:12:43.145224192", -(2**63)),
         ],
         ids=["last", "first"],
     )
