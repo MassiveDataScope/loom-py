@@ -32,6 +32,7 @@ from loom.core.config.application import AppConfig, LoadedConfig
 from loom.core.discovery.scanner import PackageScanner
 from loom.core.errors import InvalidValue
 from loom.core.locator import add_code_path
+from loom.core.model import BaseModel
 from loom.core.model.audited import AuditedTables
 from loom.core.model.introspection import ModelDeclaration
 from loom.core.model.scoped import ScopedTable, ScopedTables
@@ -64,7 +65,6 @@ if TYPE_CHECKING:
 
 SQLALCHEMY_URL: Final = "sqlalchemy.url"
 _CONFIG_ARGUMENT: Final = "config="
-_PURPOSE: Final = "the application's schema"
 
 _log = logging.getLogger(__name__)
 
@@ -135,7 +135,10 @@ class StoreSchema:
         if installed is None:
             installed = InstalledEntryPoints.read()
         catalog = StoreCatalog.from_config(loaded.config, installed=installed)
-        catalog.require(store, backend=SQLALCHEMY_BACKEND, purpose=_PURPOSE)
+        spec = catalog.require(
+            store, backend=SQLALCHEMY_BACKEND, purpose="the application's schema"
+        )
+        database = spec.decode(DatabaseConfig)
         stores = catalog.models_by_store(
             PackageScanner(app.packages, entry_points=app.entry_points, installed=installed)
             .discover()
@@ -148,25 +151,27 @@ class StoreSchema:
                 SqlalchemyEvent.STORES_NOT_LOADED,
                 extra={StoresKey.STORE: store, SqlalchemyKey.SKIPPED_STORES: skipped},
             )
-        return cls._from_models(models, catalog, store=store)
+        return cls._from_models(models, database, path=spec.path, store=store)
 
     @classmethod
     def _from_models(
-        cls, models: Sequence[type], catalog: StoreCatalog, *, store: StoreKey = DEFAULT_STORE
+        cls,
+        models: Sequence[type[BaseModel]],
+        database: DatabaseConfig,
+        *,
+        path: str,
+        store: StoreKey,
     ) -> StoreSchema:
-        """Compile *models*, all of *store*, with the store's section of *catalog*.
+        """Compile *models*, all of *store*, with its *database* section, read from *path*.
 
         Raises:
-            ConfigError: When the store is not declared, is not a SQLAlchemy store
-                or its section lacks a key its models need; the message names it.
+            ConfigError: When the section lacks a key its models need, naming it.
         """
-        spec = catalog.require(store, backend=SQLALCHEMY_BACKEND, purpose=_PURPOSE)
-        database = spec.decode(DatabaseConfig)
         schema = database.schema
         metadata = MetaData(
-            naming_convention=configured_naming_convention(schema.naming_convention, path=spec.path)
+            naming_convention=configured_naming_convention(schema.naming_convention, path=path)
         )
-        if (name := schema.validated_name(spec.path)) is not None:
+        if (name := schema.validated_name(path)) is not None:
             metadata.info[SCHEMA_KEY] = name
         compilation = SqlCompilation.for_metadata(metadata)
         compilation.compile_all(*models, store=store)
@@ -177,11 +182,11 @@ class StoreSchema:
             metadata=metadata,
             database=database,
             bootstrap=(
-                BootstrapConfig.from_schema_config(schema, spec.path) if scoped or audited else None
+                BootstrapConfig.from_schema_config(schema, path) if scoped or audited else None
             ),
             scoped=scoped,
             scope_sources=(
-                DeferredScopedSettings(schema.scopes, path=spec.path).declared_bindings(scoped)
+                DeferredScopedSettings(schema.scopes, path=path).declared_bindings(scoped)
                 if scoped
                 else {}
             ),

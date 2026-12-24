@@ -13,24 +13,10 @@ writes it and the test that proves it. Copy it, change the names, and replace
 :language: python
 ```
 
-**The configuration** says where the tenant comes from, here the caller's verified
-`tenant` attribute:
-
-```yaml
-stores:
-  default:
-    schema:
-      mode: external
-      scopes:
-        tenant: identity.tenant
-```
-
-`loom schema init` writes the names the section also needs; see
-[Configuration](../rest/postgres-rls.md#configuration).
-
 **The test**, for instance `tests/test_billing.py`. `ScopedPostgres` creates a
 database with its roles and tables, connects as the application does and drops
-everything afterwards:
+everything afterwards. `scopes` says where the tenant comes from, here the caller's
+verified `tenant` attribute:
 
 ```{literalinclude} ../../tests/docs/examples/test_billing.py
 :language: python
@@ -52,6 +38,12 @@ pythonpath = ["."]
 asyncio_mode = "auto"
 markers = ["integration: needs Postgres"]
 ```
+
+Then run `pytest tests/test_billing.py`. Without the URL, the tests are skipped.
+
+**Your own configuration** needs the same `scopes`, `mode: external` and the names
+of the schema, its roles and its users: copy the block in
+[Configuration](../rest/postgres-rls.md#configuration).
 
 **What usually goes wrong**
 

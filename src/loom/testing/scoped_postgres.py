@@ -7,19 +7,18 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Final
+from typing import Any
 
 from sqlalchemy import make_url, text
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
 from loom.composition.application import Application
-from loom.core.stores.catalog import StoreCatalog
+from loom.core.stores.catalog import DEFAULT_STORE, SQLALCHEMY_BACKEND, StoreCatalog
+from loom.core.stores.database import DatabaseConfig
 from loom.stores.sqlalchemy.alembic import StoreSchema
 from loom.stores.sqlalchemy.rls import GuardBootstrap
 from loom.testing.application import TestApp
-
-_ROLES: Final = ("owner", "migrator", "app", "readers", "writers", "auditor")
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,20 +63,29 @@ class ScopedPostgres:
         name = f"loom_test_{secrets.token_hex(4)}"
         password = secrets.token_urlsafe(16)
         named = app.with_store_config(
-            schema={**app._store_config.get("schema", {}), **self._schema_section(name)}
+            username=None,
+            password=None,
+            schema={**app._store_config.get("schema", {}), **self._schema_section(name)},
         )
         superuser = self._url(name)
         project = named._project(superuser, directory)
+        store = StoreCatalog.from_config(project.config, installed=project.installed).require(
+            DEFAULT_STORE, backend=SQLALCHEMY_BACKEND, purpose="ScopedPostgres"
+        )
         schema = StoreSchema._from_models(
             named.recipe(project).discovered.models,
-            StoreCatalog.from_config(project.config, installed=project.installed),
+            store.decode(DatabaseConfig),
+            path=store.path,
+            store=DEFAULT_STORE,
         )
         bootstrap = schema.require_bootstrap("ScopedPostgres runs")
+        created_roles: tuple[str, ...] = ()
         await self._execute(f'CREATE DATABASE "{name}"')
         try:
             await GuardBootstrap(bootstrap).apply(
                 schema.database, {f"{name}_migrator": password, f"{name}_app": password}
             )
+            created_roles = bootstrap.role_names
             await schema.create_tables(self._url(name, f"{name}_migrator", password))
             app_url = self._url(name, f"{name}_app", password)
             async with named._running_at(app_url, directory) as running:
@@ -85,7 +93,7 @@ class ScopedPostgres:
         finally:
             await self._execute(
                 f'DROP DATABASE "{name}" WITH (FORCE)',
-                *(f'DROP ROLE IF EXISTS "{name}_{role}"' for role in _ROLES),
+                *(f'DROP ROLE "{role}"' for role in created_roles),
             )
 
     def _schema_section(self, name: str) -> dict[str, Any]:
