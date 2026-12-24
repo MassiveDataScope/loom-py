@@ -224,6 +224,7 @@ none = "loom.core.stores.none:NullStorePlugin"
 [project.entry-points."loom.deploy_checks"]
 "app.entry_points" = "loom.core.discovery.checks:CHECKS"
 "observability.log" = "loom.core.logger.checks:CHECKS"
+storage = "loom.etl.checks:CHECKS"
 stores = "loom.core.stores.audit_checks:CHECKS"
 "stores.settings.cursors" = "loom.core.stores.repository.checks:CHECKS"
 "app.rest" = "loom.rest.checks:CHECKS"
@@ -662,7 +663,7 @@ layers = [
     "deployment",
     "runner",
     "engines",
-    "executor | maintenance",
+    "executor | maintenance | checks",
     "compiler",
     "ports",
     "temp | lineage",
@@ -691,6 +692,7 @@ forbidden_modules = ["loom.prefect", "prefect"]
 name = "Outside the engines, the runner and testing, no ETL module imports Polars or Spark directly"
 type = "forbidden"
 source_modules = [
+    "loom.etl.checks",
     "loom.etl.compiler",
     "loom.etl.declarative",
     "loom.etl.deployment",
@@ -714,6 +716,7 @@ allow_indirect_imports = true
 name = "Only testing imports the engines; the runner finds them by entry point"
 type = "forbidden"
 source_modules = [
+    "loom.etl.checks",
     "loom.etl.compiler",
     "loom.etl.declarative",
     "loom.etl.deployment",

@@ -267,8 +267,8 @@ class TestCheckDeploy:
 
         assert "checked: app.rest, observability.log" in result.output
         assert (
-            "skipped: app.entry_points (not declared), stores (not declared), "
-            "stores.settings.cursors (not declared)"
+            "skipped: app.entry_points (not declared), storage (not declared), "
+            "stores (not declared), stores.settings.cursors (not declared)"
         ) in result.output
 
     @pytest.mark.parametrize(
@@ -448,6 +448,7 @@ class TestCheckDeployJson:
             "checked": ["app.rest", "observability.log"],
             "skipped": [
                 {"path": "app.entry_points", "reason": "not declared"},
+                {"path": "storage", "reason": "not declared"},
                 {"path": "stores", "reason": "not declared"},
                 {"path": "stores.settings.cursors", "reason": "not declared"},
             ],

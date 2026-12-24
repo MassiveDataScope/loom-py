@@ -14,8 +14,8 @@ logged. A check returns a :class:`Finding` when the configuration is unsafe,
 
 A check registers in a :class:`CheckSet`. Each ``loom.deploy_checks``
 entry point targets a ``CHECKS`` set and is named by the dotted configuration
-path whose settings its checks judge (``"observability.log"``, ``stores``,
-``"stores.settings.cursors"``, ``"app.rest"``); a package that ships checks
+path whose settings its checks judge (``"observability.log"``, ``storage``,
+``stores``, ``"stores.settings.cursors"``, ``"app.rest"``); a package that ships checks
 registers there too. A set is imported only when the process uses its path:
 the path is declared in the configuration or the process requires it, and the
 process does not leave it out (:class:`CheckScope`). A third-party module a
@@ -95,6 +95,9 @@ SILENCED_KEY: Final = "checks.silenced"
 
 DEPLOY_CHECKS_GROUP: Final = "loom.deploy_checks"
 """Entry-point group whose entries name a configuration path and target its :class:`CheckSet`."""
+
+CHECK_ONLY_PATHS: Final = frozenset({ConfigSection.STORAGE.value})
+"""Paths judged by ``loom check`` alone: start-up compiles only the pipeline it launches."""
 
 _HTTP_SOURCE: Final = "http"
 
@@ -643,6 +646,9 @@ class CheckRun:
     def enforce(self, scope: CheckScope = UNSCOPED) -> DeployReport | None:
         """Run at startup when deployed, logging silences and warnings.
 
+        The paths of :data:`CHECK_ONLY_PATHS` are left out, so their check sets
+        are not imported.
+
         Returns:
             The report, or ``None`` when the environment runs no check.
 
@@ -655,7 +661,7 @@ class CheckRun:
                 ChecksEvent.DEPLOY_SKIPPED, extra={LogField.ENVIRONMENT: str(self.environment)}
             )
             return None
-        report = self.run(scope)
+        report = self.run(replace(scope, excluded=scope.excluded | CHECK_ONLY_PATHS))
         if report.silenced:
             _logger.warning(
                 ChecksEvent.DEPLOY_SILENCED,
@@ -682,6 +688,7 @@ _ = (_config_checks, _secret_checks)
 
 __all__ = [
     "CHECK_ID",
+    "CHECK_ONLY_PATHS",
     "DEPLOY_CHECKS",
     "MODULES_KEY",
     "SILENCED_KEY",

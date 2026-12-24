@@ -141,6 +141,7 @@ class TestInstalledChecks:
         assert {
             "app.entry_points",
             "observability.log",
+            "storage",
             "stores",
             "stores.settings.cursors",
             "app.rest",
@@ -319,6 +320,20 @@ class TestRunDeployChecks:
 
 
 class TestEnforceDeployChecks:
+    def test_start_up_never_imports_the_etl_checks(self) -> None:
+        unloadable = EntryPoint("storage", "acme_missing.checks:CHECKS", DEPLOY_CHECKS_GROUP)
+
+        report = make(
+            CheckRun,
+            config=ConfigContext.from_dict({"storage": {}}),
+            installed=make(InstalledEntryPoints, entries=[unloadable]),
+            environment=Environment.PRODUCTION,
+            application=CheckSet(),
+        ).enforce()
+
+        assert report is not None
+        assert [skipped.path for skipped in report.skipped] == ["storage"]
+
     @pytest.mark.parametrize("environment", [Environment.LOCAL, Environment.TEST])
     def test_local_environments_run_no_check_and_say_so_once(
         self,
