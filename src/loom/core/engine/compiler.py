@@ -166,6 +166,8 @@ class UseCaseCompiler:
         declaration = _UseCaseDeclaration(use_case_type)
         compute_steps = tuple(CommandStep.from_callable(fn) for fn in use_case_type.computes)
         rule_steps = tuple(CommandStep.from_callable(fn) for fn in use_case_type.rules)
+        self._refuse_unreadable_steps(use_case_type, "computes", compute_steps, bindings)
+        self._refuse_unreadable_steps(use_case_type, "rules", rule_steps, bindings)
 
         total = (
             len(bindings.load_steps)
@@ -408,13 +410,15 @@ class UseCaseCompiler:
         """Return the load and exists steps, each reading its value from a parameter or ``Input()``.
 
         Raises:
-            CompilationError: When a lookup names a missing parameter, or the
-                command with no ``Input()`` parameter.
+            CompilationError: When a lookup names a missing parameter, command field or
+                column, or the command with no ``Input()`` parameter.
         """
         param_names = {pb.name for pb in bindings.param_bindings}
-        command = None if bindings.input_binding is None else bindings.input_binding.name
+        binding = bindings.input_binding
+        command = None if binding is None else binding.name
+        command_type = None if binding is None else binding.command_type
         for step in (*bindings.load_steps, *bindings.exists_steps):
-            problem = step.source_problem(param_names, command is not None)
+            problem = step.problem(param_names, command_type)
             if problem is not None:
                 raise CompilationError(
                     f"{use_case_type.__qualname__}.execute: "
@@ -424,6 +428,32 @@ class UseCaseCompiler:
             [step.reading(command) for step in bindings.load_steps],
             [step.reading(command) for step in bindings.exists_steps],
         )
+
+    @staticmethod
+    def _refuse_unreadable_steps(
+        use_case_type: type[Compilable],
+        declared: str,
+        steps: tuple[CommandStep, ...],
+        bindings: _SignatureBindings,
+    ) -> None:
+        """Refuse computes or rules that would never run, or that read what does not exist.
+
+        Raises:
+            CompilationError: When ``execute`` has no ``Input()``, or a step reads a
+                missing command field or parameter.
+        """
+        if not steps:
+            return
+        if bindings.input_binding is None:
+            raise CompilationError(
+                f"{use_case_type.__qualname__} declares {declared} but execute has no Input(), "
+                "so they would never run"
+            )
+        names = {parameter.name for parameter in ExecuteSignature(use_case_type).parameters}
+        for step in steps:
+            problem = step.problem(bindings.input_binding.command_type, names)
+            if problem is not None:
+                raise CompilationError(f"{use_case_type.__qualname__}.{declared}: {problem}")
 
 
 _REPOSITORY_CONTRACTS: Final = frozenset(

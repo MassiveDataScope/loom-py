@@ -5,7 +5,8 @@ from dataclasses import dataclass, replace
 from typing import Any, Protocol, Self, TypeVar
 
 from loom.core.command.base import Command
-from loom.core.errors import InvalidType, InvalidUse, InvalidValue, RuleViolationError, UnknownKey
+from loom.core.errors import InvalidType, InvalidValue, RuleViolationError
+from loom.core.use_case.command_reads import CommandReads
 from loom.core.use_case.field_ref import FieldExpr, FieldRef
 
 __all__ = [
@@ -32,29 +33,21 @@ class RuleBuilderFn(RuleFn, Protocol):
 
 
 @dataclass(frozen=True, slots=True)
-class Rule:
+class Rule(CommandReads):
     """A command validation rule: an evaluator and where its arguments come from.
 
     Build rules with :meth:`check`, :meth:`forbid` and :meth:`require_present`.
+
+    What it reads is declared in :class:`~loom.core.use_case.command_reads.CommandReads`.
 
     Args:
         evaluator: Returns the violation message (``str``), a ``RuleViolationError``,
             or ``None`` when the arguments are valid.
         field: Field a ``str`` violation is reported on.
-        command_sources: Command fields whose values are passed to ``evaluator``.
-        param_names: Runtime context keys whose values are passed after them.
-        include_command: Pass the command as the first argument.
-        include_fields_set: Pass the set of fields the caller provided.
-        predicate: The rule runs only when this field or expression is present.
     """
 
     evaluator: Callable[..., Any]
     field: str | None = None
-    command_sources: tuple[FieldRef, ...] = ()
-    param_names: tuple[str, ...] = ()
-    include_command: bool = False
-    include_fields_set: bool = False
-    predicate: FieldRef | FieldExpr | None = None
 
     @classmethod
     def check(
@@ -101,6 +94,7 @@ class Rule:
         return cls(
             evaluator=_violation,
             field=field or target.leaf,
+            command_sources=(target,),
             include_command=True,
             include_fields_set=True,
         )
@@ -145,25 +139,9 @@ class Rule:
             InvalidUse: When the rule reads runtime context and none is given.
             UnknownKey: When a runtime context key the rule reads is missing.
         """
-        if self.predicate is not None and not self.predicate.is_present(command, fields_set):
+        if not self.applies_to(command, fields_set):
             return
-
-        args: list[Any] = []
-        if self.include_command:
-            args.append(command)
-        if self.include_fields_set:
-            args.append(fields_set)
-        for source in self.command_sources:
-            args.append(source.resolve(command))
-
-        if self.param_names:
-            if context is None:
-                raise InvalidUse("Rule.from_params(...) requires runtime context.")
-            if missing := [n for n in self.param_names if n not in context]:
-                raise UnknownKey(f"Missing runtime context keys for rule: {', '.join(missing)}")
-            args.extend(context[n] for n in self.param_names)
-
-        result = self.evaluator(*args)
+        result = self.evaluator(*self.values(command, fields_set, context))
         if result is not None:
             self._raise_outcome(result, command)
 

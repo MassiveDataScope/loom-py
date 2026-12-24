@@ -24,15 +24,42 @@ from tests.unit.cli.conftest import (
     _QUEUE_URL,
     _SAFE_APP,
     _UNAUTHENTICATED_APP,
+    Declare,
     FreshLoom,
+    Project,
     WriteConfig,
     _trigger,
 )
 
 runner = CliRunner()
 
+_MISSPELT_RULE_SOURCE = """\
+from loom.core.use_case import F, Input, Rule, UseCase
+from PACKAGE.api import InvoiceArrived, Order
+
+
+class RegisterInvoice(UseCase[Order, None]):
+    rules = (Rule.check(F(InvoiceArrived).numbr, via=str),)
+
+    async def execute(self, invoice: InvoiceArrived = Input()) -> None:
+        return None
+"""
+
 
 class TestCheckDeploy:
+    @pytest.mark.usefixtures("clear_builtin_resolvers")
+    def test_a_use_case_that_does_not_compile_fails(
+        self, project: Project, declare: Declare
+    ) -> None:
+        config = project(declare(None, None, _MISSPELT_RULE_SOURCE))
+
+        result = runner.invoke(app, ["check", "--deploy", str(config)])
+
+        assert (result.exit_code, result.output.splitlines()[-1]) == (
+            1,
+            "RegisterInvoice.rules: F(InvoiceArrived).numbr: InvoiceArrived has no field 'numbr'",
+        )
+
     def test_a_clean_configuration_passes(self, overlay_project: Path) -> None:
         result = runner.invoke(
             app, ["check", "--deploy", "--env", "production", str(overlay_project)]
