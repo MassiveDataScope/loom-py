@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from types import SimpleNamespace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import polars as pl
 import pytest
@@ -15,12 +15,10 @@ from loom.etl.engines.polars.sources._dynamodb import _ParallelSegmentScanner
 from loom.etl.engines.polars.sources._scan_request import ScanRequest
 from loom.etl.event import ETLEvent, ETLKey
 from loom.testing import SampleFactory, make
-from tests.helpers.loggers import CapturedLog
 from tests.unit.etl.engines.test_polars.sources._doubles import CONTENTION_TIMEOUT
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-    from threading import Event
 
     from polars._typing import EngineType
 
@@ -137,17 +135,26 @@ class ScanContract:
         self,
         scan: SourceScan,
         engine: EngineType,
-        caplog: pytest.LogCaptureFixture,
-        read_completed: Event,
+        completed_read: Callable[[], dict[str, Any]],
     ) -> None:
-        caplog.set_level(logging.INFO)
         frame = scan.read(None).head(4).filter(_OPEN).head(1)
 
         frame.collect(engine=engine)
 
-        assert read_completed.wait(CONTENTION_TIMEOUT)
-        [completed] = CapturedLog(caplog).named(ETLEvent.SOURCE_READ_COMPLETED)
-        assert completed[ETLKey.ROWS] == 4
+        assert completed_read()[ETLKey.ROWS] == 4
+
+
+class TestCompletedRead:
+    @pytest.mark.parametrize("scan", ["mongo"], indirect=True, ids=["mongo"])
+    def test_skips_the_late_end_of_another_read(
+        self, scan: SourceScan, completed_read: Callable[[], dict[str, Any]]
+    ) -> None:
+        late = {ETLKey.TABLE: "orders", ETLKey.ROWS: 4}
+        logging.getLogger("loom.etl").info(ETLEvent.SOURCE_READ_COMPLETED, extra=late)
+
+        scan.read(None).collect()
+
+        assert completed_read()[ETLKey.ROWS] == 6
 
 
 @pytest.mark.parametrize("scan", ["mongo"], indirect=True, ids=["mongo"])
@@ -156,15 +163,17 @@ class TestMongoScan(ScanContract):
 
     @pytest.mark.usefixtures("zero_scan_budget")
     def test_zero_callback_budget_skips_find(
-        self, scan: SourceScan, engine: EngineType, caplog: pytest.LogCaptureFixture
+        self,
+        scan: SourceScan,
+        engine: EngineType,
+        completed_read: Callable[[], dict[str, Any]],
     ) -> None:
-        caplog.set_level(logging.INFO)
         frame = scan.read(1)
 
         rows = frame.collect(engine=engine)
 
-        [completed] = CapturedLog(caplog).named(ETLEvent.SOURCE_READ_COMPLETED)
-        assert (rows.to_dicts(), scan.request_limits(), completed[ETLKey.ROWS]) == ([], (), 0)
+        read_rows = completed_read()[ETLKey.ROWS]
+        assert (rows.to_dicts(), scan.request_limits(), read_rows) == ([], (), 0)
 
 
 @pytest.mark.parametrize("scan", ["dynamo"], indirect=True, ids=["dynamo"])
