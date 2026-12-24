@@ -10,6 +10,7 @@ from polars.datatypes import DataTypeClass as _DataTypeClass
 from loom.etl.schema._json_fit import JsonMismatch
 from loom.etl.schema._schema import StructType
 
+from ._cast import cast_expr
 from ._json_decoder import JsonDecoder
 
 PolarsFrameT = TypeVar("PolarsFrameT", pl.LazyFrame, pl.DataFrame)
@@ -32,7 +33,7 @@ class PolarsSchemaAligner(Generic[PolarsFrameT]):
         self, name: str, dtype: pl.DataType | _DataTypeClass, source: pl.DataType | _DataTypeClass
     ) -> tuple[str, pl.Expr]:
         """Cast a column of type *source* to *dtype*."""
-        return name, self._cast_expr(pl.col(name), dtype)
+        return name, self._cast_expr(pl.col(name), source, dtype)
 
     def is_json_text_target(
         self, source: pl.DataType | _DataTypeClass, dtype: pl.DataType | _DataTypeClass
@@ -40,14 +41,22 @@ class PolarsSchemaAligner(Generic[PolarsFrameT]):
         """Whether a column of type *source* is cast to *dtype* by decoding it; never by default."""
         return False
 
-    def _cast_expr(self, expr: pl.Expr, dtype: pl.DataType | _DataTypeClass) -> pl.Expr:
+    def _cast_expr(
+        self,
+        expr: pl.Expr,
+        source: pl.DataType | _DataTypeClass,
+        dtype: pl.DataType | _DataTypeClass,
+    ) -> pl.Expr:
         if isinstance(dtype, pl.Struct):
+            fields = source.to_schema() if isinstance(source, pl.Struct) else {}
             field_exprs = [
-                self._cast_expr(expr.struct.field(f.name), f.dtype).alias(f.name)
+                self._cast_expr(
+                    expr.struct.field(f.name), fields.get(f.name, f.dtype), f.dtype
+                ).alias(f.name)
                 for f in dtype.fields
             ]
             return pl.struct(field_exprs)
-        return expr.cast(dtype)
+        return cast_expr(expr, source, dtype)
 
     def null_column(self, name: str, dtype: pl.DataType | _DataTypeClass) -> tuple[str, pl.Expr]:
         return name, pl.lit(None).cast(dtype)

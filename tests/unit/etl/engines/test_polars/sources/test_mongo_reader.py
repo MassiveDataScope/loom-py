@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 import math
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
 import polars as pl
@@ -1355,24 +1355,20 @@ class TestPhase2Improvements:
 
         assert dtypes.plan_reads == 1
 
+    @pytest.mark.parametrize(("text", "day"), [("2024-01-31", date(2024, 1, 31)), ("soon", None)])
+    def test_build_frame_by_column_reads_iso_text_as_a_declared_date(
+        self, text: str, day: date | None
+    ) -> None:
+        frame = _SchemaPlan.from_dtypes({"day": pl.Date()}).build_frame_by_column([{"day": text}])
+
+        assert frame.schema == {"day": pl.Date}
+        assert frame["day"].to_list() == [day]
+
     def test_build_frame_by_column_logs_debug_on_cast_failure(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
-        from unittest.mock import patch
-
-        original_cast = pl.Series.cast
-
-        def _failing_cast(self: pl.Series, dtype: pl.DataType, **kwargs: Any) -> pl.Series:
-            if dtype == pl.Int64:
-                raise pl.exceptions.ComputeError("forced test failure")
-            return original_cast(self, dtype, **kwargs)
-
-        batch = [{"score": 3.14}]
-        with (
-            patch.object(pl.Series, "cast", _failing_cast),
-            caplog.at_level(logging.DEBUG, logger="loom.etl.engines.polars.sources._mongo_batch"),
-        ):
-            _SchemaPlan.from_dtypes({"score": pl.Int64}).build_frame_by_column(batch)
+        with caplog.at_level(logging.DEBUG, logger="loom.etl.engines.polars.sources._mongo_batch"):
+            _SchemaPlan.from_dtypes({"score": pl.Int64}).build_frame_by_column([{"score": [3]}])
 
         assert [
             (r.levelno, r.exc_info is not None)

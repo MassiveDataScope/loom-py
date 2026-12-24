@@ -1,5 +1,6 @@
 """Characterize how a Polars read applies overlapping source declarations."""
 
+from datetime import date
 from pathlib import Path
 
 import polars as pl
@@ -26,6 +27,15 @@ class TestDeclaredRead:
     ) -> None:
 
         assert make(PolarsDeclaredRead).apply(frame) is frame
+
+    def test_reads_iso_text_as_the_declared_date(self) -> None:
+        declared = make(
+            PolarsDeclaredRead, schema=(make(ColumnSchema, name="day", dtype=LoomDtype.DATE),)
+        )
+
+        result = declared.apply(pl.DataFrame({"day": ["2024-01-31", None]}).lazy()).collect()
+
+        assert_frame_equal(result, pl.DataFrame({"day": [date(2024, 1, 31), None]}))
 
     def test_decodes_a_column_after_its_schema_cast(self, tmp_path: Path) -> None:
         path = tmp_path / "events.parquet"

@@ -19,6 +19,7 @@ from polars.datatypes import DataTypeClass
 
 from loom.core.errors import InvalidValue
 from loom.etl.declarative.source._specs import DynamoDBSourceSpec, ExtraFieldsMode, MongoSourceSpec
+from loom.etl.engines.polars._cast import cast_expr
 from loom.etl.engines.polars.dtype import frame_type_to_polars
 from loom.etl.engines.polars.sources._mongo_bson import _is_bson_type, deep_normalize_for_json
 from loom.etl.engines.polars.sources._serialization import (
@@ -493,7 +494,8 @@ class _SchemaPlan:
         if override == pl.String and isinstance(series.dtype, (pl.Struct, pl.List, pl.Array)):
             return _document_json.series_of(name, values)
         try:
-            return series.cast(override, strict=False)
+            cast = cast_expr(pl.col(name), series.dtype, override, strict=False)
+            return series.to_frame().select(cast.alias(name)).to_series()
         except Exception as exc:
             _log.debug(
                 ETLEvent.SOURCE_CAST_SKIPPED,

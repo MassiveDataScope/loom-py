@@ -13,6 +13,7 @@ import polars as pl
 from loom.core.errors import InvalidType, InvalidValue
 from loom.core.model.convert import to_column_value, to_struct
 from loom.core.model.introspection import ModelKeys
+from loom.etl.engines.polars._cast import cast_expr
 from loom.etl.engines.polars.dtype import frame_type_to_polars
 from loom.etl.schema import ColumnSchema, LoomDtype, ModelTable
 
@@ -166,7 +167,10 @@ class ModelRows:
                 f"which the frame lacks; it has {frame.columns}."
             )
         cast = frame.select(
-            pl.col(column.name).cast(column.polars_dtype) for column in self._columns
+            cast_expr(pl.col(column.name), frame.schema[column.name], column.polars_dtype).alias(
+                column.name
+            )
+            for column in self._columns
         )
         instances: list[Any] = []
         for row in cast.iter_rows():
