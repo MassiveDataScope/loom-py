@@ -11,6 +11,8 @@ from typing import Any, Final
 from loom.core.config import ConfigContext, ConfigError
 from loom.core.di.installer import Installer
 from loom.core.engine.compilable import Compilable
+from loom.core.engine.compiler import UseCaseCompiler
+from loom.core.engine.errors import CompilationError
 from loom.core.job.callback import JobCallback
 from loom.core.job.job import Job
 from loom.core.log_names import LogEvent
@@ -110,6 +112,19 @@ class AppComponents:
     def compilables(self) -> tuple[type[Compilable], ...]:
         """Every use case and every job, the set every composition compiles."""
         return (*self.use_cases, *self.jobs)
+
+    def check_compilables(self) -> None:
+        """Compile every use case and job, as start-up does.
+
+        Raises:
+            ConfigError: When one does not compile.
+        """
+        compiler = UseCaseCompiler()
+        for component in self.compilables:
+            try:
+                compiler.compile(component)
+            except CompilationError as exc:
+                raise ConfigError(str(exc)) from exc
 
     def build_installers(self, config: ConfigContext) -> tuple[Installer, ...]:
         """Build each installer class from *config*, in order, resolving its placeholders.

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from functools import partial
+from typing import Any, Protocol
 
 import pytest
 
@@ -18,6 +19,7 @@ from loom.core.engine.plan import (
     RuleStep,
 )
 from loom.core.stores.repository import CursorCodec
+from loom.core.use_case import Input, UseCase
 from loom.core.use_case.markers import LookupKind, SourceKind
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.schema import compile_all, get_compiled
@@ -28,6 +30,35 @@ from tests.unit.core.authz._elevation_doubles import CATALOG
 from tests.unit.core.engine._lifecycle_doubles import Body
 
 from ._doubles import AUDIT, _AuditEntry, _NewEntry, _Order, _Stores
+
+
+class DeclareUseCase(Protocol):
+    def __call__(
+        self,
+        command_type: type[Any],
+        *,
+        rules: tuple[Any, ...] = (),
+        computes: tuple[Any, ...] = (),
+    ) -> type[UseCase[Any, None]]: ...
+
+
+@pytest.fixture
+def declare_use_case() -> DeclareUseCase:
+    """Declare a use case taking a ``member_id`` and a command, with the steps given."""
+
+    def _declare(
+        command_type: type[Any], *, rules: tuple[Any, ...] = (), computes: tuple[Any, ...] = ()
+    ) -> type[UseCase[Any, None]]:
+        class Declared(UseCase[Any, None]):
+            async def execute(self, member_id: int, command: Any = Input()) -> None:
+                return None
+
+        Declared.execute.__annotations__["command"] = command_type
+        Declared.rules = rules
+        Declared.computes = computes
+        return Declared
+
+    return _declare
 
 
 @pytest.fixture

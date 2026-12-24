@@ -177,8 +177,8 @@ class _ServedApi:
         Raises:
             UncomposableDeclaration: A declaration or a selection start-up would refuse.
             ConfigError: A package cannot be scanned, an http service names an
-                unknown or ambiguous interface, or a YAML interface or a disabled
-                route is malformed.
+                unknown or ambiguous interface, a YAML interface or a disabled
+                route is malformed, or a use case a route brings does not compile.
         """
         with UncomposableDeclaration.at(f"{ConfigSection.APP_REST} declarations"):
             routes = RestRoutes(run)
@@ -187,6 +187,7 @@ class _ServedApi:
         for served in apis:
             with UncomposableDeclaration.at(served.where):
                 selected.append(routes.selection(served.select))
+        routes.components.check_compilables()
         if any(api.interfaces is None for api in apis):
             return tuple(selected)
         listed = {name for api in apis for name in (api.interfaces or ())}

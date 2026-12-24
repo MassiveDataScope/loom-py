@@ -3,16 +3,19 @@ from __future__ import annotations
 import inspect
 from collections.abc import Awaitable, Callable, Collection, Mapping
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Any, Self, cast
+from typing import TYPE_CHECKING, Any, Self, cast, override
 
 from loom.core.errors import InvalidType
 from loom.core.execution import ExecutionBinding
+from loom.core.model.introspection import ModelDeclaration
 from loom.core.stores.catalog import DEFAULT_STORE, StoreCapabilities, StoreCatalog, StoreKey
 from loom.core.stores.uow.scope import Frame
 from loom.core.symbols import qualified_name
+from loom.core.use_case.command_reads import CommandReads
 from loom.core.use_case.compute import ComputeFn
 from loom.core.use_case.errors import JoinedAutocommitStore, UncomposedWriteStore, UseCaseErrorCode
 from loom.core.use_case.factory import ModelRead
+from loom.core.use_case.field_ref import FieldRef
 from loom.core.use_case.kinds import AGENT, MCP
 from loom.core.use_case.markers import LookupKind, OnMissing, SourceKind
 from loom.core.use_case.rule import RuleFn
@@ -177,13 +180,23 @@ class LookupStep:
     command: str | None = field(default=None, kw_only=True)
     spelling: str = field(default="LoadById()", kw_only=True)
 
-    def source_problem(self, param_names: Collection[str], has_input: bool) -> str | None:
-        """Why the lookup value cannot be read from *param_names* or the command, or ``None``."""
-        if self.source_kind is SourceKind.PARAM and self.source_name not in param_names:
+    def problem(self, param_names: Collection[str], command_type: type[Any] | None) -> str | None:
+        """Why the lookup cannot run with *param_names* and the command, or ``None``."""
+        if self.source_kind is SourceKind.PARAM:
+            if self.source_name in param_names:
+                return None
             return f"parameter '{self.source_name}' not found in execute signature"
-        if self.source_kind is SourceKind.COMMAND and not has_input:
+        if command_type is None:
             return "from_command requires Input() parameter"
-        return None
+        source = FieldRef(command_type, (self.source_name,))
+        return CommandReads(command_sources=(source,)).problem(command_type, param_names)
+
+    def _column_problem(self, against: str) -> str | None:
+        """Why *against* is not a column of the entity; only loom models are checked."""
+        declaration = ModelDeclaration(self.entity_type)
+        if declaration.loom_model is None or declaration.column_field(against) is not None:
+            return None
+        return f"against={against!r} is not a column of {self.entity_type.__name__}"
 
     def reading(self, command: str | None) -> Self:
         """This step, reading a command-sourced value from the *command* parameter."""
@@ -230,6 +243,13 @@ class LoadStep(LookupStep):
     profile: str = "default"
     on_missing: OnMissing = OnMissing.RAISE
 
+    @override
+    def problem(self, param_names: Collection[str], command_type: type[Any] | None) -> str | None:
+        problem = super().problem(param_names, command_type)
+        if problem is not None or self.lookup_kind is LookupKind.BY_ID:
+            return problem
+        return self._column_problem(self.against)
+
     async def fetch(self, repo: Any, value: Any) -> Any | None:
         """The entity *repo* holds under *value*, by id or by ``against``; ``None`` if none.
 
@@ -254,6 +274,10 @@ class ExistsStep(LookupStep):
     against: str
     on_missing: OnMissing = OnMissing.RETURN_FALSE
     spelling: str = field(default="Exists()", kw_only=True)
+
+    @override
+    def problem(self, param_names: Collection[str], command_type: type[Any] | None) -> str | None:
+        return super().problem(param_names, command_type) or self._column_problem(self.against)
 
 
 @dataclass(frozen=True)
@@ -288,6 +312,12 @@ class CommandStep:
         positional = [p for p in params if p.kind in _POSITIONAL]
         variadic = any(p.kind is inspect.Parameter.VAR_POSITIONAL for p in params)
         return cls(fn, len(positional) >= 3 or variadic)
+
+    def problem(self, command_type: type[Any], param_names: Collection[str]) -> str | None:
+        """Why the function's declared reads fail, or ``None``; a plain function declares none."""
+        if isinstance(self.fn, CommandReads):
+            return self.fn.problem(command_type, param_names)
+        return None
 
     def apply(self, command: Any, fields_set: frozenset[str], bound: Mapping[str, Any]) -> Any:
         """Run the function with the bound arguments when it accepts context."""

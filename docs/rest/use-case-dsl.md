@@ -681,6 +681,14 @@ UPDATE_NOT_EMPTY_RULE = Rule.forbid(
 ).from_command()
 ```
 
+### Names checked at start-up
+
+Start-up and `loom check --deploy` refuse a use case or job when `F(...)`,
+`from_command=`, `against=` or `.from_params(...)` names a field, column or
+parameter that does not exist, and when it declares `rules` or `computes` but
+`execute` has no `Input()`. What your own functions read, and the keys of a
+`dict` field, are not checked.
+
 ### Conditional rules with .when_present
 
 `.when_present(field)` skips the rule entirely when a `Patch` field was not

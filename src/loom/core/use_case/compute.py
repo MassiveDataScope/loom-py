@@ -1,13 +1,14 @@
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, replace
-from typing import Any, TypeVar
+from typing import Any, TypeVar, override
 
 import msgspec
 
 from loom.core.command.base import Command
-from loom.core.errors import InvalidUse, InvalidValue, UnknownKey
+from loom.core.errors import InvalidValue
+from loom.core.use_case.command_reads import CommandReads
 from loom.core.use_case.field_ref import FieldExpr, FieldRef
 
 CommandT = TypeVar("CommandT", bound=Command)
@@ -17,13 +18,18 @@ ComputeFn = Callable[[CommandT, frozenset[str]], CommandT]
 
 
 @dataclass(frozen=True, slots=True)
-class _ComputeSpec:
+class _ComputeSpec(CommandReads):
     target: FieldRef
-    command_sources: tuple[FieldRef, ...] = ()
-    param_names: tuple[str, ...] = ()
-    include_command: bool = False
     via: Callable[..., Any] | None = None
-    predicate: FieldRef | FieldExpr | None = None
+
+    @override
+    def problem(self, command_type: type[Any], param_names: Collection[str]) -> str | None:
+        """Why the target cannot be set, or a declared value cannot be read, or ``None``."""
+        fields = getattr(command_type, "__struct_fields__", None)
+        target = ".".join(self.target.path)
+        if fields is not None and target not in fields:
+            return f"Compute.set: {command_type.__name__} has no field {target!r}"
+        return CommandReads.problem(self, command_type, param_names)
 
     def from_params(self, *names: str) -> _ComputeSpec:
         if not names:
@@ -39,22 +45,9 @@ class _ComputeSpec:
         fields_set: frozenset[str],
         context: dict[str, object] | None = None,
     ) -> Command:
-        if self.predicate is not None and not self.predicate.is_present(command, fields_set):
+        if not self.applies_to(command, fields_set):
             return command
-
-        args: list[Any] = []
-        if self.include_command:
-            args.append(command)
-        for source in self.command_sources:
-            args.append(source.resolve(command))
-
-        if self.param_names:
-            if context is None:
-                raise InvalidUse("Compute.from_params(...) requires runtime context.")
-            if missing := [n for n in self.param_names if n not in context]:
-                raise UnknownKey(f"Missing runtime context keys for compute: {', '.join(missing)}")
-            args.extend(context[n] for n in self.param_names)
-
+        args = self.values(command, fields_set, context)
         if self.via is None:
             if len(args) != 1:
                 raise InvalidValue(

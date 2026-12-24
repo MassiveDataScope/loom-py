@@ -310,13 +310,15 @@ class Project:
                 invalid, a REST declaration start-up would refuse, an entry of
                 ``observability.execution_observers`` is not an execution
                 observer, or the section of a discovered ``ConfiguredInstaller``
-                is missing or invalid, as at start-up, or a discovered model's
-                business key names a store-filled field.
+                is missing or invalid, as at start-up, a discovered model's
+                business key names a store-filled field, or a discovered use case
+                or job does not compile.
         """
         report = self.check_run.run(CheckScope.declared_by(self.config, excluded=excluded))
         self.discovered.check_installers(self.config)
         for model in self.discovered.models:
             ModelKeys.business_key(model)
+        self.discovered.check_compilables()
         JobShutdown.check_written(self.config)
         check_written_execution_observers(self.config)
         return report
