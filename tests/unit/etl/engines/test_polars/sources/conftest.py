@@ -10,6 +10,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import date, datetime
 from datetime import time as wall_time
 from decimal import Decimal
+from threading import Event
 from typing import Any, NamedTuple
 
 import polars as pl
@@ -40,6 +41,28 @@ from tests.unit.etl.engines.test_polars.sources._doubles import (
 
 _BATCH_SIZE = 3
 _TABLE = "orders"
+
+
+class _ReadCompletion(logging.Handler):
+    """Sets ``logged`` when a source logs the end of its read."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.logged = Event()
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if record.getMessage() == ETLEvent.SOURCE_READ_COMPLETED:
+            self.logged.set()
+
+
+@pytest.fixture
+def read_completed(caplog: pytest.LogCaptureFixture) -> Iterator[Event]:
+    """Set once ``caplog`` holds the end of a read; the streaming engine may close it late."""
+    completion = _ReadCompletion()
+    root = logging.getLogger()
+    root.addHandler(completion)
+    yield completion.logged
+    root.removeHandler(completion)
 
 
 class SourceScan(NamedTuple):

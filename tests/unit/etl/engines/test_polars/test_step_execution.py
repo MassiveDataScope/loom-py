@@ -3,7 +3,7 @@
 All tests use temporary Delta directories created by the ``delta_root``
 fixture and cleaned up automatically by pytest's ``tmp_path`` teardown.
 
-Requires ``polars>=1.0`` and ``deltalake>=0.25``.  The module is skipped
+Requires ``polars>=2.2`` and ``deltalake>=0.25``.  The module is skipped
 automatically when either package is absent (enforced by ``conftest.py``).
 """
 

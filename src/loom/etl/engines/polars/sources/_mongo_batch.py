@@ -19,6 +19,7 @@ from polars.datatypes import DataTypeClass
 
 from loom.core.errors import InvalidValue
 from loom.etl.declarative.source._specs import DynamoDBSourceSpec, ExtraFieldsMode, MongoSourceSpec
+from loom.etl.engines.polars._cast import cast_expr
 from loom.etl.engines.polars.dtype import frame_type_to_polars
 from loom.etl.engines.polars.sources._mongo_bson import _is_bson_type, deep_normalize_for_json
 from loom.etl.engines.polars.sources._serialization import (
@@ -493,7 +494,8 @@ class _SchemaPlan:
         if override == pl.String and isinstance(series.dtype, (pl.Struct, pl.List, pl.Array)):
             return _document_json.series_of(name, values)
         try:
-            return series.cast(override, strict=False)
+            cast = cast_expr(pl.col(name), series.dtype, override, strict=False)
+            return series.to_frame().select(cast.alias(name)).to_series()
         except Exception as exc:
             _log.debug(
                 ETLEvent.SOURCE_CAST_SKIPPED,
@@ -622,7 +624,8 @@ class InferredReadSchema:
             if target_dtype == pl.String and isinstance(col_dtype, (pl.Struct, pl.List, pl.Array)):
                 exprs.append(_document_json.as_text(df[col_name]).alias(col_name))
             elif col_dtype != pl.String:
-                exprs.append(df[col_name].cast(target_dtype, strict=False).alias(col_name))
+                cast = cast_expr(pl.col(col_name), col_dtype, target_dtype, strict=False)
+                exprs.append(cast.alias(col_name))
         if exprs:
             df = df.with_columns(exprs)
         new_cols = [c for c in df.columns if c not in self.registered]

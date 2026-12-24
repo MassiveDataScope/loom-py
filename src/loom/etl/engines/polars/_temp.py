@@ -10,7 +10,7 @@ from typing import Any
 import polars as pl
 
 from loom.core.errors import InvalidType
-from loom.etl._uri import is_cloud_path, join_uri
+from loom.etl._uri import join_uri
 from loom.etl.event import ETLEvent, ETLKey
 from loom.etl.temp._fan_in import FanInColumns
 from loom.etl.temp._options import TempOptions
@@ -53,11 +53,7 @@ class PolarsTempIO:
         _log.info(event, extra={ETLKey.TEMP: name, ETLKey.URI: uri})
         if not found:
             return None
-        kwargs: dict[str, Any] = {"memory_map": not is_cloud_path(base)}
-        read_opts = self._options.object_store_read
-        if read_opts:
-            kwargs["storage_options"] = read_opts
-        return pl.scan_ipc(uri, **kwargs)
+        return pl.scan_ipc(uri, storage_options=self._options.object_store_read or None)
 
     def union(self, name: str, parts: Sequence[pl.LazyFrame]) -> pl.LazyFrame:
         """Every row of *parts* with every column, null in the rows of a part without it.
