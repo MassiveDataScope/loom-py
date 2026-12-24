@@ -70,9 +70,9 @@ class PolarsPhysicalSchema:
     def _refuse_lossy_casts(self, frame_schema: pl.Schema) -> None:
         """Refuse a frame column whose cast to the table's type would lose its values.
 
-        Refused, at any depth of a ``Struct`` or ``List``: a ``Struct`` or ``List``
-        cast to ``String``, and a ``String`` cast to a ``Struct`` or ``List``; a ``Map``
-        counts as the ``List`` of its entries. The check is by dtype, so an all-null
+        Refused, at any depth of a ``Struct``, ``List`` or ``Map``: one of them cast to
+        ``String``, a ``String`` cast to one of them, and a ``List`` cast to a ``Map``,
+        which keeps one entry of a repeated key. The check is by dtype, so an all-null
         ``String`` column is refused for a ``List`` too. A top-level ``String`` column
         the aligner decodes as JSON text is not refused.
 
@@ -93,13 +93,6 @@ class PolarsPhysicalSchema:
                 )
 
 
-def _entries_of(dtype: pl.DataType | DataTypeClass) -> pl.DataType | DataTypeClass:
-    """*dtype*, with a ``Map`` as the ``List`` of key and value structs it is cast from."""
-    if not isinstance(dtype, pl.Map):
-        return dtype
-    return pl.List(pl.Struct({"key": dtype.key, "value": dtype.value}))
-
-
 def _is_lossy(source: pl.DataType | DataTypeClass, target: pl.DataType | DataTypeClass) -> bool:
     if isinstance(source, pl.Struct) and isinstance(target, pl.Struct):
         fields = {field.name: field.dtype for field in source.fields}
@@ -107,10 +100,13 @@ def _is_lossy(source: pl.DataType | DataTypeClass, target: pl.DataType | DataTyp
             field.name in fields and _is_lossy(fields[field.name], field.dtype)
             for field in target.fields
         )
-    source, target = _entries_of(source), _entries_of(target)
     if isinstance(source, pl.List) and isinstance(target, pl.List):
         return _is_lossy(source.inner, target.inner)
-    return (isinstance(source, pl.Struct | pl.List) and target == pl.String) or (
+    if isinstance(source, pl.Map) and isinstance(target, pl.Map):
+        return _is_lossy(source.key, target.key) or _is_lossy(source.value, target.value)
+    if isinstance(target, pl.Map):
+        return isinstance(source, pl.List) or source == pl.String
+    return (isinstance(source, pl.Struct | pl.List | pl.Map) and target == pl.String) or (
         source == pl.String and isinstance(target, pl.Struct | pl.List)
     )
 

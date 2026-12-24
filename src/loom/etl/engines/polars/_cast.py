@@ -7,15 +7,19 @@ from typing import Any, Final
 import polars as pl
 from polars.datatypes import DataTypeClass
 
-_Dtype = pl.DataType | DataTypeClass
-
 _ISO_DATE: Final = "%Y-%m-%d"
 _ISO_DATETIME: Final = "%Y-%m-%dT%H:%M:%S%.f"
-_UTC_OFFSET: Final = r"(?:Z|[+-]\d{2}:?\d{2})"
+_UTC_OFFSET: Final = r"(?:Z|[+-]\d{2}(?::?\d{2})?)"
 _WITHOUT_SECONDS: Final = rf"^([^T]+T\d{{2}}:\d{{2}})({_UTC_OFFSET})?$"
 
 
-def cast_expr(expr: pl.Expr, source: _Dtype, target: _Dtype, *, strict: bool = True) -> pl.Expr:
+def cast_expr(
+    expr: pl.Expr,
+    source: pl.DataType | DataTypeClass,
+    target: pl.DataType | DataTypeClass,
+    *,
+    strict: bool = True,
+) -> pl.Expr:
     """Cast *expr* from *source* to *target*, at any depth of a struct, list or array.
 
     Polars casts no text to a date or a datetime. Here ISO 8601 text is read as one:
@@ -46,7 +50,9 @@ def cast_expr(expr: pl.Expr, source: _Dtype, target: _Dtype, *, strict: bool = T
     return _parse_datetime(expr, target, strict=strict)
 
 
-def _is_beyond_polars(source: _Dtype, target: _Dtype) -> bool:
+def _is_beyond_polars(
+    source: pl.DataType | DataTypeClass, target: pl.DataType | DataTypeClass
+) -> bool:
     if isinstance(source, pl.Struct) and isinstance(target, pl.Struct):
         fields, wanted = source.to_schema(), target.to_schema()
         return list(fields) != list(wanted) or any(
@@ -74,9 +80,19 @@ def _parse_datetime(expr: pl.Expr, target: Any, *, strict: bool) -> pl.Expr:
     zone = getattr(target, "time_zone", None)
     if zone is None:
         local = text.str.replace(f"{_UTC_OFFSET}$", "")
-        return local.str.strptime(pl.Datetime(unit), _ISO_DATETIME, strict=strict)
-    instant = text.str.strptime(pl.Datetime(unit, "UTC"), f"{_ISO_DATETIME}%#z", strict=strict)
+        return _strptime(local, _ISO_DATETIME, pl.Datetime(unit), strict=strict)
+    offset = text.str.replace("Z$", "+00:00")
+    instant = _strptime(offset, f"{_ISO_DATETIME}%z", pl.Datetime(unit, "UTC"), strict=strict)
     return instant.dt.convert_time_zone(zone)
+
+
+def _strptime(text: pl.Expr, pattern: str, dtype: pl.Datetime, *, strict: bool) -> pl.Expr:
+    parsed = text.str.strptime(dtype, pattern, strict=strict)
+    if dtype.time_unit != "ns":
+        return parsed
+    # Polars parses a year nanoseconds cannot hold into another year; the cast refuses it.
+    micros = text.str.strptime(pl.Datetime("us", dtype.time_zone), pattern, strict=strict)
+    return pl.when(micros.cast(dtype, strict=strict).is_not_null()).then(parsed)
 
 
 __all__ = ["cast_expr"]

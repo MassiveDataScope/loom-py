@@ -1316,6 +1316,14 @@ class TestSchemaDrift:
 
         assert "score" in drifted_columns(SchemaDrift.FIELDS_ABSENT)
 
+    def test_iso_text_in_a_later_batch_is_read_as_the_inferred_date(self) -> None:
+        schema = make(InferredReadSchema, registered={"days": pl.List(pl.Date())}, table="orders")
+
+        frame = schema.apply(pl.DataFrame({"days": [["2024-01-31"]]}))
+
+        assert frame.schema == {"days": pl.List(pl.Date)}
+        assert frame["days"].to_list() == [[date(2024, 1, 31)]]
+
     def test_a_column_outside_the_inferred_schema_is_dropped_and_logged(
         self, caplog: pytest.LogCaptureFixture, drifted_columns: Callable[[SchemaDrift], list[str]]
     ) -> None:

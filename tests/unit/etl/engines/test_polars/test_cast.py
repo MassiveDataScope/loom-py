@@ -34,6 +34,8 @@ class TestCastExpr:
             ("2024-01-31T10:20:30.123", _US, datetime(2024, 1, 31, 10, 20, 30, 123000)),
             ("2024-01-31T10:20:30+02:00", _US, datetime(2024, 1, 31, 10, 20, 30)),
             ("2024-01-31T10:20:30Z", _US, datetime(2024, 1, 31, 10, 20, 30)),
+            ("2024-01-31T10:20:30+02", _US, datetime(2024, 1, 31, 10, 20, 30)),
+            ("2024-01-31T10:20:30", pl.Datetime("ns"), datetime(2024, 1, 31, 10, 20, 30)),
             ("2024-01-31T10:20:30+02:00", _UTC, datetime(2024, 1, 31, 8, 20, 30, tzinfo=UTC)),
             ("2024-01-31T10:20Z", _UTC, datetime(2024, 1, 31, 10, 20, tzinfo=UTC)),
         ],
@@ -50,8 +52,17 @@ class TestCastExpr:
             ("2024-01-31T10:00:00", pl.Date()),
             ("2024-01-31", _US),
             ("2024-01-31T10:00:00", _UTC),
+            ("2024-01-31T10:00:00+02:", _UTC),
+            ("2500-01-01T00:00:00", pl.Datetime("ns")),
         ],
-        ids=["day first", "a datetime for a date", "a date for a datetime", "no offset"],
+        ids=[
+            "day first",
+            "a datetime for a date",
+            "a date for a datetime",
+            "no offset",
+            "half an offset",
+            "a year out of range",
+        ],
     )
     def test_other_text_raises_or_becomes_null(self, text: str, target: pl.DataType) -> None:
         with pytest.raises(pl.exceptions.InvalidOperationError):

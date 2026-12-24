@@ -624,7 +624,8 @@ class InferredReadSchema:
             if target_dtype == pl.String and isinstance(col_dtype, (pl.Struct, pl.List, pl.Array)):
                 exprs.append(_document_json.as_text(df[col_name]).alias(col_name))
             elif col_dtype != pl.String:
-                exprs.append(df[col_name].cast(target_dtype, strict=False).alias(col_name))
+                cast = cast_expr(pl.col(col_name), col_dtype, target_dtype, strict=False)
+                exprs.append(cast.alias(col_name))
         if exprs:
             df = df.with_columns(exprs)
         new_cols = [c for c in df.columns if c not in self.registered]

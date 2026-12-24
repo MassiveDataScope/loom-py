@@ -99,6 +99,7 @@ class TestApplySchema:
 
 
 _POINT = pl.Struct({"x": pl.Float64})
+_ENTRIES = pl.List(pl.Struct({"key": pl.String, "value": pl.Int64}))
 
 
 class TestApplySchemaStructuralCasts:
@@ -115,6 +116,7 @@ class TestApplySchemaStructuralCasts:
             ([[{"x": 1.0}]], pl.List(_POINT), pl.List(pl.String)),
             (["{}"], pl.String(), pl.Map(pl.String, pl.Int64)),
             ([{"a": 1}], pl.Map(pl.String, pl.Int64), pl.String()),
+            ([[{"key": "a", "value": 1}]], _ENTRIES, pl.Map(pl.String, pl.Int64)),
         ],
         ids=[
             "struct to string",
@@ -126,9 +128,10 @@ class TestApplySchemaStructuralCasts:
             "list of structs to list of strings",
             "string to map",
             "map to string",
+            "entries, whose keys may repeat, to map",
         ],
     )
-    def test_a_cast_between_text_and_a_struct_or_list_is_refused_naming_the_column(
+    def test_a_cast_that_loses_values_is_refused_naming_the_column(
         self,
         mode: SchemaMode,
         values: list[object],
