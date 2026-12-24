@@ -16,7 +16,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import TYPE_CHECKING, Final
@@ -64,6 +64,7 @@ if TYPE_CHECKING:
 
 SQLALCHEMY_URL: Final = "sqlalchemy.url"
 _CONFIG_ARGUMENT: Final = "config="
+_PURPOSE: Final = "the application's schema"
 
 _log = logging.getLogger(__name__)
 
@@ -134,10 +135,7 @@ class StoreSchema:
         if installed is None:
             installed = InstalledEntryPoints.read()
         catalog = StoreCatalog.from_config(loaded.config, installed=installed)
-        spec = catalog.require(
-            store, backend=SQLALCHEMY_BACKEND, purpose="the application's schema"
-        )
-        database = spec.decode(DatabaseConfig)
+        catalog.require(store, backend=SQLALCHEMY_BACKEND, purpose=_PURPOSE)
         stores = catalog.models_by_store(
             PackageScanner(app.packages, entry_points=app.entry_points, installed=installed)
             .discover()
@@ -150,6 +148,20 @@ class StoreSchema:
                 SqlalchemyEvent.STORES_NOT_LOADED,
                 extra={StoresKey.STORE: store, SqlalchemyKey.SKIPPED_STORES: skipped},
             )
+        return cls._from_models(models, catalog, store=store)
+
+    @classmethod
+    def _from_models(
+        cls, models: Sequence[type], catalog: StoreCatalog, *, store: StoreKey = DEFAULT_STORE
+    ) -> StoreSchema:
+        """Compile *models*, all of *store*, with the store's section of *catalog*.
+
+        Raises:
+            ConfigError: When the store is not declared, is not a SQLAlchemy store
+                or its section lacks a key its models need; the message names it.
+        """
+        spec = catalog.require(store, backend=SQLALCHEMY_BACKEND, purpose=_PURPOSE)
+        database = spec.decode(DatabaseConfig)
         schema = database.schema
         metadata = MetaData(
             naming_convention=configured_naming_convention(schema.naming_convention, path=spec.path)

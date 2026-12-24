@@ -118,16 +118,8 @@ class TestApp:
         """
         workspace = Path(directory) / f"loom-test-app-{secrets.token_hex(4)}"
         workspace.mkdir()
-        async with AsyncExitStack() as stack:
-            try:
-                application = self._project(workspace).compose(self)
-                running = await stack.enter_async_context(application.running())
-                for seed in self._seeds:
-                    await running.repositories[seed.model].create(seed.row())
-            except Exception as exc:
-                composed = ", ".join(cls.__qualname__ for cls in self.classes)
-                exc.add_note(f"TestApp composing {composed} did not start")
-                raise
+        url = f"sqlite+aiosqlite:///{workspace / 'app.sqlite'}"
+        async with self._running_at(url, workspace) as running:
             yield running
 
     def recipe(self, project: Project) -> Recipe:
@@ -138,6 +130,21 @@ class TestApp:
     def mount(self, application: Application) -> Application:
         """Serve no transport: tests reach the application directly."""
         return application
+
+    @asynccontextmanager
+    async def _running_at(self, url: str, workspace: Path) -> AsyncGenerator[Application]:
+        """Compose, start and seed the application on the database at *url*."""
+        async with AsyncExitStack() as stack:
+            try:
+                application = self._project(url, workspace).compose(self)
+                running = await stack.enter_async_context(application.running())
+                for seed in self._seeds:
+                    await running.repositories[seed.model].create(seed.row())
+            except Exception as exc:
+                composed = ", ".join(cls.__qualname__ for cls in self.classes)
+                exc.add_note(f"TestApp composing {composed} did not start")
+                raise
+            yield running
 
     def _with(
         self,
@@ -153,7 +160,7 @@ class TestApp:
         )
         return copied
 
-    def _project(self, workspace: Path) -> Project:
+    def _project(self, url: str, workspace: Path) -> Project:
         key = base64.b64encode(secrets.token_bytes(MIN_KEY_BYTES)).decode()
         config = ConfigContext.from_dict(
             {
@@ -162,7 +169,7 @@ class TestApp:
                     "default": {
                         **copy.deepcopy(dict(self._store_config)),
                         "backend": "sqlalchemy",
-                        "url": f"sqlite+aiosqlite:///{workspace / 'app.sqlite'}",
+                        "url": url,
                     },
                     "settings": {
                         "cursors": {

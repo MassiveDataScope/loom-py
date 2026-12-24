@@ -66,6 +66,7 @@ Companion demo application:
 
    recipes/use-case
    recipes/etl-step
+   recipes/row-level-security
 
 .. toctree::
    :maxdepth: 2
