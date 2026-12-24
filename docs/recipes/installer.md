@@ -4,7 +4,8 @@ A port, its HTTP adapter, the settings it reads and the installer that binds it 
 closes its client. Copy it, change the names, and replace `tests.docs.examples` with
 your own package. loom's tests run this code.
 
-**Needs** `httpx`, and `pytest` with `pytest-asyncio`.
+**Needs** `httpx`, and `pytest` with `pytest-asyncio`. The configuration below also
+needs the `aws` extra, which reads the secret, and `loom check` the `cli` extra.
 
 **The port, the adapter and the installer**, for instance `app/mailing.py`:
 
@@ -12,11 +13,12 @@ your own package. loom's tests run this code.
 :language: python
 ```
 
-**The configuration**. List the module's package in `app.packages`, so loom finds the
-installer:
+**The configuration**, in `config/base.yaml`. loom finds the installer by scanning
+`app.packages`; `app` needs an `__init__.py`, even an empty one:
 
 ```yaml
 app:
+  name: shop
   packages: [app]
 
 secrets:
@@ -44,10 +46,11 @@ Project setup, once per project: the `pyproject.toml` and `tests/conftest.py` of
 - One installer per area or configuration section, never one per class. Use cases and
   jobs need none.
 - A secret goes in a `Secret[...]` field; loom refuses it in a `str`.
-- A setting that is missing or has the wrong type stops the application at start-up,
-  and `loom check --deploy` reports it before.
-- What must be closed is declared in `resources`. loom closes it even when another
-  resource fails to.
+- A setting that is missing or has the wrong type stops the application at start-up.
+  `loom check --deploy` reports it before, except the type of a `${...}` value, which
+  is known only at start-up.
+- What must be closed is declared in `resources`. The installer keeps what it opened and
+  closes that, never what the container resolves, which a test may have replaced.
 - `install` runs before every binding exists. Resolve what other installers bind in a
   factory, `container.register(Key, factory, scope=Scope.APPLICATION)`.
 

@@ -46,15 +46,16 @@ class MailerInstaller(ConfiguredInstaller[MailerSettings]):
     section = "mailer"
     settings_type = MailerSettings
 
-    def install(self, container: LoomContainer) -> None:
-        client = httpx.AsyncClient(
-            base_url=self.settings.url,
-            headers={"Authorization": f"Bearer {self.settings.token.reveal()}"},
-            timeout=self.settings.timeout_s,
+    def __init__(self, settings: MailerSettings) -> None:
+        super().__init__(settings)
+        self._client = httpx.AsyncClient(
+            base_url=settings.url,
+            headers={"Authorization": f"Bearer {settings.token.reveal()}"},
+            timeout=settings.timeout_s,
         )
-        container.register_instance(httpx.AsyncClient, client)
-        container.register_instance(Mailer, HttpMailer(client))
+
+    def install(self, container: LoomContainer) -> None:
+        container.register_instance(Mailer, HttpMailer(self._client))
 
     def resources(self, container: LoomContainer) -> tuple[Resource, ...]:
-        client = container.resolve(httpx.AsyncClient)
-        return (Resource(name="mailer", manager=closing(client.aclose)),)
+        return (Resource(name="mailer", manager=closing(self._client.aclose)),)

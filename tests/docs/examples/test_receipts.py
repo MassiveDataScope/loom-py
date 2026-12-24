@@ -49,7 +49,9 @@ class TestSendReceipt:
 
         mailer = app.kernel.container.resolve(Mailer)
         assert mailer.sent == {"o-1": ("ana@example.com", "Receipt of order o-1")}
-        assert await app.repositories[Receipt].exists_by("order_id", "o-1")
+        receipt = await app.repositories[Receipt].get_by_id("o-1")
+        assert receipt is not None
+        assert receipt.email == "ana@example.com"
 
     async def test_a_repeated_message_sends_one_email(self, app: Application) -> None:
         for _ in range(2):

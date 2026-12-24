@@ -34,8 +34,8 @@ Project setup, once per project: the `pyproject.toml` and `tests/conftest.py` of
   nothing: it tells the deployment which queues the job may write to.
 - The attempt limit is configuration, never code: `jobs.<Job>.retry.max_attempts`,
   or the queue's own limit when it has a dead-letter queue.
-- In a test, `jobs.run` executes one job and raises what it raises; a dispatched job
-  that fails is retried and logged, so the test does not see its error.
+- In a test, `jobs.run` executes one job and raises what it raises; the error of a
+  dispatched job is handled by its retry policy, so the test does not see it.
 - A job needs no installer: the container builds it from its constructor.
 
 **To go further**: send a job from a use case
