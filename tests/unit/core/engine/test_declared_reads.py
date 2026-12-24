@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
-from typing import Any
+from datetime import time
+from enum import StrEnum
+from typing import Annotated, Any
 
+import msgspec
 import pytest
 
 from loom.core.command import Command, Computed, Patch
@@ -11,6 +14,7 @@ from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.errors import CompilationError
 from loom.core.model import BaseModel, ColumnField, LoomFrozenStruct
 from loom.core.use_case import Compute, Exists, F, Input, Load, Rule, UseCase
+from loom.core.use_case.field_ref import FieldRef
 
 from .conftest import DeclareUseCase
 
@@ -19,12 +23,19 @@ class Address(LoomFrozenStruct, frozen=True):
     city: str
 
 
+class Plan(StrEnum):
+    FREE = "free"
+
+
 class Signup(Command, frozen=True):
     email: str
     nickname: Patch[str | None]
     address: Address | None = None
     labels: dict[str, str] = {}
     slug: Computed[str] = ""
+    plan: Plan = Plan.FREE
+    city: Annotated[str, msgspec.Meta(max_length=80)] = ""
+    call_at: time | None = None
 
     @property
     def domain(self) -> str:
@@ -167,6 +178,7 @@ class TestDeclaredReads:
             pytest.param(Rule.check(F(Signup).domain, via=str), id="property"),
             pytest.param(Rule.check(F(Signup).address.city, via=str), id="optional-struct"),
             pytest.param(Rule.check(F(Signup).labels.tier, via=str), id="dict-key"),
+            pytest.param(Rule.check(F(Signup).plan.value, via=str), id="enum-value"),
             pytest.param(Rule.require_present(F(Signup).nickname), id="patch"),
             pytest.param(Rule.check(F(Signup).email, via=str).from_params("member_id"), id="param"),
         ],
@@ -177,3 +189,19 @@ class TestDeclaredReads:
         plan = UseCaseCompiler().compile(declare_use_case(Signup, rules=(rule,)))
 
         assert plan.rule_steps[0].fn is rule
+
+    @pytest.mark.parametrize(
+        ("reference", "message"),
+        [
+            pytest.param(F(Signup).city.typo, "str has no field 'typo'", id="annotated"),
+            pytest.param(F(Signup).call_at.typo, "time has no field 'typo'", id="time"),
+            pytest.param(F(Signup).mro, "Signup has no field 'mro'", id="metaclass-name"),
+        ],
+    )
+    def test_a_name_no_instance_holds_is_refused(
+        self, declare_use_case: DeclareUseCase, reference: FieldRef, message: str
+    ) -> None:
+        rule = Rule.check(reference, via=str)
+
+        with pytest.raises(CompilationError, match=message):
+            UseCaseCompiler().compile(declare_use_case(Signup, rules=(rule,)))

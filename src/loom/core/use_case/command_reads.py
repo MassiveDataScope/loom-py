@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Collection, Iterator, Mapping
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any, Final, get_origin
 from uuid import UUID
@@ -16,7 +16,11 @@ from loom.core.errors import InvalidUse, UnknownKey
 from loom.core.model.inference import Annotation
 from loom.core.use_case.field_ref import FieldExpr, FieldRef
 
-_KNOWN_OWNERS: Final = (msgspec.Struct, str, int, float, bytes, date, Decimal, UUID)
+_PLAIN_TYPES: Final = frozenset(
+    {str, int, float, bool, bytes, date, datetime, time, timedelta, Decimal, UUID}
+)
+"""Types whose instances hold no name beyond the ones of the class; a subclass, such as an
+enum, may hold more."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -105,15 +109,16 @@ class CommandReads:
         owner: Any = command_type
         for name in reference.path:
             known = get_origin(owner) or owner
-            if not (isinstance(known, type) and issubclass(known, _KNOWN_OWNERS)):
+            is_struct = isinstance(known, type) and issubclass(known, msgspec.Struct)
+            if not is_struct and known not in _PLAIN_TYPES:
                 return None
-            if not hasattr(known, name):
+            if name not in dir(known):
                 written = ".".join((f"F({command_type.__name__})", *reference.path))
                 return f"{written}: {known.__name__} has no field {name!r}"
-            if not issubclass(known, msgspec.Struct):
+            if not is_struct:
                 return None
             types = {field.name: field.type for field in msgspec.structs.fields(owner)}
-            owner = Annotation(types.get(name)).without_optional
+            owner = Annotation(types.get(name)).column_base.annotation
         return None
 
 
