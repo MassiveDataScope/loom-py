@@ -10,8 +10,9 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import date, datetime
 from datetime import time as wall_time
 from decimal import Decimal
-from threading import Event
+from queue import SimpleQueue
 from typing import Any, NamedTuple
+from uuid import uuid4
 
 import polars as pl
 import pytest
@@ -43,31 +44,41 @@ _BATCH_SIZE = 3
 _TABLE = "orders"
 
 
-class _ReadCompletion(logging.Handler):
-    """Sets ``logged`` when a source logs the end of its read."""
+class _ReadEnds(logging.Handler):
+    """Keeps the records that end a read of *table*, and no other read's."""
 
-    def __init__(self) -> None:
+    def __init__(self, table: str) -> None:
         super().__init__()
-        self.logged = Event()
+        self.records: SimpleQueue[logging.LogRecord] = SimpleQueue()
+        self._table = table
 
     def emit(self, record: logging.LogRecord) -> None:
-        if record.getMessage() == ETLEvent.SOURCE_READ_COMPLETED:
-            self.logged.set()
+        if (
+            record.getMessage() == ETLEvent.SOURCE_READ_COMPLETED
+            and record.__dict__[ETLKey.TABLE] == self._table
+        ):
+            self.records.put(record)
 
 
 @pytest.fixture
-def read_completed(caplog: pytest.LogCaptureFixture) -> Iterator[Event]:
-    """Set once ``caplog`` holds the end of a read; the streaming engine may close it late."""
-    completion = _ReadCompletion()
+def completed_read(
+    scan: SourceScan, caplog: pytest.LogCaptureFixture
+) -> Iterator[Callable[[], dict[str, Any]]]:
+    """Give the fields that end the read of ``scan``; an engine may log them late."""
+    caplog.set_level(logging.INFO)
+    ends = _ReadEnds(scan.table)
     root = logging.getLogger()
-    root.addHandler(completion)
-    yield completion.logged
-    root.removeHandler(completion)
+    root.addHandler(ends)
+    try:
+        yield lambda: ends.records.get(timeout=CONTENTION_TIMEOUT).__dict__
+    finally:
+        root.removeHandler(ends)
 
 
 class SourceScan(NamedTuple):
     """Expose the reader and the requests' limits to the scan contract."""
 
+    table: str
     read: Callable[[int | None], pl.LazyFrame]
     request_limits: Callable[[], tuple[int | None, ...]]
     unlimited_page_limit: int | None
@@ -75,6 +86,7 @@ class SourceScan(NamedTuple):
 
 @pytest.fixture
 def scan(request: pytest.FixtureRequest) -> SourceScan:
+    table = f"orders_{uuid4().hex}"
     rows = [
         {"id": 1, "status": "closed", "amount": 50},
         {"id": 2, "status": "closed", "amount": 40},
@@ -89,20 +101,20 @@ def scan(request: pytest.FixtureRequest) -> SourceScan:
         make(ColumnSchema, name="amount", dtype=LoomDtype.INT64),
     )
     if request.param == "mongo":
-        client = FakeMongoClient({"app": {_TABLE: rows}})
+        client = FakeMongoClient({"app": {table: rows}})
         reader = MongoSourceReader(client, "app")
-        collection = client["app"][_TABLE]
+        collection = client["app"][table]
 
-        mongo_source = FromMongo(_TABLE).with_schema(schema).batch_size(_BATCH_SIZE)
+        mongo_source = FromMongo(table).with_schema(schema).batch_size(_BATCH_SIZE)
 
         def read_mongo(limit: int | None) -> pl.LazyFrame:
             declaration = mongo_source if limit is None else mongo_source.limit(limit)
-            return reader.read(declaration._to_spec(_TABLE), None)
+            return reader.read(declaration._to_spec(table), None)
 
         def cursor_limits() -> tuple[int | None, ...]:
             return () if collection.cursor is None else (collection.cursor.limit_used,)
 
-        return SourceScan(read_mongo, cursor_limits, None)
+        return SourceScan(table, read_mongo, cursor_limits, None)
 
     serializer = TypeSerializer()
     dynamo_client = FakeDynamoDBClient(
@@ -110,17 +122,17 @@ def scan(request: pytest.FixtureRequest) -> SourceScan:
     )
     dynamo_reader = DynamoDBSourceReader(dynamo_client)
 
-    source = FromDynamoDB(_TABLE).with_schema(schema).batch_size(_BATCH_SIZE)
+    source = FromDynamoDB(table).with_schema(schema).batch_size(_BATCH_SIZE)
 
     def read_dynamo(limit: int | None) -> pl.LazyFrame:
         dynamo_client.scan_calls.clear()
         declaration = source if limit is None else source.limit(limit)
-        return dynamo_reader.read(declaration._to_spec(_TABLE), None)
+        return dynamo_reader.read(declaration._to_spec(table), None)
 
     def scan_limits() -> tuple[int | None, ...]:
         return tuple(call["Limit"] for call in dynamo_client.scan_calls)
 
-    return SourceScan(read_dynamo, scan_limits, _BATCH_SIZE)
+    return SourceScan(table, read_dynamo, scan_limits, _BATCH_SIZE)
 
 
 @pytest.fixture
@@ -166,7 +178,7 @@ def segmented_scan() -> SourceScan:
     def scan_limits() -> tuple[int | None, ...]:
         return tuple(call["Limit"] for call in client.scan_calls)
 
-    return SourceScan(read, scan_limits, 10)
+    return SourceScan(_TABLE, read, scan_limits, 10)
 
 
 class SegmentContention(NamedTuple):
