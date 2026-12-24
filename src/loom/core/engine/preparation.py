@@ -322,7 +322,7 @@ class ArgumentBinder:
         dependencies = call.inputs.dependencies
         repo = None if dependencies is None else dependencies.get(step.entity_type)
         if repo is None:
-            repo = self._repository(step.entity_type, dependencies, "LoadById")
+            repo = self._repository(step)
         value = step.value(call.bound)
         entity = await step.fetch(repo, value)
         return step.on_missing.answer(step.entity_type, value) if entity is None else entity
@@ -331,7 +331,7 @@ class ArgumentBinder:
         dependencies = call.inputs.dependencies
         repo = None if dependencies is None else dependencies.get(step.entity_type)
         if repo is None:
-            repo = self._repository(step.entity_type, dependencies, "Exists")
+            repo = self._repository(step)
         value = step.value(call.bound)
         exists_by = getattr(repo, "exists_by", None)
         if not callable(exists_by):
@@ -344,16 +344,24 @@ class ArgumentBinder:
             return True
         return bool(step.on_missing.answer(step.entity_type, value))
 
-    def _repository(
-        self, entity_type: type[Any], dependencies: dict[type[Any], Any] | None, marker: str
-    ) -> Any:
-        """The resolver's repository of *entity_type*, which the caller's dependencies lack."""
-        repo = None if self._repo_resolver is None else self._repo_resolver(entity_type)
-        if repo is not None:
-            return repo
-        if dependencies is None and self._repo_resolver is None:
-            raise InvalidUse(f"No dependencies provided for {marker}({entity_type.__name__})")
-        raise InvalidUse(f"No repository registered for entity type '{entity_type.__name__}'")
+    def _repository(self, step: LoadStep | ExistsStep) -> Any:
+        """The resolver's repository of the entity of *step*, which the caller's dependencies lack.
+
+        Raises:
+            InvalidUse: When there is no resolver, or it has none for the entity.
+        """
+        name = step.entity_type.__name__
+        if self._repo_resolver is None:
+            marker = step.spelling.removesuffix("()")
+            raise InvalidUse(
+                f"{marker}({name}) has no repository to read from. Pass "
+                f"dependencies={{{name}: repository}} to the executor or, in a UseCaseTest, "
+                f"call with_deps({name}, repository); with_main_repo does not serve it."
+            )
+        repo = self._repo_resolver(step.entity_type)
+        if repo is None:
+            raise InvalidUse(f"No repository registered for entity type '{name}'")
+        return repo
 
 
 def _combined(steps: tuple[Bind | None, ...]) -> Bind | None:
