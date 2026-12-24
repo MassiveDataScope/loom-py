@@ -36,7 +36,10 @@ class SnapshotShops(ETLStep[SalesParams]):
 
 
 class BuildDailySales(ETLStep[SalesParams]):
-    """Replace the days that arrived in this run; a day that did not arrive stays."""
+    """Replace the days that arrived in this run; a day that did not arrive stays.
+
+    Each load of ``raw.tickets`` brings complete days, all of the month of the run.
+    """
 
     tickets = (
         FromTable("raw.tickets")

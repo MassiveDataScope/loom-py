@@ -75,9 +75,11 @@ class TestBuildMonthlySales:
         runner.seed("mart.daily_sales", [february, (MARCH_1, "Madrid", 1.0)], DAILY)
         runner.run(BuildMonthlySales, SalesParams(run_date=FEBRUARY))
         runner.run(BuildMonthlySales, RUN)
+        before = runner.table("mart.monthly_sales").to_polars().select(MONTHLY).sort("month")
         runner.seed("mart.daily_sales", [february], DAILY)
 
         runner.run(BuildMonthlySales, RUN)
 
         sales = runner.table("mart.monthly_sales").to_polars().select(MONTHLY)
+        assert before.rows() == [(2026, 2, "Madrid", 7.0), (2026, 3, "Madrid", 1.0)]
         assert sales.rows() == [(2026, 2, "Madrid", 7.0)]

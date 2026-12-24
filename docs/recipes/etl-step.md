@@ -25,7 +25,7 @@ clears what the first one wrote. `replace_partitions` refuses a table that is no
 partitioned by its columns.
 
 A write to a missing table raises `SchemaNotFoundError` unless the configuration has
-`storage.missing_table_policy: create` or the target has
+`storage.missing_table_policy: create` or, with the default policy, the target has
 `schema_mode=SchemaMode.OVERWRITE`. Then `replace_partitions` creates it
 partitioned by its columns, and `replace_by` without partitions.
 
@@ -83,6 +83,9 @@ In `tests/conftest.py`:
   neither `result.merged` nor `runner.table(...)` applies.
 - `where` filters with loom's `col`, not with `pl.col`.
 
+- `replace_by` and `replace_partitions("day")` delete the stored rows of every day in
+  the batch, so the batch must bring those days complete. When a load brings only the
+  new rows of a day, read the whole day again or use `upsert`.
 - A table seeded with `delta_root` has no partitions, so `replace_partitions`
   refuses it: let a first run of the step create the table.
 - The runner seeds a `FromMongo` source by its attribute name, without
