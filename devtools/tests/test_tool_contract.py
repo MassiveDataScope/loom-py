@@ -257,8 +257,8 @@ TOOL_CONTRACT: dict[str, Any] = {
                     "type": "object",
                 },
                 "DocumentationSection": {
-                    "description": "A documentation section, whole, with links to the sections "
-                    "right under it.",
+                    "description": "A documentation section, whole; a long one links the "
+                    "sections right under it instead.",
                     "properties": {
                         "slug": {"title": "Slug", "type": "string"},
                         "page_title": {"title": "Page Title", "type": "string"},
@@ -383,8 +383,8 @@ TOOL_CONTRACT: dict[str, Any] = {
         "output": {
             "$defs": {
                 "DocumentationSection": {
-                    "description": "A documentation section, whole, with links to the sections "
-                    "right under it.",
+                    "description": "A documentation section, whole; a long one links the "
+                    "sections right under it instead.",
                     "properties": {
                         "slug": {"title": "Slug", "type": "string"},
                         "page_title": {"title": "Page Title", "type": "string"},

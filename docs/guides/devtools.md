@@ -88,7 +88,7 @@ claude plugin update loom@loom --scope project
 | `check` | The findings of `loom check --deploy` for the project, run afresh on every call; it needs Linux or macOS |
 | `explain_check` | The level, area, description and documentation of a deploy check |
 | `docs_search` | Sections of the documentation that match a query |
-| `docs_get` | A documentation section, whole, with links to the sections right under it |
+| `docs_get` | A documentation section with those below it, or links to them when they are too long together |
 | `upgrade_notes` | The breaking changes between two versions, and the migration guides to read with `docs_get` |
 | `api_search` | Public symbols by name or text |
 | `api_get` | The signature, docstring, module, required extra and relations of a public symbol, and the members a class defines itself |

@@ -12,6 +12,7 @@ import pytest
 
 from loom_devtools.index.reader import (
     EXCERPT_TOKENS,
+    WHOLE_SECTION_LIMIT,
     ChangeNote,
     CheckEntry,
     DevtoolsIndex,
@@ -408,8 +409,9 @@ class TestSymbol:
 
 class TestSection:
     @pytest.fixture
-    def guide(self, tmp_path: Path) -> DevtoolsIndex:
-        """A page whose sections skip a level, followed by another page."""
+    def guide(self, tmp_path: Path, request: pytest.FixtureRequest) -> DevtoolsIndex:
+        """A page whose sections skip a level, followed by another page; long by default."""
+        text = getattr(request, "param", "Text." * WHOLE_SECTION_LIMIT)
         docs = SmallIndex()
         for slug, level in [
             ("a.md#top", 1),
@@ -419,7 +421,7 @@ class TestSection:
             ("a.md#other", 2),
             ("b.md#next", 2),
         ]:
-            docs.add_section(slug, "A", slug.partition("#")[2], "Text.", level=level)
+            docs.add_section(slug, "A", slug.partition("#")[2], text, level=level)
         return DevtoolsIndex.open(docs.write(tmp_path / "index.db"))
 
     @pytest.mark.parametrize(
@@ -438,6 +440,13 @@ class TestSection:
 
         assert section is not None
         assert [link.slug for link in section.subsections] == subsections
+
+    @pytest.mark.parametrize("guide", ["Text."], indirect=True)
+    def test_a_short_one_holds_the_sections_below_it(self, guide: DevtoolsIndex) -> None:
+        section = guide.section("a.md#area")
+
+        assert section is not None
+        assert (section.body, section.subsections) == ("Text.\n\n### detail\n\nText.", ())
 
     def test_an_unknown_slug_finds_nothing(self, guide: DevtoolsIndex) -> None:
         assert guide.section("a.md#nowhere") is None

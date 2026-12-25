@@ -13,7 +13,7 @@ from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from importlib.resources import as_file, files
-from itertools import groupby
+from itertools import groupby, takewhile
 from operator import itemgetter
 from pathlib import Path
 from typing import Any, Final, Self, TypeAlias
@@ -42,6 +42,9 @@ RELATED_PER_KIND: Final = 20
 
 EXCERPT_TOKENS: Final = 24
 """The words of a documentation section a search match quotes."""
+
+WHOLE_SECTION_LIMIT: Final = 16_000
+"""The most characters of a section read with the sections below it in its body."""
 
 _PACKAGED_INDEX: Final = ("data", "loom-index.db")
 
@@ -435,9 +438,13 @@ class DevtoolsIndex:
         return tuple(DocMatch(*row) for row in rows)
 
     def section(self, slug: str) -> DocSection | None:
-        """The documentation section *slug*, whole, or ``None``."""
+        """The documentation section *slug*, or ``None``.
+
+        Its body holds the sections below it when all fit in ``WHOLE_SECTION_LIMIT``
+        characters; otherwise ``subsections`` links those right under it.
+        """
         with _IndexFile.connect(self.path) as index_file:
-            return index_file.section(slug)
+            return index_file.section(slug, whole_up_to=WHOLE_SECTION_LIMIT)
 
     def migration_guides_between(
         self, from_version: str, to_version: str | None = None
@@ -604,8 +611,12 @@ class _IndexFile:
             for kind, group in grouped
         )
 
-    def section(self, slug: str) -> DocSection | None:
-        """The section *slug* with links to its subsections, or ``None``."""
+    def section(self, slug: str, *, whole_up_to: int = 0) -> DocSection | None:
+        """The section *slug*, or ``None``.
+
+        Its body holds the sections below it when all fit in *whole_up_to*
+        characters; otherwise ``subsections`` links those right under it.
+        """
         found = self.first(
             f"SELECT id, level, page_title, heading, body FROM {DOC_SECTIONS_TABLE} WHERE slug = ?",
             (slug,),
@@ -613,26 +624,27 @@ class _IndexFile:
         if found is None:
             return None
         section_id, level, page_title, heading, body = found
-        subsections = self._subsections(slug, section_id, level)
-        return DocSection(slug, page_title, heading, body, subsections)
-
-    def _subsections(self, slug: str, section_id: int, level: int) -> tuple[SectionLink, ...]:
-        """The sections right under *slug*: those below it with no other section in between."""
-        page = slug.partition("#")[0]
-        following = self.rows(
-            f"SELECT slug, heading, level FROM {DOC_SECTIONS_TABLE} "
-            "WHERE id > ? AND substr(slug, 1, instr(slug, '#') - 1) = ? ORDER BY id",
-            (section_id, page),
-        )
+        whole = [body] if body else []
         links: list[SectionLink] = []
         shallowest: int | None = None
-        for each, heading, each_level in following:
-            if each_level <= level:
-                break
+        for each, each_heading, each_level, each_body in self._below(slug, section_id, level):
+            whole.append(f"{'#' * each_level} {each_heading}\n\n{each_body}".rstrip())
             if shallowest is None or each_level <= shallowest:
-                links.append(SectionLink(each, heading))
+                links.append(SectionLink(each, each_heading))
                 shallowest = each_level
-        return tuple(links)
+        whole_body = "\n\n".join(whole)
+        if len(whole_body) <= whole_up_to:
+            return DocSection(slug, page_title, heading, whole_body, ())
+        return DocSection(slug, page_title, heading, body, tuple(links))
+
+    def _below(self, slug: str, section_id: int, level: int) -> Iterator[tuple[str, str, int, str]]:
+        """Slug, heading, level and body of every section below *slug*, in page order."""
+        following = self.rows(
+            f"SELECT slug, heading, level, body FROM {DOC_SECTIONS_TABLE} "
+            "WHERE id > ? AND substr(slug, 1, instr(slug, '#') - 1) = ? ORDER BY id",
+            (section_id, slug.partition("#")[0]),
+        )
+        return takewhile(lambda section: section[2] > level, following)
 
 
 def _full_text_terms(query: str) -> tuple[str, ...]:
