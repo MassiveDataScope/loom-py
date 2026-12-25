@@ -35,8 +35,8 @@ from loom.etl.ports import (
     SourceReader,
     TargetWriter,
 )
+from loom.etl.ports._engines import ETLEngines
 from loom.etl.runner._agents import UnservedAgents
-from loom.etl.runner._engines import ETLEngines
 from loom.etl.runner.config_loader import ETLConfig, config_dir
 from loom.etl.storage._config import (
     StorageConfig,
@@ -44,6 +44,7 @@ from loom.etl.storage._config import (
     convert_storage_config,
     normalise_storage_section,
 )
+from loom.etl.storage._routing import TableRouting
 from loom.etl.temp import FsspecTempCleaner, TempCleaner, TempStore
 
 _log = logging.getLogger(__name__)
@@ -73,6 +74,8 @@ class ETLRunner:
         agents: Runner of the agents the steps' ``WithAgent`` declare.
             :meth:`run` checks every declaration against it before any step
             runs.
+        compiler: Compiler of the pipelines; one over *config_context* and
+            *agents* when omitted.
     """
 
     def __init__(
@@ -86,6 +89,7 @@ class ETLRunner:
         client_executor: ClientCommandExecutor | None = None,
         config_context: ConfigContext | None = None,
         agents: AgentBatchRunner | None = None,
+        compiler: ETLCompiler | None = None,
     ) -> None:
         self._executor = ETLExecutor(
             reader,
@@ -97,7 +101,7 @@ class ETLRunner:
             config_context=config_context,
             agents=agents,
         )
-        self._compiler = ETLCompiler(config_context=config_context, agents=agents)
+        self._compiler = compiler or ETLCompiler(config_context=config_context, agents=agents)
         self._temp_store = temp_store
 
     @classmethod
@@ -186,8 +190,20 @@ class ETLRunner:
         installed: InstalledEntryPoints,
     ) -> ETLRunner:
         """Wire the backends once the environment, logger and checks are settled."""
-        backends = ETLEngines(installed).load(engine).for_run(config, spark)
-        reader, writer = backends.io()
+        routing = TableRouting.from_routes(config.store_routes, config_context, installed)
+        etl_engine = ETLEngines(installed).load(engine)
+        backends = etl_engine.for_run(config, spark)
+        routed = (
+            routing.built(
+                {
+                    backend: connector.from_store
+                    for backend, connector in etl_engine.store_connectors.items()
+                }
+            )
+            if routing
+            else {}
+        )
+        reader, writer = backends.io(routed) if routed else backends.io()
         lineage = obs_config.lineage
         if lineage.enabled:
             lineage.validate()
@@ -220,6 +236,12 @@ class ETLRunner:
             client_executor=backends.client_executor(),
             config_context=config_context,
             agents=agents,
+            compiler=ETLCompiler(
+                config_context=config_context,
+                agents=agents,
+                routing=routing,
+                store_connectors=etl_engine.store_connectors if routing else None,
+            ),
         )
 
     @staticmethod

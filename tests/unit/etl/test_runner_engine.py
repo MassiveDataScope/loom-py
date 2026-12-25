@@ -16,8 +16,8 @@ from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.lineage._config import ETLObservabilityConfig, LineageConfig
 from loom.etl.pipeline import ETLPipeline
+from loom.etl.ports._engines import ETLEngines
 from loom.etl.runner import ETLRunner
-from loom.etl.runner._engines import ETLEngines
 from loom.etl.storage._config import StorageConfig, TempConfig
 from loom.testing import make
 from tests.unit.etl.doubles import RunDateIgnoredParams

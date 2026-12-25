@@ -177,7 +177,7 @@ class TempConfig(LoomFrozenStruct, frozen=True, forbid_unknown_fields=True):
 
 
 class TableRoute(LoomFrozenStruct, frozen=True, forbid_unknown_fields=True):
-    """Route one logical table name to catalog ref or physical path.
+    """Route one logical table name to a catalog ref, a physical path or a store.
 
     Args:
         name: Logical table name used by the pipeline (e.g. ``"sys.customers"``).
@@ -186,12 +186,15 @@ class TableRoute(LoomFrozenStruct, frozen=True, forbid_unknown_fields=True):
             * ``"schema.table"`` (uses ``catalog`` or ``default``)
         catalog: Catalog connection key used with 2-part refs.
         path: Physical Delta path route.
+        store: Name of the ``stores.<name>`` section that holds the table. The table
+            is not a Delta table then.
     """
 
     name: str
     ref: str = ""
     catalog: str = ""
     path: TablePathConfig | None = None
+    store: str = ""
 
     def validate(self, *, catalogs: dict[str, CatalogConnection], context: str) -> None:
         """Validate route syntax and exclusivity constraints."""
@@ -199,10 +202,9 @@ class TableRoute(LoomFrozenStruct, frozen=True, forbid_unknown_fields=True):
             raise ConfigError(f"storage.{context}.name must be a non-empty string")
 
         has_ref = bool(self.ref.strip())
-        has_path = self.path is not None
-        if has_ref == has_path:
+        if sum((has_ref, self.path is not None, bool(self.store.strip()))) != 1:
             raise ConfigError(
-                f"storage.{context} must define exactly one destination: 'ref' or 'path'"
+                f"storage.{context} must define exactly one destination: 'ref', 'path' or 'store'"
             )
 
         if has_ref and self.catalog and self.catalog not in catalogs:
@@ -212,7 +214,9 @@ class TableRoute(LoomFrozenStruct, frozen=True, forbid_unknown_fields=True):
             self.path.validate(context=f"{context}.path")
 
     def to_location(self, catalogs: Catalogs) -> TableLocation:
-        """The location of this route: its path, else its catalog table named through *catalogs*.
+        """The Delta location of this route: its path, else its catalog table.
+
+        A store route has none. The catalog table is named through *catalogs*.
 
         Raises:
             ConfigError: The catalog table cannot be placed (see
@@ -420,6 +424,11 @@ class StorageConfig(LoomFrozenStruct, frozen=True, forbid_unknown_fields=True):
     dynamodb: AwsClientConfig | None = None
     audit: AuditConfig = AuditConfig()
     maintenance: MaintenanceConfig = MaintenanceConfig()
+
+    @property
+    def store_routes(self) -> dict[str, str]:
+        """The store of each table routed to one, by logical table name."""
+        return {route.name: route.store for route in self.tables if route.store}
 
     def validate(self, engine: StorageEngine | None = None) -> None:
         """Validate structural constraints, option dictionaries and every table location.

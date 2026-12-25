@@ -78,6 +78,27 @@ class ETLErrorCode(IssueCode):
         "UNKNOWN_TARGET_TABLE",
         Template("{component}: target references unknown table '{table_ref}'"),
     )
+    STORE_WITHOUT_CONNECTOR = (
+        "STORE_WITHOUT_CONNECTOR",
+        Template(
+            "{component}: table '{table_ref}' is routed to store '{store}', and the engine of "
+            "the run has no connector for backend '{backend}'"
+        ),
+    )
+    STORE_ROW_SCOPED = (
+        "STORE_ROW_SCOPED",
+        Template(
+            "{component}: table '{table_ref}' is routed to store '{store}' and its model is "
+            "RowScoped, which the ETL does not read or write yet"
+        ),
+    )
+    STORE_WRITE_UNSUPPORTED = (
+        "STORE_WRITE_UNSUPPORTED",
+        Template(
+            "{component}: table '{table_ref}' is routed to store '{store}', which does not "
+            "accept this write; the ETL only reads it"
+        ),
+    )
     TEMP_NOT_PRODUCED = (
         "TEMP_NOT_PRODUCED",
         Template(

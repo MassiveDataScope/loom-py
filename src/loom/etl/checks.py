@@ -14,9 +14,12 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, Final, cast
 
 from loom.core.checks import CheckSet, Finding
+from loom.core.config import ConfigError
 from loom.core.config.keys import ConfigSection
 from loom.etl.compiler import ETLCompilationError, ETLCompiler
 from loom.etl.pipeline import ETLPipeline
+from loom.etl.ports._engines import ETLEngines
+from loom.etl.storage._routing import TableRouting
 
 if TYPE_CHECKING:
     from loom.core.checks import CheckRun
@@ -28,6 +31,7 @@ NO_PIPELINE_CHECK: Final = "loom.etl.W001"
 """Id of the check warning that no pipeline was discovered."""
 
 _PACKAGES_KEY: Final = f"{ConfigSection.APP}.packages"
+_ENGINE_KEY: Final = f"{ConfigSection.STORAGE}.engine"
 
 
 def _discovered_pipelines(run: CheckRun) -> tuple[type[ETLPipeline[Any]], ...]:
@@ -48,8 +52,19 @@ CHECKS: Final = CheckSet(prepare=_discovered_pipelines)
 
 @CHECKS.register_run_check(BROKEN_PIPELINE_CHECK)
 def _broken_pipelines(run: CheckRun) -> Finding | None:
-    """Return a finding naming every pipeline that does not compile, with its first error."""
-    compiler = ETLCompiler()
+    """Return a finding naming every pipeline that does not compile, with its first error.
+
+    The engine of ``storage.engine`` is loaded only when a table is routed to a store.
+    """
+    try:
+        routing = TableRouting.from_config(run.config, run.installed)
+        connectors = None
+        if routing:
+            engine = run.config.section_or_default(_ENGINE_KEY, str, "polars")
+            connectors = ETLEngines(run.installed).load(engine).store_connectors
+    except ConfigError as exc:
+        return Finding(message=str(exc), hint="fix the route; the run would be refused at launch.")
+    compiler = ETLCompiler(routing=routing, store_connectors=connectors)
     errors: list[str] = []
     for pipeline in cast("tuple[type[ETLPipeline[Any]], ...]", run.prepared_for(CHECKS)):
         try:

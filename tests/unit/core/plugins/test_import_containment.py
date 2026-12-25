@@ -41,6 +41,6 @@ class TestPluginImportContainment:
 
     def test_importing_the_provider_loader_does_not_pull_in_rest_or_pydantic(self) -> None:
         """Importing the ETL provider loader must not pull in REST-only modules."""
-        imported = import_delta("loom.etl.runner._engines")
+        imported = import_delta("loom.etl.ports._engines")
 
         assert imported.under(*_FORBIDDEN) == frozenset()

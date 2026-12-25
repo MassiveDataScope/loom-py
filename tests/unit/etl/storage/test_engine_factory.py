@@ -22,7 +22,7 @@ from loom.etl.engines.spark.engine import SparkETLEngine  # noqa: E402
 from loom.etl.event import ETLEvent, ETLKey  # noqa: E402
 from loom.etl.lineage._config import LineageConfig  # noqa: E402
 from loom.etl.lineage._records import EventName, PipelineRunRecord, RunStatus  # noqa: E402
-from loom.etl.runner._engines import ETLEngines  # noqa: E402
+from loom.etl.ports._engines import ETLEngines  # noqa: E402
 from loom.etl.storage._config import (  # noqa: E402
     CatalogConnection,
     StorageConfig,

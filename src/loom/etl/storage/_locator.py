@@ -27,6 +27,7 @@ class StorageLocator:
         fallback: Where a table with no route lives: under this root
             (``raw.orders`` is ``<root>/raw/orders``), or in these catalogs.
         routes: The location of each routed table, by logical name.
+        stores: The store of each table that has no Delta location, by logical name.
     """
 
     def __init__(
@@ -34,9 +35,11 @@ class StorageLocator:
         fallback: PathLocation | Catalogs,
         *,
         routes: Mapping[str, TableLocation] | None = None,
+        stores: Mapping[str, str] | None = None,
     ) -> None:
         self._fallback = fallback
         self._routes = dict(routes or {})
+        self._stores = dict(stores or {})
 
     @classmethod
     def from_config(cls, config: StorageConfig, engine: StorageEngine) -> StorageLocator:
@@ -54,16 +57,27 @@ class StorageLocator:
         default_path = config.defaults.table_path
         return cls(
             default_path.to_location() if default_path is not None else catalogs,
-            routes={route.name: route.to_location(catalogs) for route in config.tables},
+            routes={
+                route.name: route.to_location(catalogs)
+                for route in config.tables
+                if not route.store
+            },
+            stores=config.store_routes,
         )
 
     def locate_table(self, ref: TableRef) -> TableLocation:
         """Where table *ref* lives: its route, else under the root, else in the catalog.
 
         Raises:
+            InvalidUse: *ref* is routed to a store.
             UnplacedTableError: Nothing places *ref* for Polars.
             ConfigError: The catalog of *ref* declares no credentials for Polars.
         """
+        if (store := self._stores.get(ref.ref)) is not None:
+            raise InvalidUse(
+                f"Table {ref.ref!r} is routed to the store {store!r} by storage.tables, "
+                "so it has no Delta location."
+            )
         route = self._routes.get(ref.ref)
         if route is not None:
             return route
@@ -75,7 +89,8 @@ class StorageLocator:
         """The path table *ref* lives at, for a reader that opens Delta tables by path.
 
         Raises:
-            InvalidUse: *ref* is a catalog table a Spark session opens by name.
+            InvalidUse: *ref* is a catalog table a Spark session opens by name, or
+                is routed to a store.
             UnplacedTableError: Nothing places *ref* for Polars.
             ConfigError: The catalog of *ref* declares no credentials for Polars.
         """

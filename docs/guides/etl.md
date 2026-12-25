@@ -14,6 +14,8 @@ Choose one backend:
 pip install "loom-kernel[etl-polars]"
 # or
 pip install "loom-kernel[etl-spark]"
+# and, to read Postgres tables with Polars
+pip install "loom-kernel[etl-polars,etl-postgres]"
 ```
 
 The `etl-spark` and `pyspark` extras install PySpark and delta-spark only on
@@ -114,7 +116,8 @@ class ReportPipeline(ETLPipeline[DailyParams]):
 `StorageLocator` reads `storage:` once and places each logical table:
 
 1. its `storage.tables` entry: a `path:` is the table's URI; a `ref:` is a
-   catalog table;
+   catalog table; a `store:` is a table of a database (see
+   [Tables in Postgres](#tables-in-postgres)), which has no Delta location;
 2. else its path under `storage.defaults.table_path` (`raw.orders` is
    `<uri>/raw/orders`);
 3. else the catalog table named by the ref.
@@ -140,6 +143,44 @@ run: Spark when the runner is given a Spark session, else `storage.engine`.
 Maintenance opens path tables with delta-rs. A table Spark reads from a catalog
 by name is skipped under `missing_table_policy="skip"` and refused under
 `"error"`.
+
+## Tables in Postgres
+
+A `storage.tables` entry with `store:` names the `stores.<name>` section that
+holds the table. A step reads it with the same `FromTable`, and `.where()` and
+`.columns()` run in Postgres:
+
+```yaml
+secrets:
+  shop_url: ...
+stores:
+  default: { backend: sqlalchemy, url: "${secrets:shop_url}" }  # postgresql+asyncpg://...
+storage:
+  tables:
+    - { name: order, store: default }   # without `store`, Delta
+```
+
+```python
+orders = FromTable(Order).where(col("total") > params.minimum).columns("id", "total")
+```
+
+- Polars only, and read-only: a write to a routed table, a Spark run, or a
+  `RowScoped` model is refused when the pipeline is compiled, so `loom check`
+  reports it without opening a connection.
+- The table is the model's `__tablename__`, or the reference, resolved by the
+  `search_path` of the store's login role, as the repository resolves it.
+- With a model or a schema, its columns are read; else every column, or the
+  ones `.columns()` names.
+- Each read is one read-only transaction with `row_security = off`: it fails
+  rather than returning the rows a row-level security policy leaves.
+- `numeric(p, s)` is a `Decimal`; an unbounded `numeric` stays text. `uuid`,
+  `json`, `jsonb`, `inet` and the other types Arrow lacks are read as text, and
+  `jsonb` is decoded into the struct or list the model declares. An `interval`
+  column is refused.
+- `where` compares text by code point, as Polars does, and refuses a nested field.
+- The connection takes the section's `url`, `username`, `password`,
+  `connect_timeout` and `read_timeout`, and the `connect_args` libpq also has
+  (`ssl` as `sslmode`); any other key is refused.
 
 ## File aliases (FileLocator)
 

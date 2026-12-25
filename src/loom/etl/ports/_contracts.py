@@ -15,18 +15,21 @@ domain types already loads ``loom.etl.temp`` (through
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Any, ClassVar, Protocol, Self, runtime_checkable
 
+from loom.core.errors import InvalidUse
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.source import SourceSpec
 from loom.etl.declarative.target import TargetSpec
 from loom.etl.schema._schema import ColumnSchema
 
 if TYPE_CHECKING:
+    from loom.core.stores.catalog import StoreSpec
     from loom.etl.lineage._config import LineageConfig
     from loom.etl.lineage._records import WriteContext
     from loom.etl.lineage.sinks import LineageWriter
@@ -221,10 +224,23 @@ class StoreConnector(ABC):
     Asking a connector builds no client and does no I/O.
 
     Attributes:
-        backend: Name of the store, the ``kind`` of the specs that name it.
+        backend: Name of the store, the ``kind`` of the specs that name it, or the
+            backend of the ``stores`` section it is built from.
+        write_modes: Target specs a store routed by ``storage.tables`` accepts; empty
+            means read-only. It is a class attribute, read without building the connector.
     """
 
     backend: str
+    write_modes: ClassVar[frozenset[type[TargetSpec]]] = frozenset()
+
+    @classmethod
+    def from_store(cls, spec: StoreSpec) -> Self:
+        """Build the connector of the ``stores`` section *spec*, opening no connection.
+
+        Raises:
+            InvalidUse: When the connector serves no ``storage.tables`` route.
+        """
+        raise InvalidUse(f"{cls.__name__} serves no storage.tables route, asked for {spec.path}.")
 
     @property
     @abstractmethod
@@ -369,8 +385,14 @@ class AgentBatchRunner(Protocol):
 class RunBackends(Protocol):
     """What one ETL engine builds for one run, bound to its storage config."""
 
-    def io(self) -> tuple[SourceReader, TargetWriter]:
-        """Build the reader and writer of the run."""
+    def io(
+        self, routed: Mapping[str, StoreConnector] = MappingProxyType({})
+    ) -> tuple[SourceReader, TargetWriter]:
+        """Build the reader and writer of the run.
+
+        Args:
+            routed: Connector of each table routed to a store, by logical table name.
+        """
         ...
 
     def lineage_writer(self, lineage: LineageConfig) -> LineageWriter:
@@ -393,7 +415,14 @@ class RunBackends(Protocol):
 
 @runtime_checkable
 class ETLEngine(Protocol):
-    """An ETL engine plugin of the ``loom.etl.engines`` entry point group."""
+    """An ETL engine plugin of the ``loom.etl.engines`` entry point group.
+
+    Attributes:
+        store_connectors: The connector the engine has for each store backend a
+            ``storage.tables`` route may name.
+    """
+
+    store_connectors: ClassVar[Mapping[str, type[StoreConnector]]]
 
     def for_run(self, storage: StorageConfig, spark: Any = None) -> RunBackends:
         """Bind the engine to one run.
