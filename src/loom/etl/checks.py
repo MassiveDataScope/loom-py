@@ -5,9 +5,8 @@ launch does, and reports each one that does not compile. ``loom.etl.W001``
 warns when a configuration with a ``storage`` section discovers no pipeline, so
 an unchecked project does not look like a clean one.
 
-They open no connection. The values of ``FromConfig``, the agents of
-``WithAgent`` and the tables of the catalog are validated at launch, where the
-configuration resolves.
+They open no connection. The values of ``FromConfig`` and the agents of
+``WithAgent`` are validated at launch, where the configuration resolves.
 """
 
 from __future__ import annotations
@@ -32,12 +31,13 @@ _PACKAGES_KEY: Final = f"{ConfigSection.APP}.packages"
 
 
 def _discovered_pipelines(run: CheckRun) -> tuple[type[ETLPipeline[Any]], ...]:
-    """The discovered pipelines; a base others extend, with no process of its own, is not one."""
-    return tuple(
-        found
-        for found in run.discovered.classes
-        if issubclass(found, ETLPipeline) and (found.processes or not found.__subclasses__())
-    )
+    """The discovered pipelines, without the bases.
+
+    A base declares no process and another discovered pipeline extends it.
+    """
+    found = [cls for cls in run.discovered.classes if issubclass(cls, ETLPipeline)]
+    extended = {base for cls in found for base in cls.__mro__[1:]}
+    return tuple(cls for cls in found if cls.processes or cls not in extended)
 
 
 CHECKS: Final = CheckSet(prepare=_discovered_pipelines)
