@@ -15,7 +15,7 @@ from typing import Any, ClassVar
 from loom.core.expr.nodes import (
     ExprNode,
 )
-from loom.core.model.introspection import ModelKeys
+from loom.core.model.introspection import ModelConstraints, ModelKeys
 from loom.core.schema import SchemaMode
 from loom.etl.declarative._declared_table import ModelBoundSpec
 from loom.etl.declarative.expr._params import ParamExpr
@@ -39,8 +39,7 @@ class TableTargetSpec(ModelBoundSpec):
     @property
     def model_partitions(self) -> tuple[str, ...]:
         """The partition columns the model declares, ``()`` without a model."""
-        table = self.model_table
-        return () if table is None else table.partitions
+        return () if self.model is None else ModelConstraints(self.model).partition_columns()
 
     @property
     def created_partitions(self) -> tuple[str, ...]:

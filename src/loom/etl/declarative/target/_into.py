@@ -175,13 +175,16 @@ class IntoTable:
           from the frame and replaces the rows equal to one of them. A model
           target may leave the columns out to take its ``__partition_by__``.
         * ``replace_partitions(values={"year": params.run_date.year})``
-          replaces the one partition *values* names: each value is resolved
+          replaces every partition matching *values*: each value is resolved
           against the run params and the writer replaces the rows matching
-          all of them, a null value matching the null partition.
+          all of them, a null value matching the null partition. Naming only
+          the year of a table partitioned by year and month replaces the
+          whole year.
 
         Either way the table must be physically partitioned by every named
-        column; the write refuses otherwise, and a missing table is created
-        partitioned by them.  To replace rows by the values of columns the
+        column; the write refuses otherwise. A missing table is created
+        partitioned by the model's ``__partition_by__``, else by the named
+        columns.  To replace rows by the values of columns the
         table is not partitioned by, use :meth:`replace_by`.
 
         Args:
@@ -189,7 +192,7 @@ class IntoTable:
                          replaced partitions.
             values:      Partition column name →
                          :class:`~loom.etl.declarative.expr._params.ParamExpr`,
-                         naming the one replaced partition.
+                         naming the replaced partitions.
             schema_mode: Schema evolution strategy.
             streaming:   When ``True`` the column form spools the frame and
                          writes it as a stream, bounding peak memory.

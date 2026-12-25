@@ -311,6 +311,23 @@ class TestModelPartitions:
 
         assert [row["visit_id"] for row in engine.stored(_VISIT)] == ["a"]
 
+    @pytest.mark.parametrize(
+        "target",
+        [
+            pytest.param(IntoTable(Visit).upsert(), id="upsert"),
+            pytest.param(IntoTable(Visit).update(), id="update"),
+        ],
+    )
+    def test_a_merge_moves_a_row_to_another_partition(
+        self, engine: ModelEngine, visits: VisitColumns, target: IntoTable
+    ) -> None:
+        engine.seed(_VISIT, visits(("a", 2026, "us")), _VISIT_SCHEMA, ("year", "region"))
+        frame = engine.frame(visits(("a", 2026, "eu")), _VISIT_SCHEMA)
+
+        engine.writer.write(frame, target._to_spec(), None)
+
+        assert [(row["visit_id"], row["region"]) for row in engine.stored(_VISIT)] == [("a", "eu")]
+
     def test_the_order_of_the_stored_partitions_is_irrelevant(
         self, engine: ModelEngine, visits: VisitColumns
     ) -> None:
