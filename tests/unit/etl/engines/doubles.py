@@ -247,7 +247,7 @@ class StubConnector(StoreConnector):
 
     def __init__(self, backend: str) -> None:
         self.backend = backend
-        self.reads: list[Any] = []
+        self.reads: list[tuple[Any, Any]] = []
         self.writes: list[tuple[Any, ...]] = []
 
     def reader(self) -> SourceReader:
@@ -257,7 +257,7 @@ class StubConnector(StoreConnector):
         return self
 
     def read(self, spec: Any, params_instance: Any, /) -> pl.LazyFrame:
-        self.reads.append(spec)
+        self.reads.append((spec, params_instance))
         return pl.LazyFrame({"id": [1]})
 
     def write(

@@ -229,6 +229,10 @@ class StoreConnector(ABC):
     def reader(self) -> SourceReader:
         """Return the reader of the store."""
 
+    def streaming_reader(self) -> StreamingSourceReader | None:
+        """Return the memory-bounded reader, ``None`` when the store cannot stream."""
+        return None
+
     def writer(self) -> TargetWriter:
         """Return the writer of the store.
 

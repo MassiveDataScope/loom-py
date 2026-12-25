@@ -16,6 +16,9 @@ from loom.etl.declarative.target import IntoFile, IntoTable
 from loom.etl.declarative.target._clickhouse import IntoClickHouse
 from loom.etl.engines._store_connectors import StoreConnectors
 from loom.etl.engines.polars._connectors import MongoConnector
+from loom.etl.engines.polars._file_reader import PolarsFileReader
+from loom.etl.engines.polars._reader import PolarsSourceReader
+from loom.etl.lineage._records import WriteContext
 from tests.unit.etl.engines.doubles import StubConnector, lake_reader
 
 from .conftest import RecordingAwsClients, RecordingClickHouse, Stores
@@ -36,9 +39,10 @@ class TestStoreRouting:
     ) -> None:
         spec = source._to_spec("orders")
 
-        stores.connectors.of(spec).reader().read(spec, None)
+        PolarsSourceReader(stores.connectors, PolarsFileReader()).read(spec, "params")
 
-        assert [name for name, stub in stores.stubs.items() if stub.reads] == [store]
+        reads = {name: stub.reads for name, stub in stores.stubs.items() if stub.reads}
+        assert reads == {store: [(spec, "params")]}
 
     @pytest.mark.parametrize(
         ("target", "store"),
@@ -53,9 +57,11 @@ class TestStoreRouting:
     ) -> None:
         spec = target._to_spec()
 
-        stores.connectors.write("frame", spec, "params", streaming=True, write_ctx=None)
+        context = WriteContext(run_id="r1", step="Load", attempt=1)
 
-        assert stores.stubs[store].writes == [("frame", spec, "params", True, None)]
+        stores.connectors.write("frame", spec, "params", streaming=True, write_ctx=context)
+
+        assert stores.stubs[store].writes == [("frame", spec, "params", True, context)]
 
     def test_two_connectors_of_one_store_are_refused(self) -> None:
         first, second, third = (StubConnector(name) for name in ("delta", "mongo", "mongo"))
@@ -71,15 +77,16 @@ class TestStoreRefusals:
         with pytest.raises(InvalidUse, match="The mongo store is read-only."):
             connector.writer()
 
-    def test_a_store_that_cannot_stream_is_never_read_instead(self, tmp_path: Path) -> None:
-        mongo = StubConnector("mongo")
-        reader = lake_reader(tmp_path, mongo)
-        spec = FromMongo("orders")._to_spec("orders")
+    def test_a_store_that_cannot_stream_is_refused_without_opening_its_client(
+        self, tmp_path: Path, aws_clients: RecordingAwsClients
+    ) -> None:
+        reader = lake_reader(tmp_path, aws_clients.connector())
+        spec = FromDynamoDB("orders")._to_spec("orders")
 
         with pytest.raises(InvalidType, match="does not support streaming"):
             reader.read_streaming(spec, None)
 
-        assert mongo.reads == []
+        assert aws_clients.requests == []
 
 
 class TestClientOnFirstUse:

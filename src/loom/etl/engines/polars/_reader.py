@@ -9,7 +9,7 @@ import polars as pl
 from loom.core.errors import InvalidType
 from loom.etl.declarative.source import FileSourceSpec, SourceSpec
 from loom.etl.engines._store_connectors import StoreConnectors
-from loom.etl.ports import SourceReader, StreamingSourceReader
+from loom.etl.ports import SourceReader
 
 from ._file_reader import PolarsFileReader
 
@@ -44,13 +44,12 @@ class PolarsSourceReader(SourceReader):
             Lazy frame whose ``collect(engine="streaming")`` is memory-bounded.
 
         Raises:
-            InvalidType: When the reader of the store of *spec* cannot stream.
+            InvalidType: When the store of *spec* cannot stream.
         """
-        reader = self._connectors.of(spec).reader()
-        if not isinstance(reader, StreamingSourceReader):
+        reader = self._connectors.of(spec).streaming_reader()
+        if reader is None:
             raise InvalidType(
-                f"PolarsSourceReader does not support streaming for source kind "
-                f"{spec.kind!r}. Streaming is only available for ClickHouse sources."
+                f"PolarsSourceReader does not support streaming for source kind {spec.kind!r}."
             )
         frame: pl.LazyFrame = reader.read_streaming(spec, params_instance)
         return frame

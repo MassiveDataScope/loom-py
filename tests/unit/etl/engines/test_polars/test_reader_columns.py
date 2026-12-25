@@ -14,7 +14,6 @@ from deltalake import write_deltalake
 from loom.etl.declarative._format import Format
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.source import FileSourceSpec, FromFile, FromTable, TableSourceSpec
-from loom.etl.engines.polars._reader import PolarsSourceReader
 from tests.unit.etl.engines.doubles import lake_reader, table_path
 
 # ---------------------------------------------------------------------------
@@ -27,10 +26,6 @@ def _seed_delta(root: Path, ref: str, data: pl.DataFrame) -> Path:
     path.mkdir(parents=True, exist_ok=True)
     write_deltalake(str(path), data, mode="overwrite")
     return path
-
-
-def _reader(root: Path) -> PolarsSourceReader:
-    return lake_reader(root)
 
 
 def _table_spec(ref: str, columns: tuple[str, ...] = ()) -> TableSourceSpec:
@@ -47,7 +42,7 @@ class TestReaderColumnProjection:
         _seed_delta(tmp_path, "raw.orders", data)
 
         spec = _table_spec("raw.orders")
-        result = _reader(tmp_path).read(spec, None).collect()
+        result = lake_reader(tmp_path).read(spec, None).collect()
 
         assert set(result.columns) == {"id", "name", "amount"}
 
@@ -56,7 +51,7 @@ class TestReaderColumnProjection:
         _seed_delta(tmp_path, "raw.orders", data)
 
         spec = _table_spec("raw.orders", columns=("id", "amount"))
-        result = _reader(tmp_path).read(spec, None).collect()
+        result = lake_reader(tmp_path).read(spec, None).collect()
 
         assert set(result.columns) == {"id", "amount"}
         assert "name" not in result.columns
@@ -66,7 +61,7 @@ class TestReaderColumnProjection:
         _seed_delta(tmp_path, "raw.metrics", data)
 
         spec = _table_spec("raw.metrics", columns=("id",))
-        result = _reader(tmp_path).read(spec, None).collect()
+        result = lake_reader(tmp_path).read(spec, None).collect()
 
         assert result.columns == ["id"]
 
@@ -75,7 +70,7 @@ class TestReaderColumnProjection:
         _seed_delta(tmp_path, "raw.events", data)
 
         spec = _table_spec("raw.events", columns=("id", "x"))
-        result = _reader(tmp_path).read(spec, None).collect()
+        result = lake_reader(tmp_path).read(spec, None).collect()
 
         assert len(result) == 3
         assert result["id"].to_list() == [1, 2, 3]
@@ -102,7 +97,7 @@ class TestReaderColumnProjection:
             predicates=(pred,),
             columns=("id", "amount"),
         )
-        result = _reader(tmp_path).read(spec, None).collect()
+        result = lake_reader(tmp_path).read(spec, None).collect()
 
         assert set(result.columns) == {"id", "amount"}
         assert result["id"].to_list() == [2, 3]
@@ -151,7 +146,7 @@ class TestFromFileColumns:
         spec = FileSourceSpec(
             alias="data", path=str(path), format=Format.PARQUET, columns=("id", "value")
         )
-        result = _reader(tmp_path).read(spec, None).collect()
+        result = lake_reader(tmp_path).read(spec, None).collect()
 
         assert set(result.columns) == {"id", "value"}
         assert "name" not in result.columns

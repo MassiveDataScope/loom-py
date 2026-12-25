@@ -98,7 +98,7 @@ class TestPolarsDeltaReader:
         reader = lake_reader(tmp_path, clickhouse)
         result = reader.read(spec, None).collect()
 
-        assert clickhouse.reads == [spec]
+        assert clickhouse.reads == [(spec, None)]
         assert result.columns == ["id"]
 
 

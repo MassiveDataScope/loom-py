@@ -15,7 +15,7 @@ from loom.etl.engines.polars.sources._clickhouse import ClickHouseSourceReader
 from loom.etl.engines.polars.sources._dynamodb import DynamoDBSourceReader
 from loom.etl.engines.polars.sources._mongo import MongoSourceReader
 from loom.etl.engines.polars.targets._clickhouse import ClickHouseTargetWriter
-from loom.etl.ports import SourceReader, StoreConnector, TargetWriter
+from loom.etl.ports import SourceReader, StoreConnector, StreamingSourceReader, TargetWriter
 
 
 class _OnFirstUse[BuiltT]:
@@ -73,6 +73,9 @@ class ClickHouseConnector(StoreConnector):
         self._writer = _OnFirstUse(partial(ClickHouseTargetWriter, connection=connection))
 
     def reader(self) -> SourceReader:
+        return self._reader
+
+    def streaming_reader(self) -> StreamingSourceReader:
         return self._reader
 
     def writer(self) -> TargetWriter:
