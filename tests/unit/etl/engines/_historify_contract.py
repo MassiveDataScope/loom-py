@@ -297,6 +297,40 @@ _LOG_COLLAPSE_CASES = [
 ]
 
 
+_SCOPED_SPEC = HistorifySpec(
+    table_ref=TableRef("dim_scoped"),
+    keys=("country", "id"),
+    effective_date="day",
+    mode=HistorifyInputMode.LOG,
+    track=("state",),
+    delete_marker="gone",
+    partition_scope=("country",),
+    schema_mode=SchemaMode.STRICT,
+)
+
+
+_EMPTIED_PARTITION_CASES = [
+    pytest.param(
+        [("ES", 10, "a", False), ("FR", 10, "a", False)],
+        [("ES", 10, "a", True)],
+        [("FR", "a", 10, None)],
+        id="only_partition_of_the_batch",
+    ),
+    pytest.param(
+        [("ES", 10, "a", False), ("FR", 10, "a", False)],
+        [("ES", 10, "a", True), ("FR", 12, "b", False)],
+        [("FR", "a", 10, 11), ("FR", "b", 12, None)],
+        id="beside_an_updated_partition",
+    ),
+    pytest.param(
+        [(None, 10, "a", False), ("FR", 10, "a", False)],
+        [(None, 10, "a", True), ("FR", 10, "a", False)],
+        [("FR", "a", 10, None)],
+        id="null_partition",
+    ),
+]
+
+
 # ---------------------------------------------------------------------------
 # Abstract behavioral contract
 # ---------------------------------------------------------------------------
@@ -1824,6 +1858,35 @@ class HistorifyContractTests:
         assert self._replacement_vectors(root, read_table) == expected
         self._write_batches(writer, make_frame, spec, batch)
         assert self._replacement_vectors(root, read_table) == expected
+
+    @pytest.mark.parametrize(("seed", "batch", "expected"), _EMPTIED_PARTITION_CASES)
+    def test_log_delete_marker_empties_a_scoped_partition(
+        self,
+        writer: Any,
+        root: Path,
+        make_frame: Callable,
+        read_table: Callable,
+        seed: list[tuple[Any, ...]],
+        batch: list[tuple[Any, ...]],
+        expected: list[tuple[Any, ...]],
+    ) -> None:
+        batches = (
+            [
+                {"country": c, "id": 1, "state": state, "day": date(2026, 1, day), "gone": gone}
+                for c, day, state, gone in events
+            ]
+            for events in (seed, batch)
+        )
+        self._write_batches(writer, make_frame, _SCOPED_SPEC, *batches)
+        rows = [
+            (r["country"], r["id"], r["state"], r["valid_from"], r["valid_to"])
+            for r in read_table(self._uri(root, "dim_scoped"))
+        ]
+        stored = [
+            (c, 1, state, date(2026, 1, start), end and date(2026, 1, end))
+            for c, state, start, end in expected
+        ]
+        assert sorted(rows, key=str) == sorted(stored, key=str)
 
     # ------------------------------------------------------------------
     # Overwrite columns

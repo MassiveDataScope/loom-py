@@ -443,12 +443,22 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
         mode: str,
     ) -> None:
         """Replace the rows whose values of *columns* appear in the frame, nulls included."""
-        frame = prepared.frame
-        rows = self._distinct_rows(frame, columns)
+        rows = self._distinct_rows(prepared.frame, columns)
+        self._replace_rows(prepared, rows, columns, mode=mode)
+
+    def _replace_rows(
+        self,
+        prepared: _PreparedWrite[WriteFrameT, PhysicalTableT],
+        rows: list[dict[str, Any]],
+        columns: tuple[str, ...],
+        *,
+        mode: str,
+    ) -> None:
+        """Replace the stored rows matching the *columns* of *rows* with the prepared frame."""
         predicate = self._rows_predicate(rows, columns, prepared.table.ref)
         if predicate is not None:
             self._replace_where(
-                prepared.with_frame(self._order_for_replace(frame, columns)),
+                prepared.with_frame(self._order_for_replace(prepared.frame, columns)),
                 predicate=predicate,
                 mode=mode,
             )
@@ -622,6 +632,11 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
         table.refresh()
         existing = self._read_existing_data(table, materialized, spec) if table.exists() else None
         result, report = self._rebuild_history(materialized, existing, spec, params_instance)
+        read_partitions = (
+            self._distinct_rows(existing, spec.partition_scope)
+            if existing is not None and spec.partition_scope
+            else []
+        )
         del existing
         if report is not None:
             _log.warning(
@@ -631,7 +646,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
                     ETLKey.RERUN_DATES: [str(d) for d in report.dates_requiring_rerun],
                 },
             )
-        self._write_history(self._align(result, table, spec), table, spec)
+        self._write_history(self._align(result, table, spec), table, spec, read_partitions)
         return report
 
     def _rebuild_history(
@@ -645,20 +660,34 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
         return scd2_transform(self._historify_ops(), frame, existing, spec, params_instance)
 
     def _write_history(
-        self, result: WriteFrameT, table: PhysicalTableT, spec: HistorifySpec
+        self,
+        result: WriteFrameT,
+        table: PhysicalTableT,
+        spec: HistorifySpec,
+        read_partitions: list[dict[str, Any]],
     ) -> None:
         """Write rebuilt history: create the absent table, or replace the existing content.
 
         An existing table is written on the snapshot its history was read from.
+        With ``partition_scope`` it replaces the partitions of *result* and *read_partitions*.
+
+        Args:
+            read_partitions: Distinct ``partition_scope`` values of the history
+                             read, in the table's types.
         """
         if not table.exists():
             self._create(result, table, partitions=spec.partition_scope or ())
             return
         prepared = _PreparedWrite(frame=result, table=table, schema_mode=spec.schema_mode)
-        if spec.partition_scope:
-            self._replace_rows_of(prepared, spec.partition_scope, mode=spec.method)
-        else:
+        scope = spec.partition_scope
+        if not scope:
             self._replace(prepared)
+            return
+        touched = {
+            tuple(row[column] for column in scope): row
+            for row in (*self._distinct_rows(result, scope), *read_partitions)
+        }
+        self._replace_rows(prepared, list(touched.values()), scope, mode=spec.method)
 
     def _apply_audit_columns(
         self,
