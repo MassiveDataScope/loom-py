@@ -45,9 +45,10 @@ Project setup, once per project: the `pyproject.toml` and `tests/conftest.py` of
 
 **What usually goes wrong**
 
-- `code_path` is the directory that holds the package, relative to `config/`, and `src`
-  by default: `..` for `app/` at the root of the project, `../src` for `src/app/`.
-  `Cannot import discovered module 'app'` means that it points elsewhere.
+- `code_path` is the directory that holds the package, relative to that of the first
+  configuration file, and `src` by default. From `config/base.yaml` it is `..` for `app/`
+  at the root of the project and `../src` for `src/app/`. When it points elsewhere, the
+  error ends in `No module named 'app'`.
 - One installer per area or configuration section, never one per class. Use cases and
   jobs need none.
 - A secret goes in a `Secret[...]` field; loom refuses it in a `str`.

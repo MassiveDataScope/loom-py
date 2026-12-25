@@ -5,7 +5,7 @@ from decimal import Decimal
 import pytest
 
 from loom.core.errors import Conflict, NotFound, RuleViolationsError
-from loom.testing import InMemoryRepository, UseCaseTest
+from loom.testing import InMemoryRepository, UseCaseTest, make
 from tests.docs.examples.bookings import Booking, ChangeSeatsUseCase, CreateBookingUseCase
 
 
@@ -22,16 +22,7 @@ def create_booking(bookings: InMemoryRepository[Booking]) -> UseCaseTest[Booking
 @pytest.fixture
 def change_seats(bookings: InMemoryRepository[Booking]) -> UseCaseTest[Booking]:
     """``with_main_repo`` serves the update and ``with_deps`` serves ``LoadById``."""
-    bookings.seed(
-        Booking(
-            id=1,
-            guest_name="Ada",
-            seats=3,
-            children=1,
-            price=Decimal("12.50"),
-            amount=Decimal("37.50"),
-        )
-    )
+    bookings.seed(make(Booking, id=1, seats=3, children=1, price=Decimal("12.50")))
     return UseCaseTest(ChangeSeatsUseCase()).with_main_repo(bookings).with_deps(Booking, bookings)
 
 
@@ -80,7 +71,15 @@ class TestChangeSeats:
         [pytest.param(9, NotFound, id="missing"), pytest.param(1, Conflict, id="only-children")],
     )
     async def test_refuses_the_change(
-        self, change_seats: UseCaseTest[Booking], booking_id: int, error: type[Exception]
+        self,
+        change_seats: UseCaseTest[Booking],
+        bookings: InMemoryRepository[Booking],
+        booking_id: int,
+        error: type[Exception],
     ) -> None:
         with pytest.raises(error):
             await change_seats.with_params(booking_id=booking_id).with_input(seats=1).run()
+
+        stored = await bookings.get_by_id(1)
+        assert stored is not None
+        assert stored.seats == 3

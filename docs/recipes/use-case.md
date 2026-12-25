@@ -33,6 +33,9 @@ In `tests/conftest.py`:
 :language: python
 ```
 
+The configuration that finds the package, its `app` section with `code_path`, is in the
+[installer recipe](installer.md#installer-recipe).
+
 **What usually goes wrong**
 
 - `LoadById` reads the repository of the model, not `main_repo`. A test registers both,
