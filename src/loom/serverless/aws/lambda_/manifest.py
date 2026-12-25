@@ -9,7 +9,7 @@ or Secrets Manager secret that ``secrets`` writes it is kept in.
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any, Final, Literal
 
 import msgspec
@@ -22,7 +22,8 @@ from loom.core.config.resolver import fetched_name
 from loom.core.config.secret_reads import SecretOrigin
 from loom.core.config.secrets import SecretSource, ServiceSecrets
 from loom.core.errors import InternalError
-from loom.core.model import LoomFrozenStruct
+from loom.core.model import BaseModel, LoomFrozenStruct
+from loom.core.model.introspection import ModelDeclaration
 from loom.core.stores.catalog import (
     BACKEND_KEY,
     BUCKET_KEY,
@@ -82,38 +83,107 @@ class ServiceManifest(LoomFrozenStruct, frozen=True, kw_only=True):
     s3_objects: tuple[str, ...]
 
 
+class KeyAttributeManifest(LoomFrozenStruct, frozen=True, kw_only=True):
+    """One key attribute of a table: its stored name and DynamoDB type."""
+
+    name: str
+    type: Literal["S", "N"]
+
+
+class TimeToLiveManifest(LoomFrozenStruct, frozen=True, kw_only=True):
+    """The attribute whose epoch second DynamoDB's TTL reads."""
+
+    attribute_name: str
+    enabled: bool
+
+
+class TableShapeManifest(LoomFrozenStruct, frozen=True, kw_only=True, omit_defaults=True):
+    """The key and TTL of a DynamoDB table, named as the arguments of ``aws.dynamodb.Table``.
+
+    ``range_key`` and ``ttl`` are left out of the document for a table without them.
+    """
+
+    hash_key: str
+    range_key: str | None = None
+    attributes: tuple[KeyAttributeManifest, ...]
+    ttl: TimeToLiveManifest | None = None
+
+    @classmethod
+    def declared_by(cls, models: Sequence[type[BaseModel]]) -> TableShapeManifest | None:
+        """Describe the table *models* share; ``None`` when they declare no shape.
+
+        Raises:
+            ConfigError: When a ``__table__`` does not fit its model, or the
+                models differ in shape.
+        """
+        from loom.stores.dynamodb.table import DynamoDBTable
+
+        shape = DynamoDBTable.require_one_shape(models)
+        if shape is None:
+            return None
+        names = tuple(key.name for key in shape.keys)
+        expiry = shape.time_to_live_attribute
+        return cls(
+            hash_key=names[0],
+            range_key=names[1] if len(names) > 1 else None,
+            attributes=tuple(
+                KeyAttributeManifest(name=key.name, type=key.type) for key in shape.keys
+            ),
+            ttl=None if expiry is None else TimeToLiveManifest(attribute_name=expiry, enabled=True),
+        )
+
+
 class StoreManifest(LoomFrozenStruct, frozen=True, kw_only=True):
     """What one store is, so a deployment can give a service access to it."""
 
     backend: str
     table: str | None = None
     bucket: str | None = None
+    table_shape: TableShapeManifest | None = None
 
     @classmethod
-    def declared_in(cls, project: Project) -> dict[str, StoreManifest]:
+    def declared_in(
+        cls, project: Project, models: Sequence[type[BaseModel]]
+    ) -> dict[str, StoreManifest]:
         """Describe every store *project* declares, by name.
 
+        Args:
+            project: What declares the stores.
+            models: The models the application composes, those its REST routes bring included.
+
         Raises:
-            ConfigError: When the store catalog does not load, or the backend,
-                the table or the bucket of a store is no written name.
+            ConfigError: When the store catalog does not load, the backend,
+                the table or the bucket of a store is no written name, or the
+                models of a ``dynamodb`` store are refused as at start-up.
         """
         written = project.config.raw(ConfigSection.STORES)
         for key in written if isinstance(written, Mapping) else ():
             if key != SETTINGS_KEY:
                 cls._written_name(project.config, f"{ConfigSection.STORES}.{key}.{BACKEND_KEY}")
-        return {key: cls.from_spec(spec) for key, spec in sorted(project.catalog.specs.items())}
+        return {
+            key: cls.from_spec(spec, models) for key, spec in sorted(project.catalog.specs.items())
+        }
 
     @classmethod
-    def from_spec(cls, spec: StoreSpec) -> StoreManifest:
+    def from_spec(cls, spec: StoreSpec, models: Sequence[type[BaseModel]] = ()) -> StoreManifest:
         """Describe *spec*: its backend, and its DynamoDB table or S3 bucket.
+
+        Args:
+            spec: The declared store.
+            models: The application's models; a ``dynamodb`` store takes its table
+                shape from those whose ``__store__`` names it.
 
         Raises:
             ConfigError: When the table or the bucket is missing, or is not a
-                value or a reference to one.
+                value or a reference to one, or a ``dynamodb`` store's models
+                are refused as at start-up.
         """
         if spec.backend == DYNAMODB_BACKEND:
+            served = tuple(m for m in models if ModelDeclaration(m).store == spec.key)
             return cls(
-                backend=spec.backend, table=cls._written_name(spec.config, f"{spec.path}.table")
+                backend=spec.backend,
+                table=cls._written_name(spec.config, f"{spec.path}.table"),
+                table_shape=TableShapeManifest.declared_by(served),
             )
         if spec.backend == S3_BACKEND:
             bucket = cls._written_name(spec.config, f"{spec.path}.{BUCKET_KEY}")
@@ -146,7 +216,7 @@ class StoreManifest(LoomFrozenStruct, frozen=True, kw_only=True):
 class DeployManifest(LoomFrozenStruct, frozen=True, kw_only=True):
     """Every service a configuration deploys, for one environment."""
 
-    manifest_version: Literal[4]
+    manifest_version: Literal[5]
     environment: str
     code_path: str
     queues: dict[str, QueueConfig]
@@ -193,11 +263,11 @@ class DeployManifest(LoomFrozenStruct, frozen=True, kw_only=True):
         jobs = ServiceJobs.resolve(ctx, declared, discovered, queues)
         builder = _ManifestBuilder(project, declared, queues, jobs)
         return cls(
-            manifest_version=4,
+            manifest_version=5,
             environment=str(project.environment),
             code_path=project.app.code_path,
             queues=queues,
-            stores=StoreManifest.declared_in(project),
+            stores=StoreManifest.declared_in(project, builder.models),
             services={name: builder.service(name, found) for name, found in deployed.items()},
         )
 
@@ -229,6 +299,11 @@ class _ManifestBuilder:
         self._jobs = jobs
         with UncomposableDeclaration.at("app.rest declarations"):
             self._routes = RestRoutes(project)
+
+    @property
+    def models(self) -> tuple[type[BaseModel], ...]:
+        """The models start-up binds: the scanned ones and those only a route brings."""
+        return self._routes.components.models
 
     def service(self, name: str, service: Service) -> ServiceManifest:
         """Describe the service *name* and the resources its trigger uses."""
@@ -367,4 +442,12 @@ def _literal(key: str, value: str) -> str:
     return value
 
 
-__all__ = ["DeployManifest", "RuntimeManifest", "ServiceManifest", "StoreManifest"]
+__all__ = [
+    "DeployManifest",
+    "KeyAttributeManifest",
+    "RuntimeManifest",
+    "ServiceManifest",
+    "StoreManifest",
+    "TableShapeManifest",
+    "TimeToLiveManifest",
+]

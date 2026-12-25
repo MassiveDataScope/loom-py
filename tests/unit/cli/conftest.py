@@ -180,6 +180,8 @@ class ImportInvoice(Job[None]):
 
 _OUTSIDE_SOURCE = """\
 from loom.core.model import BaseModel, ColumnField
+from loom.core.use_case.use_case import UseCase
+from loom.stores.dynamodb import DynamoDBTable
 
 
 class Note(BaseModel):
@@ -191,8 +193,20 @@ class Line(BaseModel):
     __tablename__ = "manifest_lines"
     order_id: int = ColumnField(primary_key=True)
     position: int = ColumnField(primary_key=True)
+
+
+class Ledger(BaseModel):
+    __tablename__ = "manifest_ledgers"
+    __store__ = "carts"
+    __table__ = DynamoDBTable(partition_key="id")
+    id: str = ColumnField(primary_key=True)
+
+
+class ReadLedger(UseCase[Ledger, int]):
+    async def execute(self) -> int:
+        return 0
 """
-"""Models of a sibling module ``app.packages`` does not scan."""
+"""Models, and a use case, of a sibling module ``app.packages`` does not scan."""
 
 _QUEUE_URL = "https://sqs.eu-west-1.amazonaws.com/123456789012/shop-jobs"
 _ALERTS_URL = "https://sqs.eu-west-1.amazonaws.com/123456789012/shop-alerts"
