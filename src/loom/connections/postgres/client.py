@@ -5,11 +5,11 @@ Loaded with :func:`~loom.connections.postgres.loader.postgres_island`.
 
 from __future__ import annotations
 
-from adbc_driver_manager.dbapi import IntegrityError, ProgrammingError
+from adbc_driver_manager.dbapi import DataError, IntegrityError, ProgrammingError
 from adbc_driver_postgresql import dbapi
 from sqlalchemy.engine import URL, make_url
 
-__all__ = ["IntegrityError", "ProgrammingError", "connect", "parse_url"]
+__all__ = ["DataError", "IntegrityError", "ProgrammingError", "connect", "parse_url"]
 
 
 def parse_url(url: str) -> URL:

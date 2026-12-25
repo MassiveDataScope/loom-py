@@ -210,6 +210,8 @@ target = IntoTable(Order).upsert(delete_flag="cancelled")
 - Only rows that change are updated, so a rerun changes none. The model's
   `server_onupdate=NOW` columns are set on the rows that change.
 - `partitions` is refused at compile time: Postgres routes the rows itself.
+- JSON has no `NaN` or infinity: inside a struct or list written to a `json` or
+  `jsonb` column they become null.
 - An `Audited` model is refused at compile time, and an `interval` column in the
   frame at run time. No ETL audit column is added.
 

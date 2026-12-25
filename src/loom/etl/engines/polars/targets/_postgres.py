@@ -332,7 +332,7 @@ class PostgresTableWriter(TargetWriter):
                 applies to the role.
             SchemaNotFoundError: When the table does not exist.
             InvalidValue: When the keys match no unique constraint, or repeat in the frame,
-                or a constraint refuses a row.
+                or a constraint or a column type refuses a row.
             InvalidType: When the frame carries an ``interval`` column.
             UpsertDeleteFlagError: When the delete flag is not usable.
         """

@@ -215,13 +215,23 @@ class TestRows:
         assert "-1" not in "".join(traceback.format_exception(refused.value))
         assert sales.query(f"SELECT * FROM {name}") == [(1, 5)]
 
-    def test_a_text_too_long_for_its_column_is_not_truncated(
-        self, table: Tables, write: Writes, upsert: Upserts
+    @pytest.mark.parametrize(
+        ("column", "message"),
+        [
+            pytest.param("varchar(2)", "value too long", id="too-long"),
+            pytest.param("uuid", "invalid input syntax for type uuid", id="not-a-uuid"),
+        ],
+    )
+    def test_a_text_its_column_cannot_hold_is_refused_and_not_shown(
+        self, table: Tables, write: Writes, upsert: Upserts, column: str, message: str
     ) -> None:
-        name = table("id int PRIMARY KEY, code varchar(2)")
+        name = table(f"id int PRIMARY KEY, code {column}")
+        batch = pl.DataFrame({"id": [1], "code": ["s3cret"]})
 
-        with pytest.raises(Exception, match="value too long"):
-            write(upsert(name), pl.DataFrame({"id": [1], "code": ["abc"]}))
+        with pytest.raises(InvalidValue, match=f"'{name}': {message}") as refused:
+            write(upsert(name), batch)
+
+        assert "s3cret" not in "".join(traceback.format_exception(refused.value))
 
     def test_no_rows_write_nothing_and_are_logged(
         self, caplog: pytest.LogCaptureFixture, table: Tables, write: Writes, upsert: Upserts

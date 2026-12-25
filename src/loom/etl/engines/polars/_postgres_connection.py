@@ -55,6 +55,8 @@ _LIBPQ_KEYS: Final = frozenset(
 _ASYNCPG_KEYS: Final = {"timeout": "connect_timeout", "ssl": "sslmode"}
 _INSUFFICIENT_PRIVILEGE: Final = "42501"
 _ROW_SECURITY: Final = "row-level security"
+_QUOTED_INPUT: Final = ': "'
+"""What precedes the rejected text in ``invalid input syntax for type uuid: "text"``."""
 _PRIMARY_MESSAGE: Final = b"PG_DIAG_MESSAGE_PRIMARY"
 """The message that names the constraint; the detail beside it carries the row's values."""
 
@@ -131,16 +133,17 @@ class PostgresAccess:
 
         Raises:
             InvalidUse: When a row-level security policy applies to the role.
-            InvalidValue: When a constraint refuses a row; it names the constraint and
-                carries no value of the row.
+            InvalidValue: When a constraint or a column type refuses a row; it names
+                either and carries no value of the row.
         """
         try:
             with self._transaction(table) as (connection, cursor):
                 yield cursor
                 connection.commit()
-        except self._island.IntegrityError as exc:
+        except (self._island.IntegrityError, self._island.DataError) as exc:
             diagnostics: dict[Any, bytes] = dict(exc.details)
-            message = diagnostics[_PRIMARY_MESSAGE].decode()
+            message = diagnostics.get(_PRIMARY_MESSAGE, b"rows refused").decode()
+            message = message.partition(_QUOTED_INPUT)[0]
             raise InvalidValue(f"Table {table!r}: {message}") from None
 
     @contextmanager
