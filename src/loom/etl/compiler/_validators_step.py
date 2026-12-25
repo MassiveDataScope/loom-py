@@ -18,12 +18,12 @@ from loom.etl.compiler._plan import (
     TargetBinding,
 )
 from loom.etl.compiler._validators_json import validate_json_shapes
-from loom.etl.compiler._validators_model import validate_model_sources, validate_model_target
+from loom.etl.compiler._validators_model import ModelCheck
 from loom.etl.declarative._declared_table import ModelBoundSpec
 from loom.etl.declarative._path_template import PathTemplate
 from loom.etl.declarative.expr._params import ParamExpr
-from loom.etl.declarative.source import FileSourceSpec
-from loom.etl.declarative.target import AppendSpec, MergeSpec
+from loom.etl.declarative.source import FileSourceSpec, TableSourceSpec
+from loom.etl.declarative.target import AppendSpec, MergeSpec, TableSpec
 from loom.etl.declarative.target._file import FileSpec
 from loom.etl.event import ETLEvent, ETLKey
 from loom.etl.pipeline._step_client import ClientStep
@@ -359,13 +359,25 @@ class StepCompilationContext:
     def validate(self) -> None:
         """Validate signature, models, merge, history, param expressions, then file paths."""
         self.execute_signature.check()
-        validate_model_sources(self.step_type, (binding.spec for binding in self.source_bindings))
-        validate_model_target(self.step_type, self.target_binding.spec)
+        self.check_models()
         validate_json_shapes(self.step_type, self.source_bindings, self.target_binding)
         self.check_merge_spec()
         self.check_historify()
         self.check_param_exprs()
         self.check_file_path_templates()
+
+    def check_models(self) -> None:
+        """Check each table source declared with a model, then such a table target.
+
+        Raises:
+            ETLCompilationError: A source or target breaks a rule of its model.
+        """
+        for binding in self.source_bindings:
+            if isinstance(binding.spec, TableSourceSpec) and binding.spec.model is not None:
+                ModelCheck(self.step_type, binding.spec).run()
+        target = self.target_binding.spec
+        if isinstance(target, TableSpec) and target.model is not None:
+            ModelCheck(self.step_type, target).run()
 
     def check_merge_spec(self) -> None:
         """Validate the merge constraints of an upsert or update target; other specs pass.

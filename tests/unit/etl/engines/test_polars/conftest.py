@@ -38,18 +38,20 @@ from loom.etl.engines.polars._connectors import (  # noqa: E402
     MongoConnector,
 )
 from loom.etl.engines.polars._declared_read import PolarsDeclaredRead  # noqa: E402
+from loom.etl.engines.polars._writer import PolarsTargetWriter  # noqa: E402
 from loom.etl.engines.polars.engine import PolarsETLEngine  # noqa: E402
 from loom.etl.ports import SourceReader, TargetWriter  # noqa: E402
 from loom.etl.schema import FrameType, JsonMismatch  # noqa: E402
 from loom.etl.schema._schema import ColumnSchema  # noqa: E402
 from loom.etl.storage._config import (  # noqa: E402
+    MissingTablePolicy,
     StorageConfig,
     StorageDefaults,
     TablePathConfig,
 )
 from loom.etl.testing import InMemoryCatalog  # noqa: E402
 from loom.testing import make  # noqa: E402
-from tests.unit.etl.engines.doubles import StubConnector, table_path  # noqa: E402
+from tests.unit.etl.engines.doubles import LakeFolder, StubConnector  # noqa: E402
 from tests.unit.etl.engines.stored_polars_types import polars_to_frame_type  # noqa: E402
 from tests.unit.etl.engines.test_polars.sources._doubles import (  # noqa: E402
     FakeDynamoDBClient,
@@ -58,13 +60,21 @@ from tests.unit.etl.engines.test_polars.sources._doubles import (  # noqa: E402
 
 
 @pytest.fixture
-def delta_root(tmp_path: Path) -> Path:
-    """Temporary root directory for Delta tables.
+def delta_root(lake_folder: LakeFolder) -> Path:
+    """The root directory of the lake of the test."""
+    return lake_folder.root
 
-    No teardown is performed here; the directory is removed by pytest's
-    own ``tmp_path`` teardown.
-    """
-    return tmp_path
+
+@pytest.fixture
+def creating_writer(lake_folder: LakeFolder) -> PolarsTargetWriter:
+    """A writer that creates the tables missing from the lake of the test."""
+    return lake_folder.writer(missing_table_policy=MissingTablePolicy.CREATE)
+
+
+@pytest.fixture
+def dealers(lake_folder: LakeFolder) -> Path:
+    """The path of ``silver.dim_dealer``, stored with two dealers."""
+    return lake_folder.seed("silver.dim_dealer", pl.DataFrame({"id": [1, 2], "name": ["a", "b"]}))
 
 
 @pytest.fixture
@@ -75,7 +85,7 @@ def delta_catalog() -> InMemoryCatalog:
 
 @pytest.fixture
 def seed_table(
-    delta_root: Path,
+    lake_folder: LakeFolder,
     delta_catalog: InMemoryCatalog,
 ) -> Callable[[str | TableRef, pl.DataFrame], Path]:
     """Factory fixture that writes a :class:`polars.DataFrame` as a real
@@ -89,12 +99,9 @@ def seed_table(
 
     def _seed(ref: str | TableRef, data: pl.DataFrame) -> Path:
         table_ref = TableRef(ref) if isinstance(ref, str) else ref
-        path = table_path(delta_root, table_ref)
-        path.mkdir(parents=True, exist_ok=True)
-        # Use deltalake directly to avoid polars<->deltalake version skew
-        write_deltalake(str(path), data, mode="overwrite")
+        path = lake_folder.seed(table_ref.ref, data)
         schema = tuple(
-            ColumnSchema(name=col, dtype=polars_to_frame_type(dt))
+            make(ColumnSchema, name=col, dtype=polars_to_frame_type(dt))
             for col, dt in zip(data.columns, data.dtypes, strict=True)
         )
         delta_catalog.update_schema(table_ref, schema)
@@ -116,7 +123,7 @@ class MinimalPolarsSourceReader:
     """
 
     def __init__(self, root: Path) -> None:
-        self._root = root
+        self._lake = make(LakeFolder, root=root)
 
     def read(self, spec: SourceSpec, params_instance: Any) -> pl.LazyFrame:
         """Return a lazy scan of the Delta table referenced by *spec*.
@@ -126,7 +133,7 @@ class MinimalPolarsSourceReader:
         """
         _ = params_instance
         assert spec.table_ref is not None, f"expected TABLE source, got {spec}"
-        path = table_path(self._root, spec.table_ref)
+        path = self._lake.table_path(spec.table_ref)
         return pl.scan_delta(str(path))
 
     def read_streaming(self, spec: SourceSpec, params_instance: Any) -> pl.LazyFrame:
@@ -146,7 +153,7 @@ class MinimalPolarsTargetWriter:
     """
 
     def __init__(self, root: Path) -> None:
-        self._root = root
+        self._lake = make(LakeFolder, root=root)
 
     def write(
         self,
@@ -162,7 +169,7 @@ class MinimalPolarsTargetWriter:
         assert hasattr(spec, "table_ref") and spec.table_ref is not None, (
             f"expected TABLE target, got {spec}"
         )  # type: ignore[union-attr]
-        path = table_path(self._root, spec.table_ref)  # type: ignore[union-attr]
+        path = self._lake.table_path(spec.table_ref)  # type: ignore[union-attr]
         path.mkdir(parents=True, exist_ok=True)
         delta_mode = "overwrite" if isinstance(spec, ReplaceSpec) else "append"
         write_deltalake(str(path), frame.collect(), mode=delta_mode)

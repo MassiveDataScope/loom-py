@@ -16,7 +16,7 @@ from loom.etl.declarative.source import FromTable
 from loom.etl.engines.polars._predicate import PolarsPredicateDialect
 from loom.testing import make
 from tests.unit.etl.doubles import RunDateETLParams
-from tests.unit.etl.engines.doubles import lake_reader
+from tests.unit.etl.engines.doubles import LakeFolder
 
 _PARAMS = make(RunDateETLParams, run_date=date(2024, 3, 15))
 _DIALECT = PolarsPredicateDialect(_PARAMS)
@@ -92,42 +92,42 @@ class TestPolarsPredicateDialect:
 
 class TestReaderPredicatePushdown:
     def test_reader_applies_eq_predicate(
-        self, tmp_path: Path, seed_table: Callable[[str | TableRef, pl.DataFrame], Path]
+        self, lake_folder: LakeFolder, seed_table: Callable[[str | TableRef, pl.DataFrame], Path]
     ) -> None:
         data = pl.DataFrame({"year": [2023, 2024, 2024], "v": [1, 2, 3]})
         seed_table(_FACTS, data)
-        reader = lake_reader(tmp_path)
+        reader = lake_folder.reader()
         result = reader.read(_SOURCE.where(col("year") == 2024)._to_spec("data"), _PARAMS).collect()
         assert result["year"].to_list() == [2024, 2024]
         assert result["v"].to_list() == [2, 3]
 
     def test_reader_applies_param_predicate(
-        self, tmp_path: Path, seed_table: Callable[[str | TableRef, pl.DataFrame], Path]
+        self, lake_folder: LakeFolder, seed_table: Callable[[str | TableRef, pl.DataFrame], Path]
     ) -> None:
         data = pl.DataFrame({"year": [2023, 2024, 2025], "v": [10, 20, 30]})
         seed_table(_FACTS, data)
-        reader = lake_reader(tmp_path)
+        reader = lake_folder.reader()
         result = reader.read(
             _SOURCE.where(col("year") == p.run_date.year)._to_spec("data"), _PARAMS
         ).collect()
         assert result["year"].to_list() == [2024]
 
     def test_reader_applies_compound_predicate(
-        self, tmp_path: Path, seed_table: Callable[[str | TableRef, pl.DataFrame], Path]
+        self, lake_folder: LakeFolder, seed_table: Callable[[str | TableRef, pl.DataFrame], Path]
     ) -> None:
         data = pl.DataFrame({"year": [2024, 2024, 2023], "month": [1, 3, 3], "v": [1, 2, 3]})
         seed_table(_FACTS, data)
-        reader = lake_reader(tmp_path)
+        reader = lake_folder.reader()
         pred = (col("year") == p.run_date.year) & (col("month") == p.run_date.month)
         result = reader.read(_SOURCE.where(pred)._to_spec("data"), _PARAMS).collect()
         assert result["v"].to_list() == [2]
 
     def test_reader_no_predicate_returns_full_table(
-        self, tmp_path: Path, seed_table: Callable[[str | TableRef, pl.DataFrame], Path]
+        self, lake_folder: LakeFolder, seed_table: Callable[[str | TableRef, pl.DataFrame], Path]
     ) -> None:
         data = pl.DataFrame({"year": [2023, 2024], "v": [1, 2]})
         seed_table(_FACTS, data)
-        reader = lake_reader(tmp_path)
+        reader = lake_folder.reader()
         spec = _SOURCE._to_spec("data")
         result = reader.read(spec, _PARAMS).collect()
         assert result.height == 2

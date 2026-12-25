@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable
 from typing import Any
 
 from loom.core.errors import InternalError, InvalidType
@@ -12,8 +11,7 @@ from loom.core.model.introspection import ModelKeys
 from loom.core.schema import SchemaMode
 from loom.etl.compiler._errors import ETLCompilationError, ETLErrorCode
 from loom.etl.declarative._declared_table import ModelBoundSpec
-from loom.etl.declarative.source import SourceSpec, TableSourceSpec
-from loom.etl.declarative.target import HistorifySpec, MergeSpec, TableSpec, TargetSpec
+from loom.etl.declarative.target import HistorifySpec, MergeSpec, TableSpec
 from loom.etl.event import ETLEvent, ETLKey
 from loom.etl.schema import LakeRefusal, ModelTable
 
@@ -151,16 +149,3 @@ class ModelCheck:
             ETLKey.MODEL: self._model.__qualname__,
             ETLKey.TABLE: self._spec.table_ref.ref,
         }
-
-
-def validate_model_sources(step_type: type[Any], sources: Iterable[SourceSpec]) -> None:
-    """Validate every table source declared with a model; any other source is skipped."""
-    for spec in sources:
-        if isinstance(spec, TableSourceSpec) and spec.model is not None:
-            ModelCheck(step_type, spec).run()
-
-
-def validate_model_target(step_type: type[Any], spec: TargetSpec) -> None:
-    """Validate a target declared with a model; any other target is skipped."""
-    if isinstance(spec, TableSpec) and spec.model is not None:
-        ModelCheck(step_type, spec).run()

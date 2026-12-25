@@ -31,12 +31,13 @@ from loom.etl.declarative.target import (
 from loom.etl.declarative.target._file import FileSpec
 from loom.etl.event import ETLEvent, ETLKey
 from loom.etl.schema import LoomDtype, SchemaNotFoundError
+from loom.testing import make
 from tests.helpers.loggers import CapturedLog
 from tests.unit.etl.doubles import UPDATE, UPSERT
 from tests.unit.etl.engines._historify_contract import _snapshot_spec
-from tests.unit.etl.engines.doubles import PolarsEngine, RunDateParams, table_path
+from tests.unit.etl.engines.doubles import LakeFolder, PolarsEngine, RunDateParams
 
-from .doubles import DeltaOpens, RecordedStep, make_polars_writer
+from .doubles import DeltaOpens, RecordedStep
 
 _HISTORY = _snapshot_spec(keys=("id",))
 _SCOPED_HISTORY = replace(_HISTORY, partition_scope=("year",))
@@ -151,10 +152,10 @@ class TestWriteWork:
         assert work == _WriteWork(plan_runs=1, delta_opens=form.opens)
 
     def test_a_historify_refused_for_a_missing_table_never_runs_the_step_plan(
-        self, delta_root: Path
+        self, lake_folder: LakeFolder
     ) -> None:
         step = RecordedStep(_BATCH)
-        writer = make_polars_writer(delta_root)
+        writer = lake_folder.writer()
 
         with pytest.raises(SchemaNotFoundError):
             writer.write(step.frame, _HISTORY, _FIRST_RUN)
@@ -197,10 +198,14 @@ class TestCommitLog:
         assert (unchanged, log.named(ETLEvent.DELTA_WRITE_COMMITTED)) == ([0], [])
 
     def test_an_unreadable_history_warns_naming_the_write_and_keeps_its_rows(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+        self,
+        tmp_path: Path,
+        caplog: pytest.LogCaptureFixture,
+        monkeypatch: pytest.MonkeyPatch,
+        lake_folder: LakeFolder,
     ) -> None:
         engine = PolarsEngine(tmp_path)
-        spec = AppendSpec(table_ref=_REF)
+        spec = make(AppendSpec, table_ref=_REF)
         _seed_partitioned(engine, spec)
 
         def _unreadable(*_: Any, **__: Any) -> Any:
@@ -212,7 +217,7 @@ class TestCommitLog:
 
         [fields] = CapturedLog(caplog).named(ETLEvent.DELTA_COMMIT_UNREADABLE)
         warned = (fields[ETLKey.MODE], fields[ETLKey.URI], len(engine.stored(_REF.ref)))
-        assert warned == ("append", str(table_path(tmp_path, _REF)), 2 * _BATCH.height)
+        assert warned == ("append", str(lake_folder.table_path(_REF)), 2 * _BATCH.height)
 
 
 class TestEarlierWritesSeen:
@@ -248,19 +253,19 @@ class TestEarlierWritesSeen:
 
 class TestTableCreatedDuringTheStep:
     def test_a_create_fails_on_a_table_another_writer_created_and_keeps_its_rows(
-        self, tmp_path: Path
+        self, tmp_path: Path, lake_folder: LakeFolder
     ) -> None:
         engine = PolarsEngine(tmp_path)
         other = pl.DataFrame({"id": [9], "year": [2026], "team_id": [90]})
 
         def _creating_scan(*_: Any) -> Iterator[pl.DataFrame]:
-            write_deltalake(str(table_path(tmp_path, _REF)), other)
+            write_deltalake(str(lake_folder.table_path(_REF)), other)
             yield _BATCH
 
         step = register_io_source(_creating_scan, schema=_BATCH.schema)
 
         with pytest.raises(DeltaError, match="already exists"):
-            engine.writer.write(step, ReplaceSpec(table_ref=_REF), _SECOND_RUN)
+            engine.writer.write(step, make(ReplaceSpec, table_ref=_REF), _SECOND_RUN)
 
         assert engine.stored(_REF.ref) == other.to_dicts()
 
@@ -268,13 +273,13 @@ class TestTableCreatedDuringTheStep:
 class TestHistoryRemovedMidWrite:
     @pytest.mark.parametrize("spec", [_HISTORY, _SCOPED_HISTORY], ids=["full", "scoped"])
     def test_a_history_removed_while_the_step_runs_fails_the_write(
-        self, spec: TargetSpec, tmp_path: Path
+        self, spec: TargetSpec, tmp_path: Path, lake_folder: LakeFolder
     ) -> None:
         engine = PolarsEngine(tmp_path)
         _seed_history(engine, spec)
 
         def _removing_scan(*_: Any) -> Iterator[pl.DataFrame]:
-            shutil.rmtree(table_path(tmp_path, _REF))
+            shutil.rmtree(lake_folder.table_path(_REF))
             yield _BATCH
 
         step = register_io_source(_removing_scan, schema=_BATCH.schema)
@@ -308,7 +313,11 @@ class TestCommitDuringTheStep:
                 [1, 2, 3],
             ),
             (
-                ReplaceWhereSpec(table_ref=_REF, replace_predicate=col("year") == p.run_date.year),
+                make(
+                    ReplaceWhereSpec,
+                    table_ref=_REF,
+                    replace_predicate=col("year") == p.run_date.year,
+                ),
                 _seed_partitioned,
                 pl.DataFrame({"id": [4], "year": [2026], "team_id": [40]}),
                 [4],
@@ -324,10 +333,11 @@ class TestCommitDuringTheStep:
         batch: pl.DataFrame,
         ids: list[int],
         tmp_path: Path,
+        lake_folder: LakeFolder,
     ) -> None:
         engine = PolarsEngine(tmp_path)
         seed(engine, spec)
-        step = _committing_step(table_path(tmp_path, _REF), batch, new_id=3)
+        step = _committing_step(lake_folder.table_path(_REF), batch, new_id=3)
 
         engine.writer.write(step, spec, _SECOND_RUN)
 

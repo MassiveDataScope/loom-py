@@ -9,8 +9,6 @@ automatically when either package is absent (enforced by ``conftest.py``).
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import polars as pl
 import pytest
 
@@ -24,15 +22,10 @@ from loom.etl.lineage._records import EventName, RunStatus
 from loom.etl.pipeline import ETLStep
 from loom.etl.schema._schema import LoomDtype
 from loom.etl.testing import RecordingRunObserver
-from tests.unit.etl.engines.doubles import NoParams, table_path
+from loom.testing import make
+from tests.unit.etl.engines.doubles import LakeFolder, NoParams
 
 from .conftest import MinimalPolarsSourceReader, MinimalPolarsTargetWriter
-
-
-def _read_delta(root: Path, ref: str) -> pl.DataFrame:
-    """Read a Delta table through Polars native Delta scan."""
-    path = table_path(root, TableRef(ref))
-    return pl.scan_delta(str(path)).collect()
 
 
 class DoubleAmountStep(ETLStep[NoParams]):
@@ -71,15 +64,15 @@ class TestRunStep:
         seed_table,
         polars_reader: MinimalPolarsSourceReader,
         polars_writer: MinimalPolarsTargetWriter,
-        delta_root,
+        lake_folder: LakeFolder,
     ) -> None:
         """execute() result lands in the target Delta table."""
         seed_table("raw.orders", pl.DataFrame({"id": [1, 2, 3], "amount": [10.0, 20.0, 30.0]}))
 
         plan = ETLCompiler().compile_step(DoubleAmountStep)
-        ETLExecutor(polars_reader, polars_writer).run_step(plan, NoParams())
+        ETLExecutor(polars_reader, polars_writer).run_step(plan, make(NoParams))
 
-        result = _read_delta(delta_root, "staging.orders")
+        result = lake_folder.rows("staging.orders")
         assert result["amount"].to_list() == pytest.approx([20.0, 40.0, 60.0])
         assert result["id"].to_list() == [1, 2, 3]
 
@@ -88,15 +81,15 @@ class TestRunStep:
         seed_table,
         polars_reader: MinimalPolarsSourceReader,
         polars_writer: MinimalPolarsTargetWriter,
-        delta_root,
+        lake_folder: LakeFolder,
     ) -> None:
         """Target table has the same number of rows as the source."""
         seed_table("raw.events", pl.DataFrame({"ts": [1, 2, 3, 4, 5], "val": [0] * 5}))
 
         plan = ETLCompiler().compile_step(PassThroughStep)
-        ETLExecutor(polars_reader, polars_writer).run_step(plan, NoParams())
+        ETLExecutor(polars_reader, polars_writer).run_step(plan, make(NoParams))
 
-        result = _read_delta(delta_root, "staging.events")
+        result = lake_folder.rows("staging.events")
         assert len(result) == 5
 
     def test_run_step_replace_overwrites_existing_target(
@@ -104,7 +97,7 @@ class TestRunStep:
         seed_table,
         polars_reader: MinimalPolarsSourceReader,
         polars_writer: MinimalPolarsTargetWriter,
-        delta_root,
+        lake_folder: LakeFolder,
     ) -> None:
         """REPLACE mode overwrites any prior content in the target table."""
         seed_table("raw.orders", pl.DataFrame({"id": [1], "amount": [5.0]}))
@@ -112,9 +105,9 @@ class TestRunStep:
         seed_table("staging.orders", pl.DataFrame({"id": [99], "amount": [999.0]}))
 
         plan = ETLCompiler().compile_step(DoubleAmountStep)
-        ETLExecutor(polars_reader, polars_writer).run_step(plan, NoParams())
+        ETLExecutor(polars_reader, polars_writer).run_step(plan, make(NoParams))
 
-        result = _read_delta(delta_root, "staging.orders")
+        result = lake_folder.rows("staging.orders")
         assert result["id"].to_list() == [1]
         assert result["amount"].to_list() == pytest.approx([10.0])
 
@@ -123,7 +116,7 @@ class TestRunStep:
         seed_table,
         polars_reader: MinimalPolarsSourceReader,
         polars_writer: MinimalPolarsTargetWriter,
-        delta_root,
+        lake_folder: LakeFolder,
     ) -> None:
         """APPEND mode grows the target table on each write."""
         seed_table("raw.deltas", pl.DataFrame({"id": [1, 2], "v": [10, 20]}))
@@ -131,9 +124,9 @@ class TestRunStep:
         seed_table("staging.ledger", pl.DataFrame({"id": [0], "v": [0]}))
 
         plan = ETLCompiler().compile_step(AppendStep)
-        ETLExecutor(polars_reader, polars_writer).run_step(plan, NoParams())
+        ETLExecutor(polars_reader, polars_writer).run_step(plan, make(NoParams))
 
-        result = _read_delta(delta_root, "staging.ledger")
+        result = lake_folder.rows("staging.ledger")
         assert len(result) == 3  # 1 existing + 2 appended
 
     def test_run_step_emits_start_and_end_events(
@@ -202,7 +195,7 @@ class TestStreamingStep:
         seed_table,
         polars_reader: MinimalPolarsSourceReader,
         polars_writer: MinimalPolarsTargetWriter,
-        delta_root,
+        lake_folder: LakeFolder,
     ) -> None:
         """A step with streaming=True produces the same result as a non-streaming step."""
         seed_table("raw.stream_src", pl.DataFrame({"id": [1, 2, 3], "v": [10, 20, 30]}))
@@ -210,9 +203,9 @@ class TestStreamingStep:
         plan = ETLCompiler().compile_step(StreamingReplaceStep)
         assert plan.streaming is True
 
-        ETLExecutor(polars_reader, polars_writer).run_step(plan, NoParams())
+        ETLExecutor(polars_reader, polars_writer).run_step(plan, make(NoParams))
 
-        result = _read_delta(delta_root, "staging.stream_dst")
+        result = lake_folder.rows("staging.stream_dst")
         assert result["id"].to_list() == [1, 2, 3]
         assert result["v"].to_list() == [10, 20, 30]
 
