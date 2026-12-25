@@ -10,6 +10,7 @@ set by chaining a write-intent method::
     IntoTable("staging.orders").replace(schema_mode=SchemaMode.EVOLVE)
     IntoTable("staging.orders").replace(schema_mode=SchemaMode.OVERWRITE)
     IntoTable("staging.orders").replace_partitions("year", "month")
+    IntoTable(Orders).replace_partitions()
     IntoTable("staging.orders").replace_partitions(values={"year": params.run_date.year})
     IntoTable("staging.orders").replace_by("day")
     IntoTable("staging.orders").replace_where(
@@ -167,19 +168,23 @@ class IntoTable:
     ) -> IntoTable:
         """Write mode: replace whole physical partitions of the target table.
 
-        Takes exactly one of two forms:
+        Takes one of two forms:
 
         * ``replace_partitions("year", "month")`` replaces every partition the
           batch holds: the writer collects the distinct values of *columns*
-          from the frame and replaces the rows equal to one of them.
+          from the frame and replaces the rows equal to one of them. A model
+          target may leave the columns out to take its ``__partition_by__``.
         * ``replace_partitions(values={"year": params.run_date.year})``
-          replaces the one partition *values* names: each value is resolved
+          replaces every partition matching *values*: each value is resolved
           against the run params and the writer replaces the rows matching
-          all of them, a null value matching the null partition.
+          all of them, a null value matching the null partition. Naming only
+          the year of a table partitioned by year and month replaces the
+          whole year.
 
         Either way the table must be physically partitioned by every named
-        column; the write refuses otherwise, and a missing table is created
-        partitioned by them.  To replace rows by the values of columns the
+        column; the write refuses otherwise. A missing table is created
+        partitioned by the model's ``__partition_by__``, else by the named
+        columns.  To replace rows by the values of columns the
         table is not partitioned by, use :meth:`replace_by`.
 
         Args:
@@ -187,7 +192,7 @@ class IntoTable:
                          replaced partitions.
             values:      Partition column name →
                          :class:`~loom.etl.declarative.expr._params.ParamExpr`,
-                         naming the one replaced partition.
+                         naming the replaced partitions.
             schema_mode: Schema evolution strategy.
             streaming:   When ``True`` the column form spools the frame and
                          writes it as a stream, bounding peak memory.
@@ -196,8 +201,9 @@ class IntoTable:
             New ``IntoTable`` with REPLACE_PARTITIONS mode.
 
         Raises:
-            InvalidValue: If both *columns* and *values* are given, neither is,
-                or *values* is empty.
+            InvalidValue: If both *columns* and *values* are given, *values* is
+                empty, or neither is given and no model declares
+                ``__partition_by__``.
             InvalidType: If a value of *values* is not a params expression.
 
         Example::
@@ -207,7 +213,13 @@ class IntoTable:
                 values={"year": params.run_date.year, "month": params.run_date.month},
             )
         """
-        if columns and values is None:
+        if values is None:
+            columns = columns or self._table.partition_columns
+            if not columns:
+                raise InvalidValue(
+                    "replace_partitions: no partition columns. Name them, pass "
+                    "values={column: param}, or declare __partition_by__ on the model."
+                )
             return self._with(
                 ReplaceBySpec,
                 columns=columns,
@@ -243,8 +255,8 @@ class IntoTable:
 
         The writer collects the distinct values of *columns* from the frame
         and replaces the rows equal to one of them; the table need not be
-        partitioned by *columns*, and a missing table is created
-        unpartitioned.  This is the natural write mode for a table built
+        partitioned by *columns*, and a missing table is created with the
+        partitions of its model, if any.  This is the natural write mode for a table built
         slice by slice (a fact keyed by day): the run recomputes its slices
         whole and substitutes exactly those rows, idempotently.
 

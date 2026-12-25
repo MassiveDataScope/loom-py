@@ -137,6 +137,34 @@ must be a model column. Without `keys`, a model whose key cannot come from the
 frame (autoincrement, derived or server-filled primary key and no business key)
 is refused at compile time.
 
+## Partition columns
+
+`__partition_by__` names the columns the lake table of a model is partitioned by.
+
+```python
+class Shipment(BaseModel):
+    __tablename__ = "staging.shipments"
+    __partition_by__ = ("year", "month")
+    shipment_id: Annotated[str, Field(primary_key=True)]
+    year: int
+    month: int
+
+
+IntoTable(Shipment).replace_partitions()        # year and month, from the model
+IntoTable(Shipment).replace_partitions("year")  # some of the model's columns
+```
+
+- Every write mode that creates a missing table partitions it by these columns.
+- An existing table partitioned by another set of columns is refused before the write;
+  the order does not matter. Recreate the table, or change `__partition_by__`.
+- The columns must be model columns, and a target may only name partition columns among
+  them (`replace_partitions`, `partitions` of `upsert` and `update`, `partition_scope`
+  of `IntoHistory`). Both are checked at compile time, also by `loom check`.
+- `upsert` and `update` do not take these columns as their `partitions`, which would
+  change the MERGE condition: pass `partitions` to prune the MERGE.
+- Postgres takes `("RANGE", "<column>")` on a row-scoped model instead (see the Postgres
+  RLS guide); for the lake that form declares no partitions.
+
 ## Lake types
 
 One row per kind. The lake unit for time is microseconds.

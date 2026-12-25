@@ -8,14 +8,14 @@ from datetime import timedelta
 from typing import Any, ClassVar
 
 from loom.core.schema import SchemaMode
-from loom.etl.declarative._declared_table import ModelBoundSpec
 from loom.etl.declarative._history_date_type import HistoryDateType
 from loom.etl.declarative.expr._params import ParamExpr
 from loom.etl.declarative.target._history._enums import DeletePolicy, HistorifyInputMode
+from loom.etl.declarative.target._table import TableTargetSpec
 
 
 @dataclass(frozen=True)
-class HistorifySpec(ModelBoundSpec):
+class HistorifySpec(TableTargetSpec):
     """Compiled SCD Type 2 write spec. Produced by :meth:`IntoHistory._to_spec`.
 
     This frozen dataclass is the sole input to the backend engine. All
@@ -80,6 +80,11 @@ class HistorifySpec(ModelBoundSpec):
     schema_mode: SchemaMode = SchemaMode.STRICT
     allow_temporal_rerun: bool = False
     delete_marker: str | None = None
+
+    @property
+    def named_partitions(self) -> tuple[str, ...]:
+        """The partition columns this write names: ``partition_scope``."""
+        return self.partition_scope or ()
 
     @property
     def model_boundary_type(self) -> HistoryDateType | None:

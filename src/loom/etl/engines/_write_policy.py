@@ -39,6 +39,7 @@ from loom.etl.declarative.target import (
     UpsertSpec,
 )
 from loom.etl.declarative.target._history import HistorifyRepairReport, HistorifySpec
+from loom.etl.declarative.target._table import TableTargetSpec
 from loom.etl.engines._historify import HISTORY_TRANSFORMS, HistorifyOps
 from loom.etl.engines._merge import MergePlan
 from loom.etl.event import ETLEvent, ETLKey
@@ -211,6 +212,8 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
         frame = self._apply_audit_columns(frame, write_ctx, params_instance, self._audit_config)
         table = self._physical_table(spec.table_ref)
         self._log_model_schema(spec)
+        if isinstance(spec, TableTargetSpec):
+            self._check_partitions(table, spec)
         self._dispatch_table_write(frame, table, spec, params_instance, streaming)
 
     def _dispatch_table_write(
@@ -250,8 +253,6 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
         *,
         spec: TableSpec,
         streaming: bool,
-        create_partitions: tuple[str, ...] = (),
-        physical_partitions: tuple[str, ...] = (),
         allow_empty: bool = True,
     ) -> Generator[_PreparedWrite[WriteFrameT, PhysicalTableT] | None]:
         """Run the shared policy up to the point where the write mode differs.
@@ -265,19 +266,14 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
         exits, whether the write succeeded or failed.
 
         Args:
-            frame:               Input frame for the write.
-            table:               The destination table.
-            spec:                Table spec of the write; carries the schema
-                                 mode and the optional model.
-            streaming:           Hint for lazy backends to stream the
-                                 materialisation.
-            create_partitions:   Partition columns for the created table;
-                                 empty for unpartitioned modes.
-            physical_partitions: Partition columns the existing table must
-                                 physically carry; empty skips that check.
-            allow_empty:         When ``False``, raise :class:`EmptyReplaceError`
-                                 for a frame with no rows, before the table is
-                                 created or written.
+            frame:       Input frame for the write.
+            table:       The destination table.
+            spec:        Table spec of the write; carries the schema mode, the
+                         optional model and the partitions of a created table.
+            streaming:   Hint for lazy backends to stream the materialisation.
+            allow_empty: When ``False``, raise :class:`EmptyReplaceError` for a
+                         frame with no rows, before the table is created or
+                         written.
 
         Yields:
             The prepared write when the table already exists and the block
@@ -285,9 +281,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
             table was absent and has just been created from *frame*.
         """
         exists = table.exists()
-        if exists:
-            self._check_physical_partitions(table, physical_partitions)
-        else:
+        if not exists:
             self._ensure_can_create(table, spec)
         aligned = self._align(frame, table, spec)
         with self._rows_for_write(
@@ -296,7 +290,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
             if exists:
                 yield self._prepared_at_latest_commit(table, rows, spec.schema_mode)
                 return
-            self._create(rows, table, partitions=create_partitions)
+            self._create(rows, table, partitions=spec.created_partitions)
             yield None
 
     @contextmanager
@@ -363,7 +357,6 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
         *,
         spec: TableSpec,
         streaming: bool,
-        partitions: tuple[str, ...] = (),
     ) -> None:
         """Create the absent destination *table* from *frame*.
 
@@ -378,7 +371,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
         self._create(
             self._materialize_checked(aligned, table.ref, streaming),
             table,
-            partitions=partitions,
+            partitions=spec.created_partitions,
         )
 
     def _do_append(
@@ -414,15 +407,8 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
         spec: ReplaceBySpec,
         streaming: bool,
     ) -> None:
-        """Replace-by policy: check exists → create OR check partitions, align → write."""
-        with self._prepared_write(
-            frame,
-            table,
-            spec=spec,
-            streaming=streaming,
-            create_partitions=spec.physical_partitions,
-            physical_partitions=spec.physical_partitions,
-        ) as prepared:
+        """Replace-by policy: check exists → create OR align → write."""
+        with self._prepared_write(frame, table, spec=spec, streaming=streaming) as prepared:
             if prepared is not None:
                 self._replace_rows_of(prepared, spec.columns, mode=spec.method)
 
@@ -437,9 +423,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
         """Partition-value policy: resolve the row → check exists → create OR align → write."""
         row = spec.partition_row(params_instance)
         predicate = self._dialect.matching_rows([row], tuple(row))
-        self._replace_matching(
-            frame, table, spec, predicate, streaming, partitions=spec.physical_partitions
-        )
+        self._replace_matching(frame, table, spec, predicate, streaming)
 
     def _replace_rows_of(
         self,
@@ -485,22 +469,31 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
             return None
         return self._dialect.matching_rows(rows, columns)
 
-    def _check_physical_partitions(
-        self, table: PhysicalTableT, partitions: tuple[str, ...]
-    ) -> None:
-        """Refuse a write whose *partitions* the stored *table* is not physically partitioned by.
+    def _check_partitions(self, table: PhysicalTableT, spec: TableTargetSpec) -> None:
+        """Refuse a write the partitions of the stored *table* do not serve.
+
+        The stored partition columns are read once, and only when the model of *spec*
+        declares partitions or the write requires them.
 
         Raises:
-            InvalidValue: The table lacks one of *partitions*.
+            InvalidValue: The table is partitioned by other columns than the model
+                declares, or lacks one the write requires.
         """
-        if not partitions:
+        declared, required = spec.model_partitions, spec.physical_partitions
+        if not (declared or required) or not table.exists():
             return
-        physical = table.partition_columns()
-        missing = [col for col in partitions if col not in physical]
+        stored = table.partition_columns()
+        if declared and set(stored) != set(declared):
+            raise InvalidValue(
+                f"{table.ref.ref}: the table is partitioned by {list(stored) or 'nothing'} "
+                f"but its model declares __partition_by__ {list(declared)}. Recreate the "
+                "table with those partitions, or change __partition_by__."
+            )
+        missing = [col for col in required if col not in stored]
         if missing:
             raise InvalidValue(
                 "replace_partitions: the target table is partitioned by "
-                f"{list(physical) or 'nothing'} but the write asked for {list(partitions)} "
+                f"{list(stored) or 'nothing'} but the write asked for {list(required)} "
                 f"(missing: {missing}). For value-based replacement on these columns "
                 f"use replace_by instead."
             )
@@ -524,20 +517,9 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
         spec: ReplacePartitionValuesSpec | ReplaceWhereSpec,
         predicate: str,
         streaming: bool,
-        partitions: tuple[str, ...] = (),
     ) -> None:
-        """Replace the rows *predicate* matches, on a table physically partitioned by *partitions*.
-
-        A missing table is created partitioned by *partitions*.
-        """
-        with self._prepared_write(
-            frame,
-            table,
-            spec=spec,
-            streaming=streaming,
-            create_partitions=partitions,
-            physical_partitions=partitions,
-        ) as prepared:
+        """Replace the rows *predicate* matches with the rows of *frame*."""
+        with self._prepared_write(frame, table, spec=spec, streaming=streaming) as prepared:
             if prepared is not None:
                 self._replace_where(prepared, predicate=predicate, mode=spec.method)
 
@@ -556,9 +538,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
         if spec.delete_flag is not None:
             self._upsert_deleting(frame, table, spec, spec.delete_flag)
             return
-        with self._prepared_write(
-            frame, table, spec=spec, streaming=False, create_partitions=spec.partitions
-        ) as prepared:
+        with self._prepared_write(frame, table, spec=spec, streaming=False) as prepared:
             if prepared is not None:
                 self._merge(prepared, spec)
 
@@ -708,7 +688,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
                              read, in the table's types.
         """
         if not table.exists():
-            self._create(result, table, partitions=spec.partition_scope or ())
+            self._create(result, table, partitions=spec.created_partitions)
             return
         prepared = _PreparedWrite(frame=result, table=table, schema_mode=spec.schema_mode)
         scope = spec.partition_scope

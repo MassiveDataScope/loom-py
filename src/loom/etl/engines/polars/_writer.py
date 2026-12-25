@@ -182,15 +182,8 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
             super()._do_replace_by(frame, table, spec, streaming)
             return
         if not table.exists():
-            self._create_missing(
-                frame,
-                table,
-                spec=spec,
-                streaming=streaming,
-                partitions=spec.physical_partitions,
-            )
+            self._create_missing(frame, table, spec=spec, streaming=streaming)
             return
-        self._check_physical_partitions(table, spec.physical_partitions)
         aligned = self._align(frame, table, spec)
         PolarsFrameSchema.of(aligned).require_storable()
         self._streaming_replace_by(aligned, table, spec)
@@ -332,7 +325,6 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
                 table,
                 spec=spec,
                 streaming=False,
-                partitions=spec.partitions,
             )
             return
         delete_flag.require_absent_from(table)

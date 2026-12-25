@@ -55,8 +55,10 @@ class ModelCheck:
         _log.debug(ETLEvent.MODEL_RESOLVED, extra=self._log_fields())
 
     def _check(self) -> None:
-        self._check_declared_columns(self._model_table())
+        table = self._model_table()
+        self._check_declared_columns(table)
         if isinstance(self._spec, TableSpec):
+            self._check_named_partitions(self._spec, table)
             self._check_schema_mode(self._spec)
             self._check_merge_keys(self._spec)
             self._check_history_date_type(self._spec)
@@ -71,7 +73,8 @@ class ModelCheck:
             ) from refusal
 
     def _check_declared_columns(self, table: ModelTable) -> None:
-        for role, names in self._spec.declared_columns.items():
+        roles = {"__partition_by__": table.partitions, **self._spec.declared_columns}
+        for role, names in roles.items():
             unknown = table.unknown_columns(names)
             if unknown:
                 raise self._refusal(
@@ -80,6 +83,18 @@ class ModelCheck:
                     role=role,
                     known=table.column_names,
                 )
+
+    def _check_named_partitions(self, spec: TableSpec, table: ModelTable) -> None:
+        if not table.partitions:
+            return
+        outside = next((c for c in spec.named_partitions if c not in table.partitions), None)
+        if outside is not None:
+            raise self._refusal(
+                ETLErrorCode.MODEL_PARTITION_UNKNOWN,
+                outside,
+                method=spec.method,
+                partitions=table.partitions,
+            )
 
     def _check_schema_mode(self, spec: TableSpec) -> None:
         if spec.schema_mode is not SchemaMode.STRICT:

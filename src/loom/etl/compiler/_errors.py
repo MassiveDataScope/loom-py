@@ -328,6 +328,15 @@ class ETLErrorCode(IssueCode):
             field=_FIELD,
         ),
     )
+    MODEL_PARTITION_UNKNOWN = (
+        "MODEL_PARTITION_UNKNOWN",
+        Template(
+            "{component}: {method}() names partition column {field!r}, but model {model} "
+            "(table {table!r}) declares __partition_by__ {partitions}. Use those columns, or "
+            "change __partition_by__.",
+            field=_FIELD,
+        ),
+    )
     MODEL_KEY_NOT_IN_FRAME = (
         "MODEL_KEY_NOT_IN_FRAME",
         Template(

@@ -15,7 +15,7 @@ from typing import Any, ClassVar
 from loom.core.expr.nodes import (
     ExprNode,
 )
-from loom.core.model.introspection import ModelKeys
+from loom.core.model.introspection import ModelConstraints, ModelKeys
 from loom.core.schema import SchemaMode
 from loom.etl.declarative._declared_table import ModelBoundSpec
 from loom.etl.declarative.expr._params import ParamExpr
@@ -23,7 +23,32 @@ from loom.etl.declarative.expr._predicate_dialect import PredicateRefs
 
 
 @dataclass(frozen=True)
-class AppendSpec(ModelBoundSpec):
+class TableTargetSpec(ModelBoundSpec):
+    """What every table target spec shares: the partition columns of its write."""
+
+    @property
+    def physical_partitions(self) -> tuple[str, ...]:
+        """The columns this write requires the stored table to be partitioned by."""
+        return ()
+
+    @property
+    def named_partitions(self) -> tuple[str, ...]:
+        """The partition columns this write names."""
+        return self.physical_partitions
+
+    @property
+    def model_partitions(self) -> tuple[str, ...]:
+        """The partition columns the model declares, ``()`` without a model."""
+        return () if self.model is None else ModelConstraints(self.model).partition_columns()
+
+    @property
+    def created_partitions(self) -> tuple[str, ...]:
+        """The columns a missing table is partitioned by: the model's, else the named ones."""
+        return self.model_partitions or self.named_partitions
+
+
+@dataclass(frozen=True)
+class AppendSpec(TableTargetSpec):
     """Append rows to an existing Delta table.
 
     Args:
@@ -42,7 +67,7 @@ class AppendSpec(ModelBoundSpec):
 
 
 @dataclass(frozen=True)
-class ReplaceSpec(ModelBoundSpec):
+class ReplaceSpec(TableTargetSpec):
     """Full overwrite of a Delta table.
 
     Args:
@@ -66,7 +91,7 @@ class ReplaceSpec(ModelBoundSpec):
 
 
 @dataclass(frozen=True)
-class ReplaceBySpec(ModelBoundSpec):
+class ReplaceBySpec(TableTargetSpec):
     """Overwrite the rows whose values of ``columns`` appear in the source frame.
 
     The writer collects the distinct combinations of ``columns`` from the
@@ -76,8 +101,8 @@ class ReplaceBySpec(ModelBoundSpec):
         table_ref:   Logical table reference.
         columns:     Columns whose frame values pick the replaced rows.
         partitioned: Whether the table must be physically partitioned by
-                     ``columns``, and a missing table is created partitioned
-                     by them.
+                     ``columns``. Without model partitions, a missing table
+                     is created partitioned by them.
         schema_mode: Schema evolution strategy.
         streaming:   When ``True`` the writer spools the frame, takes the
                      distinct combinations from the spool and writes it as a
@@ -106,8 +131,8 @@ class ReplaceBySpec(ModelBoundSpec):
 
 
 @dataclass(frozen=True)
-class ReplacePartitionValuesSpec(ModelBoundSpec):
-    """Overwrite the one physical partition whose column values come from the run params.
+class ReplacePartitionValuesSpec(TableTargetSpec):
+    """Overwrite the physical partitions whose column values come from the run params.
 
     The writer resolves ``values`` against the run params and replaces the
     rows matching them, a null value matching a null partition.
@@ -157,7 +182,7 @@ class ReplacePartitionValuesSpec(ModelBoundSpec):
 
 
 @dataclass(frozen=True)
-class ReplaceWhereSpec(ModelBoundSpec):
+class ReplaceWhereSpec(TableTargetSpec):
     """Overwrite the rows matching a predicate resolved against the run params.
 
     Args:
@@ -188,7 +213,7 @@ class ReplaceWhereSpec(ModelBoundSpec):
 
 
 @dataclass(frozen=True)
-class MergeSpec(ModelBoundSpec):
+class MergeSpec(TableTargetSpec):
     """What every Delta MERGE spec shares: the keys it matches on and the columns it updates.
 
     Args:
@@ -217,6 +242,11 @@ class MergeSpec(ModelBoundSpec):
     update_only: tuple[str, ...] = field(default_factory=tuple)
     schema_mode: SchemaMode = SchemaMode.STRICT
     delete_flag: str | None = field(default=None, init=False, repr=False)
+
+    @property
+    def named_partitions(self) -> tuple[str, ...]:
+        """The partition columns this write names: ``partitions``."""
+        return self.partitions
 
     @property
     def keys(self) -> tuple[str, ...]:

@@ -9,14 +9,17 @@ from operator import itemgetter
 
 import pytest
 
+from loom.core.errors import InvalidValue
 from loom.etl.declarative.expr import col
 from loom.etl.declarative.expr._params import params as p
 from loom.etl.declarative.source import FromTable
-from loom.etl.declarative.target import IntoTable
+from loom.etl.declarative.target import IntoHistory, IntoTable
 from loom.etl.event import ETLEvent, ETLKey
 from loom.etl.schema import LoomDtype
 from tests.helpers.loggers import CapturedLog
-from tests.unit.etl.engines.doubles import ModelEngine, PolarsEngine
+from tests.unit.etl.engines.conftest import VisitColumns
+from tests.unit.etl.engines.doubles import ModelEngine, PolarsEngine, RunDateParams
+from tests.unit.etl.models import Visit
 
 _KEYED = "staging.keyed"
 _INTS = {"k": LoomDtype.INT64, "v": LoomDtype.INT64}
@@ -240,6 +243,111 @@ class TestPartialReplace:
 
         [fields] = CapturedLog(caplog).named(ETLEvent.DELTA_WRITE_STARTED)
         assert fields[ETLKey.MODE] == mode
+
+
+_VISIT = "sales.visit"
+_VISIT_SCHEMA = {
+    "visit_id": LoomDtype.UTF8,
+    "year": LoomDtype.INT64,
+    "region": LoomDtype.UTF8,
+    "valid_from": LoomDtype.DATE,
+    "valid_to": LoomDtype.DATE,
+}
+_RUN = RunDateParams(date(2026, 1, 5))
+_HISTORY = IntoHistory(Visit, keys=("visit_id",), effective_date=p.run_date)
+_CREATING_MODES = {
+    "append": IntoTable(Visit).append(),
+    "replace": IntoTable(Visit).replace(),
+    "replace-by": IntoTable(Visit).replace_by("visit_id"),
+    "replace-by-streaming": IntoTable(Visit).replace_by("visit_id", streaming=True),
+    "partitions": IntoTable(Visit).replace_partitions(),
+    "some-partitions": IntoTable(Visit).replace_partitions("year"),
+    "values": IntoTable(Visit).replace_partitions(values={"year": p.run_date.year}),
+    "where": IntoTable(Visit).replace_where(col("year") == p.run_date.year),
+    "upsert": IntoTable(Visit).upsert(),
+    "upsert-other-partitions": IntoTable(Visit).upsert(partitions=("year",)),
+    "historify": _HISTORY,
+}
+_EXISTING_TABLE_MODES = _CREATING_MODES | {"update": IntoTable(Visit).update()}
+
+
+class TestModelPartitions:
+    @pytest.mark.parametrize("target", _CREATING_MODES.values(), ids=list(_CREATING_MODES))
+    def test_a_missing_table_is_created_with_the_partitions_of_the_model(
+        self, engine: ModelEngine, visits: VisitColumns, target: IntoTable | IntoHistory
+    ) -> None:
+        frame = engine.frame(visits(("a", 2026, "eu")), _VISIT_SCHEMA)
+
+        engine.writer.write(frame, target._to_spec(), _RUN)
+
+        assert engine.partition_columns(_VISIT) == ["year", "region"]
+
+    def test_an_upsert_with_a_delete_flag_creates_the_model_partitions(
+        self, polars_engine: PolarsEngine, visits: VisitColumns
+    ) -> None:
+        target = IntoTable(Visit).upsert(delete_flag="void")
+        schema = _VISIT_SCHEMA | {"void": LoomDtype.BOOLEAN}
+        frame = polars_engine.frame(visits(("a", 2026, "eu")) | {"void": [False]}, schema)
+
+        polars_engine.writer.write(frame, target._to_spec(), None)
+
+        assert polars_engine.partition_columns(_VISIT) == ["year", "region"]
+
+    @pytest.mark.parametrize(
+        "target", _EXISTING_TABLE_MODES.values(), ids=list(_EXISTING_TABLE_MODES)
+    )
+    def test_a_table_partitioned_by_other_columns_is_refused_and_keeps_its_rows(
+        self, engine: ModelEngine, visits: VisitColumns, target: IntoTable | IntoHistory
+    ) -> None:
+        engine.seed(_VISIT, visits(("a", 2025, "us")), _VISIT_SCHEMA, ("region",))
+        frame = engine.frame(visits(("b", 2026, "eu")), _VISIT_SCHEMA)
+        spec = target._to_spec()
+
+        with pytest.raises(
+            InvalidValue,
+            match=r"sales.visit: .*by \['region'\] .*\['year', 'region'\]\. Recreate",
+        ):
+            engine.writer.write(frame, spec, _RUN)
+
+        assert [row["visit_id"] for row in engine.stored(_VISIT)] == ["a"]
+
+    @pytest.mark.parametrize(
+        "target",
+        [
+            pytest.param(IntoTable(Visit).upsert(), id="upsert"),
+            pytest.param(IntoTable(Visit).update(), id="update"),
+        ],
+    )
+    def test_a_merge_moves_a_row_to_another_partition(
+        self, engine: ModelEngine, visits: VisitColumns, target: IntoTable
+    ) -> None:
+        engine.seed(_VISIT, visits(("a", 2026, "us")), _VISIT_SCHEMA, ("year", "region"))
+        frame = engine.frame(visits(("a", 2026, "eu")), _VISIT_SCHEMA)
+
+        engine.writer.write(frame, target._to_spec(), None)
+
+        assert [(row["visit_id"], row["region"]) for row in engine.stored(_VISIT)] == [("a", "eu")]
+
+    def test_the_order_of_the_stored_partitions_is_irrelevant(
+        self, engine: ModelEngine, visits: VisitColumns
+    ) -> None:
+        engine.seed(_VISIT, visits(("a", 2025, "us")), _VISIT_SCHEMA, ("region", "year"))
+        frame = engine.frame(visits(("b", 2026, "eu")), _VISIT_SCHEMA)
+
+        engine.writer.write(frame, IntoTable(Visit).append()._to_spec(), None)
+
+        assert sorted(row["visit_id"] for row in engine.stored(_VISIT)) == ["a", "b"]
+
+    def test_the_model_partitions_replace_only_the_partitions_of_the_batch(
+        self, engine: ModelEngine, visits: VisitColumns
+    ) -> None:
+        seeded = visits(("a", 2025, "eu"), ("b", 2026, "eu"), ("c", 2026, "us"))
+        engine.seed(_VISIT, seeded, _VISIT_SCHEMA, ("year", "region"))
+        frame = engine.frame(visits(("d", 2026, "eu")), _VISIT_SCHEMA)
+
+        engine.writer.write(frame, IntoTable(Visit).replace_partitions()._to_spec(), None)
+
+        assert sorted(row["visit_id"] for row in engine.stored(_VISIT)) == ["a", "c", "d"]
 
 
 class TestPartitionedMerge:

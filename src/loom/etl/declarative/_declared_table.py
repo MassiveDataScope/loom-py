@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, ClassVar, TypeAlias
 
 from loom.core.model import BaseModel
-from loom.core.model.introspection import ModelDeclaration
+from loom.core.model.introspection import ModelConstraints, ModelDeclaration
 from loom.core.routing import LogicalRef
 from loom.etl.declarative._located import LocatedSpec
 from loom.etl.declarative.expr._refs import TableRef
@@ -48,6 +48,16 @@ class DeclaredTable:
         if isinstance(declaration, (str, LogicalRef)):
             return cls(TableRef(declaration))
         return cls(TableRef(ModelDeclaration(declaration).table_name), declaration)
+
+    @property
+    def partition_columns(self) -> tuple[str, ...]:
+        """The partition columns the model declares, ``()`` without a model.
+
+        Raises:
+            InvalidType: The model's ``__partition_by__`` is not a tuple of strings.
+            InvalidValue: The model's ``__partition_by__`` is empty or repeats a column.
+        """
+        return () if self.model is None else ModelConstraints(self.model).partition_columns()
 
 
 @dataclass(frozen=True)

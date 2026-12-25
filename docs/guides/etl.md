@@ -269,8 +269,8 @@ target = IntoTable("staging.orders").replace(schema_mode=SchemaMode.OVERWRITE)
 ### replace\_partitions
 
 Replaces whole **physical partitions**. The table must be partitioned by every
-named column: the write refuses otherwise, and a missing table is created
-partitioned by them. It takes exactly one of two forms.
+named column: the write refuses otherwise. A missing table is created partitioned by
+the model's `__partition_by__`, else by the named columns. It takes one of two forms.
 
 With column names, it replaces the partitions **present in the batch**: the
 writer collects the distinct partition values from the frame at write time — no
@@ -280,8 +280,13 @@ params required.
 target = IntoTable("staging.orders").replace_partitions("year", "month")
 ```
 
-With `values={column: param}`, it replaces that **one partition**, whose
-values come from run params. The equality predicate is resolved at runtime without
+A target declared with a model that declares `__partition_by__` may leave the columns
+out, `IntoTable(Orders).replace_partitions()`, or name some of them (see
+[partition columns](etl-models.md#partition-columns)).
+
+With `values={column: param}`, it replaces **every partition matching those values**,
+which come from run params: naming only the year of a table partitioned by year and
+month replaces the whole year. The equality predicate is resolved at runtime without
 collecting from the frame.
 
 ```python
@@ -303,7 +308,7 @@ target = IntoTable("staging.orders").replace_partitions(
 Replaces the rows whose values of the named columns **appear in the batch**.
 The writer collects the distinct values from the frame and replaces exactly
 those rows; the table need not be partitioned by the columns, and a missing
-table is created unpartitioned.
+table is created with the partitions of its model, if any.
 
 ```python
 target = IntoTable("mart.fact_daily_orders").replace_by("day")
