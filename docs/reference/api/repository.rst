@@ -34,6 +34,7 @@ DynamoDB adapter
    loom.stores.dynamodb
    loom.stores.dynamodb.plugin
    loom.stores.dynamodb.repository
+   loom.stores.dynamodb.table
 
 Mongo adapter
 -------------

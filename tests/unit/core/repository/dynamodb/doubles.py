@@ -11,8 +11,10 @@ from uuid import UUID
 
 from loom.core.di.container import LoomContainer
 from loom.core.model import BaseModel, ColumnField, Field, Float, Integer, LoomStruct, String
+from loom.core.stores import StoreWiring
 from loom.core.stores.catalog import StoreKey
 from loom.stores.dynamodb.repository import DynamoDBRepository
+from loom.stores.dynamodb.table import DynamoDBTable
 
 AUDIT = StoreKey("audit")
 
@@ -52,6 +54,33 @@ class Badge(BaseModel):
     __tablename__ = "badges"
     id: UUID = ColumnField(primary_key=True)
     label: str = ""
+
+
+class RequestRow(BaseModel):
+    __tablename__ = "request"
+    __table__ = DynamoDBTable(
+        partition_key="run_id", sort_key="key", time_to_live_attribute="delete_after"
+    )
+    run_id: str = ColumnField(primary_key=True)
+    key: str = ColumnField(primary_key=True)
+    delete_after: int | None = None
+
+
+class ModelFactory(Protocol):
+    def __call__(
+        self,
+        keys: dict[str, object],
+        table: DynamoDBTable,
+        *,
+        default: Callable[[], object] = ...,
+        **columns: object,
+    ) -> type[BaseModel]: ...
+
+
+class WiringFactory(Protocol):
+    def __call__(
+        self, models: tuple[type[BaseModel], ...] = ..., *, table: str = ...
+    ) -> StoreWiring: ...
 
 
 class WriteCancellationExecutor(ThreadPoolExecutor):

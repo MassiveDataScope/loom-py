@@ -103,7 +103,9 @@ Rejected: one path segment holding an encoded key (untyped parts, custom codec,
   parameters extracted from the full path.
 - Deleted: `_refuse_composite_key_loads`, `_fields_loaded_by_key`,
   `_find_owner_fk_col`, the `/{id}` subtraction in auto-CRUD.
-- Mongo, DynamoDB and `InMemoryRepository` keep refusing composite keys.
+- Mongo and `InMemoryRepository` keep refusing composite keys. DynamoDB refuses
+  them unless the model declares
+  `__table__ = DynamoDBTable(partition_key=..., sort_key=...)`.
 
 Open point: how auto-CRUD reaches the request's scope binding without `rest`
 depending on the SQLAlchemy RLS package. Proposal: move the binding resolver,
