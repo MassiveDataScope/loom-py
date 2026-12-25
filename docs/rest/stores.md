@@ -682,6 +682,41 @@ API publishes on its metrics registry. The Celery worker does not publish pool
 metrics yet: a prefork worker records them in each child process, which needs
 Prometheus multiprocess mode to be scraped.
 
+## `dynamodb` table shape
+
+A model is keyed by its single primary-key field, stored under its own name. To
+use a partition key plus a sort key, declare the shape of the table:
+
+```python
+from loom.stores.dynamodb import DynamoDBTable
+
+
+class RequestRow(BaseModel):
+    __tablename__ = "request"
+    __store__ = "request"
+    __table__ = DynamoDBTable(pk="run_id", sk="key", expires_at="delete_after")
+    run_id: str = ColumnField(primary_key=True)
+    key: str = ColumnField(primary_key=True)
+    delete_after: int | None = None
+```
+
+```python
+row = await repo.get_by_id(("run_1", "https://..."))
+```
+
+- The key attributes are always stored as `pk` and `sk`: this item is
+  `{"pk": "run_1", "sk": "https://...", "delete_after": ...}`, with no `run_id`
+  or `key` attribute, and is read back into `run_id` and `key`.
+- A composite id is a tuple in key order. `sk` is optional.
+- The model's primary key must be `pk` then `sk`, in that order, and no other
+  field may be called `pk`, or `sk` when the table has one.
+- All models of a store share one table: if one declares `__table__`, all must,
+  all with or all without `sk`, and with the same `expires_at`. Start-up fails
+  otherwise.
+- `expires_at` names an `int` field holding epoch seconds. loom neither fills it
+  nor creates the table: DynamoDB deletes expired items only once TTL is enabled
+  on the table for that attribute.
+
 ## `dynamodb` client
 
 Every bound of the boto3 client is finite by default; botocore's own read

@@ -10,7 +10,7 @@ KEY = "id"
 
 
 class MotoTable:
-    """One table with a single key on a DynamoDB client.
+    """One table on a DynamoDB client.
 
     Attributes:
         client: The DynamoDB client the table was created on.
@@ -23,24 +23,40 @@ class MotoTable:
         self.key = key
 
     @classmethod
-    def create(cls, client: Any, name: str, key_type: str = "N", *, key: str = KEY) -> MotoTable:
-        """Create the table *name* on *client*, keyed by *key* of type *key_type* (N or S)."""
+    def create(
+        cls,
+        client: Any,
+        name: str,
+        key_type: str = "N",
+        *,
+        key: str = KEY,
+        sort_key: str | None = None,
+    ) -> MotoTable:
+        """Create the table *name* on *client*, keyed by *key* of type *key_type* (N or S).
+
+        *sort_key* adds a sort key of type S.
+        """
+        schema = [{"AttributeName": key, "KeyType": "HASH"}]
+        attributes = [{"AttributeName": key, "AttributeType": key_type}]
+        if sort_key is not None:
+            schema.append({"AttributeName": sort_key, "KeyType": "RANGE"})
+            attributes.append({"AttributeName": sort_key, "AttributeType": "S"})
         client.create_table(
             TableName=name,
-            KeySchema=[{"AttributeName": key, "KeyType": "HASH"}],
-            AttributeDefinitions=[{"AttributeName": key, "AttributeType": key_type}],
+            KeySchema=schema,
+            AttributeDefinitions=attributes,
             BillingMode="PAY_PER_REQUEST",
         )
         return cls(client, name, key)
 
-    def items_by_id(self) -> dict[str, dict[str, Any]]:
-        """Every item in ``AttributeValue`` form, keyed by the text of its primary key."""
+    def items(self) -> list[dict[str, Any]]:
+        """Every item in ``AttributeValue`` form, in scan order."""
         pages = self.client.get_paginator("scan").paginate(TableName=self.name)
-        return {
-            str(next(iter(item[self.key].values()))): item
-            for page in pages
-            for item in page["Items"]
-        }
+        return [item for page in pages for item in page["Items"]]
+
+    def items_by_id(self) -> dict[str, dict[str, Any]]:
+        """Every item in ``AttributeValue`` form, keyed by the text of its partition key."""
+        return {str(next(iter(item[self.key].values()))): item for item in self.items()}
 
     @contextmanager
     def record_calls(self) -> Iterator[list[tuple[str, dict[str, Any]]]]:

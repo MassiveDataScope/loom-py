@@ -26,6 +26,9 @@ from .doubles import (
     Badge,
     Product,
     RegistryContainer,
+    RequestRow,
+    RequestRowFactory,
+    RunRow,
     WriteCancellationExecutor,
 )
 
@@ -58,6 +61,40 @@ def record_calls(badges: MotoTable) -> Iterator[list[tuple[str, dict[str, Any]]]
 @pytest.fixture
 def badges(mocked_aws: None) -> MotoTable:
     return MotoTable.create(moto_client("dynamodb"), "badges", key_type="S")
+
+
+@pytest.fixture
+def requests_table(mocked_aws: None) -> MotoTable:
+    return MotoTable.create(
+        moto_client("dynamodb"), "requests", key_type="S", key="pk", sort_key="sk"
+    )
+
+
+@pytest.fixture
+def request_repository(
+    requests_table: MotoTable,
+) -> DynamoDBRepository[RequestRow, tuple[str, str]]:
+    return DynamoDBRepository(requests_table.client, "requests", RequestRow)
+
+
+@pytest.fixture
+def request_row() -> RequestRowFactory:
+    """A row of the run ``run_1``."""
+
+    def build(key: str = "https://a", delete_after: int | None = 5) -> RequestRow:
+        return make(RequestRow, run_id="run_1", key=key, delete_after=delete_after)
+
+    return build
+
+
+@pytest.fixture
+def runs_table(mocked_aws: None) -> MotoTable:
+    return MotoTable.create(moto_client("dynamodb"), "runs", key_type="S", key="pk")
+
+
+@pytest.fixture
+def run_repository(runs_table: MotoTable) -> DynamoDBRepository[RunRow, str]:
+    return DynamoDBRepository(runs_table.client, "runs", RunRow)
 
 
 @pytest.fixture

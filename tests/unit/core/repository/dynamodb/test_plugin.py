@@ -15,10 +15,13 @@ from loom.core.model import BaseModel, BusinessKey, ColumnField
 from loom.core.stores import StoreWiring
 from loom.core.stores.profile import SERVER_PROFILE
 from loom.stores.dynamodb.plugin import DynamoDBStorePlugin
+from loom.stores.dynamodb.table import DynamoDBTable
 from tests.helpers.aws import OTHER_REGION, REGION
 from tests.helpers.aws_island import FakeAwsIsland
 from tests.helpers.dynamodb import MotoTable
 from tests.helpers.persistence import build_backend
+
+from .doubles import Product, RequestRow, RunRow
 
 
 def _wiring(table: str) -> StoreWiring:
@@ -84,7 +87,33 @@ class AcmeDynamoSlot(BaseModel):
     portal: str = ColumnField()
 
 
+class AcmeKeptRequestRow(RequestRow):
+    __table__ = DynamoDBTable(pk="run_id", sk="key")
+
+
+class AcmeSwappedRequestRow(RequestRow):
+    __table__ = DynamoDBTable(pk="key", sk="run_id", expires_at="delete_after")
+
+
 class TestDynamoDBModelPreparation:
+    @pytest.mark.parametrize(
+        ("models", "refusal"),
+        [
+            ((RequestRow, Product), "Product: no __table__"),
+            ((RequestRow, RunRow), "RunRow: no sort key"),
+            ((RequestRow, AcmeKeptRequestRow), "AcmeKeptRequestRow: a sort key, expires_at=None"),
+            ((AcmeSwappedRequestRow,), "AcmeSwappedRequestRow: __table__ declares the key"),
+        ],
+        ids=["without-table", "sort-key", "expires-at", "does-not-fit"],
+    )
+    def test_models_of_one_store_need_one_table_shape_that_fits(
+        self, models: tuple[type[BaseModel], ...], refusal: str, products_table: MotoTable
+    ) -> None:
+        wiring = _wiring("products")
+
+        with pytest.raises(ConfigError, match=refusal):
+            wiring.prepare_models(models)
+
     def test_a_business_key_without_a_hash_is_refused_naming_the_model(
         self, products_table: MotoTable
     ) -> None:
