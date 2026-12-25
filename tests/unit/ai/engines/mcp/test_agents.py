@@ -115,7 +115,7 @@ class _World:
 
     def toolset(self) -> AbstractToolset[Any]:
         """The agent's MCP toolset, built as the engine builds it."""
-        return _capabilities._mcp_toolset(self.server.capability, self.context())
+        return _capabilities.McpTools(self.server.capability, self.context()).toolset()
 
     async def run(self, tool: str = "echo", arguments: dict[str, Any] | None = None) -> _Model:
         """Run one agent whose model calls *tool* once (``echo`` with ``"agent"`` by default)."""
@@ -520,7 +520,7 @@ class TestAPythonFactory:
                 factory_ref="tests.unit.ai.engines.mcp.factory", factory=factory, params={}
             )
 
-            _capabilities._python_toolset(capability, world.context())
+            _capabilities.PythonTools(capability, world.context()).toolset()
 
         assert remotes == [world.session]
 
