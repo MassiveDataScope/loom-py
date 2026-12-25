@@ -674,8 +674,9 @@ class TestDeployManifest:
         }
 
     def test_a_dynamodb_store_leaves_the_other_stores_unresolved(
-        self, project: Project, declare: Declare
+        self, project: Project, declare: Declare, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        monkeypatch.delenv("SHOP_TRANSACTIONS", raising=False)
         events = {"backend": "mongo", "transactions": "${oc.env:SHOP_TRANSACTIONS}"}
         mongo = declare("stores.events", events, _EVENT_SOURCE)
 
