@@ -25,15 +25,16 @@ def anyio_backend() -> str:
     return "asyncio"
 
 
-async def test_the_tools_keep_their_names_and_schemas(tmp_path: Path) -> None:
-    index = DevtoolsIndex.open(small_index().write(tmp_path / "index.db"))
+class TestToolContract:
+    async def test_the_tools_keep_their_names_and_schemas(self, tmp_path: Path) -> None:
+        index = DevtoolsIndex.open(small_index().write(tmp_path / "index.db"))
 
-    async with Client(build_server(devtools_tools(index, tmp_path))) as client:
-        tools = (await client.list_tools()).tools
+        async with Client(build_server(devtools_tools(index, tmp_path))) as client:
+            tools = (await client.list_tools()).tools
 
-    assert {
-        tool.name: {"input": tool.input_schema, "output": tool.output_schema} for tool in tools
-    } == TOOL_CONTRACT
+        assert {
+            tool.name: {"input": tool.input_schema, "output": tool.output_schema} for tool in tools
+        } == TOOL_CONTRACT
 
 
 TOOL_CONTRACT: dict[str, Any] = {
@@ -257,8 +258,8 @@ TOOL_CONTRACT: dict[str, Any] = {
                     "type": "object",
                 },
                 "DocumentationSection": {
-                    "description": "A documentation section: its text, and that of the "
-                    "sections below it or links to them.",
+                    "description": "A documentation section, whole, with links to the sections "
+                    "right under it.",
                     "properties": {
                         "slug": {"title": "Slug", "type": "string"},
                         "page_title": {"title": "Page Title", "type": "string"},
@@ -383,8 +384,8 @@ TOOL_CONTRACT: dict[str, Any] = {
         "output": {
             "$defs": {
                 "DocumentationSection": {
-                    "description": "A documentation section: its text, and that of the "
-                    "sections below it or links to them.",
+                    "description": "A documentation section, whole, with links to the sections "
+                    "right under it.",
                     "properties": {
                         "slug": {"title": "Slug", "type": "string"},
                         "page_title": {"title": "Page Title", "type": "string"},

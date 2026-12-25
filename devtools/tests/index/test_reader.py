@@ -7,7 +7,6 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Final
 
 import pytest
 
@@ -39,7 +38,9 @@ _RELATION_CALLERS = 25
 _INTO_HISTORY_DOC = "Write a target table as history.\n\nKeeps every version of each row."
 
 
-def _small_index() -> SmallIndex:
+@pytest.fixture(scope="module")
+def small_index() -> SmallIndex:
+    """A few symbols, two sections, two checks and changes, for 12.0.0."""
     index = SmallIndex(loom_version="12.0.0")
     target = index.add_symbol(
         "loom.etl.declarative.target._base.Target",
@@ -118,9 +119,8 @@ def _small_index() -> SmallIndex:
 
 
 @pytest.fixture(scope="module")
-def index_path(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """A small index built for 12.0.0: a few symbols, two sections, two checks, changes."""
-    return _small_index().write(tmp_path_factory.mktemp("index") / "loom index #1.db")
+def index_path(small_index: SmallIndex, tmp_path_factory: pytest.TempPathFactory) -> Path:
+    return small_index.write(tmp_path_factory.mktemp("index") / "loom index #1.db")
 
 
 @pytest.fixture(scope="module")
@@ -190,7 +190,12 @@ class TestDevtoolsIndexOpen:
 
     def test_it_explains_a_sqlite_without_the_full_text_module(self, tmp_path: Path) -> None:
         path = SmallIndex().write(tmp_path / "index.db")
-        _declare_with_unknown_module(path, SYMBOLS_FTS_TABLE)
+        unknown = f"CREATE VIRTUAL TABLE {SYMBOLS_FTS_TABLE} USING nofts(names)"
+        with closing(sqlite3.connect(path)) as connection, connection:
+            connection.execute("PRAGMA writable_schema = ON")
+            connection.execute(
+                "UPDATE sqlite_master SET sql = ? WHERE name = ?", (unknown, SYMBOLS_FTS_TABLE)
+            )
 
         with pytest.raises(FullTextSearchUnavailableError, match="FTS5"):
             DevtoolsIndex.open(path)
@@ -213,16 +218,6 @@ class TestDevtoolsIndexOpen:
         )
 
         assert installed.has_version_mismatch(index.loom_version)
-
-
-def _declare_with_unknown_module(path: Path, table: str) -> None:
-    """Make *table* a virtual table of a module no SQLite has, as FTS5 is to one without it."""
-    with closing(sqlite3.connect(path)) as connection, connection:
-        connection.execute("PRAGMA writable_schema = ON")
-        connection.execute(
-            "UPDATE sqlite_master SET sql = ? WHERE name = ?",
-            (f"CREATE VIRTUAL TABLE {table} USING nofts(names, signature, docstring)", table),
-        )
 
 
 class TestSearchSymbols:
@@ -408,15 +403,11 @@ class TestSymbol:
         assert index.symbol("loom.etl.Nowhere") is None
 
 
-_BELOW: Final = "\n\n### detail\n\n"
-_LONGEST_HALF: Final = (WHOLE_SECTION_LIMIT - len(_BELOW)) // 2
-
-
 class TestSection:
     @pytest.fixture
-    def guide(self, tmp_path: Path, request: pytest.FixtureRequest) -> DevtoolsIndex:
-        """A page whose sections skip a level, followed by another page; long by default."""
-        text = getattr(request, "param", "Text." * WHOLE_SECTION_LIMIT)
+    def guide(self, tmp_path: Path) -> DevtoolsIndex:
+        """A page of long sections that skip a level, followed by another page."""
+        text = "x" * WHOLE_SECTION_LIMIT
         docs = SmallIndex()
         for slug, level in [
             ("a.md#top", 1),
@@ -446,17 +437,20 @@ class TestSection:
         assert section is not None
         assert [link.slug for link in section.subsections] == subsections
 
-    @pytest.mark.parametrize(
-        ("guide", "whole"),
-        [("x" * _LONGEST_HALF, True), ("x" * (_LONGEST_HALF + 1), False)],
-        indirect=["guide"],
-    )
-    def test_the_limit_counts_the_sections_below(self, guide: DevtoolsIndex, whole: bool) -> None:
-        section = guide.section("a.md#area")
+    @pytest.mark.parametrize("excess", [0, 1])
+    def test_it_holds_those_below_it_up_to_the_limit(self, tmp_path: Path, excess: int) -> None:
+        below = "\n\n### Detail\n\nText."
+        text = "x" * (WHOLE_SECTION_LIMIT - len(below) + excess)
+        docs = SmallIndex()
+        docs.add_section("a.md#area", "A", "Area", text)
+        docs.add_section("a.md#detail", "A", "Detail", "Text.", level=3)
+
+        section = DevtoolsIndex.open(docs.write(tmp_path / "index.db")).section("a.md#area")
 
         assert section is not None
-        assert (_BELOW in section.body, section.subsections == ()) == (whole, whole)
-        assert not whole or len(section.body) == WHOLE_SECTION_LIMIT
+        assert (section.body, section.subsections) == (
+            (text, (SectionLink("a.md#detail", "Detail"),)) if excess else (text + below, ())
+        )
 
     def test_an_unknown_slug_finds_nothing(self, guide: DevtoolsIndex) -> None:
         assert guide.section("a.md#nowhere") is None
