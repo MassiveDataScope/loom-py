@@ -10,14 +10,72 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from datetime import date, time, timedelta
+from decimal import Decimal
+from enum import Enum
+from typing import Any, Literal
+from uuid import UUID
+
+import msgspec
 
 from loom.core.config import ConfigError
-from loom.core.model.introspection import ModelDeclaration
+from loom.core.errors import InvalidValue
+from loom.core.model.inference import Annotation
+from loom.core.model.introspection import ColumnFieldInfo, ModelDeclaration
 from loom.core.model.keys import PrimaryKey
 
 _DECLARATION = "__table__"
 _KEY_ATTRIBUTES = ("pk", "sk")
+_TEXT_TYPES = (str, bytes, bytearray, date, time, timedelta, Decimal, UUID)
+
+KeyType = Literal["S", "N"]
+
+
+@dataclass(frozen=True, slots=True)
+class KeyAttribute:
+    """One key attribute of a table: its stored name and DynamoDB type."""
+
+    name: str
+    type: KeyType
+
+    @staticmethod
+    def type_of(column: ColumnFieldInfo) -> KeyType | None:
+        """Return the DynamoDB type the values of *column* are stored as in a key.
+
+        ``None`` for a column that cannot be a key: ``int`` is ``N``; what
+        :func:`msgspec.to_builtins` writes as text is ``S``; ``bool`` and the
+        rest are refused. A ``NewType`` counts as the type it renames.
+        """
+        declared: Any = Annotation(column.source.annotation).column_base.annotation
+        while hasattr(declared, "__supertype__"):
+            declared = declared.__supertype__
+        if not isinstance(declared, type) or issubclass(declared, bool):
+            return None
+        if issubclass(declared, int):
+            return "N"
+        if issubclass(declared, _TEXT_TYPES):
+            return "S"
+        if issubclass(declared, Enum) and all(isinstance(member.value, str) for member in declared):
+            return "S"
+        return None
+
+    def admits(self, value: object) -> bool:
+        """Whether *value*, as written on the wire, has this attribute's type."""
+        if self.type == "S":
+            return isinstance(value, str)
+        return isinstance(value, int) and not isinstance(value, bool)
+
+
+@dataclass(frozen=True, slots=True)
+class _TableShape:
+    """What the models of one physical table must agree on."""
+
+    keys: tuple[KeyAttribute, ...]
+    expires_at: str | None
+
+    def __str__(self) -> str:
+        keys = ", ".join(f"{key.name} {key.type}" for key in self.keys)
+        return f"{keys}, expires_at={self.expires_at!r}"
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -56,21 +114,22 @@ class DynamoDBTable:
 
         Raises:
             ConfigError: If a declaration does not fit its model, or the models
-                differ in declaring a table, a sort key or ``expires_at``.
+                differ in declaring a table, in the name or type of a key
+                attribute, or in ``expires_at``.
         """
-        declared = [(model, cls.declared_by(model)) for model in models]
-        for model, table in declared:
-            if table is not None:
-                table.require_fits(model)
-        shapes = [
-            (model.__name__, f"no {_DECLARATION}" if table is None else table._shape)
-            for model, table in declared
-        ]
+        shapes = [(model.__name__, cls._shape_of(model)) for model in models]
         if len({shape for _, shape in shapes}) > 1:
-            found = "; ".join(f"{name}: {shape}" for name, shape in shapes)
+            found = "; ".join(f"{name}: {shape or f'no {_DECLARATION}'}" for name, shape in shapes)
             raise ConfigError(
                 f"DynamoDB models of one store share one table, so they need one shape: {found}"
             )
+
+    @classmethod
+    def _shape_of(cls, model: type) -> _TableShape | None:
+        table = cls.declared_by(model)
+        if table is None:
+            return None
+        return _TableShape(table.keys_for(model), table.expires_at)
 
     @property
     def key_fields(self) -> tuple[str, ...]:
@@ -82,19 +141,17 @@ class DynamoDBTable:
         """The stored names of the key, in the order of :attr:`key_fields`."""
         return _KEY_ATTRIBUTES[: len(self.key_fields)]
 
-    @property
-    def _shape(self) -> str:
-        sort_key = "no sort key" if self.sk is None else "a sort key"
-        return f"{sort_key}, expires_at={self.expires_at!r}"
-
-    def require_fits(self, model: type) -> None:
-        """Require the declaration to match the columns and primary key of *model*.
+    def keys_for(self, model: type) -> tuple[KeyAttribute, ...]:
+        """Return the key attributes of *model*, after requiring the declaration to fit it.
 
         Raises:
-            ConfigError: If the primary key is not the declared fields in order,
-                ``expires_at`` is not a non-key ``int`` column, or a non-key
-                column takes the name of a key attribute.
+            ConfigError: If a key name is not a string, the primary key is not
+                the declared fields in order, a key field has no DynamoDB key
+                type, ``expires_at`` is not a non-key ``int`` column, or a
+                non-key column takes the name of a key attribute.
         """
+        if not all(isinstance(name, str) for name in self.key_fields):
+            raise ConfigError(f"{model.__name__}: {_DECLARATION} pk and sk must name fields")
         declaration = ModelDeclaration(model)
         primary_key = declaration.primary_key.names
         if primary_key != self.key_fields:
@@ -110,20 +167,38 @@ class DynamoDBTable:
                     f"{model.__name__}.{self.expires_at}: expires_at must name "
                     "an int column that is not part of the key"
                 )
-        for name in declaration.column_fields:
+        columns = declaration.column_fields
+        for name in columns:
             if name in self.key_attributes and name not in primary_key:
                 raise ConfigError(
                     f"{model.__name__}.{name} would overwrite the key attribute {name!r}; "
                     "rename the field"
                 )
+        keys = []
+        for attribute, name in zip(self.key_attributes, self.key_fields, strict=True):
+            key_type = KeyAttribute.type_of(columns[name])
+            if key_type is None:
+                raise ConfigError(
+                    f"{model.__name__}.{name}: a key field must be an int or a type stored as text"
+                )
+            keys.append(KeyAttribute(attribute, key_type))
+        return tuple(keys)
 
 
 @dataclass(frozen=True, slots=True)
 class KeyLayout:
-    """The primary key of one model and the attribute names its values are stored under."""
+    """The primary key of one model and the attributes its values are stored under.
+
+    Attributes:
+        key: The model's primary key, by field.
+        attributes: The stored names of the key, in key order.
+        declared_keys: The name and type of each key attribute of a model with
+            ``__table__``; empty for one without, whose values are not checked.
+    """
 
     key: PrimaryKey
     attributes: tuple[str, ...]
+    declared_keys: tuple[KeyAttribute, ...] = ()
 
     @classmethod
     def of(cls, model: type) -> KeyLayout:
@@ -143,8 +218,8 @@ class KeyLayout:
                 )
             )
             return cls(PrimaryKey(model.__name__, (name,)), (name,))
-        table.require_fits(model)
-        return cls(declaration.primary_key, table.key_attributes)
+        keys = table.keys_for(model)
+        return cls(declaration.primary_key, table.key_attributes, keys)
 
     @property
     def partition_attribute(self) -> str:
@@ -152,13 +227,41 @@ class KeyLayout:
         return self.attributes[0]
 
     def key_of(self, obj_id: Any) -> dict[str, Any]:
-        """Return the values *obj_id* names, by stored attribute.
+        """Return the wire values of the key *obj_id* names, by stored attribute.
+
+        Each value is converted with :func:`msgspec.to_builtins`, as ``create``
+        stores it, so a key such as a ``UUID`` matches its stored form.
 
         Raises:
             InvalidValue: If the key is composite and *obj_id* is not a tuple of
-                one value per key field.
+                one value per key field, or a value of a declared key has
+                another type.
         """
-        return dict(zip(self.attributes, self.key.values_of(obj_id), strict=True))
+        values = map(self._on_wire, self.key.values_of(obj_id))
+        wire = dict(zip(self.key.names, values, strict=True))
+        self.require_types(wire)
+        return self.to_stored(wire)
+
+    def require_types(self, values: Mapping[str, Any]) -> None:
+        """Require the key values in *values*, named by field, to have the declared types.
+
+        Raises:
+            InvalidValue: If one does not, naming the model and the field.
+        """
+        for name, key in zip(self.key.names, self.declared_keys, strict=False):
+            if not key.admits(values.get(name)):
+                raise InvalidValue(
+                    f"{self.key.model_name}.{name}: expected a key value of DynamoDB type "
+                    f"{key.type}"
+                )
+
+    def _on_wire(self, value: Any) -> Any:
+        try:
+            return msgspec.to_builtins(value)
+        except TypeError:
+            if not self.declared_keys:
+                raise
+            return value
 
     def identity_in(self, values: Mapping[str, Any]) -> tuple[Any, ...]:
         """Return the key values held by *values*, which are named by field."""

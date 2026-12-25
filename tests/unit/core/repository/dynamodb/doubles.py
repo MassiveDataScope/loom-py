@@ -67,6 +67,10 @@ class RequestRowFactory(Protocol):
     def __call__(self, key: str = ..., delete_after: int | None = ...) -> RequestRow: ...
 
 
+class OneKeyModelFactory(Protocol):
+    def __call__(self, annotation: object, **column: Any) -> type[BaseModel]: ...
+
+
 class RunRow(BaseModel):
     __tablename__ = "runs"
     __table__ = DynamoDBTable(pk="run_id")

@@ -188,6 +188,8 @@ class DynamoDBRepository(
                 repeated in *writes*.
         """
         items = [self._stored_values(write) for write in writes]
+        for item in items:
+            self._layout.require_types(item)
         if on_conflict is OnConflict.ERROR:
             self._refuse_repeated_keys(items)
         puts = [self._new_item_put(item) for item in items]
@@ -388,15 +390,12 @@ class DynamoDBRepository(
     def _encode_key(self, obj_id: Any) -> dict[str, Any]:
         """Build the low-level ``Key`` dict of the item *obj_id* names.
 
-        Each value is converted with :func:`msgspec.to_builtins`, as ``create``
-        stores it, so a key such as a ``UUID`` matches its stored form.
-
         Raises:
-            InvalidValue: If the key is composite and *obj_id* is not a tuple of
-                one value per key field.
+            InvalidValue: If *obj_id* does not name a key of the model
+                (:meth:`~loom.stores.dynamodb.table.KeyLayout.key_of`).
         """
         return {
-            attribute: self._encode_value(msgspec.to_builtins(value))
+            attribute: self._encode_value(value)
             for attribute, value in self._layout.key_of(obj_id).items()
         }
 

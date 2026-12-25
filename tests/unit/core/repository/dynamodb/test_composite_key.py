@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from typing import Any
+from datetime import date, datetime
+from enum import StrEnum
+from typing import Any, NewType
+from uuid import UUID
 
 import pytest
 
@@ -12,10 +15,11 @@ from loom.core.errors import Conflict, InvalidUse, InvalidValue
 from loom.core.model import BaseModel, ColumnField
 from loom.core.stores.repository import OnConflict
 from loom.stores.dynamodb import DynamoDBRepository, DynamoDBTable
+from loom.stores.dynamodb.table import KeyLayout
 from loom.testing import make
 from tests.helpers.dynamodb import MotoTable
 
-from .doubles import RequestRow, RequestRowFactory, RunRow
+from .doubles import OneKeyModelFactory, RequestRow, RequestRowFactory, RunRow
 
 _Requests = DynamoDBRepository[RequestRow, tuple[str, str]]
 _ID = ("run_1", "https://a")
@@ -42,12 +46,19 @@ class _PkRow(_Row):
     pk: str = ""
 
 
-class _SkRow(_Row):
-    sk: str = ""
+class _FloatRow(BaseModel):
+    run_id: float = ColumnField(primary_key=True)
 
 
-class _ArchivedRequestRow(RequestRow):
-    pass
+class _FlagRow(BaseModel):
+    run_id: bool = ColumnField(primary_key=True)
+
+
+class _Source(StrEnum):
+    WEB = "web"
+
+
+_RunId = NewType("_RunId", str)
 
 
 class TestDynamoDBCompositeKey:
@@ -152,37 +163,83 @@ class TestDynamoDBCompositeKey:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        ("call", "error"),
+        ("call", "error", "refusal"),
         [
-            (lambda repo: repo.get_by_id("run_1"), InvalidValue),
-            (lambda repo: repo.get_by_id(("run_1",)), InvalidValue),
-            (lambda repo: repo.delete(("run_1", "a", "b")), InvalidValue),
-            (lambda repo: repo.update("run_1", {"delete_after": 1}), InvalidUse),
+            (lambda repo: repo.get_by_id("run_1"), InvalidValue, "a tuple of 2"),
+            (lambda repo: repo.delete(("run_1", "a", "b")), InvalidValue, "a tuple of 2"),
+            (lambda repo: repo.update("run_1", {"delete_after": 1}), InvalidUse, "a tuple of 2"),
+            (lambda repo: repo.get_by_id(("run_1", None)), InvalidValue, r"RequestRow\.key: "),
+            (lambda repo: repo.get_by_id((True, "a")), InvalidValue, r"RequestRow\.run_id: "),
+            (lambda repo: repo.delete(("run_1", ["a"])), InvalidValue, r"RequestRow\.key: "),
+            (lambda repo: repo.update((5, "a"), {"delete_after": 1}), InvalidValue, "run_id: "),
+            (lambda repo: repo.get_by_id(("run_1", object())), InvalidValue, r"\.key: "),
         ],
-        ids=["get-scalar", "get-short", "delete-long", "update-scalar"],
+        ids=["scalar", "long", "update-scalar", "none", "bool", "list", "number", "object"],
     )
-    async def test_an_id_that_is_not_a_tuple_of_two_is_refused(
+    async def test_an_id_the_table_key_cannot_hold_is_refused_before_any_call(
         self,
         call: Callable[[_Requests], Awaitable[Any]],
         error: type[Exception],
-        request_repository: _Requests,
+        refusal: str,
+        refusing_client: Any,
     ) -> None:
-        with pytest.raises(error, match="pass a tuple of 2 values in that order"):
-            await call(request_repository)
+        with pytest.raises(error, match=refusal):
+            await call(DynamoDBRepository(refusing_client, "requests", RequestRow))
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("annotation", "value", "key_type"),
+        [(str, None, "S"), (str, ["a"], "S"), (str, 5, "S"), (int, True, "N")],
+        ids=["none", "list", "number", "bool"],
+    )
+    async def test_an_item_with_a_key_of_another_type_is_refused_before_any_call(
+        self,
+        annotation: type,
+        value: object,
+        key_type: str,
+        one_key_model: OneKeyModelFactory,
+        refusing_client: Any,
+    ) -> None:
+        model = one_key_model(annotation, default=lambda: value)
+
+        with pytest.raises(
+            InvalidValue,
+            match=rf"^AcmeRow\.run_id: expected a key value of DynamoDB type {key_type}$",
+        ):
+            await DynamoDBRepository(refusing_client, "rows", model).create_many([{}, {}])
 
 
 class TestDynamoDBTableDeclaration:
-    def test_a_subclass_inherits_the_table(self) -> None:
-        assert DynamoDBTable.declared_by(_ArchivedRequestRow) == DynamoDBTable(
-            pk="run_id", sk="key", expires_at="delete_after"
-        )
+    @pytest.mark.parametrize(
+        ("annotation", "key_type"),
+        [
+            (str, "S"),
+            (UUID, "S"),
+            (date, "S"),
+            (datetime, "S"),
+            (_Source, "S"),
+            (_RunId, "S"),
+            (int, "N"),
+        ],
+        ids=["str", "uuid", "date", "datetime", "str-enum", "new-type", "int"],
+    )
+    def test_each_key_has_the_dynamodb_type_of_its_field(
+        self, annotation: object, key_type: str, one_key_model: OneKeyModelFactory
+    ) -> None:
+        model = one_key_model(annotation)
+
+        assert [(key.name, key.type) for key in KeyLayout.of(model).declared_keys] == [
+            ("pk", key_type)
+        ]
 
     @pytest.mark.parametrize(
         ("base", "table", "refusal"),
         [
             (_Row, "run_id", "__table__ must be a DynamoDBTable, not a str"),
             (_Row, DynamoDBTable(pk="key", sk="run_id"), "they must match, in that order"),
-            (_Row, DynamoDBTable(pk="run_id"), "they must match, in that order"),
+            (_Row, DynamoDBTable(pk=123, sk="key"), "must name fields"),  # type: ignore[arg-type]
+            (_FloatRow, DynamoDBTable(pk="run_id"), r"\.run_id: a key field must be"),
+            (_FlagRow, DynamoDBTable(pk="run_id"), r"\.run_id: a key field must be"),
             (
                 _Row,
                 DynamoDBTable(pk="run_id", sk="key", expires_at="missing"),
@@ -199,17 +256,17 @@ class TestDynamoDBTableDeclaration:
                 r"\.label: expires_at must name",
             ),
             (_PkRow, DynamoDBTable(pk="run_id", sk="key"), r"\.pk would overwrite"),
-            (_SkRow, DynamoDBTable(pk="run_id", sk="key"), r"\.sk would overwrite"),
         ],
         ids=[
             "not-a-table",
             "wrong-order",
-            "missing-sk",
+            "name-not-text",
+            "float-key",
+            "bool-key",
             "expiry-unknown",
             "expiry-key",
             "expiry-not-int",
             "field-pk",
-            "field-sk",
         ],
     )
     def test_a_table_that_does_not_fit_the_model_is_refused(

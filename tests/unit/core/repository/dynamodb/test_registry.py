@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import pytest
 
+from loom.core.config import ConfigError
 from loom.core.errors import InvalidType
-from loom.core.stores.catalog import store_binding
+from loom.core.stores.catalog import DEFAULT_STORE, store_binding
 from loom.core.stores.repository import Creatable, Readable, RepositoryBuilder
 from loom.stores.dynamodb.registry import DynamoDBRepositoryBuilder
 from loom.stores.dynamodb.repository import DynamoDBRepository
@@ -17,6 +18,7 @@ from .doubles import (
     Product,
     ProductCreate,
     RegistryContainer,
+    RequestRow,
 )
 
 
@@ -62,6 +64,20 @@ class TestDynamoDBRegistry:
             match="^DynamoDBRepository cannot serve non-persistible type AcmeProductView$",
         ):
             registry_container((AcmeProductView,))
+
+    def test_a_registered_logical_model_needs_the_shape_of_the_table(
+        self, registered_repository: RepositoryRegistrationFactory
+    ) -> None:
+        registered_repository(AcmeProductView, AcmeProductViewRepository)
+        builder = make(DynamoDBRepositoryBuilder)
+
+        with pytest.raises(ConfigError, match="AcmeProductView: no __table__"):
+            builder.registration_module(
+                (RequestRow,),
+                store=DEFAULT_STORE,
+                repository_type=DynamoDBRepository,
+                logical_models=(AcmeProductView,),
+            )
 
     def test_module_registers_capability_bindings(
         self, registry_container: RegistryContainer

@@ -9,12 +9,13 @@ from uuid import UUID
 import pytest
 
 from loom.core.di.container import LoomContainer
-from loom.core.model import LoomStruct
+from loom.core.model import BaseModel, ColumnField, LoomStruct
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
 from loom.core.stores.uow.coordinator import OrderedCommits
 from loom.core.stores.uow.scope import Frame, InvocationScope
 from loom.stores.dynamodb.registry import DynamoDBRepositoryBuilder
 from loom.stores.dynamodb.repository import DynamoDBRepository
+from loom.stores.dynamodb.table import DynamoDBTable
 from loom.stores.dynamodb.uow import DynamoDBUnitOfWorkFactory
 from loom.testing import make
 from tests.helpers.aws import moto_client
@@ -24,6 +25,7 @@ from tests.unit.core.uow._coordinator_fakes import Factory, Ledger, PhasedStore
 from .doubles import (
     AUDIT,
     Badge,
+    OneKeyModelFactory,
     Product,
     RegistryContainer,
     RequestRow,
@@ -83,6 +85,25 @@ def request_row() -> RequestRowFactory:
 
     def build(key: str = "https://a", delete_after: int | None = 5) -> RequestRow:
         return make(RequestRow, run_id="run_1", key=key, delete_after=delete_after)
+
+    return build
+
+
+@pytest.fixture
+def one_key_model() -> OneKeyModelFactory:
+    """A model ``AcmeRow`` keyed by ``run_id`` alone, its table without a sort key."""
+
+    def build(annotation: object, **column: Any) -> type[BaseModel]:
+        return type(BaseModel)(
+            "AcmeRow",
+            (BaseModel,),
+            {
+                "__annotations__": {"run_id": annotation},
+                "__tablename__": "rows",
+                "__table__": DynamoDBTable(pk="run_id"),
+                "run_id": ColumnField(primary_key=True, **column),
+            },
+        )
 
     return build
 

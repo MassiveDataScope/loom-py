@@ -24,7 +24,7 @@ from tests.helpers.persistence import build_backend
 from .doubles import Product, RequestRow, RunRow
 
 
-def _wiring(table: str) -> StoreWiring:
+def _wiring(table: str, models: tuple[type[BaseModel], ...] = ()) -> StoreWiring:
     ctx = ConfigContext.from_dict(
         {
             "app": {"name": "demo"},
@@ -33,7 +33,7 @@ def _wiring(table: str) -> StoreWiring:
             },
         }
     )
-    return build_backend(DynamoDBStorePlugin(), ctx, (), SERVER_PROFILE)
+    return build_backend(DynamoDBStorePlugin(), ctx, models, SERVER_PROFILE)
 
 
 def _describing(status: str) -> Callable[[MagicMock], None]:
@@ -91,28 +91,54 @@ class AcmeKeptRequestRow(RequestRow):
     __table__ = DynamoDBTable(pk="run_id", sk="key")
 
 
-class AcmeSwappedRequestRow(RequestRow):
-    __table__ = DynamoDBTable(pk="key", sk="run_id", expires_at="delete_after")
+class AcmeArchivedRequestRow(RequestRow):
+    pass
+
+
+class AcmeNumberedRunRow(BaseModel):
+    __tablename__ = "numbered_runs"
+    __table__ = DynamoDBTable(pk="run_id", sk="key", expires_at="delete_after")
+    run_id: int = ColumnField(primary_key=True)
+    key: str = ColumnField(primary_key=True)
+    delete_after: int | None = None
+
+
+class AcmeNumberedKeyRow(BaseModel):
+    __tablename__ = "numbered_keys"
+    __table__ = DynamoDBTable(pk="source", sk="position", expires_at="delete_after")
+    source: str = ColumnField(primary_key=True)
+    position: int = ColumnField(primary_key=True)
+    delete_after: int | None = None
+
+
+class AcmeUrlRow(BaseModel):
+    __tablename__ = "urls"
+    __table__ = DynamoDBTable(pk="source", sk="url", expires_at="delete_after")
+    source: str = ColumnField(primary_key=True)
+    url: str = ColumnField(primary_key=True)
+    delete_after: int | None = None
 
 
 class TestDynamoDBModelPreparation:
     @pytest.mark.parametrize(
-        ("models", "refusal"),
+        ("other", "refusal"),
         [
-            ((RequestRow, Product), "Product: no __table__"),
-            ((RequestRow, RunRow), "RunRow: no sort key"),
-            ((RequestRow, AcmeKeptRequestRow), "AcmeKeptRequestRow: a sort key, expires_at=None"),
-            ((AcmeSwappedRequestRow,), "AcmeSwappedRequestRow: __table__ declares the key"),
+            (Product, "Product: no __table__"),
+            (RunRow, "RunRow: pk S, expires_at=None"),
+            (AcmeKeptRequestRow, "AcmeKeptRequestRow: pk S, sk S, expires_at=None"),
+            (AcmeNumberedRunRow, "AcmeNumberedRunRow: pk N, sk S"),
+            (AcmeNumberedKeyRow, "AcmeNumberedKeyRow: pk S, sk N"),
         ],
-        ids=["without-table", "sort-key", "expires-at", "does-not-fit"],
+        ids=["without-table", "sort-key", "expires-at", "partition-type", "sort-type"],
     )
-    def test_models_of_one_store_need_one_table_shape_that_fits(
-        self, models: tuple[type[BaseModel], ...], refusal: str, products_table: MotoTable
+    def test_models_of_one_store_need_one_table_shape(
+        self, other: type[BaseModel], refusal: str, products_table: MotoTable
     ) -> None:
-        wiring = _wiring("products")
-
         with pytest.raises(ConfigError, match=refusal):
-            wiring.prepare_models(models)
+            _wiring("products", (RequestRow, other))
+
+    def test_models_with_other_field_names_share_one_shape(self, products_table: MotoTable) -> None:
+        _wiring("products", (RequestRow, AcmeArchivedRequestRow, AcmeUrlRow))
 
     def test_a_business_key_without_a_hash_is_refused_naming_the_model(
         self, products_table: MotoTable

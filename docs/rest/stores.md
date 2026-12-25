@@ -708,11 +708,14 @@ row = await repo.get_by_id(("run_1", "https://..."))
   `{"pk": "run_1", "sk": "https://...", "delete_after": ...}`, with no `run_id`
   or `key` attribute, and is read back into `run_id` and `key`.
 - A composite id is a tuple in key order. `sk` is optional.
+- A key field is `N` when it is an `int` and `S` when it is stored as text
+  (`str`, `UUID`, `date`, `datetime`, a string enum); other types, `bool`
+  included, are refused, as is a key value of another type.
 - The model's primary key must be `pk` then `sk`, in that order, and no other
   field may be called `pk`, or `sk` when the table has one.
 - All models of a store share one table: if one declares `__table__`, all must,
-  all with or all without `sk`, and with the same `expires_at`. Start-up fails
-  otherwise.
+  all with or all without `sk`, with the same type for `pk` and for `sk`, and
+  with the same `expires_at`. Start-up fails otherwise.
 - `expires_at` names an `int` field holding epoch seconds. loom neither fills it
   nor creates the table: DynamoDB deletes expired items only once TTL is enabled
   on the table for that attribute.

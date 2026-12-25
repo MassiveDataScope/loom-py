@@ -22,7 +22,6 @@ from loom.core.stores.plugin import StoreWiring
 from loom.core.stores.profile import StorePluginContext
 from loom.stores.dynamodb.registry import DynamoDBRepositoryBuilder
 from loom.stores.dynamodb.repository import DynamoDBRepository
-from loom.stores.dynamodb.table import DynamoDBTable
 from loom.stores.dynamodb.uow import DynamoDBUnitOfWorkFactory
 
 _READY_TABLE_STATUSES = frozenset({"ACTIVE", "UPDATING"})
@@ -126,15 +125,9 @@ class DynamoDBStorePlugin:
 
     @staticmethod
     def _prepare_models(models: Sequence[type[BaseModel]]) -> None:
-        """Reject, naming the model, what the store's one table cannot hold.
-
-        Raises:
-            ConfigError: If a business key cannot be kept unique, or the models
-                do not declare one ``__table__`` shape that fits each of them.
-        """
+        """Reject, naming the model, any business key DynamoDB cannot keep unique."""
         for model in models:
             ModelKeys.require_hashed_business_key(model, backend="DynamoDB")
-        DynamoDBTable.require_one_shape(models)
 
 
 class _ReopenableThreads(Executor):
