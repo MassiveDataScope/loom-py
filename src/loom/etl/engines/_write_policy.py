@@ -39,7 +39,7 @@ from loom.etl.declarative.target import (
     UpsertSpec,
 )
 from loom.etl.declarative.target._history import HistorifyRepairReport, HistorifySpec
-from loom.etl.engines._historify import HistorifyOps, scd2_transform
+from loom.etl.engines._historify import HISTORY_TRANSFORMS, HistorifyOps
 from loom.etl.engines._merge import MergePlan
 from loom.etl.event import ETLEvent, ETLKey
 from loom.etl.lineage._records import LineageRecord
@@ -642,7 +642,10 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
         params_instance: Any,
     ) -> tuple[WriteFrameT, HistorifyRepairReport | None]:
         """Merge *frame* into the *existing* history with the engine's frame operations."""
-        return scd2_transform(self._historify_ops(), frame, existing, spec, params_instance)
+        history = HISTORY_TRANSFORMS[spec.mode].from_spec(
+            self._historify_ops(), spec, params_instance
+        )
+        return history.apply(frame, existing)
 
     def _write_history(
         self, result: WriteFrameT, table: PhysicalTableT, spec: HistorifySpec

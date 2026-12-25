@@ -30,8 +30,7 @@ from loom.etl.declarative.target._history import (  # noqa: E402
     HistorifySpec,
     HistoryDateType,
 )
-from loom.etl.engines._historify._log import apply_log  # noqa: E402
-from loom.etl.engines._historify._transform import scd2_transform  # noqa: E402
+from loom.etl.engines._historify import LogHistory, SnapshotHistory  # noqa: E402
 from loom.etl.engines.polars._historify import PolarsHistorifyOps  # noqa: E402
 from loom.etl.engines.polars._writer import PolarsTargetWriter  # noqa: E402
 from loom.etl.storage._config import MissingTablePolicy  # noqa: E402
@@ -76,7 +75,7 @@ class TestLogDeleteMarkerDtype:
         backend = PolarsHistorifyOps()
         spec = _replacement_spec()
         with pytest.raises(HistorifyDeleteMarkerError, match="dtype Null.*cast it to Boolean"):
-            scd2_transform(backend, frame, None, spec, None)
+            LogHistory.from_spec(backend, spec, None).apply(frame, None)
 
 
 class TestLogDeleteMarkerZeroWidthVector:
@@ -257,7 +256,7 @@ class TestTimestampBoundariesAreUtcAware:
                 "eff": [datetime(2024, 1, 1, 8), datetime(2024, 6, 1, 8)],
             }
         ).with_columns(pl.col("eff").dt.replace_time_zone("UTC"))
-        result, report = scd2_transform(PolarsHistorifyOps(), frame, None, spec, None)
+        result, report = LogHistory.from_spec(PolarsHistorifyOps(), spec, None).apply(frame, None)
         assert report is None
         assert result["valid_from"].dtype == pl.Datetime("us", "UTC")
         assert result["valid_to"].dtype == pl.Datetime("us", "UTC")
@@ -347,10 +346,10 @@ class TestBuildLogBoundariesClampsSameInstant:
         assert closed["valid_to"].to_list() == [date(2024, 5, 31)]
         assert result.filter(pl.col("valid_to").is_null())["state"].to_list() == ["done"]
 
-    def test_same_instant_via_apply_log_reweave(self) -> None:
+    def test_same_instant_via_log_history_reweave(self) -> None:
         # Existing history already holds two vectors at the same valid_from (e.g. a
         # false/true flip stamped in the same snapshot ms). Re-weaving through
-        # apply_log feeds both same-instant rows into build_log_boundaries; the clamp
+        # LogHistory feeds both same-instant rows into build_log_boundaries; the clamp
         # must keep the earlier one at zero width rather than inverting it.
         existing = pl.DataFrame(
             {
@@ -364,7 +363,9 @@ class TestBuildLogBoundariesClampsSameInstant:
             pl.col("valid_to").cast(pl.Datetime("us", "UTC")),
         )
         incoming = self._events([{"id": 1, "state": "done", "event_ts": datetime(2024, 6, 1, 8)}])
-        result = apply_log(PolarsHistorifyOps(), incoming, existing, self._SPEC)
+        result, _ = LogHistory.from_spec(PolarsHistorifyOps(), self._SPEC, None).apply(
+            incoming, existing
+        )
         assert len(result.filter(pl.col("valid_to") < pl.col("valid_from"))) == 0
 
 
@@ -576,13 +577,9 @@ class TestTransformRepairReport:
             ]
         )
         incoming = pl.DataFrame({"player_id": [1], "team_id": ["LIV"]})
-        _, report = scd2_transform(
-            PolarsHistorifyOps(),
-            incoming,
-            existing,
-            spec,
-            RunDateParams(run_date=date(2024, 3, 1)),
-        )
+        params = RunDateParams(run_date=date(2024, 3, 1))
+        history = SnapshotHistory.from_spec(PolarsHistorifyOps(), spec, params)
+        _, report = history.apply(incoming, existing)
         assert report is not None
         assert report.affected_keys == frozenset({(1,)})
         assert report.dates_requiring_rerun == (date(2024, 6, 1),)
@@ -595,11 +592,7 @@ class TestTransformRepairReport:
             [{"player_id": 1, "team_id": "RM", "valid_from": date(2024, 6, 1), "valid_to": None}]
         )
         incoming = pl.DataFrame({"player_id": [1], "team_id": ["RM"]})
-        _, report = scd2_transform(
-            PolarsHistorifyOps(),
-            incoming,
-            existing,
-            spec,
-            RunDateParams(run_date=date(2024, 6, 1)),
-        )
+        params = RunDateParams(run_date=date(2024, 6, 1))
+        history = SnapshotHistory.from_spec(PolarsHistorifyOps(), spec, params)
+        _, report = history.apply(incoming, existing)
         assert report is None

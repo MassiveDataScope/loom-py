@@ -10,7 +10,7 @@ F = TypeVar("F")
 
 
 class HistorifyOps(Protocol[F]):
-    """Backend-specific frame operations used by SCD2Transform."""
+    """Backend-specific frame operations used by HistoryTransform."""
 
     def columns(self, frame: F) -> list[str]: ...
 
