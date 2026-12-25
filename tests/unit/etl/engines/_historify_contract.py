@@ -604,8 +604,16 @@ class HistorifyContractTests:
 
         assert not (root / "dim_players").exists()
 
+    @pytest.mark.parametrize(
+        "incoming", [date(2026, 10, 10), "2026-10-10", True], ids=["date", "text", "boolean"]
+    )
     def test_a_stored_datetime_partition_scope_column_fails_the_run(
-        self, writer: Any, make_frame: Callable
+        self,
+        writer: Any,
+        root: Path,
+        make_frame: Callable,
+        read_table: Callable,
+        incoming: object,
     ) -> None:
         keys = ("player_id", "ts")
         writer.write(
@@ -613,11 +621,14 @@ class HistorifyContractTests:
             _snapshot_spec(keys=keys),
             RunDateParams(run_date=date(2024, 1, 1)),
         )
-        frame = make_frame([{"player_id": 1, "team_id": "BCA", "ts": date(2026, 10, 10)}])
+        stored = read_table(self._uri(root))
+        frame = make_frame([{"player_id": 1, "team_id": "BCA", "ts": incoming}])
         spec = _snapshot_spec(keys=keys, partition_scope=("ts",))
 
         with pytest.raises(InvalidValue, match=r"\['ts'\] hold a date and time"):
             writer.write(frame, spec, RunDateParams(run_date=date(2024, 2, 1)))
+
+        assert read_table(self._uri(root)) == stored
 
     def test_text_the_model_turns_into_a_datetime_partition_scope_column_fails(
         self, writer: Any, root: Path, make_frame: Callable

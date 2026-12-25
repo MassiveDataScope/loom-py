@@ -77,6 +77,10 @@ class PassthroughTable:
         if self.refresh_error is not None:
             raise self.refresh_error
 
+    def scan(self) -> list[int]:
+        """No stored rows: the schema of a list of ints types no column."""
+        return []
+
 
 class ListHistorifyOps:
     """The history operations a write policy asks of lists of ints, which hold no datetimes."""

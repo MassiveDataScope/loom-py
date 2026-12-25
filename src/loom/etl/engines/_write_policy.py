@@ -97,6 +97,10 @@ class PhysicalTable(Protocol):
         """Bring the table to its latest commit; an absent table stays absent."""
         ...
 
+    def scan(self) -> object:
+        """The stored rows as the engine's frame, not computed until asked."""
+        ...
+
 
 PhysicalTableT = TypeVar("PhysicalTableT", bound=PhysicalTable)
 
@@ -634,9 +638,10 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
         materialized = self._materialize_checked(frame, table.ref, streaming=False)
         self._check_partition_scope(materialized, spec)
         table.refresh()
-        existing = self._read_existing_data(table, materialized, spec) if table.exists() else None
-        if existing is not None:
-            self._check_partition_scope(existing, spec)
+        existing = None
+        if table.exists():
+            self._check_partition_scope(table.scan(), spec)
+            existing = self._read_existing_data(table, materialized, spec)
         result, report = self._rebuild_history(materialized, existing, spec, params_instance)
         read_partitions = (
             self._distinct_rows(existing, spec.partition_scope)
@@ -657,7 +662,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
         self._write_history(aligned, table, spec, read_partitions)
         return report
 
-    def _check_partition_scope(self, frame: WriteFrameT, spec: HistorifySpec) -> None:
+    def _check_partition_scope(self, frame: object, spec: HistorifySpec) -> None:
         """Refuse a ``partition_scope`` column that *frame* types as date and time.
 
         Raises:

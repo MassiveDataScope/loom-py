@@ -18,8 +18,11 @@ class HistorifyOps(Protocol[F]):
         """Return the dtype name of ``col`` when it is not boolean, else ``None``."""
         ...
 
-    def datetime_columns(self, frame: F, cols: tuple[str, ...]) -> list[str]:
-        """Return the columns of *cols* that the schema of *frame* types as date and time."""
+    def datetime_columns(self, frame: Any, cols: tuple[str, ...]) -> list[str]:
+        """Return the columns of *cols* that the schema of *frame* types as date and time.
+
+        *frame* is any frame of the engine, lazy ones included; only its schema is read.
+        """
         ...
 
     def history_dtype(self, spec: HistorifySpec) -> Any:

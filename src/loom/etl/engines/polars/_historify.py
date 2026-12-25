@@ -25,7 +25,9 @@ class PolarsHistorifyOps:
         dtype = frame.collect_schema()[col]
         return None if dtype == pl.Boolean else str(dtype)
 
-    def datetime_columns(self, frame: pl.DataFrame, cols: tuple[str, ...]) -> list[str]:
+    def datetime_columns(
+        self, frame: pl.DataFrame | pl.LazyFrame, cols: tuple[str, ...]
+    ) -> list[str]:
         schema = frame.collect_schema()
         return [col for col in cols if isinstance(schema.get(col), pl.Datetime)]
 
