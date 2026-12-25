@@ -1,9 +1,10 @@
 """The shape of a model's DynamoDB table.
 
-A model declares it as ``__table__ = DynamoDBTable(...)``. The key attributes of
-a declared table are stored as ``pk`` and ``sk``, whatever the model calls the
-fields that fill them; a model that declares none is keyed by its single
-primary-key field, stored under its own name.
+A model declares it as ``__table__ = DynamoDBTable(...)``, with the argument
+names of AWS CDK. The arguments name model fields; the key attributes of a
+declared table are called ``pk`` and ``sk``, whatever those fields are called.
+A model that declares none is keyed by its single primary-key field, stored
+under its own name.
 """
 
 from __future__ import annotations
@@ -71,11 +72,11 @@ class _TableShape:
     """What the models of one physical table must agree on."""
 
     keys: tuple[KeyAttribute, ...]
-    expires_at: str | None
+    time_to_live_attribute: str | None
 
     def __str__(self) -> str:
         keys = ", ".join(f"{key.name} {key.type}" for key in self.keys)
-        return f"{keys}, expires_at={self.expires_at!r}"
+        return f"{keys}, time_to_live_attribute={self.time_to_live_attribute!r}"
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -83,15 +84,16 @@ class DynamoDBTable:
     """The key and expiry fields of the DynamoDB table that holds a model.
 
     Attributes:
-        pk: Field stored as the partition key, ``pk``.
-        sk: Field stored as the sort key, ``sk``; ``None`` for a table without one.
-        expires_at: Field holding the epoch second DynamoDB's TTL reads. The
-            application fills it and enables TTL on the table.
+        partition_key: Field stored as the partition key, in the attribute ``pk``.
+        sort_key: Field stored as the sort key, in the attribute ``sk``; ``None``
+            for a table without one.
+        time_to_live_attribute: Field holding the epoch second DynamoDB's TTL
+            reads. The application fills it and enables TTL on the table.
     """
 
-    pk: str
-    sk: str | None = None
-    expires_at: str | None = None
+    partition_key: str
+    sort_key: str | None = None
+    time_to_live_attribute: str | None = None
 
     @staticmethod
     def declared_by(model: type) -> DynamoDBTable | None:
@@ -115,7 +117,7 @@ class DynamoDBTable:
         Raises:
             ConfigError: If a declaration does not fit its model, or the models
                 differ in declaring a table, in the name or type of a key
-                attribute, or in ``expires_at``.
+                attribute, or in ``time_to_live_attribute``.
         """
         shapes = [(model.__name__, cls._shape_of(model)) for model in models]
         if len({shape for _, shape in shapes}) > 1:
@@ -129,29 +131,32 @@ class DynamoDBTable:
         table = cls.declared_by(model)
         if table is None:
             return None
-        return _TableShape(table.keys_for(model), table.expires_at)
+        return _TableShape(table.keys_for(model), table.time_to_live_attribute)
 
     @property
     def key_fields(self) -> tuple[str, ...]:
         """The model fields that fill the key, partition key first."""
-        return (self.pk,) if self.sk is None else (self.pk, self.sk)
-
-    @property
-    def key_attributes(self) -> tuple[str, ...]:
-        """The stored names of the key, in the order of :attr:`key_fields`."""
-        return _KEY_ATTRIBUTES[: len(self.key_fields)]
+        if self.sort_key is None:
+            return (self.partition_key,)
+        return (self.partition_key, self.sort_key)
 
     def keys_for(self, model: type) -> tuple[KeyAttribute, ...]:
         """Return the key attributes of *model*, after requiring the declaration to fit it.
 
         Raises:
-            ConfigError: If a key name is not a string, the primary key is not
+            ConfigError: If a field name is not a string, the primary key is not
                 the declared fields in order, a key field has no DynamoDB key
-                type, ``expires_at`` is not a non-key ``int`` column, or a
-                non-key column takes the name of a key attribute.
+                type, ``time_to_live_attribute`` is not a non-key ``int``
+                column, or a non-key column takes the name of a key attribute.
         """
-        if not all(isinstance(name, str) for name in self.key_fields):
-            raise ConfigError(f"{model.__name__}: {_DECLARATION} pk and sk must name fields")
+        options = {
+            "partition_key": self.partition_key,
+            "sort_key": self.sort_key,
+            "time_to_live_attribute": self.time_to_live_attribute,
+        }
+        for option, name in options.items():
+            if not isinstance(name, str) and (name is not None or option == "partition_key"):
+                raise ConfigError(f"{model.__name__}: {_DECLARATION} {option} must name a field")
         declaration = ModelDeclaration(model)
         primary_key = declaration.primary_key.names
         if primary_key != self.key_fields:
@@ -160,22 +165,24 @@ class DynamoDBTable:
                 f"({', '.join(self.key_fields)}), but the primary key is "
                 f"({', '.join(primary_key)}); they must match, in that order"
             )
-        if self.expires_at is not None:
-            column = declaration.column_field(self.expires_at)
-            if column is None or self.expires_at in primary_key or column.python_type is not int:
+        expiry = self.time_to_live_attribute
+        if expiry is not None:
+            column = declaration.column_field(expiry)
+            if column is None or expiry in primary_key or column.python_type is not int:
                 raise ConfigError(
-                    f"{model.__name__}.{self.expires_at}: expires_at must name "
+                    f"{model.__name__}.{expiry}: time_to_live_attribute must name "
                     "an int column that is not part of the key"
                 )
         columns = declaration.column_fields
+        attributes = _KEY_ATTRIBUTES[: len(self.key_fields)]
         for name in columns:
-            if name in self.key_attributes and name not in primary_key:
+            if name in attributes and name not in primary_key:
                 raise ConfigError(
                     f"{model.__name__}.{name} would overwrite the key attribute {name!r}; "
                     "rename the field"
                 )
         keys = []
-        for attribute, name in zip(self.key_attributes, self.key_fields, strict=True):
+        for attribute, name in zip(attributes, self.key_fields, strict=True):
             key_type = KeyAttribute.type_of(columns[name])
             if key_type is None:
                 raise ConfigError(
@@ -191,13 +198,11 @@ class KeyLayout:
 
     Attributes:
         key: The model's primary key, by field.
-        attributes: The stored names of the key, in key order.
         declared_keys: The name and type of each key attribute of a model with
             ``__table__``; empty for one without, whose values are not checked.
     """
 
     key: PrimaryKey
-    attributes: tuple[str, ...]
     declared_keys: tuple[KeyAttribute, ...] = ()
 
     @classmethod
@@ -214,12 +219,18 @@ class KeyLayout:
             name = declaration.single_id_attribute(
                 why_single=(
                     "the repository keys each item by one partition key "
-                    f"({_DECLARATION} = DynamoDBTable(pk=..., sk=...) declares a composite key)"
+                    f"({_DECLARATION} = DynamoDBTable(partition_key=..., sort_key=...) "
+                    "declares a composite key)"
                 )
             )
-            return cls(PrimaryKey(model.__name__, (name,)), (name,))
+            return cls(PrimaryKey(model.__name__, (name,)))
         keys = table.keys_for(model)
-        return cls(declaration.primary_key, table.key_attributes, keys)
+        return cls(declaration.primary_key, keys)
+
+    @property
+    def attributes(self) -> tuple[str, ...]:
+        """The stored names of the key, in key order."""
+        return tuple(key.name for key in self.declared_keys) or self.key.names
 
     @property
     def partition_attribute(self) -> str:

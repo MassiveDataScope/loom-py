@@ -694,7 +694,9 @@ from loom.stores.dynamodb import DynamoDBTable
 class RequestRow(BaseModel):
     __tablename__ = "request"
     __store__ = "request"
-    __table__ = DynamoDBTable(pk="run_id", sk="key", expires_at="delete_after")
+    __table__ = DynamoDBTable(
+        partition_key="run_id", sort_key="key", time_to_live_attribute="delete_after"
+    )
     run_id: str = ColumnField(primary_key=True)
     key: str = ColumnField(primary_key=True)
     delete_after: int | None = None
@@ -704,21 +706,23 @@ class RequestRow(BaseModel):
 row = await repo.get_by_id(("run_1", "https://..."))
 ```
 
-- The key attributes are always stored as `pk` and `sk`: this item is
+- The arguments are named as in AWS CDK. They name model fields; the table's key
+  attributes are always called `pk` and `sk`: this item is
   `{"pk": "run_1", "sk": "https://...", "delete_after": ...}`, with no `run_id`
   or `key` attribute, and is read back into `run_id` and `key`.
-- A composite id is a tuple in key order. `sk` is optional.
+- A composite id is a tuple in key order. `sort_key` is optional.
 - A key field is `N` when it is an `int` and `S` when it is stored as text
   (`str`, `UUID`, `date`, `datetime`, a string enum); other types, `bool`
   included, are refused, as is a key value of another type.
-- The model's primary key must be `pk` then `sk`, in that order, and no other
-  field may be called `pk`, or `sk` when the table has one.
+- The model's primary key must be the `partition_key` field then the `sort_key`
+  field, in that order, and no other field may be called `pk`, or `sk` when the
+  table has a sort key.
 - All models of a store share one table: if one declares `__table__`, all must,
-  all with or all without `sk`, with the same type for `pk` and for `sk`, and
-  with the same `expires_at`. Start-up fails otherwise.
-- `expires_at` names an `int` field holding epoch seconds. loom neither fills it
-  nor creates the table: DynamoDB deletes expired items only once TTL is enabled
-  on the table for that attribute.
+  all with or all without `sort_key`, with the same type for `pk` and for `sk`, and
+  with the same `time_to_live_attribute`. Start-up fails otherwise.
+- `time_to_live_attribute` names an `int` field holding epoch seconds. loom
+  neither fills it nor creates the table: DynamoDB deletes expired items only
+  once TTL is enabled on the table for that attribute.
 
 ## `dynamodb` client
 

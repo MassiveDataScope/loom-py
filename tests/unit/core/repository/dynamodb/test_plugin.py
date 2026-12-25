@@ -12,7 +12,6 @@ import loom.stores.dynamodb.plugin as backend_module
 from loom.connections.aws import AwsClients
 from loom.core.config import ConfigContext, ConfigError
 from loom.core.model import BaseModel, BusinessKey, ColumnField
-from loom.core.stores import StoreWiring
 from loom.core.stores.profile import SERVER_PROFILE
 from loom.stores.dynamodb.plugin import DynamoDBStorePlugin
 from loom.stores.dynamodb.table import DynamoDBTable
@@ -21,19 +20,7 @@ from tests.helpers.aws_island import FakeAwsIsland
 from tests.helpers.dynamodb import MotoTable
 from tests.helpers.persistence import build_backend
 
-from .doubles import Product, RequestRow, RunRow
-
-
-def _wiring(table: str, models: tuple[type[BaseModel], ...] = ()) -> StoreWiring:
-    ctx = ConfigContext.from_dict(
-        {
-            "app": {"name": "demo"},
-            "stores": {
-                "default": {"backend": "dynamodb", "region": REGION, "table": table},
-            },
-        }
-    )
-    return build_backend(DynamoDBStorePlugin(), ctx, models, SERVER_PROFILE)
+from .doubles import ModelFactory, Product, RequestRow, WiringFactory
 
 
 def _describing(status: str) -> Callable[[MagicMock], None]:
@@ -45,8 +32,10 @@ def _describing(status: str) -> Callable[[MagicMock], None]:
 
 class TestDynamoDBReadiness:
     @pytest.mark.asyncio
-    async def test_readiness_is_true_for_an_existing_table(self, products_table: MotoTable) -> None:
-        wiring = _wiring("products")
+    async def test_readiness_is_true_for_an_existing_table(
+        self, products_table: MotoTable, wiring_of: WiringFactory
+    ) -> None:
+        wiring = wiring_of()
 
         assert wiring.readiness is not None
         assert await wiring.readiness() is True
@@ -57,19 +46,23 @@ class TestDynamoDBReadiness:
         [("ACTIVE", True), ("UPDATING", True), ("CREATING", False), ("DELETING", False)],
     )
     async def test_readiness_reflects_the_table_status(
-        self, monkeypatch: pytest.MonkeyPatch, status: str, expected: bool
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        status: str,
+        expected: bool,
+        wiring_of: WiringFactory,
     ) -> None:
         FakeAwsIsland(setup=_describing(status)).install(monkeypatch)
-        wiring = _wiring("products")
+        wiring = wiring_of()
 
         assert wiring.readiness is not None
         assert await wiring.readiness() is expected
 
     @pytest.mark.asyncio
     async def test_readiness_is_false_when_the_table_is_missing(
-        self, caplog: pytest.LogCaptureFixture, mocked_aws: None
+        self, caplog: pytest.LogCaptureFixture, mocked_aws: None, wiring_of: WiringFactory
     ) -> None:
-        wiring = _wiring("missing")
+        wiring = wiring_of(table="missing")
 
         assert wiring.readiness is not None
         with caplog.at_level(logging.WARNING, logger=backend_module.__name__):
@@ -87,63 +80,65 @@ class AcmeDynamoSlot(BaseModel):
     portal: str = ColumnField()
 
 
-class AcmeKeptRequestRow(RequestRow):
-    __table__ = DynamoDBTable(pk="run_id", sk="key")
-
-
 class AcmeArchivedRequestRow(RequestRow):
     pass
 
 
-class AcmeNumberedRunRow(BaseModel):
-    __tablename__ = "numbered_runs"
-    __table__ = DynamoDBTable(pk="run_id", sk="key", expires_at="delete_after")
-    run_id: int = ColumnField(primary_key=True)
-    key: str = ColumnField(primary_key=True)
-    delete_after: int | None = None
-
-
-class AcmeNumberedKeyRow(BaseModel):
-    __tablename__ = "numbered_keys"
-    __table__ = DynamoDBTable(pk="source", sk="position", expires_at="delete_after")
-    source: str = ColumnField(primary_key=True)
-    position: int = ColumnField(primary_key=True)
-    delete_after: int | None = None
-
-
-class AcmeUrlRow(BaseModel):
-    __tablename__ = "urls"
-    __table__ = DynamoDBTable(pk="source", sk="url", expires_at="delete_after")
-    source: str = ColumnField(primary_key=True)
-    url: str = ColumnField(primary_key=True)
-    delete_after: int | None = None
+_SORTED = {"run_id": str, "key": str}
+_EXPIRING = DynamoDBTable(
+    partition_key="run_id", sort_key="key", time_to_live_attribute="delete_after"
+)
 
 
 class TestDynamoDBModelPreparation:
     @pytest.mark.parametrize(
         ("other", "refusal"),
         [
-            (Product, "Product: no __table__"),
-            (RunRow, "RunRow: pk S, expires_at=None"),
-            (AcmeKeptRequestRow, "AcmeKeptRequestRow: pk S, sk S, expires_at=None"),
-            (AcmeNumberedRunRow, "AcmeNumberedRunRow: pk N, sk S"),
-            (AcmeNumberedKeyRow, "AcmeNumberedKeyRow: pk S, sk N"),
+            (lambda _: Product, "Product: no __table__"),
+            (
+                lambda of: of({"run_id": str}, DynamoDBTable(partition_key="run_id")),
+                "AcmeRow: pk S, time_to_live_attribute=None",
+            ),
+            (
+                lambda of: of(_SORTED, DynamoDBTable(partition_key="run_id", sort_key="key")),
+                "AcmeRow: pk S, sk S, time_to_live_attribute=None",
+            ),
+            (
+                lambda of: of({"run_id": int, "key": str}, _EXPIRING, delete_after=int),
+                "AcmeRow: pk N, sk S",
+            ),
+            (
+                lambda of: of({"run_id": str, "key": int}, _EXPIRING, delete_after=int),
+                "AcmeRow: pk S, sk N",
+            ),
         ],
-        ids=["without-table", "sort-key", "expires-at", "partition-type", "sort-type"],
+        ids=["without-table", "sort-key", "time-to-live", "partition-type", "sort-type"],
     )
     def test_models_of_one_store_need_one_table_shape(
-        self, other: type[BaseModel], refusal: str, products_table: MotoTable
+        self,
+        other: Callable[[ModelFactory], type[BaseModel]],
+        refusal: str,
+        model_of: ModelFactory,
+        products_table: MotoTable,
+        wiring_of: WiringFactory,
     ) -> None:
         with pytest.raises(ConfigError, match=refusal):
-            _wiring("products", (RequestRow, other))
+            wiring_of((RequestRow, other(model_of)))
 
-    def test_models_with_other_field_names_share_one_shape(self, products_table: MotoTable) -> None:
-        _wiring("products", (RequestRow, AcmeArchivedRequestRow, AcmeUrlRow))
+    def test_models_with_other_field_names_share_one_shape(
+        self, model_of: ModelFactory, products_table: MotoTable, wiring_of: WiringFactory
+    ) -> None:
+        table = DynamoDBTable(
+            partition_key="source", sort_key="url", time_to_live_attribute="delete_after"
+        )
+        urls = model_of({"source": str, "url": str}, table, delete_after=int)
+
+        wiring_of((RequestRow, AcmeArchivedRequestRow, urls))
 
     def test_a_business_key_without_a_hash_is_refused_naming_the_model(
-        self, products_table: MotoTable
+        self, products_table: MotoTable, wiring_of: WiringFactory
     ) -> None:
-        wiring = _wiring("products")
+        wiring = wiring_of()
 
         with pytest.raises(ConfigError, match="AcmeDynamoSlot declares a business key"):
             wiring.prepare_models((AcmeDynamoSlot,))

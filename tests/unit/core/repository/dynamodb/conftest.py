@@ -1,36 +1,40 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from types import SimpleNamespace
 from typing import Any, NoReturn
 from uuid import UUID
 
 import pytest
 
+from loom.core.config import ConfigContext
 from loom.core.di.container import LoomContainer
 from loom.core.model import BaseModel, ColumnField, LoomStruct
+from loom.core.stores import StoreWiring
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
+from loom.core.stores.profile import SERVER_PROFILE
 from loom.core.stores.uow.coordinator import OrderedCommits
 from loom.core.stores.uow.scope import Frame, InvocationScope
+from loom.stores.dynamodb.plugin import DynamoDBStorePlugin
 from loom.stores.dynamodb.registry import DynamoDBRepositoryBuilder
 from loom.stores.dynamodb.repository import DynamoDBRepository
 from loom.stores.dynamodb.table import DynamoDBTable
 from loom.stores.dynamodb.uow import DynamoDBUnitOfWorkFactory
 from loom.testing import make
-from tests.helpers.aws import moto_client
+from tests.helpers.aws import REGION, moto_client
 from tests.helpers.dynamodb import MotoTable
+from tests.helpers.persistence import build_backend
 from tests.unit.core.uow._coordinator_fakes import Factory, Ledger, PhasedStore
 
 from .doubles import (
     AUDIT,
     Badge,
-    OneKeyModelFactory,
+    ModelFactory,
     Product,
     RegistryContainer,
     RequestRow,
-    RequestRowFactory,
-    RunRow,
+    WiringFactory,
     WriteCancellationExecutor,
 )
 
@@ -80,30 +84,33 @@ def request_repository(
 
 
 @pytest.fixture
-def request_row() -> RequestRowFactory:
-    """A row of the run ``run_1``."""
+def model_of() -> ModelFactory:
+    """A model ``AcmeRow`` whose primary key is *keys*, with *columns* besides."""
 
-    def build(key: str = "https://a", delete_after: int | None = 5) -> RequestRow:
-        return make(RequestRow, run_id="run_1", key=key, delete_after=delete_after)
+    def build(
+        keys: dict[str, object],
+        table: DynamoDBTable,
+        *,
+        default: Callable[[], object] | None = None,
+        **columns: object,
+    ) -> type[BaseModel]:
+        options: dict[str, Any] = {} if default is None else {"default": default}
+        declared: dict[str, Any] = {name: ColumnField(primary_key=True, **options) for name in keys}
+        declared["__annotations__"] = {**keys, **columns}
+        declared |= {"__tablename__": "rows", "__table__": table}
+        return type(BaseModel)("AcmeRow", (BaseModel,), declared)
 
     return build
 
 
 @pytest.fixture
-def one_key_model() -> OneKeyModelFactory:
-    """A model ``AcmeRow`` keyed by ``run_id`` alone, its table without a sort key."""
+def wiring_of() -> WiringFactory:
+    """The wiring of a ``dynamodb`` default store holding *models* in *table*."""
 
-    def build(annotation: object, **column: Any) -> type[BaseModel]:
-        return type(BaseModel)(
-            "AcmeRow",
-            (BaseModel,),
-            {
-                "__annotations__": {"run_id": annotation},
-                "__tablename__": "rows",
-                "__table__": DynamoDBTable(pk="run_id"),
-                "run_id": ColumnField(primary_key=True, **column),
-            },
-        )
+    def build(models: tuple[type[BaseModel], ...] = (), *, table: str = "products") -> StoreWiring:
+        store = {"backend": "dynamodb", "region": REGION, "table": table}
+        ctx = ConfigContext.from_dict({"app": {"name": "demo"}, "stores": {"default": store}})
+        return build_backend(DynamoDBStorePlugin(), ctx, models, SERVER_PROFILE)
 
     return build
 
@@ -111,11 +118,6 @@ def one_key_model() -> OneKeyModelFactory:
 @pytest.fixture
 def runs_table(mocked_aws: None) -> MotoTable:
     return MotoTable.create(moto_client("dynamodb"), "runs", key_type="S", key="pk")
-
-
-@pytest.fixture
-def run_repository(runs_table: MotoTable) -> DynamoDBRepository[RunRow, str]:
-    return DynamoDBRepository(runs_table.client, "runs", RunRow)
 
 
 @pytest.fixture
