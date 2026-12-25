@@ -17,7 +17,7 @@ from loom.core.model.inference import (
     ResolvedField,
     StructShape,
 )
-from loom.core.model.introspection import ModelDeclaration
+from loom.core.model.introspection import ModelConstraints, ModelDeclaration
 from loom.core.model.types import ColumnKind, ColumnType
 from loom.etl.schema._schema import (
     ColumnSchema,
@@ -254,12 +254,14 @@ class ModelTable:
         schema: The columns, in declaration order.
         json_text_columns: The JSON columns the lake stores as text, which are encoded
             and decoded by hand.
+        partitions: The columns ``__partition_by__`` partitions the table by.
     """
 
     model: type
     name: str
     schema: tuple[ColumnSchema, ...]
     json_text_columns: frozenset[str]
+    partitions: tuple[str, ...]
 
     @staticmethod
     @stored_on_class("__loom_model_table__")
@@ -268,8 +270,13 @@ class ModelTable:
 
         Raises:
             InvalidType: *model* declares no ``__tablename__``.
-            LakeRefusal: A column has a type the lake refuses.
+            LakeRefusal: A column has a type the lake refuses, or ``__partition_by__``
+                is malformed.
         """
+        try:
+            partitions = ModelConstraints(model).partition_columns()
+        except (InvalidType, InvalidValue) as exc:
+            raise LakeRefusal(str(exc), "__partition_by__") from exc
         translator = LakeTranslator(model.__name__)
         fields = translator.fields_of(model)
         return ModelTable(
@@ -277,6 +284,7 @@ class ModelTable:
             name=ModelDeclaration(model).table_name,
             schema=translator.columns(fields),
             json_text_columns=frozenset(field.name for field in fields if field.stores_json_text),
+            partitions=partitions,
         )
 
     @cached_property

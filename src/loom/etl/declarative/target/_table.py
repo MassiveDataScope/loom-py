@@ -23,7 +23,33 @@ from loom.etl.declarative.expr._predicate_dialect import PredicateRefs
 
 
 @dataclass(frozen=True)
-class AppendSpec(ModelBoundSpec):
+class TableTargetSpec(ModelBoundSpec):
+    """What every table target spec shares: the partition columns of its write."""
+
+    @property
+    def physical_partitions(self) -> tuple[str, ...]:
+        """The columns this write requires the stored table to be partitioned by."""
+        return ()
+
+    @property
+    def named_partitions(self) -> tuple[str, ...]:
+        """The partition columns this write names."""
+        return self.physical_partitions
+
+    @property
+    def model_partitions(self) -> tuple[str, ...]:
+        """The partition columns the model declares, ``()`` without a model."""
+        table = self.model_table
+        return () if table is None else table.partitions
+
+    @property
+    def created_partitions(self) -> tuple[str, ...]:
+        """The columns a missing table is partitioned by: the model's, else the named ones."""
+        return self.model_partitions or self.named_partitions
+
+
+@dataclass(frozen=True)
+class AppendSpec(TableTargetSpec):
     """Append rows to an existing Delta table.
 
     Args:
@@ -42,7 +68,7 @@ class AppendSpec(ModelBoundSpec):
 
 
 @dataclass(frozen=True)
-class ReplaceSpec(ModelBoundSpec):
+class ReplaceSpec(TableTargetSpec):
     """Full overwrite of a Delta table.
 
     Args:
@@ -66,7 +92,7 @@ class ReplaceSpec(ModelBoundSpec):
 
 
 @dataclass(frozen=True)
-class ReplaceBySpec(ModelBoundSpec):
+class ReplaceBySpec(TableTargetSpec):
     """Overwrite the rows whose values of ``columns`` appear in the source frame.
 
     The writer collects the distinct combinations of ``columns`` from the
@@ -106,7 +132,7 @@ class ReplaceBySpec(ModelBoundSpec):
 
 
 @dataclass(frozen=True)
-class ReplacePartitionValuesSpec(ModelBoundSpec):
+class ReplacePartitionValuesSpec(TableTargetSpec):
     """Overwrite the one physical partition whose column values come from the run params.
 
     The writer resolves ``values`` against the run params and replaces the
@@ -157,7 +183,7 @@ class ReplacePartitionValuesSpec(ModelBoundSpec):
 
 
 @dataclass(frozen=True)
-class ReplaceWhereSpec(ModelBoundSpec):
+class ReplaceWhereSpec(TableTargetSpec):
     """Overwrite the rows matching a predicate resolved against the run params.
 
     Args:
@@ -188,7 +214,7 @@ class ReplaceWhereSpec(ModelBoundSpec):
 
 
 @dataclass(frozen=True)
-class MergeSpec(ModelBoundSpec):
+class MergeSpec(TableTargetSpec):
     """What every Delta MERGE spec shares: the keys it matches on and the columns it updates.
 
     Args:
@@ -217,6 +243,11 @@ class MergeSpec(ModelBoundSpec):
     update_only: tuple[str, ...] = field(default_factory=tuple)
     schema_mode: SchemaMode = SchemaMode.STRICT
     delete_flag: str | None = field(default=None, init=False, repr=False)
+
+    @property
+    def named_partitions(self) -> tuple[str, ...]:
+        """The partition columns this write names: ``partitions``."""
+        return self.partitions
 
     @property
     def keys(self) -> tuple[str, ...]:

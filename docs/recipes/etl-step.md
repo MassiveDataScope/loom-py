@@ -22,7 +22,8 @@ with your own package. loom's tests run this code.
 
 When the params name the partition, prefer `values=`: a rerun that finds nothing
 clears what the first one wrote. `replace_partitions` refuses a table that is not
-partitioned by its columns.
+partitioned by its columns. With a model that declares `__partition_by__`,
+`replace_partitions()` takes its columns from the model.
 
 A write to a missing table raises `SchemaNotFoundError` unless the configuration has
 `storage.missing_table_policy: create` or, with the default policy, the target has

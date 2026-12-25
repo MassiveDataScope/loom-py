@@ -60,6 +60,16 @@ class Rate(BaseModel):
     deleted_at: Annotated[datetime, DateTime(tz=True)] | None
 
 
+class Visit(BaseModel):
+    __tablename__ = "sales.visit"
+    __partition_by__ = ("year", "region")
+    visit_id: Annotated[str, Field(primary_key=True)]
+    year: int
+    region: str
+    valid_from: date
+    valid_to: date | None
+
+
 class SubEntity(msgspec.Struct):
     street: str
     zip_code: str | None = None

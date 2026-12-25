@@ -32,6 +32,7 @@ from loom.etl.declarative.target._table import (
 )
 from loom.etl.declarative.target._temp import TempFanInSpec, TempSpec
 from loom.etl.temp import TempScope
+from tests.unit.etl.models import Order, Visit
 
 _ORDERS = TableRef("staging.orders")
 
@@ -158,7 +159,16 @@ class TestIntoTableModes:
     @pytest.mark.parametrize(
         ("declare", "message"),
         [
-            pytest.param(lambda t: t.replace_partitions(), "exactly one", id="partitions-neither"),
+            pytest.param(
+                lambda t: t.replace_partitions(),
+                "Name them.*declare __partition_by__",
+                id="partitions-neither",
+            ),
+            pytest.param(
+                lambda _: IntoTable(Order).replace_partitions(),
+                "declare __partition_by__",
+                id="partitions-of-a-model-declaring-none",
+            ),
             pytest.param(
                 lambda t: t.replace_partitions("year", values={"month": params.run_date.month}),
                 "exactly one",
@@ -180,6 +190,25 @@ class TestIntoTableModes:
     ) -> None:
         with pytest.raises(ValueError, match=message):
             declare(IntoTable("staging.orders"))
+
+    @pytest.mark.parametrize(
+        ("columns", "expected"),
+        [
+            pytest.param((), ("year", "region"), id="from-the-model"),
+            pytest.param(("year",), ("year",), id="some-of-them"),
+        ],
+    )
+    def test_a_model_target_replaces_partitions_by_its_declared_columns(
+        self, columns: tuple[str, ...], expected: tuple[str, ...]
+    ) -> None:
+        spec = IntoTable(Visit).replace_partitions(*columns)._to_spec()
+
+        assert self._same_spec(
+            spec,
+            ReplaceBySpec(
+                table_ref=TableRef("sales.visit"), model=Visit, columns=expected, partitioned=True
+            ),
+        )
 
     def test_partition_values_refuse_a_literal_value(self) -> None:
         values: dict[str, Any] = {"year": params.run_date.year, "month": 1}

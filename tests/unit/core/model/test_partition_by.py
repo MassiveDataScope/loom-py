@@ -10,6 +10,7 @@ from loom.core.model.introspection import ModelConstraints
 from loom.core.model.partition import PartitionInterval, PartitionRange, RangePartition
 from loom.core.model.types import DateTime, Integer, String, Text
 from loom.testing import make
+from tests.unit.core.model.conftest import ModelFactory
 
 
 class TestPartitionRangeNaming:
@@ -48,6 +49,51 @@ def _model(partition_by: object, **extra: object) -> type:
         **extra,
     }
     return type("Bad", (BaseModel, RowScoped), namespace)
+
+
+class TestLakePartitionColumns:
+    @pytest.mark.parametrize(
+        ("attributes", "columns"),
+        [
+            pytest.param({"__partition_by__": ("year", "month")}, ("year", "month"), id="columns"),
+            pytest.param({}, (), id="undeclared"),
+            pytest.param({"__partition_by__": ("RANGE", "at")}, (), id="range"),
+        ],
+    )
+    def test_the_column_form_names_the_lake_partitions(
+        self,
+        model_factory: ModelFactory,
+        attributes: dict[str, object],
+        columns: tuple[str, ...],
+    ) -> None:
+        constraints = make(ModelConstraints, model=model_factory(**attributes))
+
+        assert constraints.partition_columns() == columns
+
+    @pytest.mark.parametrize(
+        ("value", "error", "problem"),
+        [
+            pytest.param("year", InvalidType, "must be a tuple", id="string"),
+            pytest.param((), InvalidValue, "at least one column", id="empty"),
+            pytest.param(("year", 3), InvalidType, "must be strings", id="non-string"),
+            pytest.param(("year", "year"), InvalidValue, "repeats a column", id="repeated"),
+        ],
+    )
+    def test_a_malformed_column_form_is_refused_naming_the_model(
+        self, model_factory: ModelFactory, value: object, error: type[Exception], problem: str
+    ) -> None:
+        constraints = make(ModelConstraints, model=model_factory(__partition_by__=value))
+
+        with pytest.raises(error, match=rf"AcmeDraft: __partition_by__ .*{problem}"):
+            constraints.partition_columns()
+
+    def test_postgres_refuses_a_lake_partition_on_an_unscoped_model(
+        self, model_factory: ModelFactory
+    ) -> None:
+        constraints = make(ModelConstraints, model=model_factory(__partition_by__=("year",)))
+
+        with pytest.raises(InvalidValue, match="partitions a lake table; Postgres takes"):
+            constraints.partition()
 
 
 class TestPartitionDeclaration:

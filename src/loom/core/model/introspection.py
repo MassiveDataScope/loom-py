@@ -780,6 +780,32 @@ class ModelConstraints:
                 raise InvalidValue(f"{prefix} names unknown column {column!r}")
         return PartialIndex(rule=name, columns=columns, where=where, kind=kind)
 
+    def partition_columns(self) -> tuple[str, ...]:
+        """The lake partition columns declared with ``__partition_by__ = ("<column>", ...)``.
+
+        ``()`` when undeclared or when it declares a ``("RANGE", <column>)`` partition.
+        Only the shape is checked, without resolving annotations.
+
+        Raises:
+            InvalidType: Naming the model, when the declaration is not a tuple of strings.
+            InvalidValue: Naming the model, when it is empty or repeats a column.
+        """
+        raw: object = getattr(self.model, _PARTITION_ATTR, None)
+        if raw is None:
+            return ()
+        prefix = f"{self.model.__name__}: {_PARTITION_ATTR}"
+        if not isinstance(raw, tuple):
+            raise InvalidType(f"{prefix} must be a tuple of column names, got {raw!r}")
+        if raw[:1] == (_RANGE,):
+            return ()
+        if not raw:
+            raise InvalidValue(f"{prefix} needs at least one column")
+        if not all(isinstance(column, str) for column in raw):
+            raise InvalidType(f"{prefix} entries must be strings, got {raw!r}")
+        if len(set(raw)) != len(raw):
+            raise InvalidValue(f"{prefix} repeats a column, got {raw!r}")
+        return raw
+
     def partition(self) -> RangePartition | None:
         """The range partitioning declared with ``__partition_by__ = ("RANGE", "<column>")``.
 
@@ -797,6 +823,11 @@ class ModelConstraints:
             return None
         prefix = f"{self.model.__name__}: {_PARTITION_ATTR}"
         if not ModelDeclaration(self.model).is_row_scoped:
+            if self.partition_columns():
+                raise InvalidValue(
+                    f"{prefix} {raw!r} partitions a lake table; Postgres takes "
+                    "('RANGE', <column>) on a row-scoped model"
+                )
             raise InvalidValue(f"{prefix} is only for row-scoped models")
         if not isinstance(raw, tuple):
             raise InvalidType(f"{prefix} must be a tuple ('RANGE', <column>), got {raw!r}")

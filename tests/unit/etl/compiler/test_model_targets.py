@@ -25,7 +25,7 @@ from loom.etl.event import ETLEvent, ETLKey
 from loom.etl.schema import ColumnSchema, LoomDtype
 from tests.helpers.loggers import CapturedLog
 from tests.unit.etl.compiler.probes import compile_source, compile_target
-from tests.unit.etl.models import Order, Rate
+from tests.unit.etl.models import Order, Rate, Visit
 
 
 class Ledger(BaseModel):
@@ -54,6 +54,18 @@ class Clocked(BaseModel):
     __tablename__ = "clocked"
     clock_id: Annotated[str, Field(primary_key=True)]
     opens_at: time
+
+
+class Scrawled(BaseModel):
+    __tablename__ = "scrawled"
+    __partition_by__ = "year"
+    scrawled_id: Annotated[str, Field(primary_key=True)]
+
+
+class Misfiled(BaseModel):
+    __tablename__ = "misfiled"
+    __partition_by__ = ("season",)
+    misfiled_id: Annotated[str, Field(primary_key=True)]
 
 
 class Nameless(BaseModel):
@@ -117,6 +129,11 @@ _UNKNOWN_COLUMNS = {
         "deleted_at",
         "deleted_at",
     ),
+    "unknown-declared-partition": (
+        IntoTable(Misfiled).replace_partitions(),
+        "season",
+        "__partition_by__",
+    ),
     "unknown-replace-where": (
         IntoTable(Order).replace_where(col("status") == "open"),
         "status",
@@ -148,6 +165,36 @@ _REFUSALS = {
         "date_type",
         "'timestamp'.*'valid_from'.*'date'",
     ),
+    "malformed-partition-by": (
+        IntoTable(Scrawled).append(),
+        ETLErrorCode.MODEL_COLUMN_TYPE_REFUSED,
+        "__partition_by__",
+        "Scrawled: __partition_by__ must be a tuple",
+    ),
+    "partition-column-outside-the-model-partitions": (
+        IntoTable(Visit).replace_partitions("visit_id"),
+        ETLErrorCode.MODEL_PARTITION_UNKNOWN,
+        "visit_id",
+        r"replace_partitions\(\) names.*__partition_by__ year, region",
+    ),
+    "partition-value-outside-the-model-partitions": (
+        IntoTable(Visit).replace_partitions(values={"visit_id": params.run_date}),
+        ETLErrorCode.MODEL_PARTITION_UNKNOWN,
+        "visit_id",
+        r"replace_partitions\(\) names",
+    ),
+    "merge-partition-outside-the-model-partitions": (
+        IntoTable(Visit).upsert(partitions=("visit_id",)),
+        ETLErrorCode.MODEL_PARTITION_UNKNOWN,
+        "visit_id",
+        r"upsert\(\) names",
+    ),
+    "history-scope-outside-the-model-partitions": (
+        IntoHistory(Visit, keys=("visit_id",), partition_scope=("visit_id",), effective_date="d"),
+        ETLErrorCode.MODEL_PARTITION_UNKNOWN,
+        "visit_id",
+        r"historify\(\) names",
+    ),
     "non-temporal-valid-from": (
         IntoHistory(Undated, keys=(Undated.c.undated_id,), effective_date="d"),
         ETLErrorCode.MODEL_BOUNDARY_NOT_TEMPORAL,
@@ -176,6 +223,11 @@ _SOURCE_REFUSALS = {
         ETLErrorCode.MODEL_COLUMN_TYPE_REFUSED,
         "opens_at",
     ),
+    "unknown-declared-partition": (
+        FromTable(Misfiled),
+        ETLErrorCode.MODEL_COLUMN_UNKNOWN,
+        "season",
+    ),
     "model-without-table-name": (
         FromTable("wh.nameless").with_schema(Nameless),
         ETLErrorCode.MODEL_COLUMN_TYPE_REFUSED,
@@ -193,6 +245,7 @@ _DATE_TYPES = {
 
 class Pending(BaseModel):
     __tablename__ = "pending"
+    __partition_by__ = ("pending_id",)
     pending_id: Annotated[str, Field(primary_key=True)]
     valid_from: Annotated[datetime, DateTime(tz=True)]
     valid_to: Annotated[datetime, DateTime(tz=True)] | None
@@ -208,6 +261,7 @@ _SOURCES_BEFORE_COMPILE = {
 }
 _TARGETS_BEFORE_COMPILE = {
     "replace": IntoTable(Pending).replace(),
+    "replace-partitions": IntoTable(Pending).replace_partitions(),
     "upsert": IntoTable(Pending).upsert(),
     "update": IntoTable(Pending).update(update_only=(Pending.c.valid_to,)),
     "history": IntoHistory(Pending, keys=(Pending.c.pending_id,), effective_date="d"),
@@ -221,6 +275,8 @@ _CONSISTENT_TARGETS = {
     "upsert-business-key": IntoTable(Booking).upsert(),
     "upsert-explicit-keys": IntoTable(Ledger).upsert(keys=(Ledger.c.memo,)),
     "replace-partitions": IntoTable(Order).replace_partitions(Order.c.customer_id),
+    "replace-declared-partitions": IntoTable(Visit).replace_partitions(),
+    "replace-some-declared-partitions": IntoTable(Visit).replace_partitions("region"),
     "history-date": IntoHistory(Rate, keys=(Rate.c.rate_id,), effective_date="d"),
     "history-datetime": IntoHistory(Tick, keys=(Tick.c.tick_id,), effective_date="d", track=()),
 }

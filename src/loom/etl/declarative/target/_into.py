@@ -10,6 +10,7 @@ set by chaining a write-intent method::
     IntoTable("staging.orders").replace(schema_mode=SchemaMode.EVOLVE)
     IntoTable("staging.orders").replace(schema_mode=SchemaMode.OVERWRITE)
     IntoTable("staging.orders").replace_partitions("year", "month")
+    IntoTable(Orders).replace_partitions()
     IntoTable("staging.orders").replace_partitions(values={"year": params.run_date.year})
     IntoTable("staging.orders").replace_by("day")
     IntoTable("staging.orders").replace_where(
@@ -167,11 +168,12 @@ class IntoTable:
     ) -> IntoTable:
         """Write mode: replace whole physical partitions of the target table.
 
-        Takes exactly one of two forms:
+        Takes one of two forms:
 
         * ``replace_partitions("year", "month")`` replaces every partition the
           batch holds: the writer collects the distinct values of *columns*
-          from the frame and replaces the rows equal to one of them.
+          from the frame and replaces the rows equal to one of them. A model
+          target may leave the columns out to take its ``__partition_by__``.
         * ``replace_partitions(values={"year": params.run_date.year})``
           replaces the one partition *values* names: each value is resolved
           against the run params and the writer replaces the rows matching
@@ -196,8 +198,9 @@ class IntoTable:
             New ``IntoTable`` with REPLACE_PARTITIONS mode.
 
         Raises:
-            InvalidValue: If both *columns* and *values* are given, neither is,
-                or *values* is empty.
+            InvalidValue: If both *columns* and *values* are given, *values* is
+                empty, or neither is given and no model declares
+                ``__partition_by__``.
             InvalidType: If a value of *values* is not a params expression.
 
         Example::
@@ -207,7 +210,13 @@ class IntoTable:
                 values={"year": params.run_date.year, "month": params.run_date.month},
             )
         """
-        if columns and values is None:
+        if values is None:
+            columns = columns or self._table.partition_columns
+            if not columns:
+                raise InvalidValue(
+                    "replace_partitions: no partition columns. Name them, pass "
+                    "values={column: param}, or declare __partition_by__ on the model."
+                )
             return self._with(
                 ReplaceBySpec,
                 columns=columns,

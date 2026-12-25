@@ -270,7 +270,7 @@ target = IntoTable("staging.orders").replace(schema_mode=SchemaMode.OVERWRITE)
 
 Replaces whole **physical partitions**. The table must be partitioned by every
 named column: the write refuses otherwise, and a missing table is created
-partitioned by them. It takes exactly one of two forms.
+partitioned by them. It takes one of two forms.
 
 With column names, it replaces the partitions **present in the batch**: the
 writer collects the distinct partition values from the frame at write time — no
@@ -279,6 +279,10 @@ params required.
 ```python
 target = IntoTable("staging.orders").replace_partitions("year", "month")
 ```
+
+A target declared with a model that declares `__partition_by__` may leave the columns
+out, `IntoTable(Orders).replace_partitions()`, or name some of them (see
+[partition columns](etl-models.md#partition-columns)).
 
 With `values={column: param}`, it replaces that **one partition**, whose
 values come from run params. The equality predicate is resolved at runtime without
