@@ -27,7 +27,7 @@ from loom.etl.engines.polars.sources._serialization import (
     _serialization_stats,
 )
 from loom.etl.event import ETLEvent, ETLKey, SchemaDrift
-from loom.etl.schema._schema import LoomDtype
+from loom.etl.schema._schema import ColumnSchema, LoomDtype
 
 _log = logging.getLogger(__name__)
 
@@ -522,11 +522,27 @@ class DocumentReadSchema:
         schema = spec.read_schema
         if not schema:
             return None
-        dtypes = {col.name: frame_type_to_polars(col.dtype) for col in schema}
+        if spec.columns:
+            declared = {column.name: column for column in schema}
+            schema = tuple(declared[name] for name in spec.columns)
+        mode = ExtraFieldsMode.IGNORE if spec.columns else spec.extra_fields_mode
+        return cls.of(schema, table=table, mode=mode)
+
+    @classmethod
+    def of(
+        cls,
+        columns: tuple[ColumnSchema, ...],
+        *,
+        table: str,
+        mode: ExtraFieldsMode = ExtraFieldsMode.IGNORE,
+    ) -> DocumentReadSchema:
+        """Read *columns*, in that order, from the documents of *table*."""
         return cls(
-            dtypes={name: dtypes[name] for name in spec.columns} if spec.columns else dtypes,
-            string_fields=frozenset(col.name for col in schema if col.dtype == LoomDtype.UTF8),
-            mode=ExtraFieldsMode.IGNORE if spec.columns else spec.extra_fields_mode,
+            dtypes={column.name: frame_type_to_polars(column.dtype) for column in columns},
+            string_fields=frozenset(
+                column.name for column in columns if column.dtype == LoomDtype.UTF8
+            ),
+            mode=mode,
             table=table,
         )
 

@@ -74,4 +74,5 @@ class RegistryContainer(Protocol):
         collections: dict[str, str] | None = None,
         id_policy: IdPolicy | None = None,
         logical_models: tuple[type[LoomStruct], ...] = (),
+        models: tuple[type[BaseModel], ...] = ...,
     ) -> LoomContainer: ...

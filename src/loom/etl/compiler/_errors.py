@@ -99,6 +99,10 @@ class ETLErrorCode(IssueCode):
             "accept this write; the ETL only reads it"
         ),
     )
+    STORE_MODEL_REFUSED = (
+        "STORE_MODEL_REFUSED",
+        Template("{component}: table '{table_ref}' {place}: {reason}"),
+    )
     TEMP_NOT_PRODUCED = (
         "TEMP_NOT_PRODUCED",
         Template(

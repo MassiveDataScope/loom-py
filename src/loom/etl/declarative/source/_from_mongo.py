@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import warnings
 from typing import Any
 
 from loom.core.errors import InvalidValue
@@ -20,6 +21,9 @@ _COLLECTION_RE = re.compile(r"^[a-zA-Z0-9_\-]+$")
 
 class FromMongo:
     """Declare a MongoDB collection as an ETL source.
+
+    Deprecated, and removed in 13.0.0: route the table to a ``backend: mongo``
+    store with ``store:`` in ``storage.tables`` and declare it with ``FromTable``.
 
     Args:
         collection: MongoDB collection name.  Must match ``^[a-zA-Z0-9_\\-]+$``.
@@ -56,6 +60,12 @@ class FromMongo:
     )
 
     def __init__(self, collection: str) -> None:
+        warnings.warn(
+            "FromMongo is deprecated and is removed in 13.0.0: route the table to a "
+            "'backend: mongo' store with 'store:' in storage.tables and declare it with FromTable.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
         if not _COLLECTION_RE.match(collection):
             raise InvalidValue(
                 "Invalid MongoDB collection name. "

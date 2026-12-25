@@ -99,7 +99,7 @@ class ETLCompiler:
         routing: TableRouting | None = None,
         store_connectors: Mapping[str, type[StoreConnector]] | None = None,
     ) -> None:
-        self._routed = RoutedTables(routing or TableRouting(), store_connectors or {})
+        self._routed = RoutedTables(routing, store_connectors or {})
         self._catalog = catalog
         self._config_context = config_context
         self._agents = agents

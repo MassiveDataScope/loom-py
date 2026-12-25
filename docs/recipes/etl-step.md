@@ -49,6 +49,24 @@ partitioned by its columns, and `replace_by` without partitions.
 **The steps**, for instance `pipelines/sales.py`: a MongoDB snapshot, a join of two
 tables and a monthly total.
 
+`shops` is a MongoDB collection: the step declares a table and the configuration
+says where it lives, with `FromTable` in place of the deprecated `FromMongo`.
+
+```yaml
+stores:
+  erp: { backend: mongo, url: "${secrets:erp_url}", database: shop }
+storage:
+  tables:
+    - { name: shops, store: erp }
+```
+
+```python
+shops = FromMongo("shops").with_schema(ShopDocument)          # before
+shops = FromTable("shops").with_schema(ShopDocument)          # after
+```
+
+See [Tables in MongoDB](https://github.com/MassiveDataScope/loom-py/blob/master/docs/guides/etl.md#tables-in-mongodb) for the stored names.
+
 ```{literalinclude} ../../tests/docs/examples/sales.py
 :language: python
 ```
@@ -89,8 +107,8 @@ In `tests/conftest.py`:
   new rows of a day, read the whole day again from the source table.
 - A table seeded with `delta_root` has no partitions, so `replace_partitions`
   refuses it: let a first run of the step create the table.
-- The runner seeds a `FromMongo` source by its attribute name, without
-  `delta_root`, and applies neither its `where` nor its schema.
+- Without `delta_root` the runner applies neither the `where` nor the schema of
+  what it seeds.
 
 To run the pipeline with its storage configuration, see the
 [minimal pipeline](../getting-started/etl.md#minimal-pipeline). Every option of the

@@ -19,7 +19,7 @@ from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
 from loom.core.stores.repository import CursorCodec
 from loom.core.stores.uow.coordinator import OrderedCommits
 from loom.core.stores.uow.scope import Frame, InvocationScope
-from loom.stores.mongo.repository import MongoCollection, MongoRepository
+from loom.stores.mongo.repository import MongoRepository, RepositoryCollection
 from loom.stores.mongo.uow import MongoSessions, MongoUnitOfWorkFactory
 from loom.testing import make
 
@@ -86,7 +86,7 @@ class AcmeUndeclaredWriteStores:
         self.collection = _RecordedCollection(inner)
         self.articles = MongoRepository(
             Article,
-            cast(MongoCollection, self.collection),
+            cast(RepositoryCollection, self.collection),
             session_provider=MongoSessions(_client(self.audit), AUDIT),
             cursor_codec=CursorCodec(signing="ephemeral"),
         )

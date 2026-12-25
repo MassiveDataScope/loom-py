@@ -8,7 +8,7 @@ from types import MappingProxyType
 from typing import Any, ClassVar, cast
 
 from loom.connections.aws import AwsClients
-from loom.core.stores.catalog import SQLALCHEMY_BACKEND
+from loom.core.stores.catalog import MONGO_BACKEND, SQLALCHEMY_BACKEND
 from loom.etl.engines._store_connectors import StoreConnectors
 from loom.etl.engines.polars._connectors import (
     ClickHouseConnector,
@@ -46,7 +46,7 @@ class PolarsETLEngine(ETLEngine):
     """
 
     store_connectors: ClassVar[Mapping[str, type[StoreConnector]]] = MappingProxyType(
-        {SQLALCHEMY_BACKEND: PostgresConnector}
+        {SQLALCHEMY_BACKEND: PostgresConnector, MONGO_BACKEND: MongoConnector}
     )
 
     def __init__(self, clients: AwsClients | None = None) -> None:

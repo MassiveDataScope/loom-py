@@ -22,6 +22,7 @@ from enum import StrEnum
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, ClassVar, Protocol, Self, runtime_checkable
 
+from loom.core.config import ConfigError
 from loom.core.errors import InvalidUse
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.source import SourceSpec
@@ -241,6 +242,22 @@ class StoreConnector(ABC):
             InvalidUse: When the connector serves no ``storage.tables`` route.
         """
         raise InvalidUse(f"{cls.__name__} serves no storage.tables route, asked for {spec.path}.")
+
+    @classmethod
+    def check_model(cls, model: type[Any]) -> None:
+        """Refuse a model whose ``__table__`` declaration the store cannot serve.
+
+        By default a store uses no declaration, so any is refused.
+
+        Raises:
+            ConfigError: When the store does not use what *model* declares.
+        """
+        declared = getattr(model, "__table__", None)
+        if declared is not None:
+            raise ConfigError(
+                f"{model.__name__} declares __table__ = {type(declared).__name__}(...), "
+                "which this store does not use"
+            )
 
     @property
     @abstractmethod

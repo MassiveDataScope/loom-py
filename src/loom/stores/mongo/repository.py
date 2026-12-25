@@ -75,6 +75,7 @@ from loom.core.stores.repository.record import (
     RecordWrites,
     WriteCapabilities,
 )
+from loom.stores.mongo.collection import MongoCollection
 from loom.stores.mongo.event import MongoEvent, MongoKey
 from loom.stores.mongo.ids import IdPolicy, Uuid4IdPolicy
 from loom.stores.mongo.query_compiler import MongoFilter, MongoQueryCompiler, MongoSort
@@ -109,7 +110,7 @@ class MongoFindCursor(Protocol):
     async def to_list(self) -> list[Document]: ...
 
 
-class MongoCollection(Protocol):
+class RepositoryCollection(Protocol):
     """The subset of ``AsyncCollection`` the repository drives.
 
     ``session`` is keyword-only so pymongo's real signatures, which place
@@ -194,7 +195,8 @@ class MongoRepository(
 
     Raises:
         ValueError: If the model declares no primary key.
-        ConfigError: If the primary key is composite: ``_id`` holds one value.
+        ConfigError: If the primary key is composite (``_id`` holds one value), or the
+            model declares ``rename`` or ``field_names``, which are not applied.
 
     Example::
 
@@ -207,13 +209,14 @@ class MongoRepository(
     def __init__(
         self,
         model: type[msgspec.Struct],
-        collection: MongoCollection,
+        collection: RepositoryCollection,
         id_policy: IdPolicy | None = None,
         session_provider: SessionProvider = _no_session,
         *,
         cursor_codec: CursorCodec,
         generators: Mapping[StoreFill, Callable[[], Any]] = CLIENT_FILL_GENERATORS,
     ) -> None:
+        MongoCollection.require_field_names((model,))
         self._model = model
         self._cursor_codec = cursor_codec
         self._collection = collection
@@ -641,4 +644,4 @@ class MongoRepository(
         return cast(OutputT, to_struct(self._model, kwargs))
 
 
-__all__ = ["MongoCollection", "MongoFindCursor", "MongoRepository", "SessionProvider"]
+__all__ = ["RepositoryCollection", "MongoFindCursor", "MongoRepository", "SessionProvider"]

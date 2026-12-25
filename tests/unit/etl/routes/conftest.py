@@ -61,6 +61,27 @@ def routed(store_config: StoreConfigs, installed: InstalledEntryPoints) -> Table
     return TableRouting.from_routes({"shop.order": "default"}, store_config(), installed)
 
 
+@pytest.fixture
+def mongo_routed(store_config: StoreConfigs, installed: InstalledEntryPoints) -> TableRouting:
+    """``shop.order`` routed to a ``default`` store on MongoDB."""
+    config = store_config(default={"backend": "mongo"})
+    return TableRouting.from_routes({"shop.order": "default"}, config, installed)
+
+
+@pytest.fixture
+def mongo_store(
+    store_config: StoreConfigs, installed: InstalledEntryPoints
+) -> Callable[[], StoreSpec]:
+    """A ``default`` store on MongoDB."""
+
+    def build() -> StoreSpec:
+        section = {"backend": "mongo", "url": "mongodb://db.example:27017", "database": "shop"}
+        config = store_config(default=section)
+        return StoreCatalog.from_config(config, installed=installed).specs[DEFAULT_STORE]
+
+    return build
+
+
 class RecordingIsland:
     """The ADBC island double, its own connection and cursor: records what it is asked."""
 
