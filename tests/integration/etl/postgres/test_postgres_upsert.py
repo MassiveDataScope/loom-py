@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import traceback
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Annotated
@@ -37,6 +38,10 @@ class _Stamped(BaseModel):
     changed: datetime | None = ColumnField(
         DateTime(tz=True), server_onupdate=ServerOnUpdate.NOW, default=None
     )
+
+
+class _ModelledSale(Sale):
+    __tablename__ = "sale_modelled"
 
 
 class TestTargetTable:
@@ -202,9 +207,12 @@ class TestRows:
         name = table("id int PRIMARY KEY, units int CHECK (units > 0)", "(1, 5)")
         batch = pl.DataFrame({"id": [1, 2], "units": [5, -1], "gone": [True, False]})
 
-        with pytest.raises(Exception, match="violates check constraint"):
+        with pytest.raises(
+            InvalidValue, match=f"'{name}': .* violates check constraint"
+        ) as refused:
             write(upsert(name, delete_flag="gone"), batch)
 
+        assert "-1" not in "".join(traceback.format_exception(refused.value))
         assert sales.query(f"SELECT * FROM {name}") == [(1, 5)]
 
     def test_a_text_too_long_for_its_column_is_not_truncated(
@@ -257,17 +265,20 @@ class TestTypes:
         rows = "SELECT to_jsonb(t)::text FROM {} AS t ORDER BY id"
         assert sales.query(rows.format("sale_copy")) == sales.query(rows.format("sale"))
 
-    def test_what_is_read_with_a_model_changes_no_row_written_back(
+    def test_what_is_read_with_a_model_is_written_back_exactly_and_once(
         self,
         sales: PostgresDatabase,
         connector: PostgresConnector,
         read: Reads,
         write: Writes,
     ) -> None:
-        before = sales.versions("sale")
+        sales.execute("CREATE TABLE sale_modelled (LIKE sale INCLUDING ALL)")
+        filled = read(connector, FromTable(Sale).where(col("id") < 3))
+        target = IntoTable(_ModelledSale).upsert()
+        write(target, filled)
+        before = sales.versions("sale_modelled")
 
-        filled = FromTable(Sale).where(col("id") < 3)
+        write(target, filled)
 
-        write(IntoTable(Sale).upsert(), read(connector, filled))
-
-        assert sales.versions("sale") == before
+        assert read(connector, FromTable(_ModelledSale)).sort("id").equals(filled.sort("id"))
+        assert sales.versions("sale_modelled") == before

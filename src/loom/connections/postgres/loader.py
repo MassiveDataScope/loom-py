@@ -21,6 +21,7 @@ _ISLAND = "loom.connections.postgres.client"
 class PostgresIsland(Protocol):
     """What :mod:`loom.connections.postgres.client` publishes."""
 
+    IntegrityError: type[dbapi.IntegrityError]
     ProgrammingError: type[dbapi.ProgrammingError]
 
     def parse_url(self, url: str) -> URL: ...

@@ -5,11 +5,11 @@ from __future__ import annotations
 import math
 from collections.abc import Generator, Mapping
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from loom.connections.postgres import postgres_island
 from loom.core.config import ConfigError
-from loom.core.errors import InvalidUse
+from loom.core.errors import InvalidUse, InvalidValue
 from loom.core.model.redaction import reveal_for_driver
 from loom.core.stores.catalog import StoreSpec
 from loom.core.stores.database import DatabaseConfig
@@ -55,6 +55,8 @@ _LIBPQ_KEYS: Final = frozenset(
 _ASYNCPG_KEYS: Final = {"timeout": "connect_timeout", "ssl": "sslmode"}
 _INSUFFICIENT_PRIVILEGE: Final = "42501"
 _ROW_SECURITY: Final = "row-level security"
+_PRIMARY_MESSAGE: Final = b"PG_DIAG_MESSAGE_PRIMARY"
+"""The message that names the constraint; the detail beside it carries the row's values."""
 
 
 class PostgresAccess:
@@ -129,10 +131,17 @@ class PostgresAccess:
 
         Raises:
             InvalidUse: When a row-level security policy applies to the role.
+            InvalidValue: When a constraint refuses a row; it names the constraint and
+                carries no value of the row.
         """
-        with self._transaction(table) as (connection, cursor):
-            yield cursor
-            connection.commit()
+        try:
+            with self._transaction(table) as (connection, cursor):
+                yield cursor
+                connection.commit()
+        except self._island.IntegrityError as exc:
+            diagnostics: dict[Any, bytes] = dict(exc.details)
+            message = diagnostics[_PRIMARY_MESSAGE].decode()
+            raise InvalidValue(f"Table {table!r}: {message}") from None
 
     @contextmanager
     def _transaction(

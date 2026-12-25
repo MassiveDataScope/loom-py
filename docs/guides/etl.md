@@ -193,13 +193,14 @@ orders = FromTable(Order).where(col("total") > params.minimum).columns("id", "to
 target = IntoTable(Order).upsert(delete_flag="cancelled")
 ```
 
-- One transaction, opened once the step's rows are computed: they are staged in a temporary table, the flagged matches
+- One write transaction, opened once the step's rows are computed: they are staged in a temporary table, the flagged matches
   are deleted and the rest merged with `INSERT ... ON CONFLICT`. A failure leaves
   the table as it was. The role needs the `TEMP` privilege on the database.
 - The ETL never creates or alters the table: a missing one fails, and
   `schema_mode` other than `STRICT` is refused at compile time.
 - The keys must be the columns of a primary key or unique constraint, and each
-  key may appear once in the frame.
+  key may appear once in the frame. A null key matches no row, as on Delta, so
+  a rerun inserts it again.
 - A column of the table that the frame lacks keeps its value on update and takes
   its default on insert, unlike on Delta, where it becomes null. Postgres checks
   `NOT NULL` before it looks for the match, so a `NOT NULL` column without a

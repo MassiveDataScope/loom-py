@@ -251,7 +251,8 @@ class PostgresTableReader(SourceReader):
             if predicates := [dialect.render(predicate) for predicate in spec.predicates]:
                 query += " WHERE " + " AND ".join(f"({predicate})" for predicate in predicates)
             cursor.execute(query, parameters=dialect.parameters or None)
-            return selection.frame(cursor.fetch_arrow_table())
+            rows = cursor.fetch_arrow_table()
+        return selection.frame(rows)
 
     @staticmethod
     def _decode_nested(frame: pl.DataFrame, schema: tuple[ColumnSchema, ...]) -> pl.DataFrame:

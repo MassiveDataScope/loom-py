@@ -192,7 +192,7 @@ class StagingTable:
     def _as_json(values: pl.Series) -> pl.Series:
         documents = [
             None if value is None else _DOCUMENTS.encode(value).decode()
-            for value in values.to_list()
+            for (value,) in values.to_frame().iter_rows()
         ]
         return pl.Series(values.name, documents, dtype=pl.String)
 
@@ -331,7 +331,8 @@ class PostgresTableWriter(TargetWriter):
             InvalidUse: When *spec* is not an upsert, or a row-level security policy
                 applies to the role.
             SchemaNotFoundError: When the table does not exist.
-            InvalidValue: When the keys match no unique constraint, or repeat in the frame.
+            InvalidValue: When the keys match no unique constraint, or repeat in the frame,
+                or a constraint refuses a row.
             InvalidType: When the frame carries an ``interval`` column.
             UpsertDeleteFlagError: When the delete flag is not usable.
         """
