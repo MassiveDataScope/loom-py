@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 from loom.core.config import ConfigError
 from loom.core.config.entry_points import EntryPointGroup
 from loom.core.discovery.base import AppComponents
+from loom.core.locator import DEFAULT_CODE_PATH
 
 if TYPE_CHECKING:
     from loom.core.plugins.entrypoints import InstalledEntryPoints
@@ -151,8 +152,21 @@ class PackageScanner:
         try:
             return importlib.import_module(module_name)
         except Exception as exc:
-            raise ConfigError(f"Cannot import discovered module {module_name!r}: {exc}") from exc
+            raise self._import_error(module_name, exc) from exc
 
     def _raise_import_error(self, module_name: str) -> None:
         cause = sys.exc_info()[1]
-        raise ConfigError(f"Cannot import discovered module {module_name!r}: {cause}") from cause
+        raise self._import_error(module_name, cause) from cause
+
+    @staticmethod
+    def _import_error(module_name: str, cause: BaseException | None) -> ConfigError:
+        """The refusal of *module_name*, pointing at ``app.code_path`` when nothing holds it."""
+        message = f"Cannot import discovered module {module_name!r}: {cause}"
+        root = module_name.partition(".")[0]
+        if isinstance(cause, ModuleNotFoundError) and cause.name == root:
+            message += (
+                f"; if {root!r} is code of this project, set app.code_path to the directory that "
+                f"holds it, relative to the first configuration file ({DEFAULT_CODE_PATH!r} by "
+                "default)"
+            )
+        return ConfigError(message)
