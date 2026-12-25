@@ -44,29 +44,29 @@ class TestPartitionFiltering:
     @pytest.mark.parametrize(
         ("rows", "partitions", "alias", "expected"),
         [
-            pytest.param([{"year": 2023}], ("year",), "t", "(t.year = 2023)", id="one-column"),
+            pytest.param([{"year": 2023}], ("year",), "t", '(t."year" = 2023)', id="one-column"),
             pytest.param(
                 [{"year": 2023, "month": 1}],
                 ("year", "month"),
                 "t",
-                "(t.year = 2023 AND t.month = 1)",
+                '(t."year" = 2023 AND t."month" = 1)',
                 id="two-columns",
             ),
             pytest.param(
-                [{"region": "eu-west"}], ("region",), "t", "(t.region = 'eu-west')", id="text"
+                [{"region": "eu-west"}], ("region",), "t", "(t.\"region\" = 'eu-west')", id="text"
             ),
             pytest.param(
                 [{"year": 2024, "month": 1}],
                 ("year", "month"),
                 "",
-                "(year = 2024 AND month = 1)",
+                '("year" = 2024 AND "month" = 1)',
                 id="without-alias",
             ),
             pytest.param(
                 [{"year": 2024, "month": None}],
                 ("year", "month"),
                 "t",
-                "(t.year = 2024 AND t.month IS NULL)",
+                '(t."year" = 2024 AND t."month" IS NULL)',
                 id="null",
             ),
         ],
@@ -85,7 +85,10 @@ class TestPartitionFiltering:
 
         predicate = SqlPredicateDialect.matching_rows(rows, ("year", "month"), alias="t")
 
-        assert predicate == "(t.year = 2023 AND t.month = 1) OR (t.year = 2024 AND t.month = 3)"
+        assert (
+            predicate
+            == '(t."year" = 2023 AND t."month" = 1) OR (t."year" = 2024 AND t."month" = 3)'
+        )
 
     @pytest.mark.parametrize(
         ("rows", "partitions"),
@@ -109,17 +112,17 @@ class TestSqlInPredicate:
         [
             pytest.param(
                 col("name").isin(["it's", "eu"]),
-                "name IN ('it''s', 'eu')",
+                "\"name\" IN ('it''s', 'eu')",
                 id="text-with-quote",
             ),
             pytest.param(
                 col("year").isin([2023, 2024]),
-                "year IN (2023, 2024)",
+                '"year" IN (2023, 2024)',
                 id="ints",
             ),
             pytest.param(
                 col("day").isin([date(2024, 1, 15)]),
-                "day IN ('2024-01-15')",
+                "\"day\" IN ('2024-01-15')",
                 id="date",
             ),
         ],
@@ -128,3 +131,21 @@ class TestSqlInPredicate:
         self, node: ExprNode, expected: str
     ) -> None:
         assert SqlPredicateDialect(None).render(node) == expected
+
+
+class TestSqlIdentifier:
+    @pytest.mark.parametrize(
+        ("dialect", "name", "expected"),
+        [
+            pytest.param(SqlPredicateDialect, "1", '"1" = 1', id="digit"),
+            pytest.param(SqlPredicateDialect, 'q"`x', '"q""`x" = 1', id="quote"),
+            pytest.param(SqlPredicateDialect, "a.b", '"a"."b" = 1', id="field-path"),
+            pytest.param(SparkPredicateDialect, "1", "`1` = 1", id="spark-digit"),
+            pytest.param(SparkPredicateDialect, 'q"`x', '`q"``x` = 1', id="spark-backtick"),
+            pytest.param(SparkPredicateDialect, "a.b", "`a`.`b` = 1", id="spark-field-path"),
+        ],
+    )
+    def test_a_column_is_quoted_by_the_dialect(
+        self, dialect: type[SqlPredicateDialect], name: str, expected: str
+    ) -> None:
+        assert dialect(None).render(col(name) == 1) == expected

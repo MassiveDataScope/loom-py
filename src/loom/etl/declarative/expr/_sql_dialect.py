@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from datetime import date, datetime
-from typing import Any
+from typing import Any, ClassVar, override
 
 from loom.core.errors import InvalidValue
 from loom.core.expr.nodes import EqExpr, GeExpr, GtExpr, LeExpr, LtExpr, NeExpr
@@ -14,6 +14,7 @@ from loom.etl.declarative.expr._predicate_dialect import ComparisonKind, Predica
 class SqlPredicateDialect(PredicateDialect[str]):
     """Render predicate nodes as ANSI SQL fragments."""
 
+    _IDENTIFIER_QUOTE: ClassVar[str] = '"'
     _OPERATORS: dict[ComparisonKind, str] = {
         EqExpr: "=",
         NeExpr: "!=",
@@ -25,6 +26,24 @@ class SqlPredicateDialect(PredicateDialect[str]):
 
     def comparison(self, kind: ComparisonKind, column: str, value: object) -> str:
         return f"{column} {self._OPERATORS[kind]} {self.literal(value)}"
+
+    @classmethod
+    def quote_identifier(cls, name: str) -> str:
+        """Quote a column name, or a dotted path to a nested field part by part.
+
+        Args:
+            name: Column name; a dot separates a column from its field.
+
+        Returns:
+            Each part between the dialect's quotes, a quote inside it doubled.
+        """
+        mark = cls._IDENTIFIER_QUOTE
+        return ".".join(f"{mark}{part.replace(mark, mark * 2)}{mark}" for part in name.split("."))
+
+    @classmethod
+    @override
+    def _column(cls, term: object) -> str:
+        return cls.quote_identifier(PredicateDialect._column(term))
 
     @classmethod
     def literal(cls, value: object) -> str:
@@ -64,12 +83,12 @@ class SqlPredicateDialect(PredicateDialect[str]):
             rows:    Distinct rows, each a mapping of column name to value.
             columns: Ordered names of the columns compared.
             alias:   Table alias prefixed to every column (``"t"`` gives
-                     ``t.year = 2024``); empty for none.
+                     ``t."year" = 2024``); empty for none.
 
         Returns:
             An ``OR`` of ``AND`` matches, one per row, where a null value matches
             with ``IS NULL``, e.g.
-            ``(year = 2024 AND month IS NULL) OR (year = 2024 AND month = 2)``.
+            ``("year" = 2024 AND "month" IS NULL) OR ("year" = 2024 AND "month" = 2)``.
 
         Raises:
             InvalidValue: If *rows* or *columns* is empty, which matches no row.
@@ -78,12 +97,11 @@ class SqlPredicateDialect(PredicateDialect[str]):
         if not rows or not columns:
             raise InvalidValue("matching_rows: needs at least one row and one column.")
         prefix = f"{alias}." if alias else ""
+        names = {column: f"{prefix}{cls.quote_identifier(column)}" for column in columns}
         clauses = [
             " AND ".join(
-                f"{prefix}{column} IS NULL"
-                if row[column] is None
-                else f"{prefix}{column} = {cls.literal(row[column])}"
-                for column in columns
+                f"{name} IS NULL" if row[column] is None else f"{name} = {cls.literal(row[column])}"
+                for column, name in names.items()
             )
             for row in rows
         ]

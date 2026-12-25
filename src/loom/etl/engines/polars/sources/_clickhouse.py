@@ -48,13 +48,9 @@ class ClickHousePredicateDialect(SqlPredicateDialect):
     def in_(self, column: str, values: tuple[object, ...]) -> str:
         return f"{column} IN ({', '.join(self._bind(value) for value in values)})"
 
-    @staticmethod
+    @classmethod
     @override
-    def _column(term: object) -> str:
-        return ClickHousePredicateDialect.quote_identifier(SqlPredicateDialect._column(term))
-
-    @staticmethod
-    def quote_identifier(name: str) -> str:
+    def quote_identifier(cls, name: str) -> str:
         """Quote a dotted ClickHouse identifier with backticks.
 
         Args:
