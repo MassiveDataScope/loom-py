@@ -21,7 +21,8 @@ own package. loom's tests run this code.
 ```
 
 Project setup, once per project: the `pyproject.toml` and `tests/conftest.py` of the
-[use case recipe](use-case.md#use-case-recipe).
+[use case recipe](use-case.md#use-case-recipe), and the `app` section, with its
+`code_path`, of the [installer recipe](installer.md#installer-recipe).
 
 **What usually goes wrong**
 
