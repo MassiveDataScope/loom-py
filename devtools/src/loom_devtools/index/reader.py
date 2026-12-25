@@ -251,14 +251,14 @@ class SectionLink:
 
 @dataclass(frozen=True, slots=True)
 class DocSection:
-    """A documentation section, whole.
+    """A documentation section.
 
     Args:
         slug: Its page path and anchor.
         page_title: The title of its page.
         heading: Its heading.
-        body: Its text up to the next section, its subsections left out.
-        subsections: The sections right under it, in page order.
+        body: Its text, followed by the sections below it when *subsections* is empty.
+        subsections: The sections right under it that *body* leaves out, in page order.
     """
 
     slug: str

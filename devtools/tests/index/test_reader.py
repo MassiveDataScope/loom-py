@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Final
 
 import pytest
 
@@ -407,6 +408,10 @@ class TestSymbol:
         assert index.symbol("loom.etl.Nowhere") is None
 
 
+_BELOW: Final = "\n\n### detail\n\n"
+_LONGEST_HALF: Final = (WHOLE_SECTION_LIMIT - len(_BELOW)) // 2
+
+
 class TestSection:
     @pytest.fixture
     def guide(self, tmp_path: Path, request: pytest.FixtureRequest) -> DevtoolsIndex:
@@ -441,12 +446,17 @@ class TestSection:
         assert section is not None
         assert [link.slug for link in section.subsections] == subsections
 
-    @pytest.mark.parametrize("guide", ["Text."], indirect=True)
-    def test_a_short_one_holds_the_sections_below_it(self, guide: DevtoolsIndex) -> None:
+    @pytest.mark.parametrize(
+        ("guide", "whole"),
+        [("x" * _LONGEST_HALF, True), ("x" * (_LONGEST_HALF + 1), False)],
+        indirect=["guide"],
+    )
+    def test_the_limit_counts_the_sections_below(self, guide: DevtoolsIndex, whole: bool) -> None:
         section = guide.section("a.md#area")
 
         assert section is not None
-        assert (section.body, section.subsections) == ("Text.\n\n### detail\n\nText.", ())
+        assert (_BELOW in section.body, section.subsections == ()) == (whole, whole)
+        assert not whole or len(section.body) == WHOLE_SECTION_LIMIT
 
     def test_an_unknown_slug_finds_nothing(self, guide: DevtoolsIndex) -> None:
         assert guide.section("a.md#nowhere") is None

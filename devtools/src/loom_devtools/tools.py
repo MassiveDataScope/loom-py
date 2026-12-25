@@ -137,7 +137,7 @@ class SectionLink(_Output):
 
 
 class DocumentationSection(_Output):
-    """A documentation section, whole; a long one links the sections right under it instead."""
+    """A documentation section: its text, and that of the sections below it or links to them."""
 
     slug: str
     page_title: str
