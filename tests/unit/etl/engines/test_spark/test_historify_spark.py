@@ -40,10 +40,6 @@ from tests.unit.etl.engines._historify_contract import (  # noqa: E402
     _snapshot_spec,
 )
 
-# ---------------------------------------------------------------------------
-# Concrete contract implementation — Spark backend
-# ---------------------------------------------------------------------------
-
 
 class TestHistorifySparkTarget(HistorifyContractTests):
     """Run all shared behavioral scenarios against SparkTargetWriter."""
@@ -86,11 +82,6 @@ class TestHistorifySparkTarget(HistorifyContractTests):
         spark.conf.set("spark.sql.session.timeZone", previous)
         monkeypatch.undo()
         time.tzset()
-
-
-# ---------------------------------------------------------------------------
-# Spark-specific helper tests (backend-specific operations)
-# ---------------------------------------------------------------------------
 
 
 def _stamp_new_rows(frame: DataFrame, spec: HistorifySpec, eff_date: Any) -> DataFrame:
@@ -216,7 +207,6 @@ class TestBackendHelpers:
             track=("state",),
             declared_date_type=HistoryDateType.TIMESTAMP,
         )
-        # false and true stamped in the same snapshot instant -> zero-width, not negative.
         frame = spark.createDataFrame(
             [
                 {"id": 1, "state": "false", "event_ts": datetime(2024, 1, 1, 8)},
@@ -240,7 +230,6 @@ class TestBackendHelpers:
             track=("state",),
             declared_date_type=HistoryDateType.DATE,
         )
-        # Two events on the same day -> zero-width [D, D], not D-1.
         frame = spark.createDataFrame(
             [
                 {"id": 1, "state": "false", "event_date": date(2024, 1, 1)},
@@ -398,13 +387,10 @@ class TestCollectFutureRows:
 
 
 _CLOSURE_HISTORY = [
-    # Contiguous, open tail: no deletion.
     {"id": 1, "valid_from": date(2024, 1, 1), "valid_to": date(2024, 1, 31)},
     {"id": 1, "valid_from": date(2024, 2, 1), "valid_to": None},
-    # Zero-width vector sharing valid_from with the open one: no deletion.
     {"id": 2, "valid_from": date(2024, 1, 1), "valid_to": date(2024, 1, 1)},
     {"id": 2, "valid_from": date(2024, 1, 1), "valid_to": None},
-    # Gap before a reopen, then a closed tail: two deletions.
     {"id": 3, "valid_from": date(2024, 1, 1), "valid_to": date(2024, 1, 31)},
     {"id": 3, "valid_from": date(2024, 3, 1), "valid_to": date(2024, 3, 31)},
 ]

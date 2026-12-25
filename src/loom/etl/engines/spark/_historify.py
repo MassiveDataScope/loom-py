@@ -15,17 +15,6 @@ from loom.etl.declarative.target._history import (
     HistorifySpec,
     HistoryDateType,
 )
-from loom.etl.engines._historify._common import log_run_cols, prev_period_value
-
-
-def _history_boundary_dtype_sql(spec: HistorifySpec) -> str:
-    return "date" if spec.date_type is HistoryDateType.DATE else "timestamp"
-
-
-def _next_period(col: Column, spec: HistorifySpec) -> Column:
-    if spec.date_type is HistoryDateType.DATE:
-        return F.date_add(col, 1)
-    return col + F.expr("INTERVAL 1 MICROSECOND")
 
 
 class SparkHistorifyOps:
@@ -44,7 +33,13 @@ class SparkHistorifyOps:
         return None if isinstance(dtype, BooleanType) else dtype.simpleString()
 
     def history_dtype(self, spec: HistorifySpec) -> str:
-        return _history_boundary_dtype_sql(spec)
+        return "date" if spec.date_type is HistoryDateType.DATE else "timestamp"
+
+    @staticmethod
+    def _next_period(col: Column, spec: HistorifySpec) -> Column:
+        if spec.date_type is HistoryDateType.DATE:
+            return F.date_add(col, 1)
+        return col + F.expr("INTERVAL 1 MICROSECOND")
 
     def filter_null(self, frame: DataFrame, col: str) -> DataFrame:
         return frame.filter(F.col(col).isNull())  # ty: ignore[missing-argument]
@@ -138,8 +133,8 @@ class SparkHistorifyOps:
         spec: HistorifySpec,
         eff_date: Any,
     ) -> DataFrame:
-        boundary_dtype = _history_boundary_dtype_sql(spec)
-        prev = prev_period_value(eff_date, spec)
+        boundary_dtype = self.history_dtype(spec)
+        prev = spec.valid_to_before(eff_date)
         null_boundary = F.lit(None).cast(boundary_dtype)
 
         kept = frame.filter(F.col(spec.valid_from) < F.lit(eff_date).cast(boundary_dtype))
@@ -163,7 +158,7 @@ class SparkHistorifyOps:
         spec: HistorifySpec,
         eff_date: Any,
     ) -> list[tuple[object, ...]]:
-        boundary_dtype = _history_boundary_dtype_sql(spec)
+        boundary_dtype = self.history_dtype(spec)
         collected = (
             existing.filter(F.col(spec.valid_from) > F.lit(eff_date).cast(boundary_dtype))
             .select(*spec.keys, spec.valid_from)
@@ -178,7 +173,7 @@ class SparkHistorifyOps:
     ) -> DataFrame:
         eff_col = str(spec.effective_date)
         entity_key = list(spec.keys)
-        boundary_dtype = _history_boundary_dtype_sql(spec)
+        boundary_dtype = self.history_dtype(spec)
 
         collapsed = self._collapse_same_track_runs(frame, spec, entity_key, eff_col)
 
@@ -207,7 +202,7 @@ class SparkHistorifyOps:
             F.col(spec.valid_from),
             F.col(spec.valid_to).asc_nulls_last(),  # ty: ignore[missing-argument]
         )
-        closed_at = _next_period(F.col(spec.valid_to), spec)
+        closed_at = self._next_period(F.col(spec.valid_to), spec)
         next_from = F.col("__next_from__")
         return (
             history.withColumn("__next_from__", F.lead(spec.valid_from).over(window))
@@ -217,7 +212,7 @@ class SparkHistorifyOps:
             )
             .select(
                 *entity_key,
-                closed_at.cast(_history_boundary_dtype_sql(spec)).alias(str(spec.effective_date)),
+                closed_at.cast(self.history_dtype(spec)).alias(str(spec.effective_date)),
             )
         )
 
@@ -238,7 +233,7 @@ class SparkHistorifyOps:
             return frame
 
         overwrite = list(spec.overwrite or ())
-        track_struct = F.struct(*[F.col(c) for c in log_run_cols(spec)])
+        track_struct = F.struct(*[F.col(c) for c in spec.change_columns])
 
         order_w = Window.partitionBy(entity_key).orderBy(eff_col)
         prev_struct = F.lag(track_struct).over(order_w)
@@ -270,8 +265,8 @@ class SparkHistorifyOps:
         if spec.delete_policy is DeletePolicy.IGNORE:
             return deleted
 
-        boundary_dtype = _history_boundary_dtype_sql(spec)
-        prev = prev_period_value(eff_date, spec)
+        boundary_dtype = self.history_dtype(spec)
+        prev = spec.valid_to_before(eff_date)
         result = deleted.withColumn(spec.valid_to, F.lit(prev).cast(boundary_dtype))
 
         if spec.delete_policy is DeletePolicy.SOFT_DELETE:
@@ -284,7 +279,7 @@ class SparkHistorifyOps:
             return result
         if spec.deleted_at in result.columns:
             return result
-        boundary_dtype = _history_boundary_dtype_sql(spec)
+        boundary_dtype = self.history_dtype(spec)
         return result.withColumn(spec.deleted_at, F.lit(None).cast(boundary_dtype))
 
     def has_duplicates(self, frame: DataFrame, keys: list[str]) -> bool:
@@ -312,7 +307,7 @@ class SparkHistorifyOps:
         spec: HistorifySpec,
         eff_date: Any,
     ) -> Any | None:
-        boundary_dtype = _history_boundary_dtype_sql(spec)
+        boundary_dtype = self.history_dtype(spec)
         conflict_agg = (
             existing.filter(F.col(spec.valid_from) > F.lit(eff_date).cast(boundary_dtype))
             .agg(F.min(spec.valid_from).alias("min_valid_from"))

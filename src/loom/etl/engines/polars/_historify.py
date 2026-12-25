@@ -12,18 +12,7 @@ from loom.etl.declarative.target._history import (
     HistorifySpec,
     HistoryDateType,
 )
-from loom.etl.engines._historify._common import log_run_cols, prev_period_value
 from loom.etl.engines.polars._frame import FrameT
-
-
-def _history_boundary_dtype(spec: HistorifySpec) -> type[pl.Date] | pl.Datetime:
-    return pl.Date if spec.date_type is HistoryDateType.DATE else pl.Datetime("us", "UTC")
-
-
-def _period_offset(spec: HistorifySpec) -> pl.Expr:
-    if spec.date_type is HistoryDateType.DATE:
-        return pl.duration(days=1)
-    return pl.duration(microseconds=1)
 
 
 class PolarsHistorifyOps:
@@ -37,7 +26,13 @@ class PolarsHistorifyOps:
         return None if dtype == pl.Boolean else str(dtype)
 
     def history_dtype(self, spec: HistorifySpec) -> type[pl.Date] | pl.Datetime:
-        return _history_boundary_dtype(spec)
+        return pl.Date if spec.date_type is HistoryDateType.DATE else pl.Datetime("us", "UTC")
+
+    @staticmethod
+    def _period_offset(spec: HistorifySpec) -> pl.Expr:
+        if spec.date_type is HistoryDateType.DATE:
+            return pl.duration(days=1)
+        return pl.duration(microseconds=1)
 
     def filter_null(self, frame: pl.DataFrame, col: str) -> pl.DataFrame:
         return frame.filter(pl.col(col).is_null())
@@ -113,8 +108,8 @@ class PolarsHistorifyOps:
         spec: HistorifySpec,
         eff_date: Any,
     ) -> pl.DataFrame:
-        boundary_dtype = _history_boundary_dtype(spec)
-        prev = prev_period_value(eff_date, spec)
+        boundary_dtype = self.history_dtype(spec)
+        prev = spec.valid_to_before(eff_date)
 
         kept = frame.filter(pl.col(spec.valid_from) < pl.lit(eff_date).cast(boundary_dtype))
         reopen = pl.col(spec.valid_to) >= pl.lit(prev).cast(boundary_dtype)
@@ -141,7 +136,7 @@ class PolarsHistorifyOps:
         spec: HistorifySpec,
         eff_date: Any,
     ) -> list[tuple[object, ...]]:
-        boundary_dtype = _history_boundary_dtype(spec)
+        boundary_dtype = self.history_dtype(spec)
         future = existing.filter(pl.col(spec.valid_from) > pl.lit(eff_date).cast(boundary_dtype))
         return list(future.select([*spec.keys, spec.valid_from]).iter_rows())
 
@@ -152,8 +147,8 @@ class PolarsHistorifyOps:
     ) -> pl.DataFrame:
         eff_col = str(spec.effective_date)
         entity_key = list(spec.keys)
-        boundary_dtype = _history_boundary_dtype(spec)
-        offset = _period_offset(spec)
+        boundary_dtype = self.history_dtype(spec)
+        offset = self._period_offset(spec)
 
         collapsed = self._collapse_same_track_runs(frame, spec, entity_key, eff_col)
         sorted_events = collapsed.sort(entity_key + [eff_col])
@@ -173,7 +168,7 @@ class PolarsHistorifyOps:
 
     def closure_events(self, history: pl.DataFrame, spec: HistorifySpec) -> pl.DataFrame:
         entity_key = list(spec.keys)
-        closed_at = pl.col(spec.valid_to) + _period_offset(spec)
+        closed_at = pl.col(spec.valid_to) + self._period_offset(spec)
         next_from = pl.col("__next_from__")
         return (
             history.sort([*entity_key, spec.valid_from, spec.valid_to], nulls_last=True)
@@ -184,7 +179,7 @@ class PolarsHistorifyOps:
             )
             .select(
                 *entity_key,
-                closed_at.cast(_history_boundary_dtype(spec)).alias(str(spec.effective_date)),
+                closed_at.cast(self.history_dtype(spec)).alias(str(spec.effective_date)),
             )
         )
 
@@ -208,7 +203,7 @@ class PolarsHistorifyOps:
             return frame
 
         overwrite: list[str] = list(spec.overwrite or ())
-        track_struct = pl.struct(log_run_cols(spec))
+        track_struct = pl.struct(spec.change_columns)
 
         runs = (
             frame.sort(entity_key + [eff_col])
@@ -244,8 +239,8 @@ class PolarsHistorifyOps:
         if spec.delete_policy is DeletePolicy.IGNORE:
             return deleted
 
-        boundary_dtype = _history_boundary_dtype(spec)
-        prev = prev_period_value(eff_date, spec)
+        boundary_dtype = self.history_dtype(spec)
+        prev = spec.valid_to_before(eff_date)
         result = deleted.with_columns(pl.lit(prev).cast(boundary_dtype).alias(spec.valid_to))
 
         if spec.delete_policy is DeletePolicy.SOFT_DELETE:
@@ -260,7 +255,7 @@ class PolarsHistorifyOps:
             return result
         if spec.deleted_at in result.columns:
             return result
-        boundary_dtype = _history_boundary_dtype(spec)
+        boundary_dtype = self.history_dtype(spec)
         return result.with_columns(pl.lit(None, dtype=boundary_dtype).alias(spec.deleted_at))
 
     def has_duplicates(self, frame: pl.DataFrame, keys: list[str]) -> bool:
@@ -286,7 +281,7 @@ class PolarsHistorifyOps:
         spec: HistorifySpec,
         eff_date: Any,
     ) -> Any | None:
-        boundary_dtype = _history_boundary_dtype(spec)
+        boundary_dtype = self.history_dtype(spec)
         conflict = existing.filter(pl.col(spec.valid_from) > pl.lit(eff_date).cast(boundary_dtype))
         if conflict.is_empty():
             return None

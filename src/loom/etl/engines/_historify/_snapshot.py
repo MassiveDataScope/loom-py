@@ -10,7 +10,6 @@ from loom.etl.declarative.target._history import (
     HistorifySpec,
     HistorifyTemporalConflictError,
 )
-from loom.etl.engines._historify._common import prev_period_value
 from loom.etl.engines._historify._ops import HistorifyOps
 from loom.etl.engines._historify._transform import HistoryTransform
 
@@ -134,7 +133,7 @@ class SnapshotHistory(HistoryTransform[F]):
         closed_existing = ops.filter_not_null(existing, spec.valid_to)
 
         dtype = ops.history_dtype(spec)
-        prev = prev_period_value(self._effective_date, spec)
+        prev = spec.valid_to_before(self._effective_date)
 
         new_rows = self._open_rows(ops.anti_join(incoming, open_existing, join_key))
 

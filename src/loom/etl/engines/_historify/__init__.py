@@ -5,7 +5,6 @@ from types import MappingProxyType
 from typing import Any, Final
 
 from loom.etl.declarative.target._history import HistorifyInputMode
-from loom.etl.engines._historify._common import prev_period_value
 from loom.etl.engines._historify._log import LogHistory
 from loom.etl.engines._historify._ops import HistorifyOps
 from loom.etl.engines._historify._snapshot import SnapshotHistory
@@ -26,5 +25,4 @@ __all__ = [
     "HistoryTransform",
     "LogHistory",
     "SnapshotHistory",
-    "prev_period_value",
 ]
