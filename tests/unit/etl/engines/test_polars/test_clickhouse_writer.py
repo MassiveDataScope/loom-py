@@ -22,7 +22,7 @@ def _make_writer() -> tuple[ClickHouseTargetWriter, MagicMock]:
     mock_client = MagicMock()
     with patch("clickhouse_connect.get_client", return_value=mock_client) as _:
         writer = ClickHouseTargetWriter(_URL)
-    writer._client = mock_client
+        writer._access.open()
     return writer, mock_client
 
 
@@ -102,11 +102,13 @@ class TestMissingDependency:
     def test_import_error_when_clickhouse_connect_missing(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """MissingExtraError names the extra at construction if clickhouse-connect is absent."""
+        """MissingExtraError names the extra at the first write if clickhouse-connect is absent."""
         without_extra(monkeypatch, ["clickhouse_connect"], [CLICKHOUSE_ISLAND])
 
+        writer = ClickHouseTargetWriter(_URL)
+
         with pytest.raises(MissingExtraError, match="needs the 'clickhouse' extra") as raised:
-            ClickHouseTargetWriter(_URL)
+            writer.write(pl.DataFrame({"a": [1]}), ClickHouseTableSpec(table="t"), _PARAMS)
 
         assert raised.value.extra == "clickhouse"
 

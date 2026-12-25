@@ -6,18 +6,19 @@ from dataclasses import dataclass
 from typing import Any, cast
 
 from loom.connections.aws import AwsClients
-from loom.connections.mongo import mongo_island
+from loom.etl.engines._store_connectors import StoreConnectors
+from loom.etl.engines.polars._connectors import (
+    ClickHouseConnector,
+    DeltaConnector,
+    DynamoDBConnector,
+    MongoConnector,
+)
+from loom.etl.engines.polars._file_reader import PolarsFileReader
 from loom.etl.engines.polars._reader import PolarsSourceReader
+from loom.etl.engines.polars._table_reader import PolarsTableReader
 from loom.etl.engines.polars._temp import PolarsTempIO
 from loom.etl.engines.polars._writer import PolarsTargetWriter
-from loom.etl.engines.polars._writer_registry import WriterRegistry
-from loom.etl.engines.polars.sources._clickhouse import ClickHouseSourceReader
-from loom.etl.engines.polars.sources._dynamodb import DynamoDBSourceReader
-from loom.etl.engines.polars.sources._mongo import MongoSourceReader
-from loom.etl.engines.polars.targets._clickhouse import (
-    ClickHouseClientExecutor,
-    ClickHouseTargetWriter,
-)
+from loom.etl.engines.polars.targets._clickhouse import ClickHouseClientExecutor
 from loom.etl.lineage._config import LineageConfig
 from loom.etl.lineage.sinks import RecordFrameTargetWriter, TargetLineageWriter
 from loom.etl.ports import (
@@ -25,6 +26,7 @@ from loom.etl.ports import (
     ETLEngine,
     RunBackends,
     SourceReader,
+    StoreConnector,
     TargetWriter,
 )
 from loom.etl.storage._config import StorageConfig, StorageEngine
@@ -35,7 +37,7 @@ class PolarsETLEngine(ETLEngine):
     """The Polars engine of the ``loom.etl.engines`` entry point group.
 
     Args:
-        clients: The AWS clients the DynamoDB reader takes its client from;
+        clients: The AWS clients the DynamoDB connector takes its client from;
             the provider owns its own when none is given.
     """
 
@@ -53,56 +55,38 @@ class PolarsRunBackends(RunBackends):
 
     Args:
         storage: Resolved storage config of the run.
-        clients: The AWS clients the DynamoDB reader takes its client from.
+        clients: The AWS clients the DynamoDB connector takes its client from.
     """
 
     storage: StorageConfig
     clients: AwsClients
 
     def io(self) -> tuple[SourceReader, TargetWriter]:
-        """Build the Polars reader and writer, with the ClickHouse writer when configured.
+        """Build the Polars reader and the store connectors, which write every target.
 
         Raises:
-            MissingExtraError: ``storage.mongo`` is set and the ``mongo`` extra is not installed.
+            MissingExtraError: A store is configured and its extra is not installed.
         """
         storage = self.storage
         locator = StorageLocator.from_config(storage, StorageEngine.POLARS)
         file_locator = storage.to_file_locator()
-        mongo_reader = (
-            MongoSourceReader(
-                mongo_island().build_mongo_client(storage.mongo), storage.mongo.database
-            )
-            if storage.mongo is not None
-            else MongoSourceReader()
-        )
-        clickhouse_reader = ClickHouseSourceReader(connection=storage.clickhouse)
-        dynamodb_reader = (
-            DynamoDBSourceReader(self.clients.client("dynamodb", storage.dynamodb))
-            if storage.dynamodb is not None
-            else DynamoDBSourceReader()
-        )
-        polars_reader = PolarsSourceReader(
-            locator,
-            file_locator=file_locator,
-            mongo_reader=mongo_reader,
-            clickhouse_reader=clickhouse_reader,
-            dynamodb_reader=dynamodb_reader,
-        )
-        polars_writer = PolarsTargetWriter(
+        lake_writer = PolarsTargetWriter(
             locator,
             missing_table_policy=storage.missing_table_policy,
             file_locator=file_locator,
             audit_config=storage.audit,
         )
-        writer: TargetWriter
-        if storage.clickhouse is not None:
-            writer = WriterRegistry(
-                polars_writer,
-                extra={"clickhouse": ClickHouseTargetWriter(connection=storage.clickhouse)},
-            )
-        else:
-            writer = polars_writer
-        return (polars_reader, writer)
+        connectors = self.connectors(DeltaConnector(PolarsTableReader(locator), lake_writer))
+        return (PolarsSourceReader(connectors, PolarsFileReader(file_locator)), connectors)
+
+    def connectors(self, lake: StoreConnector) -> StoreConnectors:
+        """Register the stores of the run beside the *lake* connector."""
+        return StoreConnectors(
+            lake,
+            ClickHouseConnector(self.storage.clickhouse),
+            MongoConnector(self.storage.mongo),
+            DynamoDBConnector(self.storage.dynamodb, self.clients),
+        )
 
     def lineage_writer(self, lineage: LineageConfig) -> TargetLineageWriter:
         """Build the writer of the lineage tables *lineage* places."""

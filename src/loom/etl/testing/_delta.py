@@ -7,14 +7,24 @@ from typing import Any
 
 import polars as pl
 
+from loom.connections.aws import AwsClients
 from loom.core.schema import SchemaMode
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.source import TableSourceSpec
 from loom.etl.declarative.target import MergeSpec, ReplaceSpec, TargetSpec
+from loom.etl.engines.polars._connectors import DeltaConnector
+from loom.etl.engines.polars._file_reader import PolarsFileReader
 from loom.etl.engines.polars._reader import PolarsSourceReader
 from loom.etl.engines.polars._schema import DeltaCommit, PolarsPhysicalTable
+from loom.etl.engines.polars._table_reader import PolarsTableReader
 from loom.etl.engines.polars._writer import PolarsTargetWriter
-from loom.etl.storage import MissingTablePolicy, PathLocation, StorageLocator
+from loom.etl.engines.polars.engine import PolarsRunBackends
+from loom.etl.storage import (
+    MissingTablePolicy,
+    PathLocation,
+    StorageConfig,
+    StorageLocator,
+)
 from loom.etl.testing._result import MergeMetrics
 
 
@@ -31,10 +41,13 @@ class _DeltaRoot:
 
     def __init__(self, root: str | Path) -> None:
         self._locator = StorageLocator(PathLocation(str(root)))
-        self.reader = PolarsSourceReader(self._locator)
         self.writer = PolarsTargetWriter(
             self._locator, missing_table_policy=MissingTablePolicy.CREATE
         )
+        connectors = PolarsRunBackends(StorageConfig(), AwsClients()).connectors(
+            DeltaConnector(PolarsTableReader(self._locator), self.writer)
+        )
+        self.reader = PolarsSourceReader(connectors, PolarsFileReader())
         self.last_merge: MergeMetrics | None = None
 
     def seed(self, ref: str, frame: pl.LazyFrame) -> None:

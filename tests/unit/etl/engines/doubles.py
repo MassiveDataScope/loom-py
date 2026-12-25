@@ -17,14 +17,19 @@ from loom.etl.declarative.expr._sql_dialect import SqlPredicateDialect
 from loom.etl.declarative.source import FromTable
 from loom.etl.declarative.target import MergeSpec
 from loom.etl.declarative.target._history import HistorifySpec
+from loom.etl.engines._store_connectors import StoreConnectors
 from loom.etl.engines._write_policy import _PreparedWrite, _WritePolicy
+from loom.etl.engines.polars._connectors import DeltaConnector
+from loom.etl.engines.polars._file_reader import PolarsFileReader
 from loom.etl.engines.polars._reader import PolarsSourceReader
+from loom.etl.engines.polars._table_reader import PolarsTableReader
 from loom.etl.engines.polars._writer import PolarsTargetWriter
 from loom.etl.engines.polars.dtype import frame_type_to_polars
 from loom.etl.pipeline import ETLParams
-from loom.etl.ports import SourceReader, TargetWriter
+from loom.etl.ports import SourceReader, StoreConnector, TargetWriter
 from loom.etl.schema import FrameType, LoomDtype, StructType
 from loom.etl.storage._config import AuditConfig, MissingTablePolicy
+from loom.etl.storage._file_locator import FileLocator
 from tests.unit.etl.doubles import lake
 from tests.unit.etl.engines.stored_polars_types import polars_to_frame_type
 
@@ -229,12 +234,53 @@ def table_path(root: Path, ref: TableRef) -> Path:
     return root.joinpath(*ref.ref.split("."))
 
 
+def lake_reader(
+    root: Path, *stores: StoreConnector, files: FileLocator | None = None
+) -> PolarsSourceReader:
+    """The Polars reader of a run over the lake of *root*, beside the *stores* given."""
+    delta = DeltaConnector(PolarsTableReader(lake(root)), PolarsTargetWriter(lake(root)))
+    return PolarsSourceReader(StoreConnectors(delta, *stores), PolarsFileReader(files))
+
+
+class StubConnector(StoreConnector):
+    """A store that records what it reads and writes; it cannot stream."""
+
+    def __init__(self, backend: str) -> None:
+        self.backend = backend
+        self.reads: list[tuple[Any, Any]] = []
+        self.writes: list[tuple[Any, ...]] = []
+
+    @property
+    def reader(self) -> SourceReader:
+        return self
+
+    @property
+    def writer(self) -> TargetWriter:
+        return self
+
+    def read(self, spec: Any, params_instance: Any, /) -> pl.LazyFrame:
+        self.reads.append((spec, params_instance))
+        return pl.LazyFrame({"id": [1]})
+
+    def write(
+        self,
+        frame: Any,
+        spec: Any,
+        params_instance: Any,
+        /,
+        *,
+        streaming: bool = False,
+        write_ctx: Any = None,
+    ) -> None:
+        self.writes.append((frame, spec, params_instance, streaming, write_ctx))
+
+
 class PolarsEngine:
     """A Polars reader and writer on one Delta root, with the helpers a model test reads it by."""
 
     def __init__(self, root: Path, audit: AuditConfig | None = None) -> None:
         self._root = root
-        self.reader = PolarsSourceReader(lake(root))
+        self.reader = lake_reader(root)
         self.writer = PolarsTargetWriter(
             lake(root), missing_table_policy=MissingTablePolicy.CREATE, audit_config=audit
         )

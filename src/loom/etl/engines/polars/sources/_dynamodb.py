@@ -7,7 +7,7 @@ import logging
 import queue
 import threading
 import time
-from collections.abc import Generator, Iterator, Sequence
+from collections.abc import Callable, Generator, Iterator, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from functools import partial
 from itertools import islice
@@ -52,20 +52,17 @@ class DynamoDBSourceReader:
 
     Args:
         client: boto3 low-level ``dynamodb`` client (or compatible).
+        open_client: Gives the client each time the reader needs it, instead of
+            *client*; it must cache it, as ``AwsClients.client`` does.
     """
 
-    def __init__(self, client: Any = None) -> None:
-        self._client = client
+    def __init__(self, client: Any = None, *, open_client: Callable[[], Any] | None = None) -> None:
+        self._open_client = open_client or (lambda: client)
 
     def read(self, spec: Any, params_instance: Any, /) -> pl.LazyFrame:
         from polars.io.plugins import register_io_source
 
-        if self._client is None:
-            raise InvalidUse(
-                "DynamoDBSourceReader: no client configured. "
-                "Pass a boto3 dynamodb client at construction time."
-            )
-
+        self._client()
         scan_kwargs = self._build_scan_kwargs(spec, params_instance)
         declared_schema = DocumentReadSchema.from_spec(spec, table=spec.table)
 
@@ -98,6 +95,15 @@ class DynamoDBSourceReader:
             validate_schema=False,
             is_pure=False,
         )
+
+    def _client(self) -> Any:
+        client = self._open_client()
+        if client is None:
+            raise InvalidUse(
+                "DynamoDBSourceReader: no client configured. "
+                "Configure storage.dynamodb, or pass a boto3 dynamodb client."
+            )
+        return client
 
     def _prepare_scan(
         self,
@@ -141,6 +147,7 @@ class DynamoDBSourceReader:
         item budget and paging stops as soon as the budget is exhausted — no items
         beyond the limit are fetched or normalized.
         """
+        client = self._client()
         kwargs = dict(scan_kwargs)
         remaining = limit
         while True:
@@ -148,7 +155,7 @@ class DynamoDBSourceReader:
                 if remaining <= 0:
                     return
                 kwargs["Limit"] = min(kwargs["Limit"], remaining)
-            response = self._client.scan(**kwargs)
+            response = client.scan(**kwargs)
             items = response.get("Items", ())
             for item in items:
                 yield normalize_dynamo_item(item)
@@ -168,7 +175,7 @@ class DynamoDBSourceReader:
         _log.info(ETLEvent.SOURCE_QUERY_STARTED, extra={ETLKey.TABLE: spec.table})
         if spec.total_segments is not None:
             return _ParallelSegmentScanner(
-                self._client, scan_kwargs, spec.total_segments, effective_limit
+                self._client(), scan_kwargs, spec.total_segments, effective_limit
             )
         return self._sequential_items(scan_kwargs, effective_limit)
 

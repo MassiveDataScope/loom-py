@@ -26,7 +26,6 @@ from loom.etl.declarative.target import IntoTable
 from loom.etl.declarative.target._file import FileSpec
 from loom.etl.declarative.target._table import AppendSpec, ReplaceSpec
 from loom.etl.engines.polars import _schema as polars_schema_module
-from loom.etl.engines.polars._reader import PolarsSourceReader
 from loom.etl.engines.polars._writer import PolarsTargetWriter
 from loom.etl.event import ETLEvent
 from loom.etl.lineage._records import WriteContext
@@ -42,7 +41,7 @@ from loom.etl.storage import (
 from loom.etl.storage._config import AuditConfig, CustomColumnDef, MissingTablePolicy
 from tests.helpers.loggers import CapturedLog
 from tests.unit.etl.doubles import RUN_2024, lake
-from tests.unit.etl.engines.doubles import table_path
+from tests.unit.etl.engines.doubles import StubConnector, lake_reader, table_path
 
 from .doubles import read_delta_table, seed_delta_table
 
@@ -73,27 +72,19 @@ def _source_spec(ref: str) -> TableSourceSpec:
 class TestPolarsDeltaReader:
     def test_reader_returns_lazy_frame(self, tmp_path: Path) -> None:
         seed_delta_table(tmp_path, "raw.orders", pl.DataFrame({"id": [1, 2]}))
-        reader = PolarsSourceReader(lake(tmp_path))
+        reader = lake_reader(tmp_path)
         result = reader.read(_source_spec("raw.orders"), None)
         assert isinstance(result, pl.LazyFrame)
 
     def test_reader_reads_correct_data(self, tmp_path: Path) -> None:
         data = pl.DataFrame({"id": [1, 2, 3], "v": [10, 20, 30]})
         seed_delta_table(tmp_path, "raw.events", data)
-        result = PolarsSourceReader(lake(tmp_path)).read(_source_spec("raw.events"), None).collect()
+        result = lake_reader(tmp_path).read(_source_spec("raw.events"), None).collect()
         assert result["id"].to_list() == [1, 2, 3]
         assert result["v"].to_list() == [10, 20, 30]
 
     def test_reader_dispatches_clickhouse_source_through_base_reader(self, tmp_path: Path) -> None:
-        class _FakeClickHouseReader:
-            def __init__(self) -> None:
-                self.calls: list[tuple[ClickHouseSourceSpec, object]] = []
-
-            def read(self, spec: ClickHouseSourceSpec, params_instance: object) -> pl.LazyFrame:
-                self.calls.append((spec, params_instance))
-                return pl.DataFrame({"id": [1], "amount": [9.5]}).lazy()
-
-        reader_impl = _FakeClickHouseReader()
+        clickhouse = StubConnector("clickhouse")
         spec = ClickHouseSourceSpec(
             alias="clickhouse",
             table_ref=TableRef("analytics.cdc_events"),
@@ -104,12 +95,11 @@ class TestPolarsDeltaReader:
             allow_full_scan=True,
         )
 
-        reader = PolarsSourceReader(lake(tmp_path), clickhouse_reader=reader_impl)
+        reader = lake_reader(tmp_path, clickhouse)
         result = reader.read(spec, None).collect()
 
-        assert reader_impl.calls
-        assert reader_impl.calls[0][0] == spec
-        assert result.columns == ["id", "amount"]
+        assert clickhouse.reads == [(spec, None)]
+        assert result.columns == ["id"]
 
 
 class TestPolarsWriterSchema:
@@ -218,7 +208,7 @@ class TestPolarsCsvFiles:
         csv_path = tmp_path / "data.csv"
         csv_path.write_text("id,amount\n1,9.99\n2,19.99\n")
         spec = FileSourceSpec(alias="data", path=str(csv_path), format=Format.CSV)
-        reader = PolarsSourceReader(lake(tmp_path))
+        reader = lake_reader(tmp_path)
         lf = reader.read(spec, None)
         df = lf.collect()
         assert df.shape == (2, 2)
@@ -235,7 +225,7 @@ class TestPolarsCsvFiles:
             ColumnSchema("amount", LoomDtype.FLOAT64),
         )
         spec = FileSourceSpec(alias="data", path=str(csv_path), format=Format.CSV, schema=schema)
-        reader = PolarsSourceReader(lake(tmp_path))
+        reader = lake_reader(tmp_path)
         df = reader.read(spec, None).collect()
         assert df["id"].dtype == pl.Int64
         assert df["amount"].dtype == pl.Float64
@@ -498,7 +488,7 @@ class TestFileLocatorAliasResolution:
         locator = MappingFileLocator(
             mapping={"events_raw": FileLocation(uri_template=str(csv_path))}
         )
-        reader = PolarsSourceReader(lake(tmp_path), file_locator=locator)
+        reader = lake_reader(tmp_path, files=locator)
         spec = FileSourceSpec(
             alias="events_raw", path="events_raw", format=Format.CSV, is_alias=True
         )
@@ -506,7 +496,7 @@ class TestFileLocatorAliasResolution:
         assert df.shape == (2, 2)
 
     def test_reader_raises_when_alias_missing_locator(self, tmp_path: Path) -> None:
-        reader = PolarsSourceReader(lake(tmp_path))
+        reader = lake_reader(tmp_path)
         spec = FileSourceSpec(
             alias="events_raw", path="events_raw", format=Format.CSV, is_alias=True
         )

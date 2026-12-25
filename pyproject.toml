@@ -445,7 +445,6 @@ extend-immutable-calls = [
 "tests/unit/etl/client_step/test_client_step.py" = ["TID251"]
 "tests/unit/etl/engines/test_polars/sources/test_mongo_reader.py" = ["TID251"]
 "tests/unit/etl/engines/test_polars/test_clickhouse_writer.py" = ["TID251"]
-"tests/unit/etl/engines/test_polars/test_writer_registry.py" = ["TID251"]
 "tests/unit/etl/storage/doubles.py" = ["TID251"]
 "tests/unit/etl/storage/test_engine_factory.py" = ["TID251"]
 "tests/unit/etl/test_config_loader.py" = ["TID251"]

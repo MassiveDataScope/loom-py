@@ -14,6 +14,7 @@ domain types already loads ``loom.etl.temp`` (through
 
 from __future__ import annotations
 
+from abc import ABC, abstractmethod
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
@@ -214,6 +215,33 @@ class TargetWriter(Protocol):
         ...
 
 
+class StoreConnector(ABC):
+    """Facade of one store: the objects that read it and write it.
+
+    Asking a connector builds no client and does no I/O.
+
+    Attributes:
+        backend: Name of the store, the ``kind`` of the specs that name it.
+    """
+
+    backend: str
+
+    @property
+    @abstractmethod
+    def reader(self) -> SourceReader:
+        """Reader of the store."""
+
+    @property
+    def streaming_reader(self) -> StreamingSourceReader | None:
+        """Memory-bounded reader of the store, ``None`` when the store cannot stream."""
+        return None
+
+    @property
+    def writer(self) -> TargetWriter | None:
+        """Writer of the store, ``None`` when the store is read-only."""
+        return None
+
+
 @runtime_checkable
 class ClientCommandExecutor(Protocol):
     """Optional capability protocol for engine-client command execution.
@@ -387,6 +415,7 @@ __all__ = [
     "StreamingSourceReader",
     "SQLExecutor",
     "TargetWriter",
+    "StoreConnector",
     "ClientCommandExecutor",
     "RunBackends",
     "ETLEngine",

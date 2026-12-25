@@ -14,9 +14,9 @@ from loom.etl.declarative.expr._params import params as p
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.source import FromTable
 from loom.etl.engines.polars._predicate import PolarsPredicateDialect
-from loom.etl.engines.polars._reader import PolarsSourceReader
 from loom.testing import make
-from tests.unit.etl.doubles import RunDateETLParams, lake
+from tests.unit.etl.doubles import RunDateETLParams
+from tests.unit.etl.engines.doubles import lake_reader
 
 _PARAMS = make(RunDateETLParams, run_date=date(2024, 3, 15))
 _DIALECT = PolarsPredicateDialect(_PARAMS)
@@ -96,7 +96,7 @@ class TestReaderPredicatePushdown:
     ) -> None:
         data = pl.DataFrame({"year": [2023, 2024, 2024], "v": [1, 2, 3]})
         seed_table(_FACTS, data)
-        reader = PolarsSourceReader(lake(tmp_path))
+        reader = lake_reader(tmp_path)
         result = reader.read(_SOURCE.where(col("year") == 2024)._to_spec("data"), _PARAMS).collect()
         assert result["year"].to_list() == [2024, 2024]
         assert result["v"].to_list() == [2, 3]
@@ -106,7 +106,7 @@ class TestReaderPredicatePushdown:
     ) -> None:
         data = pl.DataFrame({"year": [2023, 2024, 2025], "v": [10, 20, 30]})
         seed_table(_FACTS, data)
-        reader = PolarsSourceReader(lake(tmp_path))
+        reader = lake_reader(tmp_path)
         result = reader.read(
             _SOURCE.where(col("year") == p.run_date.year)._to_spec("data"), _PARAMS
         ).collect()
@@ -117,7 +117,7 @@ class TestReaderPredicatePushdown:
     ) -> None:
         data = pl.DataFrame({"year": [2024, 2024, 2023], "month": [1, 3, 3], "v": [1, 2, 3]})
         seed_table(_FACTS, data)
-        reader = PolarsSourceReader(lake(tmp_path))
+        reader = lake_reader(tmp_path)
         pred = (col("year") == p.run_date.year) & (col("month") == p.run_date.month)
         result = reader.read(_SOURCE.where(pred)._to_spec("data"), _PARAMS).collect()
         assert result["v"].to_list() == [2]
@@ -127,7 +127,7 @@ class TestReaderPredicatePushdown:
     ) -> None:
         data = pl.DataFrame({"year": [2023, 2024], "v": [1, 2]})
         seed_table(_FACTS, data)
-        reader = PolarsSourceReader(lake(tmp_path))
+        reader = lake_reader(tmp_path)
         spec = _SOURCE._to_spec("data")
         result = reader.read(spec, _PARAMS).collect()
         assert result.height == 2

@@ -44,7 +44,7 @@ class TestOptionalMongoProvider:
         )
 
         assert result.returncode == 0, result.stderr
-        assert result.stdout.split() == ["PolarsSourceReader", "PolarsTargetWriter"]
+        assert result.stdout.split() == ["PolarsSourceReader", "StoreConnectors"]
 
     def test_mongo_source_without_pymongo_names_the_extra(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path

@@ -10,10 +10,9 @@ from polars.testing import assert_frame_equal
 from loom.etl.declarative import Format
 from loom.etl.declarative.source import FileSourceSpec, JsonColumnSpec
 from loom.etl.engines.polars._declared_read import PolarsDeclaredRead
-from loom.etl.engines.polars._reader import PolarsSourceReader
 from loom.etl.schema import ColumnSchema, LoomDtype
 from loom.testing import make
-from tests.unit.etl.doubles import lake
+from tests.unit.etl.engines.doubles import lake_reader
 
 
 class TestDeclaredRead:
@@ -49,6 +48,6 @@ class TestDeclaredRead:
             json_columns=(make(JsonColumnSpec, column="payload", frame_type=LoomDtype.FLOAT64),),
         )
 
-        result = PolarsSourceReader(lake(tmp_path)).read(spec, None).collect()
+        result = lake_reader(tmp_path).read(spec, None).collect()
 
         assert_frame_equal(result, pl.DataFrame({"payload": [1.0]}, schema={"payload": pl.Float64}))
