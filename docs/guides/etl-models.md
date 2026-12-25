@@ -87,6 +87,12 @@ loom accepts any table name. We recommend this convention:
 loom's examples and its own lineage tables (`pipeline_runs`, `process_runs`,
 `step_runs`) follow it.
 
+A model read from a MongoDB store may also declare
+`__table__ = MongoCollection(...)`, from `loom.stores.mongo`, to say how its fields
+are stored. A `__table__` the store of the table does not use is refused when the
+pipeline is compiled, on a lake table too. See
+[Tables in MongoDB](etl.md#tables-in-mongodb).
+
 ## Column names: `Model.c`
 
 `Model.c.<field>` is the column name as a `str`. A misspelt field raises

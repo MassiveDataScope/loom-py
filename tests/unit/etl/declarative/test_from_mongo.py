@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import warnings
+
 import pytest
 
 from loom.core.errors import InvalidValue
@@ -235,3 +237,17 @@ class TestETLStepIntegration:
             orders = FromMongo("orders")
 
         assert "orders" in OrderSources._sources
+
+
+class TestFromMongoDeprecation:
+    def test_one_declaration_warns_once_at_the_caller(self) -> None:
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always", DeprecationWarning)
+            FromMongo("orders").columns("id").batch_size(10)
+
+        (warning,) = caught
+        assert warning.filename == __file__
+
+    def test_the_warning_names_the_replacement_and_the_removal(self) -> None:
+        with pytest.warns(DeprecationWarning, match="removed in 13.0.0: .* 'store:' .* FromTable"):
+            FromMongo("orders")

@@ -109,7 +109,7 @@ class MongoFindCursor(Protocol):
     async def to_list(self) -> list[Document]: ...
 
 
-class MongoCollection(Protocol):
+class RepositoryCollection(Protocol):
     """The subset of ``AsyncCollection`` the repository drives.
 
     ``session`` is keyword-only so pymongo's real signatures, which place
@@ -207,7 +207,7 @@ class MongoRepository(
     def __init__(
         self,
         model: type[msgspec.Struct],
-        collection: MongoCollection,
+        collection: RepositoryCollection,
         id_policy: IdPolicy | None = None,
         session_provider: SessionProvider = _no_session,
         *,
@@ -641,4 +641,4 @@ class MongoRepository(
         return cast(OutputT, to_struct(self._model, kwargs))
 
 
-__all__ = ["MongoCollection", "MongoFindCursor", "MongoRepository", "SessionProvider"]
+__all__ = ["RepositoryCollection", "MongoFindCursor", "MongoRepository", "SessionProvider"]

@@ -117,7 +117,8 @@ class ReportPipeline(ETLPipeline[DailyParams]):
 
 1. its `storage.tables` entry: a `path:` is the table's URI; a `ref:` is a
    catalog table; a `store:` is a table of a database (see
-   [Tables in Postgres](#tables-in-postgres)), which has no Delta location;
+   [Tables in Postgres](#tables-in-postgres) and [Tables in MongoDB](#tables-in-mongodb)),
+   which has no Delta location;
 2. else its path under `storage.defaults.table_path` (`raw.orders` is
    `<uri>/raw/orders`);
 3. else the catalog table named by the ref.
@@ -182,6 +183,54 @@ orders = FromTable(Order).where(col("total") > params.minimum).columns("id", "to
 - The connection takes the section's `url`, `username`, `password`,
   `connect_timeout` and `read_timeout`, and the `connect_args` libpq also has
   (`ssl` as `sslmode`); any other key is refused.
+
+## Tables in MongoDB
+
+A route to a `backend: mongo` store reads a collection with the same `FromTable`.
+`FromMongo` is deprecated and removed in 13.0.0.
+
+```yaml
+stores:
+  erp: { backend: mongo, url: "${secrets:erp_url}", database: claims }
+storage:
+  tables:
+    - { name: incidences, store: erp }
+```
+
+```python
+# before: a class with the stored names, renamed later in the step
+incidences = FromMongo("incidences").with_schema(StoredIncidence).normalize_extended_json()
+
+# after: the model has the names of the step
+from loom.stores.mongo import MongoCollection
+
+class IncidenceDocument(BaseModel):
+    __tablename__ = "incidences"
+    __table__ = MongoCollection(
+        rename="camel",
+        field_names={"vehicle_year": ("year", "model_year"), "version": "__v"},
+        normalize_extended_json=True,
+    )
+    id: str = ColumnField(primary_key=True)
+    car_license: str = ColumnField()
+    vehicle_year: int | None = ColumnField()
+    version: int = ColumnField()
+
+incidences = FromTable(IncidenceDocument).where(col("vehicle_year") > 2020)
+```
+
+- `rename` takes a msgspec value (`"camel"`, `"pascal"`, `"kebab"`...) and applies to
+  the top-level fields; `field_names` wins over it, and a tuple reads the first
+  non-null name. The primary key is always `_id`.
+- `where`, `columns` and `parse_json` use the model's names. A filter keeps the rows
+  it keeps on a Delta table (a null never satisfies `!=` or `not`), and a 24-digit
+  hex operand also matches that `ObjectId`. A nested field is not filtered.
+- A field no document holds is warned; a read holding none of the requested ones fails.
+- The collection is the table name, or the store's `collections` entry of the model.
+- Without a model or a schema, `FromTable("incidences")` infers the schema from the
+  first documents, keeps the stored names and filters in MongoDB only.
+- Polars only and read-only. The Mongo repository does not apply `rename` or
+  `field_names` and refuses a model that declares them.
 
 ## File aliases (FileLocator)
 

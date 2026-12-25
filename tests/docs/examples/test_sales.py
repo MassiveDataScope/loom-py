@@ -29,7 +29,7 @@ def runner(tmp_path: Path) -> PolarsStepRunner:
 
 class TestSnapshotShops:
     def test_replaces_the_partition_of_the_run_day(self) -> None:
-        """A MongoDB source is seeded by its attribute name, without ``delta_root``."""
+        """A table of a store is seeded by its name, without ``delta_root``."""
         runner = PolarsStepRunner().seed("shops", [("s1", "Madrid")], ("shop_id", "city"))
 
         result = runner.run(SnapshotShops, RUN)

@@ -2,18 +2,23 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from functools import partial
+from typing import Self
 
 from loom.connections.aws import AwsClients, aws_island
 from loom.connections.clickhouse import clickhouse_island
 from loom.connections.mongo import mongo_island
 from loom.core.connections import AwsClientConfig, ClickHouseConnection, MongoConnection
+from loom.core.stores.catalog import StoreSpec
 from loom.etl.declarative.source import SourceKind
 from loom.etl.engines.polars.sources._clickhouse import ClickHouseSourceReader
 from loom.etl.engines.polars.sources._dynamodb import DynamoDBSourceReader
 from loom.etl.engines.polars.sources._mongo import MongoSourceReader
+from loom.etl.engines.polars.sources._mongo_table import MongoTableReader
 from loom.etl.engines.polars.targets._clickhouse import ClickHouseTargetWriter
 from loom.etl.ports import SourceReader, StoreConnector, StreamingSourceReader, TargetWriter
+from loom.stores.mongo.collection import MongoCollection
 
 
 class DeltaConnector(StoreConnector):
@@ -71,10 +76,12 @@ class ClickHouseConnector(StoreConnector):
 
 
 class MongoConnector(StoreConnector):
-    """MongoDB sources.
+    """MongoDB sources, read-only.
 
     Args:
-        connection: The ``storage.mongo`` connection, when configured.
+        connection: The connection of ``storage.mongo``, or of a routed store.
+        collections: For a store that ``storage.tables`` routes to, the collection of
+            each model by class name; ``None`` serves the ``FromMongo`` sources.
 
     Raises:
         MissingExtraError: When *connection* is given without the ``mongo`` extra.
@@ -82,10 +89,41 @@ class MongoConnector(StoreConnector):
 
     backend = SourceKind.MONGO
 
-    def __init__(self, connection: MongoConnection | None) -> None:
+    def __init__(
+        self,
+        connection: MongoConnection | None,
+        *,
+        collections: Mapping[str, str] | None = None,
+    ) -> None:
         if connection is not None:
             mongo_island()
-        self._reader = MongoSourceReader(connection=connection)
+        documents = MongoSourceReader(connection=connection)
+        self._reader: SourceReader = (
+            documents if collections is None else MongoTableReader(documents, collections)
+        )
+
+    @classmethod
+    def from_store(cls, spec: StoreSpec) -> Self:
+        """Build the connector of the ``stores`` section *spec*, opening no connection.
+
+        Raises:
+            ConfigError: When the section cannot be read as Mongo.
+            MissingExtraError: When the ``mongo`` extra is not installed.
+        """
+        mongo_island()
+        from loom.stores.mongo.plugin import MongoRepositoryConfig
+
+        config = spec.decode(MongoRepositoryConfig)
+        return cls(config, collections=config.collections)
+
+    @classmethod
+    def check_model(cls, model: type) -> None:
+        """Accept a ``MongoCollection`` that fits *model*, or no declaration.
+
+        Raises:
+            ConfigError: When *model* declares another ``__table__`` or one that does not fit.
+        """
+        MongoCollection.declared_by(model).stored_names(model)
 
     @property
     def reader(self) -> SourceReader:

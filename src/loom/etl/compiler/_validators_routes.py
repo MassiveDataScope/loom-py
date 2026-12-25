@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
+from loom.core.config import ConfigError
 from loom.core.model.introspection import ModelDeclaration
 from loom.etl.compiler._errors import ETLCompilationError, ETLErrorCode
 from loom.etl.compiler._plan import StepPlan
@@ -19,19 +20,21 @@ class RoutedTables:
     """What the stores of the routed tables allow a step to declare.
 
     Args:
-        routing: The tables routed to a store.
+        routing: The tables routed to a store; ``None`` when the compiler does not know
+            them, so no table can be said to be of the lake.
         connectors: The connector class of the run's engine for each store backend.
     """
 
-    routing: TableRouting
+    routing: TableRouting | None
     connectors: Mapping[str, type[StoreConnector]]
 
     def check(self, steps: Iterable[StepPlan]) -> None:
-        """Refuse the first source or target of *steps* that its store cannot serve.
+        """Refuse the first source or target of *steps* that its store or the lake cannot serve.
 
         Raises:
             ETLCompilationError: A store has no connector in the engine, a model is
-                row-scoped, or a connector does not accept the write of a target.
+                row-scoped, a model declares a ``__table__`` its store does not use, or
+                a connector does not accept the write of a target.
         """
         for step in steps:
             for binding in step.source_bindings:
@@ -44,8 +47,11 @@ class RoutedTables:
     def _connector_of(self, step: StepPlan, spec: ModelBoundSpec) -> type[StoreConnector] | None:
         """The connector of the store of *spec*, ``None`` for a table of the lake."""
         table = spec.table_ref.ref
+        if self.routing is None:
+            return None
         store = self.routing.store_of(table)
         if store is None:
+            self._check_model(step, spec, StoreConnector, "of the lake")
             return None
         connector = self.connectors.get(store.backend)
         if connector is None:
@@ -63,11 +69,30 @@ class RoutedTables:
                     component=step.step_type, table_ref=table, store=store.key
                 )
             )
+        self._check_model(step, spec, connector, f"of store '{store.key}'")
         return connector
+
+    @staticmethod
+    def _check_model(
+        step: StepPlan, spec: ModelBoundSpec, connector: type[StoreConnector], place: str
+    ) -> None:
+        if spec.model is None:
+            return
+        try:
+            connector.check_model(spec.model)
+        except ConfigError as exc:
+            raise ETLCompilationError.from_issue(
+                ETLErrorCode.STORE_MODEL_REFUSED.issue(
+                    component=step.step_type,
+                    table_ref=spec.table_ref.ref,
+                    place=place,
+                    reason=str(exc),
+                )
+            ) from exc
 
     def _check_write(self, step: StepPlan, target: TableTargetSpec) -> None:
         connector = self._connector_of(step, target)
-        if connector is None or type(target) in connector.write_modes:
+        if connector is None or self.routing is None or type(target) in connector.write_modes:
             return
         store = self.routing.stores[target.table_ref.ref]
         raise ETLCompilationError.from_issue(

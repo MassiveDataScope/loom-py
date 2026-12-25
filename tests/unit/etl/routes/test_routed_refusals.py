@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from functools import partial
+from types import new_class
 from typing import Annotated
 
 import pytest
@@ -20,6 +21,7 @@ from loom.etl.engines.polars.engine import PolarsETLEngine
 from loom.etl.pipeline import ETLPipeline, ETLProcess, ETLStep
 from loom.etl.ports import StoreConnector
 from loom.etl.storage._routing import TableRouting
+from loom.stores.mongo import MongoCollection
 from tests.helpers.deploy_checks import DeployReportFactory
 from tests.unit.etl.doubles import RunDateIgnoredParams
 
@@ -59,6 +61,123 @@ class _Process(ETLProcess[RunDateIgnoredParams]):
 
 class _Writing(ETLPipeline[RunDateIgnoredParams]):
     processes = [_Process]
+
+
+class _Incidence(BaseModel):
+    __tablename__ = "shop.order"
+    __table__ = MongoCollection(rename="camel")
+    id: Annotated[str, ColumnField(primary_key=True)]
+    car_license: str
+    plate: str
+
+
+class _Misnamed(_Incidence):
+    __tablename__ = "shop.order"
+    __table__ = MongoCollection(field_names={"colour": "c"})
+
+
+class _Doubled(_Incidence):
+    __tablename__ = "shop.order"
+    __table__ = MongoCollection(rename="camel", field_names={"plate": "carLicense"})
+
+
+class _ReadMongo(_Read):
+    orders = FromTable(_Incidence)
+
+
+class _ReadMisnamed(_Read):
+    orders = FromTable(_Misnamed)
+
+
+class _ReadDoubled(_Read):
+    orders = FromTable(_Doubled)
+
+
+class _WriteMongo(_Write):
+    target = IntoTable(_Incidence).append()
+
+
+def _checking(
+    step: type[ETLStep[RunDateIgnoredParams]],
+) -> type[ETLPipeline[RunDateIgnoredParams]]:
+    """A pipeline of *step* alone."""
+    process = new_class(
+        "_Checked",
+        (ETLProcess[RunDateIgnoredParams],),
+        exec_body=lambda namespace: namespace.update(steps=[step]),
+    )
+    return new_class(
+        "_Checking",
+        (ETLPipeline[RunDateIgnoredParams],),
+        exec_body=lambda namespace: namespace.update(processes=[process]),
+    )
+
+
+class TestModelDeclarations:
+    @pytest.mark.parametrize(
+        "step",
+        [pytest.param(_ReadMongo, id="declared"), pytest.param(_Read, id="without-model")],
+    )
+    def test_a_mongo_route_accepts_it(
+        self, mongo_routed: TableRouting, step: type[ETLStep[RunDateIgnoredParams]]
+    ) -> None:
+        compiler = ETLCompiler(routing=mongo_routed, store_connectors=_POLARS)
+
+        assert compiler.compile_step(step).name == step.__name__
+
+    @pytest.mark.parametrize(
+        ("step", "backend", "message"),
+        [
+            pytest.param(
+                _ReadMongo,
+                "sqlalchemy",
+                "_ReadMongo: table 'shop.order' of store 'default': _Incidence declares "
+                "__table__ = MongoCollection",
+                id="wrong-store",
+            ),
+            pytest.param(
+                _ReadMongo,
+                None,
+                "_ReadMongo: table 'shop.order' of the lake: _Incidence declares",
+                id="no-store",
+            ),
+            pytest.param(
+                _WriteMongo,
+                None,
+                "_WriteMongo: table 'shop.order' of the lake: _Incidence declares",
+                id="lake-write",
+            ),
+            pytest.param(
+                _ReadMisnamed, "mongo", "names no field of the model: colour", id="unknown-field"
+            ),
+            pytest.param(_ReadDoubled, "mongo", "two fields read carLicense", id="two-fields"),
+            pytest.param(_WriteMongo, "mongo", "does not accept this write", id="write"),
+        ],
+    )
+    def test_loom_check_reports_it(
+        self,
+        deploy_report: DeployReportFactory,
+        step: type[ETLStep[RunDateIgnoredParams]],
+        backend: str | None,
+        message: str,
+    ) -> None:
+        tables = [{"name": "shop.order", "store": "default"}] if backend else []
+        config = ConfigContext.from_dict(
+            {
+                "stores": {"default": {"backend": backend or "mongo"}},
+                "storage": {"tables": tables},
+            },
+            environment="local",
+        )
+        pipeline = _checking(step)
+        scan = partial(AppComponents.from_classes, (pipeline,))
+
+        (result,) = deploy_report(config, scan=scan, application=CHECKS).results
+
+        assert message in result.message
+
+    def test_a_compiler_that_knows_no_route_accepts_it(self) -> None:
+        assert ETLCompiler().compile_step(_ReadMongo).name == "_ReadMongo"
 
 
 class TestRoutedRefusals:

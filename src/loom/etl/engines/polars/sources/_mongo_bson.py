@@ -102,7 +102,8 @@ def _normalize_bson_type(value: object, depth: int, extjson: bool) -> object:
 _EXTJSON_MISS = object()
 
 _EXTJSON_DATE_MAX_LEN = 40
-_EXTJSON_OID_RE = re.compile(r"^[0-9a-f]{24}$")
+OBJECT_ID_TEXT = re.compile(r"[0-9a-f]{24}")
+"""The text of an ``ObjectId``, as a read writes it."""
 
 
 def _date_from_iso(v: str) -> object:
@@ -140,7 +141,7 @@ def _extjson_date(v: object) -> object:
 
 
 def _extjson_str(v: object) -> object:
-    if isinstance(v, str) and _EXTJSON_OID_RE.match(v):
+    if isinstance(v, str) and OBJECT_ID_TEXT.fullmatch(v):
         return v
     return _EXTJSON_MISS
 

@@ -5,7 +5,7 @@ from datetime import date
 import polars as pl
 
 from loom.etl.declarative.expr import col, params
-from loom.etl.declarative.source import FromMongo, FromTable
+from loom.etl.declarative.source import FromTable
 from loom.etl.declarative.target import IntoTable
 from loom.etl.pipeline import ETLParams, ETLPipeline, ETLProcess, ETLStep
 
@@ -26,7 +26,7 @@ class ShopDocument:
 class SnapshotShops(ETLStep[SalesParams]):
     """Store the whole collection in the partition of the run day."""
 
-    shops = FromMongo("shops").with_schema(ShopDocument)
+    shops = FromTable("shops").with_schema(ShopDocument)
     target = IntoTable("staging.shops").replace_partitions(
         values={"snapshot_date": params.run_date}
     )

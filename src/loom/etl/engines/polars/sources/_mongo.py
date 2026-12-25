@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterable, Iterator
+from dataclasses import dataclass
 from functools import partial
 from itertools import islice
 from typing import Any
@@ -30,6 +31,53 @@ from loom.etl.engines.polars.sources._serialization import _serialization_stats
 from loom.etl.event import ETLEvent, ETLKey
 
 _log = logging.getLogger(__name__)
+
+
+class DocumentNaming:
+    """Key the documents of one read by the names of its columns; this one leaves them as stored."""
+
+    def keyed(self, document: dict[str, Any]) -> dict[str, Any]:
+        """Return *document* keyed by column name."""
+        return document
+
+    def finish(self) -> None:
+        """Judge the read once every document of it has been keyed."""
+
+
+@dataclass(frozen=True, slots=True)
+class DocumentScan:
+    """One collection as a source asks for it.
+
+    Args:
+        collection: Name of the collection.
+        filter: Filter document MongoDB applies.
+        projection: Fields MongoDB returns; ``None`` returns every field.
+        columns: Columns of a schemaless read, in selection order.
+        normalize_extended_json: Flatten literal Extended JSON wrappers stored as data.
+        batch_size: Documents per batch.
+        limit: Hard limit on the documents read.
+        schema: Declared schema; ``None`` infers one from the first documents.
+        naming: Factory of the naming of one read.
+    """
+
+    collection: str
+    filter: dict[str, Any]
+    projection: dict[str, Any] | None
+    columns: tuple[str, ...]
+    normalize_extended_json: bool = False
+    batch_size: int = 2_000
+    limit: int | None = None
+    schema: DocumentReadSchema | None = None
+    naming: Callable[[], DocumentNaming] = DocumentNaming
+
+    @staticmethod
+    def projection_of(fields: Iterable[str]) -> dict[str, int] | None:
+        """Return *fields* and no other, ``_id`` only when named; ``None`` returns every field."""
+        projection = dict.fromkeys(fields, 1)
+        if not projection:
+            return None
+        projection.setdefault("_id", 0)
+        return projection
 
 
 class MongoSourceReader:
@@ -58,32 +106,35 @@ class MongoSourceReader:
         self._access = MongoAccess(connection, client, database, owner="MongoSourceReader")
 
     def read(self, spec: Any, params_instance: Any, /) -> pl.LazyFrame:
-        from polars.io.plugins import register_io_source
-
-        collection = self._access.database()[spec.collection]
         filter_dict = (
             MongoPredicateDialect(params_instance).render(spec.filter) if spec.filter else {}
         )
-        projection = dict.fromkeys(spec.columns, 1) if spec.columns else None
-        if projection is not None:
-            projection.setdefault("_id", 0)
-
-        declared_schema = DocumentReadSchema.from_spec(spec, table=spec.collection)
-
-        batch_processor = partial(
-            MongoBatchProcessor,
-            declared_schema=declared_schema,
-            table=spec.collection,
-            field_drift=_FieldDrift(),
+        return self.scan(
+            DocumentScan(
+                collection=spec.collection,
+                filter=filter_dict,
+                projection=DocumentScan.projection_of(spec.columns),
+                columns=spec.columns,
+                normalize_extended_json=spec.normalize_extended_json,
+                batch_size=spec.batch_size,
+                limit=spec.limit,
+                schema=DocumentReadSchema.from_spec(spec, table=spec.collection),
+            )
         )
 
-        read_schema = self._prepare_scan(
-            spec,
-            collection,
-            filter_dict,
-            projection,
-            declared_schema,
-            batch_processor(),
+    def scan(self, request: DocumentScan) -> pl.LazyFrame:
+        """Return the lazy frame of the documents *request* asks for."""
+        from polars.io.plugins import register_io_source
+
+        collection = self._access.database()[request.collection]
+        batch_processor = partial(
+            MongoBatchProcessor,
+            declared_schema=request.schema,
+            table=request.collection,
+            field_drift=_FieldDrift(),
+        )
+        read_schema = request.schema or self._infer_schema_from_first_batch(
+            collection, request, batch_processor()
         )
 
         def _io_source(
@@ -94,9 +145,7 @@ class MongoSourceReader:
         ) -> Any:
             yield from self._scan(
                 collection,
-                filter_dict,
-                projection,
-                spec,
+                request,
                 batch_processor(),
                 read_schema,
                 ScanRequest(with_columns, predicate, n_rows),
@@ -109,41 +158,29 @@ class MongoSourceReader:
             is_pure=False,
         )
 
-    def _prepare_scan(
-        self,
-        spec: Any,
-        collection: Any,
-        filter_dict: dict[str, Any],
-        projection: dict[str, Any] | None,
-        declared_schema: DocumentReadSchema | None,
-        batch_processor: MongoBatchProcessor,
-    ) -> DocumentReadSchema | InferredReadSchema:
-        if declared_schema is not None:
-            return declared_schema
-        return self._infer_schema_from_first_batch(
-            collection, filter_dict, projection, spec, batch_processor
-        )
-
     def _infer_schema_from_first_batch(
         self,
         collection: Any,
-        filter_dict: dict[str, Any],
-        projection: dict[str, Any] | None,
-        spec: Any,
+        request: DocumentScan,
         batch_processor: MongoBatchProcessor,
     ) -> InferredReadSchema:
-        cursor = self._open_cursor(collection, filter_dict, projection, spec.batch_size, spec.limit)
-        inference_size = min(spec.batch_size, 1024)
+        cursor = self._open_cursor(collection, request, request.limit)
+        inference_size = min(request.batch_size, 1024)
+        naming = request.naming()
         docs: list[dict[str, Any]] = []
         try:
             for doc in cursor:
-                docs.append(normalize_bson_doc(doc, extended_json=spec.normalize_extended_json))
+                docs.append(
+                    normalize_bson_doc(
+                        naming.keyed(doc), extended_json=request.normalize_extended_json
+                    )
+                )
                 if len(docs) >= inference_size:
                     break
         finally:
             cursor.close()
         read_schema = InferredReadSchema.from_sample(
-            batch_processor.build_frame(docs), spec.columns, table=spec.collection
+            batch_processor.build_frame(docs), request.columns, table=request.collection
         )
         _log.info(
             ETLEvent.SOURCE_SCHEMA_INFERRED,
@@ -151,15 +188,9 @@ class MongoSourceReader:
         )
         return read_schema  # noqa: RET504
 
-    def _open_cursor(
-        self,
-        collection: Any,
-        filter_dict: dict[str, Any],
-        projection: dict[str, Any] | None,
-        batch_size: int,
-        budget: int | None,
-    ) -> Any:
-        cursor = collection.find(filter_dict, projection, batch_size=batch_size)
+    def _open_cursor(self, collection: Any, request: DocumentScan, budget: int | None) -> Any:
+        projection = request.projection
+        cursor = collection.find(request.filter, projection, batch_size=request.batch_size)
         if budget is not None:
             cursor = cursor.limit(budget)
         _log.info(
@@ -176,19 +207,14 @@ class MongoSourceReader:
     def _scan(
         self,
         collection: Any,
-        filter_dict: dict[str, Any],
-        projection: dict[str, Any] | None,
-        spec: MongoSourceSpec,
+        request: DocumentScan,
         batch_processor: MongoBatchProcessor,
         read_schema: DocumentReadSchema | InferredReadSchema,
-        request: ScanRequest,
+        asked: ScanRequest,
     ) -> Iterator[pl.DataFrame]:
-        budget = request.row_budget(spec.limit)
-        cursor = (
-            None
-            if budget == 0
-            else self._open_cursor(collection, filter_dict, projection, spec.batch_size, budget)
-        )
+        budget = asked.row_budget(request.limit)
+        cursor = None if budget == 0 else self._open_cursor(collection, request, budget)
+        naming = request.naming()
         batches_yielded = 0
         total_rows = 0
         started = time.perf_counter()
@@ -198,11 +224,13 @@ class MongoSourceReader:
             registered = read_schema.registered
             while True:
                 batch = [
-                    normalize_bson_doc(doc, extended_json=spec.normalize_extended_json)
-                    for doc in islice(documents, spec.batch_size)
+                    normalize_bson_doc(
+                        naming.keyed(doc), extended_json=request.normalize_extended_json
+                    )
+                    for doc in islice(documents, request.batch_size)
                 ]
                 if not batch:
-                    return
+                    break
                 rows = len(batch)
                 frame = read_schema.apply(
                     batch_processor.build_frame(batch, fallback_schema=registered)
@@ -219,7 +247,9 @@ class MongoSourceReader:
                         LogField.DURATION_MS: elapsed_ms(started),
                     },
                 )
-                yield request.shape(frame)
+                yield asked.shape(frame)
+            if asked.n_rows is None:
+                naming.finish()
         finally:
             if cursor is not None:
                 cursor.close()
@@ -247,4 +277,10 @@ class MongoSourceReader:
             )
 
 
-__all__ = ["FromMongo", "MongoSourceReader", "MongoSourceSpec"]
+__all__ = [
+    "DocumentNaming",
+    "DocumentScan",
+    "FromMongo",
+    "MongoSourceReader",
+    "MongoSourceSpec",
+]

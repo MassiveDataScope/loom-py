@@ -5,13 +5,13 @@ from __future__ import annotations
 import logging
 import math
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import date, datetime
 from datetime import time as wall_time
 from decimal import Decimal
 from queue import SimpleQueue
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, Protocol
 from uuid import uuid4
 
 import polars as pl
@@ -20,11 +20,13 @@ from boto3.dynamodb.types import TypeSerializer
 from polars._typing import SchemaDict
 from polars.io import plugins
 
+from loom.etl.declarative.source import FromTable
 from loom.etl.declarative.source._from_dynamodb import FromDynamoDB
 from loom.etl.declarative.source._from_mongo import FromMongo
 from loom.etl.declarative.source._specs import DynamoDBSourceSpec, MongoSourceSpec
 from loom.etl.engines.polars.sources._dynamodb import DynamoDBSourceReader, _ParallelSegmentScanner
 from loom.etl.engines.polars.sources._mongo import MongoSourceReader
+from loom.etl.engines.polars.sources._mongo_table import MongoTableReader
 from loom.etl.event import ETLEvent, ETLKey, SchemaDrift
 from loom.etl.schema._schema import ColumnSchema, FrameType, LoomDtype
 from loom.testing import make
@@ -38,6 +40,7 @@ from tests.unit.etl.engines.test_polars.sources._doubles import (
     FakeMongoClient,
     ObservedBudgetCondition,
     StartupDynamoDBClient,
+    _FakeDatabase,
 )
 
 _BATCH_SIZE = 3
@@ -382,3 +385,54 @@ def read_mongo(
         return reader.read(mongo_spec(collection=collection, **options), None)
 
     return read
+
+
+class TableReads(Protocol):
+    def __call__(
+        self,
+        declaration: FromTable,
+        documents: list[dict[str, Any]] | None = None,
+        *,
+        collections: Mapping[str, str] | None = None,
+    ) -> pl.DataFrame: ...
+
+
+@pytest.fixture
+def table_client() -> FakeMongoClient:
+    """The store ``app`` of the ``FromTable`` reads; a test seeds it through ``read_table``."""
+    return FakeMongoClient({"app": {}})
+
+
+@pytest.fixture
+def read_table(table_client: FakeMongoClient) -> TableReads:
+    """The rows ``FromTable`` gives over *documents*, held by the declared collection."""
+
+    def read(
+        declaration: FromTable,
+        documents: list[dict[str, Any]] | None = None,
+        *,
+        collections: Mapping[str, str] | None = None,
+    ) -> pl.DataFrame:
+        spec = declaration._to_spec("rows")
+        overrides = collections or {}
+        name = spec.table_ref.ref
+        if spec.model is not None:
+            name = overrides.get(spec.model.__name__, name)
+        table_client.databases["app"] = _FakeDatabase({name: documents or []})
+        reader = MongoTableReader(MongoSourceReader(table_client, "app"), overrides)
+        return reader.read(spec, None).collect()
+
+    return read
+
+
+@pytest.fixture
+def pushed_filter(read_table: TableReads, table_client: FakeMongoClient) -> Callable[..., Any]:
+    """The filter MongoDB is asked to apply for a declaration."""
+
+    def build(declaration: FromTable) -> Any:
+        read_table(declaration)
+        (collection,) = table_client["app"].collections.values()
+        assert collection.cursor is not None
+        return collection.cursor.filter_used
+
+    return build

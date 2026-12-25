@@ -62,6 +62,9 @@ SQLALCHEMY_BACKEND: Final = "sqlalchemy"
 CLICKHOUSE_BACKEND: Final = "clickhouse"
 """The connection-only kind of a ClickHouse store."""
 
+MONGO_BACKEND: Final = "mongo"
+"""The plugin whose stores hold a MongoDB database."""
+
 DYNAMODB_BACKEND: Final = "dynamodb"
 """The plugin whose stores hold one DynamoDB table."""
 
@@ -596,6 +599,7 @@ __all__ = [
     "DEFAULT_STORE_PATH",
     "DYNAMODB_BACKEND",
     "MODELS_ONLY",
+    "MONGO_BACKEND",
     "NO_CAPABILITIES",
     "NONE_BACKEND",
     "NOT_OPENED",

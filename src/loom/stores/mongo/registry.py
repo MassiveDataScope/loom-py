@@ -22,15 +22,16 @@ from loom.core.stores.repository import (
     RepositoryBuildContext,
     RepositoryRegistrationModule,
 )
+from loom.stores.mongo.collection import MongoCollection
 from loom.stores.mongo.ids import IdPolicy
-from loom.stores.mongo.repository import MongoCollection
+from loom.stores.mongo.repository import RepositoryCollection
 from loom.stores.mongo.uow import MongoSessions
 
 
 class MongoDatabase(Protocol):
     """The subset of ``AsyncDatabase`` the registration module drives."""
 
-    def __getitem__(self, name: str) -> MongoCollection: ...
+    def __getitem__(self, name: str) -> RepositoryCollection: ...
 
 
 @dataclass(frozen=True)
@@ -95,8 +96,12 @@ class MongoRepositoryBuilder:
             repository_type: The default repository class and the family whose
                 registered subclasses use the store's builder by default.
             logical_models: Extra models with explicit repository registrations.
+
+        Raises:
+            ConfigError: If a bound model declares stored names, which the
+                repository does not apply.
         """
-        return RepositoryRegistrationModule.for_store(
+        module = RepositoryRegistrationModule.for_store(
             models=models,
             explicit_models=logical_models,
             builder=self,
@@ -104,6 +109,8 @@ class MongoRepositoryBuilder:
             store=self.sessions.store,
             dependencies=self.register_dependencies,
         )
+        MongoCollection.require_field_names([spec.registration.model for spec in module.specs])
+        return module
 
 
 __all__ = [

@@ -8,7 +8,7 @@ from bson import BSON
 from bson.codec_options import CodecOptions
 
 from loom.core.di.container import LoomContainer
-from loom.core.model import LoomStruct
+from loom.core.model import BaseModel, LoomStruct
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.repository import CursorCodec
 from loom.stores.mongo.ids import IdPolicy, ObjectIdPolicy, Uuid4IdPolicy
@@ -73,6 +73,7 @@ def registry_container(ephemeral_cursor_codec: CursorCodec) -> RegistryContainer
         collections: dict[str, str] | None = None,
         id_policy: IdPolicy | None = None,
         logical_models: tuple[type[LoomStruct], ...] = (),
+        models: tuple[type[BaseModel], ...] = (Article, AcmeMongoNote, AcmeObjectNote),
     ) -> LoomContainer:
         container = LoomContainer()
         make(
@@ -83,7 +84,7 @@ def registry_container(ephemeral_cursor_codec: CursorCodec) -> RegistryContainer
             sessions=MongoSessions(cast(Any, client), store=DEFAULT_STORE),
             cursor_codec=ephemeral_cursor_codec,
         ).registration_module(
-            (Article, AcmeMongoNote, AcmeObjectNote),
+            models,
             repository_type=MongoRepository,
             logical_models=logical_models,
         )(container)
