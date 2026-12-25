@@ -91,7 +91,7 @@ A model read from a MongoDB store may also declare
 `__table__ = MongoCollection(...)`, from `loom.stores.mongo`, to say how its fields
 are stored. A `__table__` the store of the table does not use is refused when the
 pipeline is compiled, on a lake table too. See
-[Tables in MongoDB](etl.md#tables-in-mongodb).
+[Tables in MongoDB](https://github.com/MassiveDataScope/loom-py/blob/master/docs/guides/etl.md#tables-in-mongodb).
 
 ## Column names: `Model.c`
 

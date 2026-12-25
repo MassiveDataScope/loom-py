@@ -65,7 +65,7 @@ shops = FromMongo("shops").with_schema(ShopDocument)          # before
 shops = FromTable("shops").with_schema(ShopDocument)          # after
 ```
 
-See [Tables in MongoDB](../guides/etl.md#tables-in-mongodb) for the stored names.
+See [Tables in MongoDB](https://github.com/MassiveDataScope/loom-py/blob/master/docs/guides/etl.md#tables-in-mongodb) for the stored names.
 
 ```{literalinclude} ../../tests/docs/examples/sales.py
 :language: python
