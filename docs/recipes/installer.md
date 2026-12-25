@@ -14,11 +14,13 @@ needs the `aws` extra, which reads the secret, and `loom check` the `cli` extra.
 ```
 
 **The configuration**, in `config/base.yaml`. loom finds the installer by scanning
-`app.packages`; `app` needs an `__init__.py`, even an empty one:
+`app.packages`, which it imports from `app.code_path`; `app` needs an `__init__.py`,
+even an empty one:
 
 ```yaml
 app:
   name: shop
+  code_path: ..
   packages: [app]
 
 secrets:
@@ -43,6 +45,10 @@ Project setup, once per project: the `pyproject.toml` and `tests/conftest.py` of
 
 **What usually goes wrong**
 
+- `code_path` is the directory that holds the package, relative to that of the first
+  configuration file, and `src` by default. From `config/base.yaml` it is `..` for `app/`
+  at the root of the project and `../src` for `src/app/`. When it points elsewhere, the
+  error ends in `No module named 'app'`.
 - One installer per area or configuration section, never one per class. Use cases and
   jobs need none.
 - A secret goes in a `Secret[...]` field; loom refuses it in a `str`.

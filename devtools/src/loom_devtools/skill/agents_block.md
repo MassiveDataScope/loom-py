@@ -1,6 +1,6 @@
 This project uses loom-kernel. The `loom-devtools` MCP server answers for the installed version.
 Before writing loom code, read the matching recipe with `docs_get`: a whole example with its test, which loom's own tests run. When the answer lists `subsections`, read the ones you need too.
-- use case with rules: `recipes/use-case.md#use-case-recipe`
+- use case with rules, or one that changes an entity: `recipes/use-case.md#use-case-recipe`
 - ETL step or pipeline: `recipes/etl-step.md#etl-step-recipe`
 - job that reads a queue: `recipes/job.md#job-recipe`
 - client or adapter with its settings: `recipes/installer.md#installer-recipe`
