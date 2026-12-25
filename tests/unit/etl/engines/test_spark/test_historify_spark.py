@@ -22,6 +22,7 @@ pytest.importorskip("delta")
 
 from delta.tables import DeltaTable  # noqa: E402
 from pyspark.sql import DataFrame, SparkSession  # noqa: E402
+from pyspark.sql import functions as F  # noqa: E402
 from pyspark.sql import types as T  # noqa: E402
 
 from loom.etl.declarative.expr._refs import TableRef  # noqa: E402
@@ -92,6 +93,19 @@ def _stamp_new_rows(frame: DataFrame, spec: HistorifySpec, eff_date: Any) -> Dat
 
 
 _CANARY = "card 4111"
+
+
+class TestDatetimeColumns:
+    def test_columns_are_matched_as_spark_resolves_them(self, spark: SparkSession) -> None:
+        frame = spark.range(1).select(
+            F.current_timestamp().alias("ts"),
+            F.current_timestamp().cast("timestamp_ntz").alias("local_ts"),
+            F.current_date().alias("day"),
+        )
+
+        columns = SparkHistorifyOps().datetime_columns(frame, ("TS", "local_ts", "day"))
+
+        assert columns == ["TS", "local_ts"]
 
 
 class TestHasDuplicates:

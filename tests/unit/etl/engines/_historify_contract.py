@@ -24,6 +24,7 @@ from typing import Any
 
 import pytest
 
+from loom.core.errors import InvalidValue
 from loom.core.schema import SchemaMode
 from loom.etl.declarative.expr._params import params as p
 from loom.etl.declarative.expr._refs import TableRef
@@ -35,8 +36,10 @@ from loom.etl.declarative.target._history import (
     HistorifySpec,
     HistorifyTemporalConflictError,
     HistoryDateType,
+    IntoHistory,
 )
 from tests.unit.etl.engines.doubles import RunDateParams
+from tests.unit.etl.models import Order
 
 
 def _snapshot_spec(
@@ -289,6 +292,46 @@ _LOG_COLLAPSE_CASES = [
         * 2,
         [{"valid_from": _D1, "valid_to": None, "price": 30, "agent": "a1"}],
         id="same_track_collapse_replay_is_idempotent",
+    ),
+]
+
+
+_SCOPED_SPEC = HistorifySpec(
+    table_ref=TableRef("dim_scoped"),
+    keys=("country", "id"),
+    effective_date="day",
+    mode=HistorifyInputMode.LOG,
+    track=("state",),
+    delete_marker="gone",
+    partition_scope=("country",),
+    schema_mode=SchemaMode.STRICT,
+)
+
+
+_EMPTIED_PARTITION_CASES = [
+    pytest.param(
+        [("O'Brien", 10, "a", False), ("OBrien", 10, "a", False)],
+        [("O'Brien", 10, "a", True)],
+        [("OBrien", "a", 10, None)],
+        id="quoted_partition_beside_its_unquoted_twin",
+    ),
+    pytest.param(
+        [("ES", 10, "a", False), ("FR", 10, "a", False)],
+        [("ES", 10, "a", True), ("FR", 12, "b", False)],
+        [("FR", "a", 10, 11), ("FR", "b", 12, None)],
+        id="beside_an_updated_partition",
+    ),
+    pytest.param(
+        [(None, 10, "a", False), ("FR", 10, "a", False)],
+        [(None, 10, "a", True), ("FR", 10, "a", False)],
+        [("FR", "a", 10, None)],
+        id="null_partition",
+    ),
+    pytest.param(
+        [(date(2026, 10, 10), 10, "a", False), (date(2026, 10, 11), 10, "a", False)],
+        [(date(2026, 10, 10), 10, "a", True)],
+        [(date(2026, 10, 11), "a", 10, None)],
+        id="date_partition",
     ),
 ]
 
@@ -555,6 +598,66 @@ class HistorifyContractTests:
             (1, "RM", date(2024, 5, 31)),
             (2, "RM", None),
         ]
+
+    def test_a_datetime_partition_scope_column_fails_before_the_table_is_created(
+        self, writer: Any, root: Path, make_frame: Callable
+    ) -> None:
+        spec = _snapshot_spec(keys=("player_id", "ts"), partition_scope=("ts",))
+        frame = make_frame([{"player_id": 1, "team_id": "RM", "ts": _OCT10}])
+
+        with pytest.raises(InvalidValue, match=r"\['ts'\] hold a date and time"):
+            writer.write(frame, spec, RunDateParams(run_date=date(2024, 1, 1)))
+
+        assert not (root / "dim_players").exists()
+
+    @pytest.mark.parametrize("incoming", ["2026-10-10", True], ids=["text", "boolean"])
+    def test_a_stored_datetime_partition_scope_column_fails_the_run(
+        self,
+        writer: Any,
+        root: Path,
+        make_frame: Callable,
+        read_table: Callable,
+        incoming: object,
+    ) -> None:
+        keys = ("player_id", "ts")
+        writer.write(
+            make_frame([{"player_id": 1, "team_id": "RM", "ts": _OCT10}]),
+            _snapshot_spec(keys=keys),
+            RunDateParams(run_date=date(2024, 1, 1)),
+        )
+        stored = read_table(self._uri(root))
+        frame = make_frame([{"player_id": 1, "team_id": "BCA", "ts": incoming}])
+        spec = _snapshot_spec(keys=keys, partition_scope=("ts",))
+
+        with pytest.raises(InvalidValue, match=r"\['ts'\] hold a date and time"):
+            writer.write(frame, spec, RunDateParams(run_date=date(2024, 2, 1)))
+
+        assert read_table(self._uri(root)) == stored
+
+    def test_text_the_model_turns_into_a_datetime_partition_scope_column_fails(
+        self, writer: Any, root: Path, make_frame: Callable
+    ) -> None:
+        target = IntoHistory(
+            Order,
+            keys=(Order.c.order_id, Order.c.placed_at),
+            partition_scope=(Order.c.placed_at,),
+            effective_date=p.run_date,
+        )
+        frame = make_frame(
+            [
+                {
+                    "order_id": "o1",
+                    "customer_id": "c1",
+                    "amount": 1.5,
+                    "placed_at": "2026-01-10T12:00:00Z",
+                }
+            ]
+        )
+
+        with pytest.raises(InvalidValue, match=r"\['placed_at'\] hold a date and time"):
+            writer.write(frame, target._to_spec(), RunDateParams(run_date=date(2024, 1, 1)))
+
+        assert not (root / "sales" / "order").exists()
 
     def test_old_row_valid_to_is_prev_day(
         self,
@@ -1755,6 +1858,35 @@ class HistorifyContractTests:
         assert self._replacement_vectors(root, read_table) == expected
         self._write_batches(writer, make_frame, spec, batch)
         assert self._replacement_vectors(root, read_table) == expected
+
+    @pytest.mark.parametrize(("seed", "batch", "expected"), _EMPTIED_PARTITION_CASES)
+    def test_log_delete_marker_empties_a_scoped_partition(
+        self,
+        writer: Any,
+        root: Path,
+        make_frame: Callable,
+        read_table: Callable,
+        seed: list[tuple[Any, ...]],
+        batch: list[tuple[Any, ...]],
+        expected: list[tuple[Any, ...]],
+    ) -> None:
+        batches = (
+            [
+                {"country": c, "id": 1, "state": state, "day": date(2026, 1, day), "gone": gone}
+                for c, day, state, gone in events
+            ]
+            for events in (seed, batch)
+        )
+        self._write_batches(writer, make_frame, _SCOPED_SPEC, *batches)
+        rows = [
+            (r["country"], r["id"], r["state"], r["valid_from"], r["valid_to"])
+            for r in read_table(self._uri(root, "dim_scoped"))
+        ]
+        stored = [
+            (c, 1, state, date(2026, 1, start), end and date(2026, 1, end))
+            for c, state, start, end in expected
+        ]
+        assert sorted(rows, key=str) == sorted(stored, key=str)
 
     def test_overwrite_col_updated_on_unchanged_entity(
         self,

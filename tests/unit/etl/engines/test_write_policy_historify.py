@@ -188,9 +188,25 @@ class TestHistorifyResultWrite:
     def test_existing_table_with_partition_scope_replaces_by_the_scope(self) -> None:
         writer = _HistorifyWriter(exists=True)
         writer.write([1], replace(_DIM_PLAYERS, partition_scope=("season",)), None)
-        assert writer.writes == [
-            ("replace_where", [1, -1], '("season" = 1) OR ("season" = -1)', "historify")
-        ]
+        predicate = '("season" = 1) OR ("season" = -1) OR ("season" = 0)'
+        assert writer.writes == [("replace_where", [1, -1], predicate, "historify")]
+
+    def test_no_rows_read_or_rebuilt_replaces_nothing_and_warns(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        class _EmptyWriter(RecordingWritePolicy):
+            def _read_existing_data(self, table: Any, frame: Any, spec: Any) -> list[int]:
+                return []
+
+            def _rebuild_history(self, *args: Any) -> tuple[list[int], None]:
+                return [], None
+
+        writer = _EmptyWriter()
+        writer.write([], replace(_DIM_PLAYERS, partition_scope=("season",)), None)
+
+        assert writer.writes == []
+        [fields] = CapturedLog(caplog).named(ETLEvent.REPLACE_PARTITIONS_EMPTY)
+        assert fields[ETLKey.TABLE] == "wh.dim_players"
 
     def test_existing_frame_is_released_before_the_write(self) -> None:
         class _TrackingWriter(_HistorifyWriter):
