@@ -58,7 +58,9 @@ class ExecuteSignature:
 
     @cached_property
     def _parameters(self) -> list[inspect.Parameter]:
-        return list(inspect.signature(self.step_type.execute).parameters.values())
+        """Parameters of ``execute``; none when it is not callable."""
+        execute = self.step_type.execute
+        return list(inspect.signature(execute).parameters.values()) if callable(execute) else []
 
     @cached_property
     def _kw_only(self) -> dict[str, inspect.Parameter]:

@@ -20,6 +20,8 @@ CURRENT_CHECK_IDS = [
     "loom.cursors.E001",
     "loom.cursors.E002",
     "loom.discovery.W001",
+    "loom.etl.E001",
+    "loom.etl.W001",
     "loom.logger.E001",
     "loom.logger.E002",
     "loom.rest.E001",

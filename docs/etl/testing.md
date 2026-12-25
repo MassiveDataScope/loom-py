@@ -97,6 +97,32 @@ def test_double_amount(loom_polars_runner):
 Pytest fixtures: `loom_polars_runner`. Import `loom.etl.testing.spark` or
 register it explicitly in Spark-enabled suites to use `loom_spark_runner`.
 
+## Check every pipeline before a deploy
+
+`loom check --deploy` compiles every `ETLPipeline` it discovers, without
+running one or opening a connection. Name the packages that hold them:
+
+```yaml
+app:
+  name: shop
+  packages: [pipelines]
+storage:
+  defaults: {table_path: {uri: s3://lake}}
+```
+
+An `execute()` parameter that matches no source, or a `columns()` name its model
+does not declare, fails the check (`loom.etl.E001`) instead of the launch. The
+body of `execute()` is not run, so a wrong column inside it needs a test. Each
+pipeline reports its first error. A `storage` section with no pipeline
+discovered is a warning (`loom.etl.W001`).
+
+A pipeline with no `processes` is taken as a shared base, and not compiled, only
+when another discovered pipeline extends it.
+
+The values of `FromConfig` and the agents of `WithAgent` are validated at
+launch. Neither the check nor the launch looks up whether the tables exist: a
+missing source table fails when its step reads it.
+
 ## Spark integration tests
 
 Use `SparkTestSession` for a real PySpark + Delta session:
