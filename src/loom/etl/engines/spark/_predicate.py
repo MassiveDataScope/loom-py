@@ -8,6 +8,7 @@ from loom.etl.declarative.expr._sql_dialect import SqlPredicateDialect
 class SparkPredicateDialect(SqlPredicateDialect):
     """Render predicate nodes as Spark SQL, where a backslash escapes inside text."""
 
+    _IDENTIFIER_QUOTE = "`"
     _ESCAPES = str.maketrans({"\\": "\\\\", "'": "\\'"})
 
     @classmethod

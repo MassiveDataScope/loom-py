@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime
 from operator import itemgetter
@@ -155,6 +156,38 @@ class TestPartialReplace:
 
         rows = sorted(engine.stored(_KEYED), key=itemgetter("id"))
         assert [(r["k"], r["v"]) for r in rows] == list(zip(keys, stored, strict=True))
+
+    @pytest.mark.parametrize("column", ["1", "Season", 'q"x'])
+    @pytest.mark.parametrize(
+        "declare",
+        [
+            pytest.param(lambda name: IntoTable(_KEYED).replace_partitions(name), id="partitions"),
+            pytest.param(
+                lambda name: IntoTable(_KEYED).replace_partitions(values={name: p.key}),
+                id="values",
+            ),
+            pytest.param(
+                lambda name: IntoTable(_KEYED).replace_where(col(name) == p.key), id="where"
+            ),
+            pytest.param(
+                lambda name: IntoTable(_KEYED).upsert(keys=("id",), partitions=(name,)),
+                id="upsert",
+            ),
+        ],
+    )
+    def test_a_partition_column_is_named_exactly(
+        self, engine: ModelEngine, declare: Callable[[str], IntoTable], column: str
+    ) -> None:
+        value = f"{column}_v"
+        schema = {"id": LoomDtype.INT64, column: LoomDtype.INT64, value: LoomDtype.INT64}
+        seeded = {"id": [1, 2], column: [1, 2], value: [10, 20]}
+        engine.seed(_KEYED, seeded, schema, (column,))
+        frame = engine.frame({"id": [1, 3], column: [1, 1], value: [99, 30]}, schema)
+
+        engine.writer.write(frame, declare(column)._to_spec(), _KeyParams(1))
+
+        rows = sorted(engine.stored(_KEYED), key=itemgetter("id"))
+        assert [(r[column], r[value]) for r in rows] == [(1, 99), (2, 20), (1, 30)]
 
     @pytest.mark.parametrize(
         "key", ["O'Brien", "a\\b", "${x}"], ids=["apostrophe", "backslash", "variable"]

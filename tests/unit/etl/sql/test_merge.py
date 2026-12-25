@@ -16,24 +16,25 @@ class TestMergePlan:
     @pytest.mark.parametrize(
         ("spec", "combos", "expected"),
         [
-            pytest.param(UPSERT, [], "t.id = s.id", id="keys"),
+            pytest.param(UPSERT, [], 't."id" = s."id"', id="keys"),
             pytest.param(
                 replace(UPSERT, declared_keys=("order_id", "line_id")),
                 [],
-                "t.order_id = s.order_id AND t.line_id = s.line_id",
+                't."order_id" = s."order_id" AND t."line_id" = s."line_id"',
                 id="compound-keys",
             ),
             pytest.param(
                 replace(UPSERT, partitions=("year",)),
                 [],
-                "t.id = s.id AND t.year IS NOT DISTINCT FROM s.year",
+                't."id" = s."id" AND t."year" IS NOT DISTINCT FROM s."year"',
                 id="partition-keys",
             ),
             pytest.param(
                 replace(UPSERT, partitions=("year", "month")),
                 [{"year": 2023, "month": 1}],
-                "((t.year = 2023 AND t.month = 1)) AND (t.id = s.id AND "
-                "t.year IS NOT DISTINCT FROM s.year AND t.month IS NOT DISTINCT FROM s.month)",
+                '((t."year" = 2023 AND t."month" = 1)) AND (t."id" = s."id" AND '
+                't."year" IS NOT DISTINCT FROM s."year" AND '
+                't."month" IS NOT DISTINCT FROM s."month")',
                 id="partition-values-prune",
             ),
         ],
@@ -51,13 +52,16 @@ class TestMergePlan:
         )
 
         assert plan == MergePlan(
-            predicate="((t.year = 2024)) AND (t.id = s.id AND t.year IS NOT DISTINCT FROM s.year)",
-            update_set={"name": "s.name"},
+            predicate=(
+                '((t."year" = 2024)) AND '
+                '(t."id" = s."id" AND t."year" IS NOT DISTINCT FROM s."year")'
+            ),
+            update_set={'"name"': 's."name"'},
             insert_values={
-                "id": "s.id",
-                "year": "s.year",
-                "name": "s.name",
-                "created_at": "s.created_at",
+                '"id"': 's."id"',
+                '"year"': 's."year"',
+                '"name"': 's."name"',
+                '"created_at"': 's."created_at"',
             },
         )
 
@@ -67,10 +71,10 @@ class TestMergePlan:
         plan = MergePlan.from_spec(spec, [], ("id", "name", "_deleted"), SqlPredicateDialect)
 
         assert plan == MergePlan(
-            predicate="t.id = s.id",
-            update_set={"name": "s.name"},
-            insert_values={"id": "s.id", "name": "s.name"},
-            matched_delete_predicate="coalesce(s._deleted, false)",
-            matched_update_predicate="NOT coalesce(s._deleted, false)",
-            not_matched_insert_predicate="NOT coalesce(s._deleted, false)",
+            predicate='t."id" = s."id"',
+            update_set={'"name"': 's."name"'},
+            insert_values={'"id"': 's."id"', '"name"': 's."name"'},
+            matched_delete_predicate='coalesce(s."_deleted", false)',
+            matched_update_predicate='NOT coalesce(s."_deleted", false)',
+            not_matched_insert_predicate='NOT coalesce(s."_deleted", false)',
         )

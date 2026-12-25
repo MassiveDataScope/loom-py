@@ -126,7 +126,7 @@ class TestModuleReloadContracts:
 
         node = make(EqExpr, left=col("a"), right=1)
         rendered = _Dialect(object()).render(node)
-        assert rendered == "col:a=lit:1"
+        assert rendered == 'col:"a"=lit:1'
         assert callable(predicate_utils.SqlPredicateDialect.render)
 
     def test_invalid_stage_error_is_exported_only_by_the_compiler(self) -> None:

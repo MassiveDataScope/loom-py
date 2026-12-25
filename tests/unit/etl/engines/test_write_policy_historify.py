@@ -189,7 +189,7 @@ class TestHistorifyResultWrite:
         writer = _HistorifyWriter(exists=True)
         writer.write([1], replace(_DIM_PLAYERS, partition_scope=("season",)), None)
         assert writer.writes == [
-            ("replace_where", [1, -1], "(season = 1) OR (season = -1)", "historify")
+            ("replace_where", [1, -1], '("season" = 1) OR ("season" = -1)', "historify")
         ]
 
     def test_existing_frame_is_released_before_the_write(self) -> None:
