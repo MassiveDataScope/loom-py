@@ -52,9 +52,9 @@ def step_runner(spark: SparkSession) -> SparkStepRunner:
 
 
 @pytest.fixture
-def spark_root(tmp_path: Path) -> Path:
-    """Temporary Delta catalog root, cleaned up after each test by pytest's ``tmp_path``."""
-    return tmp_path
+def spark_root(lake_folder: LakeFolder) -> Path:
+    """The root directory of the lake of the test."""
+    return lake_folder.root
 
 
 @pytest.fixture

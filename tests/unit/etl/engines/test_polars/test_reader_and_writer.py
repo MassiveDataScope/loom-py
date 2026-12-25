@@ -41,7 +41,7 @@ from loom.etl.storage import (
 from loom.etl.storage._config import AuditConfig, CustomColumnDef, MissingTablePolicy
 from loom.testing import make
 from tests.helpers.loggers import CapturedLog
-from tests.unit.etl.doubles import RUN_2024
+from tests.unit.etl.doubles import RUN_2024, lake
 from tests.unit.etl.engines.doubles import LakeFolder, StubConnector
 
 
@@ -261,7 +261,7 @@ class TestPolarsAppend:
     def test_writer_append_first_write_requires_create_policy(
         self, lake_folder: LakeFolder
     ) -> None:
-        writer = lake_folder.writer()
+        writer = PolarsTargetWriter(lake(lake_folder.root))
         frame = pl.DataFrame({"id": [1], "v": [10.0]}).lazy()
 
         table_ref = TableRef("staging.append_first")

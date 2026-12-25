@@ -30,6 +30,7 @@ from loom.etl.ports import SourceReader, StoreConnector, TargetWriter
 from loom.etl.schema import FrameType, LoomDtype, StructType
 from loom.etl.storage._config import AuditConfig, MissingTablePolicy
 from loom.etl.storage._file_locator import FileLocator
+from loom.testing import make
 from tests.unit.etl.doubles import lake
 from tests.unit.etl.engines.stored_polars_types import polars_to_frame_type
 
@@ -245,10 +246,10 @@ class LakeFolder:
     def seed(
         self, ref: str, data: pl.DataFrame | pa.Table, partition_by: Sequence[str] = ()
     ) -> Path:
-        """Write *data* as Delta table *ref*, replacing any rows it held; return its path."""
+        """Create Delta table *ref* with the rows of *data*; return its path."""
         path = self.table_path(TableRef(ref))
-        path.mkdir(parents=True, exist_ok=True)
-        write_deltalake(str(path), data, mode="overwrite", partition_by=list(partition_by) or None)
+        path.mkdir(parents=True)
+        write_deltalake(str(path), data, partition_by=list(partition_by) or None)
         return path
 
     def rows(self, ref: str) -> pl.DataFrame:
@@ -324,7 +325,7 @@ class PolarsEngine:
     """A Polars reader and writer on one Delta root, with the helpers a model test reads it by."""
 
     def __init__(self, root: Path, audit: AuditConfig | None = None) -> None:
-        self._lake = LakeFolder(root)
+        self._lake = make(LakeFolder, root=root)
         self.reader = self._lake.reader()
         self.writer = self._lake.writer(
             missing_table_policy=MissingTablePolicy.CREATE, audit_config=audit
@@ -378,7 +379,7 @@ class SparkEngine:
         from loom.etl.engines.spark._writer import SparkTargetWriter
 
         self._spark = spark
-        self._lake = LakeFolder(root)
+        self._lake = make(LakeFolder, root=root)
         self.reader = SparkSourceReader(spark, lake(root))
         self.writer = SparkTargetWriter(
             spark, lake(root), missing_table_policy=MissingTablePolicy.CREATE

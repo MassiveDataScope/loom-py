@@ -38,11 +38,13 @@ from loom.etl.engines.polars._connectors import (  # noqa: E402
     MongoConnector,
 )
 from loom.etl.engines.polars._declared_read import PolarsDeclaredRead  # noqa: E402
+from loom.etl.engines.polars._writer import PolarsTargetWriter  # noqa: E402
 from loom.etl.engines.polars.engine import PolarsETLEngine  # noqa: E402
 from loom.etl.ports import SourceReader, TargetWriter  # noqa: E402
 from loom.etl.schema import FrameType, JsonMismatch  # noqa: E402
 from loom.etl.schema._schema import ColumnSchema  # noqa: E402
 from loom.etl.storage._config import (  # noqa: E402
+    MissingTablePolicy,
     StorageConfig,
     StorageDefaults,
     TablePathConfig,
@@ -58,13 +60,21 @@ from tests.unit.etl.engines.test_polars.sources._doubles import (  # noqa: E402
 
 
 @pytest.fixture
-def delta_root(tmp_path: Path) -> Path:
-    """Temporary root directory for Delta tables.
+def delta_root(lake_folder: LakeFolder) -> Path:
+    """The root directory of the lake of the test."""
+    return lake_folder.root
 
-    No teardown is performed here; the directory is removed by pytest's
-    own ``tmp_path`` teardown.
-    """
-    return tmp_path
+
+@pytest.fixture
+def creating_writer(lake_folder: LakeFolder) -> PolarsTargetWriter:
+    """A writer that creates the tables missing from the lake of the test."""
+    return lake_folder.writer(missing_table_policy=MissingTablePolicy.CREATE)
+
+
+@pytest.fixture
+def dealers(lake_folder: LakeFolder) -> Path:
+    """The path of ``silver.dim_dealer``, stored with two dealers."""
+    return lake_folder.seed("silver.dim_dealer", pl.DataFrame({"id": [1, 2], "name": ["a", "b"]}))
 
 
 @pytest.fixture
@@ -113,7 +123,7 @@ class MinimalPolarsSourceReader:
     """
 
     def __init__(self, root: Path) -> None:
-        self._lake = LakeFolder(root)
+        self._lake = make(LakeFolder, root=root)
 
     def read(self, spec: SourceSpec, params_instance: Any) -> pl.LazyFrame:
         """Return a lazy scan of the Delta table referenced by *spec*.
@@ -143,7 +153,7 @@ class MinimalPolarsTargetWriter:
     """
 
     def __init__(self, root: Path) -> None:
-        self._lake = LakeFolder(root)
+        self._lake = make(LakeFolder, root=root)
 
     def write(
         self,
