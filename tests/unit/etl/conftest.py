@@ -27,6 +27,7 @@ from tests.unit.etl.engine_doubles import (
 if TYPE_CHECKING:
     from pyspark.sql import SparkSession
 
+    from tests.unit.etl.engines.doubles import LakeFolder
     from tests.unit.etl.test_config_loader import ConfigFiles
 
 
@@ -127,6 +128,14 @@ def reload_module() -> Generator[Callable[[str], ModuleType], None, None]:
     for module, namespace in reversed(namespaces.items()):
         vars(module).clear()
         vars(module).update(namespace)
+
+
+@pytest.fixture
+def lake_folder(tmp_path: Path) -> LakeFolder:
+    """The lake of a test, under its temporary folder."""
+    from tests.unit.etl.engines.doubles import LakeFolder
+
+    return make(LakeFolder, root=tmp_path)
 
 
 @pytest.fixture

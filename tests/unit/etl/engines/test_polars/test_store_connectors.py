@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 from typing import Any
 
 import polars as pl
@@ -20,7 +19,7 @@ from loom.etl.engines.polars._file_reader import PolarsFileReader
 from loom.etl.engines.polars._reader import PolarsSourceReader
 from loom.etl.lineage._records import WriteContext
 from loom.etl.ports import StreamingSourceReader
-from tests.unit.etl.engines.doubles import StubConnector, lake_reader
+from tests.unit.etl.engines.doubles import LakeFolder, StubConnector
 
 from .conftest import RecordingAwsClients, RecordingClickHouse, RecordingMongo, Stores
 
@@ -90,9 +89,9 @@ class TestStoreRefusals:
             connectors.write("frame", spec, None)
 
     def test_a_store_that_cannot_stream_is_refused_without_opening_its_client(
-        self, tmp_path: Path, aws_clients: RecordingAwsClients
+        self, lake_folder: LakeFolder, aws_clients: RecordingAwsClients
     ) -> None:
-        reader = lake_reader(tmp_path, aws_clients.connector())
+        reader = lake_folder.reader(aws_clients.connector())
         spec = FromDynamoDB("orders")._to_spec("orders")
 
         with pytest.raises(InvalidType, match="does not support streaming"):

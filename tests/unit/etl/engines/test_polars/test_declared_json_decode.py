@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 import msgspec
 import polars as pl
-from deltalake import write_deltalake
 from polars.testing import assert_frame_equal
 
 from loom.etl.declarative import Format
@@ -15,7 +13,7 @@ from loom.etl.declarative.source import FromFile, FromTable
 from loom.etl.engines.polars._declared_read import PolarsDeclaredRead
 from loom.testing import make
 from tests.unit.etl.compiler.probes import compile_source
-from tests.unit.etl.engines.doubles import lake_reader, table_path
+from tests.unit.etl.engines.doubles import LakeFolder
 
 
 class AcmePayload(msgspec.Struct):
@@ -99,10 +97,12 @@ class TestDeclaredJsonDecode:
 
         assert decoded["customer"].to_list() == [{"givenName": "Ada", "orderCount": 3}]
 
-    def test_the_reader_decodes_the_columns_its_source_declares(self, tmp_path: Path) -> None:
-        write_deltalake(str(table_path(tmp_path, _EVENTS.table_ref)), _raw(), mode="overwrite")
+    def test_the_reader_decodes_the_columns_its_source_declares(
+        self, lake_folder: LakeFolder
+    ) -> None:
+        lake_folder.seed(_EVENTS.table_ref.ref, _raw())
 
-        read = lake_reader(tmp_path).read(_EVENTS, None).collect()
+        read = lake_folder.reader().read(_EVENTS, None).collect()
 
         assert_frame_equal(
             read, make(PolarsDeclaredRead, json_columns=_EVENTS.json_columns).apply(_raw())

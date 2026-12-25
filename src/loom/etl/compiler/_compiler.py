@@ -120,7 +120,7 @@ class ETLCompiler:
                 ``FromConfig`` key does not resolve against the config context,
                 or a ``WithAgent`` cannot be served.
         """
-        params_type = _require_params_type(pipeline_type, "ETLPipeline")
+        params_type = self._declared_params_type(pipeline_type, "ETLPipeline")
         nodes = tuple(
             self._compile_pipeline_item(item, pipeline_type, params_type)
             for item in pipeline_type.processes
@@ -198,6 +198,20 @@ class ETLCompiler:
                         )
                     )
 
+    @staticmethod
+    def _declared_params_type(component: type[Any], kind: str) -> type[Any]:
+        """The params type *component*, a *kind*, declares as its generic argument.
+
+        Raises:
+            ETLCompilationError: *component* declares no params type.
+        """
+        params_type = getattr(component, "_params_type", None)
+        if params_type is None:
+            raise ETLCompilationError.from_issue(
+                ETLErrorCode.MISSING_GENERIC_PARAM.issue(component=component, kind=kind)
+            )
+        return cast(type[Any], params_type)
+
     @property
     def _validates_agents(self) -> bool:
         return self._agents is not None or self._config_context is not None
@@ -233,7 +247,7 @@ class ETLCompiler:
         return plan
 
     def _build_process_plan(self, process_type: type[ETLProcess[Any]]) -> ProcessPlan:
-        params_type = _require_params_type(process_type, "ETLProcess")
+        params_type = self._declared_params_type(process_type, "ETLProcess")
         nodes = tuple(
             self._compile_process_item(item, process_type, params_type)
             for item in process_type.steps
@@ -269,7 +283,7 @@ class ETLCompiler:
         return plan
 
     def _build_step_plan(self, step_type: type[ETLStep[Any]]) -> StepPlan:
-        params_type = _require_params_type(step_type, "ETLStep")
+        params_type = self._declared_params_type(step_type, "ETLStep")
         source_bindings = resolve_source_bindings(step_type)
         target_binding = resolve_target_binding(step_type)
         config_bindings = resolve_config_bindings(step_type)
@@ -310,12 +324,3 @@ class ETLCompiler:
         plan = self._build_step_plan(step_type)
         self._step_cache[step_type] = plan
         return plan
-
-
-def _require_params_type(cls: type[Any], kind: str) -> type[Any]:
-    pt = getattr(cls, "_params_type", None)
-    if pt is None:
-        raise ETLCompilationError.from_issue(
-            ETLErrorCode.MISSING_GENERIC_PARAM.issue(component=cls, kind=kind)
-        )
-    return cast(type[Any], pt)

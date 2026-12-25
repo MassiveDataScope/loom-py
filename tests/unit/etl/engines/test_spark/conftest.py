@@ -28,7 +28,7 @@ from loom.etl.lineage._records import RunStatus, StepRunRecord  # noqa: E402
 from loom.etl.testing.spark import SparkStepRunner  # noqa: E402
 from loom.testing import make  # noqa: E402
 from tests.unit.etl.engine_doubles import COUNTING_REAL_SPARK_ENGINE  # noqa: E402
-from tests.unit.etl.engines.doubles import table_path
+from tests.unit.etl.engines.doubles import LakeFolder
 from tests.unit.etl.spark_engine_double import CountingSparkETLEngine  # noqa: E402
 
 
@@ -73,9 +73,20 @@ def spark_writer(
 
 
 @pytest.fixture
+def read_spark_table(spark: SparkSession, lake_folder: LakeFolder) -> Callable[[str], DataFrame]:
+    """Factory fixture that reads Delta table ``ref`` of the lake of the test."""
+
+    def _read(ref: str) -> DataFrame:
+        path = lake_folder.table_path(TableRef(ref))
+        return spark.read.format("delta").load(str(path))
+
+    return _read
+
+
+@pytest.fixture
 def seed_spark_table(
     spark: SparkSession,
-    spark_root: Path,
+    lake_folder: LakeFolder,
 ) -> Callable[[str | TableRef, DataFrame], Path]:
     """Factory fixture that writes a Spark DataFrame as a real Delta table
     and registers its schema in the catalog.
@@ -86,7 +97,7 @@ def seed_spark_table(
 
     def _seed(ref: str | TableRef, data: DataFrame) -> Path:
         table_ref = TableRef(ref) if isinstance(ref, str) else ref
-        path = table_path(spark_root, table_ref)
+        path = lake_folder.table_path(table_ref)
         path.mkdir(parents=True, exist_ok=True)
         data.write.format("delta").mode("overwrite").save(str(path))
         return path

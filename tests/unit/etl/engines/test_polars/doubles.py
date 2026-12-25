@@ -3,38 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-from pathlib import Path
 from typing import Any
 
 import polars as pl
 import pytest
-from deltalake import DeltaTable, write_deltalake
+from deltalake import DeltaTable
 from polars.io.plugins import register_io_source
-
-from loom.etl.declarative.expr._refs import TableRef
-from loom.etl.engines.polars._writer import PolarsTargetWriter
-from loom.etl.storage._config import MissingTablePolicy
-from tests.unit.etl.doubles import lake
-from tests.unit.etl.engines.doubles import table_path
-
-
-def read_delta_table(root: Path, ref: str) -> pl.DataFrame:
-    path = table_path(root, TableRef(ref))
-    return pl.scan_delta(str(path)).collect()
-
-
-def seed_delta_table(root: Path, ref: str, data: pl.DataFrame) -> None:
-    path = table_path(root, TableRef(ref))
-    path.mkdir(parents=True, exist_ok=True)
-    write_deltalake(str(path), data, mode="overwrite")
-
-
-def make_polars_writer(
-    root: Path,
-    *,
-    missing_table_policy: MissingTablePolicy = MissingTablePolicy.SCHEMA_MODE,
-) -> PolarsTargetWriter:
-    return PolarsTargetWriter(lake(root), missing_table_policy=missing_table_policy)
 
 
 class RecordedStep:

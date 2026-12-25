@@ -12,7 +12,7 @@ from loom.etl.declarative.source import FileSourceSpec, JsonColumnSpec
 from loom.etl.engines.polars._declared_read import PolarsDeclaredRead
 from loom.etl.schema import ColumnSchema, LoomDtype
 from loom.testing import make
-from tests.unit.etl.engines.doubles import lake_reader
+from tests.unit.etl.engines.doubles import LakeFolder
 
 
 class TestDeclaredRead:
@@ -36,7 +36,9 @@ class TestDeclaredRead:
 
         assert_frame_equal(result, pl.DataFrame({"day": [date(2024, 1, 31), None]}))
 
-    def test_decodes_a_column_after_its_schema_cast(self, tmp_path: Path) -> None:
+    def test_decodes_a_column_after_its_schema_cast(
+        self, tmp_path: Path, lake_folder: LakeFolder
+    ) -> None:
         path = tmp_path / "events.parquet"
         pl.DataFrame({"payload": ["001"]}).write_parquet(path)
         spec = make(
@@ -48,6 +50,6 @@ class TestDeclaredRead:
             json_columns=(make(JsonColumnSpec, column="payload", frame_type=LoomDtype.FLOAT64),),
         )
 
-        result = lake_reader(tmp_path).read(spec, None).collect()
+        result = lake_folder.reader().read(spec, None).collect()
 
         assert_frame_equal(result, pl.DataFrame({"payload": [1.0]}, schema={"payload": pl.Float64}))

@@ -13,9 +13,8 @@ from loom.etl.declarative._format import Format
 from loom.etl.declarative._path_template import PathTemplate
 from loom.etl.declarative.source import FileSourceSpec
 from loom.etl.declarative.target._file import FileSpec
-from loom.etl.engines.polars._writer import PolarsTargetWriter
-from tests.unit.etl.doubles import lake
-from tests.unit.etl.engines.doubles import lake_reader
+from loom.testing import make
+from tests.unit.etl.engines.doubles import LakeFolder
 
 
 class RunDateCountryParams(msgspec.Struct, frozen=True):
@@ -67,28 +66,34 @@ class TestPathTemplateResolve:
 
 
 class TestPolarsFileTemplating:
-    def test_reader_resolves_template_from_params(self, tmp_path: Path) -> None:
+    def test_reader_resolves_template_from_params(
+        self, tmp_path: Path, lake_folder: LakeFolder
+    ) -> None:
         csv_path = tmp_path / "orders_20260803_es.csv"
         csv_path.write_text("id,amount\n1,9.99\n")
-        spec = FileSourceSpec(
-            alias="orders",
+        spec = make(
+            FileSourceSpec,
             path=str(tmp_path / "orders_{run_date:%Y%m%d}_{country}.csv"),
             format=Format.CSV,
         )
-        reader = lake_reader(tmp_path)
+        reader = lake_folder.reader()
         df = reader.read(spec, PARAMS).collect()
         assert df.shape == (1, 2)
 
-    def test_writer_resolves_template_from_params(self, tmp_path: Path) -> None:
+    def test_writer_resolves_template_from_params(
+        self, tmp_path: Path, lake_folder: LakeFolder
+    ) -> None:
         frame = pl.DataFrame({"id": [1, 2]}).lazy()
-        writer = PolarsTargetWriter(lake(tmp_path))
+        writer = lake_folder.writer()
         spec = FileSpec(path=str(tmp_path / "out_{run_date:%Y%m%d}.csv"), format=Format.CSV)
         writer.write(frame, spec, PARAMS)
         assert (tmp_path / "out_20260803.csv").exists()
 
-    def test_writer_missing_template_field_raises(self, tmp_path: Path) -> None:
+    def test_writer_missing_template_field_raises(
+        self, tmp_path: Path, lake_folder: LakeFolder
+    ) -> None:
         frame = pl.DataFrame({"id": [1]}).lazy()
-        writer = PolarsTargetWriter(lake(tmp_path))
+        writer = lake_folder.writer()
         spec = FileSpec(path=str(tmp_path / "out_{nope}.csv"), format=Format.CSV)
         with pytest.raises(ValueError, match="unknown params field"):
             writer.write(frame, spec, PARAMS)

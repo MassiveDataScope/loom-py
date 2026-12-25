@@ -29,8 +29,9 @@ from loom.etl.schema import JsonMismatch
 from loom.etl.schema._schema import ColumnSchema, LoomDtype, SchemaNotFoundError
 from loom.etl.storage._config import MissingTablePolicy
 from loom.etl.testing import RecordingRunObserver
+from loom.testing import make
 from tests.unit.etl.doubles import lake
-from tests.unit.etl.engines.doubles import NoParams, table_path
+from tests.unit.etl.engines.doubles import LakeFolder, NoParams
 from tests.unit.etl.models import Buyer
 
 from .conftest import SparkSourceReader, SparkTargetWriter
@@ -78,25 +79,20 @@ class CountScenario:
     expected_count: int
 
 
-def _read(spark: SparkSession, root: Path, ref: str) -> DataFrame:
-    path = table_path(root, TableRef(ref))
-    return spark.read.format("delta").load(str(path))
-
-
 class TestSparkWriterFirstWrite:
     def test_writer_append_creates_table_on_first_write(
         self,
         spark: SparkSession,
-        spark_root: Path,
+        lake_folder: LakeFolder,
+        read_spark_table: Callable[[str], DataFrame],
     ) -> None:
         spark_writer = SparkTargetWriter(
-            spark, lake(spark_root), missing_table_policy=MissingTablePolicy.CREATE
+            spark, lake(lake_folder.root), missing_table_policy=MissingTablePolicy.CREATE
         )
         frame = spark.createDataFrame([(1, 10.0)], ["id", "v"])
         spark_writer.append(frame, TableRef("staging.append_first"), None)
 
-        path = table_path(spark_root, TableRef("staging.append_first"))
-        assert spark.read.format("delta").load(str(path)).count() == 1
+        assert read_spark_table("staging.append_first").count() == 1
 
     def test_writer_append_first_write_requires_create_policy(
         self,
@@ -141,7 +137,7 @@ class TestRunStepDataFlow:
         seed_spark_table: Callable[[str | TableRef, DataFrame], Path],
         spark_reader: SparkSourceReader,
         spark_writer: SparkTargetWriter,
-        spark_root: Path,
+        read_spark_table: Callable[[str], DataFrame],
     ) -> None:
         seed_spark_table(
             scenario.source_table,
@@ -153,9 +149,9 @@ class TestRunStepDataFlow:
         )
 
         plan = ETLCompiler().compile_step(scenario.step_type)
-        ETLExecutor(spark_reader, spark_writer).run_step(plan, NoParams())
+        ETLExecutor(spark_reader, spark_writer).run_step(plan, make(NoParams))
 
-        assert _read(spark, spark_root, scenario.target_table).count() == scenario.expected_count
+        assert read_spark_table(scenario.target_table).count() == scenario.expected_count
 
     def test_run_step_replace_overwrites_and_applies_transform(
         self,
@@ -163,7 +159,7 @@ class TestRunStepDataFlow:
         seed_spark_table: Callable[[str | TableRef, DataFrame], Path],
         spark_reader: SparkSourceReader,
         spark_writer: SparkTargetWriter,
-        spark_root: Path,
+        read_spark_table: Callable[[str], DataFrame],
     ) -> None:
         seed_spark_table(
             "raw.orders",
@@ -175,9 +171,9 @@ class TestRunStepDataFlow:
         )
 
         plan = ETLCompiler().compile_step(SparkDoubleAmountStep)
-        ETLExecutor(spark_reader, spark_writer).run_step(plan, NoParams())
+        ETLExecutor(spark_reader, spark_writer).run_step(plan, make(NoParams))
 
-        rows = _read(spark, spark_root, "staging.orders").orderBy("id").collect()
+        rows = read_spark_table("staging.orders").orderBy("id").collect()
         assert [row["id"] for row in rows] == [1, 2, 3]
         assert [row["amount"] for row in rows] == pytest.approx([20.0, 40.0, 60.0])
 
@@ -252,10 +248,10 @@ class TestRunStepContracts:
     def test_writer_overwrite_creates_table_on_first_write(
         self,
         spark: SparkSession,
-        spark_root: Path,
         seed_spark_table: Callable[[str | TableRef, DataFrame], Path],
         spark_reader: SparkSourceReader,
         spark_writer: SparkTargetWriter,
+        read_spark_table: Callable[[str], DataFrame],
     ) -> None:
         seed_spark_table(
             "raw.orders",
@@ -270,22 +266,22 @@ class TestRunStepContracts:
                 return orders
 
         plan = ETLCompiler().compile_step(OverwriteStep)
-        ETLExecutor(spark_reader, spark_writer).run_step(plan, NoParams())
+        ETLExecutor(spark_reader, spark_writer).run_step(plan, make(NoParams))
 
-        assert _read(spark, spark_root, "staging.new").count() == 1
+        assert read_spark_table("staging.new").count() == 1
 
     def test_seed_registers_correct_schema_in_catalog(
         self,
         spark: SparkSession,
         seed_spark_table: Callable[[str | TableRef, DataFrame], Path],
-        spark_root: Path,
+        read_spark_table: Callable[[str], DataFrame],
     ) -> None:
         seed_spark_table(
             "raw.orders",
             spark.createDataFrame([(1, 1.0)], ["id", "amount"]),
         )
 
-        fields = _read(spark, spark_root, "raw.orders").schema.fields
+        fields = read_spark_table("raw.orders").schema.fields
         assert fields[0].name == "id"
         assert fields[0].dataType == T.LongType()
         assert fields[1].name == "amount"

@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 import polars as pl
 from deltalake import DeltaTable, write_deltalake
@@ -32,6 +32,9 @@ from loom.etl.storage._config import AuditConfig, MissingTablePolicy
 from loom.etl.storage._file_locator import FileLocator
 from tests.unit.etl.doubles import lake
 from tests.unit.etl.engines.stored_polars_types import polars_to_frame_type
+
+if TYPE_CHECKING:
+    import pyarrow as pa
 
 
 @dataclass
@@ -229,17 +232,59 @@ class ModelEngine(Protocol):
     def read_columns(self, source: FromTable) -> list[str]: ...
 
 
-def table_path(root: Path, ref: TableRef) -> Path:
-    """The Delta path of table *ref* under *root*: ``raw.orders`` is ``root/raw/orders``."""
-    return root.joinpath(*ref.ref.split("."))
+@dataclass(frozen=True, slots=True)
+class LakeFolder:
+    """The lake kept under the local folder *root*."""
 
+    root: Path
 
-def lake_reader(
-    root: Path, *stores: StoreConnector, files: FileLocator | None = None
-) -> PolarsSourceReader:
-    """The Polars reader of a run over the lake of *root*, beside the *stores* given."""
-    delta = DeltaConnector(PolarsTableReader(lake(root)), PolarsTargetWriter(lake(root)))
-    return PolarsSourceReader(StoreConnectors(delta, *stores), PolarsFileReader(files))
+    def table_path(self, ref: TableRef) -> Path:
+        """The Delta path of table *ref*: ``raw.orders`` is ``root/raw/orders``."""
+        return self.root.joinpath(*ref.ref.split("."))
+
+    def seed(
+        self, ref: str, data: pl.DataFrame | pa.Table, partition_by: Sequence[str] = ()
+    ) -> Path:
+        """Write *data* as Delta table *ref*, replacing any rows it held; return its path."""
+        path = self.table_path(TableRef(ref))
+        path.mkdir(parents=True, exist_ok=True)
+        write_deltalake(str(path), data, mode="overwrite", partition_by=list(partition_by) or None)
+        return path
+
+    def rows(self, ref: str) -> pl.DataFrame:
+        """The rows of Delta table *ref*."""
+        return pl.scan_delta(str(self.table_path(TableRef(ref)))).collect()
+
+    def partition_columns(self, ref: str) -> list[str]:
+        """The physical partition columns of Delta table *ref*."""
+        return DeltaTable(str(self.table_path(TableRef(ref)))).metadata().partition_columns
+
+    def last_merge_metrics(self, ref: str) -> dict[str, int]:
+        """The operation metrics of the last commit of Delta table *ref*."""
+        last_commit = next(iter(DeltaTable(str(self.table_path(TableRef(ref)))).history(1)))
+        return {k: int(v) for k, v in (last_commit.get("operationMetrics") or {}).items()}
+
+    def writer(
+        self,
+        *,
+        missing_table_policy: MissingTablePolicy = MissingTablePolicy.SCHEMA_MODE,
+        file_locator: FileLocator | None = None,
+        audit_config: AuditConfig | None = None,
+    ) -> PolarsTargetWriter:
+        """The Polars writer of a run over this lake."""
+        return PolarsTargetWriter(
+            lake(self.root),
+            missing_table_policy=missing_table_policy,
+            file_locator=file_locator,
+            audit_config=audit_config,
+        )
+
+    def reader(
+        self, *stores: StoreConnector, files: FileLocator | None = None
+    ) -> PolarsSourceReader:
+        """The Polars reader of a run over this lake, beside the *stores* given."""
+        delta = DeltaConnector(PolarsTableReader(lake(self.root)), self.writer())
+        return PolarsSourceReader(StoreConnectors(delta, *stores), PolarsFileReader(files))
 
 
 class StubConnector(StoreConnector):
@@ -279,10 +324,10 @@ class PolarsEngine:
     """A Polars reader and writer on one Delta root, with the helpers a model test reads it by."""
 
     def __init__(self, root: Path, audit: AuditConfig | None = None) -> None:
-        self._root = root
-        self.reader = lake_reader(root)
-        self.writer = PolarsTargetWriter(
-            lake(root), missing_table_policy=MissingTablePolicy.CREATE, audit_config=audit
+        self._lake = LakeFolder(root)
+        self.reader = self._lake.reader()
+        self.writer = self._lake.writer(
+            missing_table_policy=MissingTablePolicy.CREATE, audit_config=audit
         )
 
     def frame(
@@ -301,14 +346,11 @@ class PolarsEngine:
         partition_by: tuple[str, ...] = (),
     ) -> None:
         """Write *columns* as Delta table *ref*, partitioned by *partition_by*."""
-        path = table_path(self._root, TableRef(ref))
-        path.mkdir(parents=True)
-        rows = self.frame(columns, schema).collect()
-        write_deltalake(str(path), rows, partition_by=list(partition_by) or None)
+        self._lake.seed(ref, self.frame(columns, schema).collect(), partition_by)
 
     def partition_columns(self, ref: str) -> list[str]:
         """The physical partition columns of table *ref*."""
-        return DeltaTable(str(table_path(self._root, TableRef(ref)))).metadata().partition_columns
+        return self._lake.partition_columns(ref)
 
     def rows(self, frame: pl.LazyFrame) -> list[dict[str, Any]]:
         """The rows of *frame*."""
@@ -316,7 +358,7 @@ class PolarsEngine:
 
     def stored(self, ref: str) -> list[dict[str, Any]]:
         """The rows of table *ref*."""
-        return pl.read_delta(table_path(self._root, TableRef(ref))).to_dicts()
+        return self._lake.rows(ref).to_dicts()
 
     def read_columns(self, source: FromTable) -> list[str]:
         """The column names *source* reads."""
@@ -324,7 +366,7 @@ class PolarsEngine:
 
     def stored_types(self, ref: str) -> dict[str, FrameType]:
         """The lake type of each column of table *ref*."""
-        schema = pl.scan_delta(table_path(self._root, TableRef(ref))).collect_schema()
+        schema = pl.scan_delta(self._lake.table_path(TableRef(ref))).collect_schema()
         return {name: polars_to_frame_type(dtype) for name, dtype in schema.items()}
 
 
@@ -336,7 +378,7 @@ class SparkEngine:
         from loom.etl.engines.spark._writer import SparkTargetWriter
 
         self._spark = spark
-        self._root = root
+        self._lake = LakeFolder(root)
         self.reader = SparkSourceReader(spark, lake(root))
         self.writer = SparkTargetWriter(
             spark, lake(root), missing_table_policy=MissingTablePolicy.CREATE
@@ -364,12 +406,12 @@ class SparkEngine:
         partition_by: tuple[str, ...] = (),
     ) -> None:
         """Write *columns* as Delta table *ref*, partitioned by *partition_by*."""
-        path = str(table_path(self._root, TableRef(ref)))
+        path = str(self._lake.table_path(TableRef(ref)))
         self.frame(columns, schema).write.format("delta").partitionBy(*partition_by).save(path)
 
     def partition_columns(self, ref: str) -> list[str]:
         """The physical partition columns of table *ref*."""
-        path = table_path(self._root, TableRef(ref))
+        path = self._lake.table_path(TableRef(ref))
         return list(self._spark.sql(f"DESCRIBE DETAIL delta.`{path}`").first()["partitionColumns"])
 
     def rows(self, frame: Any) -> list[dict[str, Any]]:
@@ -394,4 +436,4 @@ class SparkEngine:
 
     def _stored(self, ref: str) -> Any:
         """The Delta table *ref* as a DataFrame."""
-        return self._spark.read.format("delta").load(str(table_path(self._root, TableRef(ref))))
+        return self._spark.read.format("delta").load(str(self._lake.table_path(TableRef(ref))))

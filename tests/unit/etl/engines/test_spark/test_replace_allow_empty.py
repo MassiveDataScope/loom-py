@@ -16,7 +16,7 @@ from loom.etl.declarative.target import EmptyReplaceError, IntoTable
 from loom.etl.engines.spark._writer import SparkTargetWriter
 from loom.etl.storage._config import MissingTablePolicy
 from tests.unit.etl.doubles import lake
-from tests.unit.etl.engines.doubles import table_path
+from tests.unit.etl.engines.doubles import LakeFolder
 
 _REF = TableRef("silver.dim_dealer")
 _SCHEMA = "id BIGINT, name STRING"
@@ -105,17 +105,17 @@ class TestReplaceAllowEmptyOnAMissingTable:
     def test_an_empty_frame_does_not_create_a_missing_table(
         self,
         spark: SparkSession,
-        spark_root: Path,
+        lake_folder: LakeFolder,
     ) -> None:
         writer = SparkTargetWriter(
-            spark, lake(spark_root), missing_table_policy=MissingTablePolicy.CREATE
+            spark, lake(lake_folder.root), missing_table_policy=MissingTablePolicy.CREATE
         )
         spec = IntoTable(_REF).replace(allow_empty=False)._to_spec()
 
         with pytest.raises(EmptyReplaceError, match="silver.dim_dealer"):
             writer.write(spark.createDataFrame([], _SCHEMA), spec, None)
 
-        assert not table_path(spark_root, _REF).exists()
+        assert not lake_folder.table_path(_REF).exists()
 
 
 class TestStreamingReplaceAllowEmpty:
@@ -138,20 +138,20 @@ class TestStreamingReplaceAllowEmpty:
     def test_a_streaming_frame_is_refused_before_a_missing_table_is_created(
         self,
         spark: SparkSession,
-        spark_root: Path,
         seed_spark_table: Callable[[str | TableRef, DataFrame], Path],
+        lake_folder: LakeFolder,
     ) -> None:
         source = seed_spark_table("raw.dealers", spark.createDataFrame([(1, "a")], _SCHEMA))
         stream = spark.readStream.format("delta").load(str(source))
         writer = SparkTargetWriter(
-            spark, lake(spark_root), missing_table_policy=MissingTablePolicy.CREATE
+            spark, lake(lake_folder.root), missing_table_policy=MissingTablePolicy.CREATE
         )
         spec = IntoTable(_REF).replace(allow_empty=False)._to_spec()
 
         with pytest.raises(ValueError, match="streaming DataFrame"):
             writer.write(stream, spec, None)
 
-        assert not table_path(spark_root, _REF).exists()
+        assert not lake_folder.table_path(_REF).exists()
 
 
 class _PinnedRdds:
@@ -239,11 +239,11 @@ class TestPinnedRowsAreReleased:
     def test_the_checked_rows_are_released_after_creating_a_missing_table(
         self,
         spark: SparkSession,
-        spark_root: Path,
         monkeypatch: pytest.MonkeyPatch,
+        lake_folder: LakeFolder,
     ) -> None:
         writer = SparkTargetWriter(
-            spark, lake(spark_root), missing_table_policy=MissingTablePolicy.CREATE
+            spark, lake(lake_folder.root), missing_table_policy=MissingTablePolicy.CREATE
         )
         pins = _spy_pins(spark, writer, monkeypatch)
         spec = IntoTable(_REF).replace(allow_empty=False)._to_spec()
@@ -252,7 +252,7 @@ class TestPinnedRowsAreReleased:
 
         assert len(pins.ids) == 1
         assert pins.still_kept() == set()
-        assert _rows(spark, table_path(spark_root, _REF)) == [(3, "c")]
+        assert _rows(spark, lake_folder.table_path(_REF)) == [(3, "c")]
 
 
 _RELEASE_FAILED = "release failed"
