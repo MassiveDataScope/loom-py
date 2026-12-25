@@ -327,6 +327,12 @@ _EMPTIED_PARTITION_CASES = [
         [("FR", "a", 10, None)],
         id="null_partition",
     ),
+    pytest.param(
+        [(date(2026, 10, 10), 10, "a", False), (date(2026, 10, 11), 10, "a", False)],
+        [(date(2026, 10, 10), 10, "a", True)],
+        [(date(2026, 10, 11), "a", 10, None)],
+        id="date_partition",
+    ),
 ]
 
 
@@ -604,9 +610,7 @@ class HistorifyContractTests:
 
         assert not (root / "dim_players").exists()
 
-    @pytest.mark.parametrize(
-        "incoming", [date(2026, 10, 10), "2026-10-10", True], ids=["date", "text", "boolean"]
-    )
+    @pytest.mark.parametrize("incoming", ["2026-10-10", True], ids=["text", "boolean"])
     def test_a_stored_datetime_partition_scope_column_fails_the_run(
         self,
         writer: Any,

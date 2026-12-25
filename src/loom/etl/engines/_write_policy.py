@@ -640,7 +640,8 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
         table.refresh()
         existing = None
         if table.exists():
-            self._check_partition_scope(table.scan(), spec)
+            if spec.partition_scope:
+                self._check_partition_scope(table.scan(), spec)
             existing = self._read_existing_data(table, materialized, spec)
         result, report = self._rebuild_history(materialized, existing, spec, params_instance)
         read_partitions = (
