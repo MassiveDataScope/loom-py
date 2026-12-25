@@ -109,6 +109,11 @@ class TestRoutedRefusals:
         ("store", "message"),
         [
             pytest.param("default", "which does not accept this write", id="write"),
+            pytest.param(
+                "${oc.env:LOOM_TEST_UNSET_STORE,default}",
+                "which does not accept this write",
+                id="store-from-the-environment",
+            ),
             pytest.param("erp", "needs stores.erp, which is not declared", id="undeclared"),
         ],
     )
@@ -121,7 +126,12 @@ class TestRoutedRefusals:
         config = ConfigContext.from_dict(
             {
                 "stores": {"default": UNRESOLVABLE_STORE},
-                "storage": {"tables": [{"name": "shop.order", "store": store}]},
+                "storage": {
+                    "tables": [
+                        {"name": "shop.order", "store": store},
+                        {"name": "lake", "path": {"uri": "${oc.env:LOOM_TEST_UNSET_URI}"}},
+                    ]
+                },
             }
         )
         scan = partial(AppComponents.from_classes, (_Writing,))

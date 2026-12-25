@@ -64,16 +64,25 @@ class TableRouting:
 
     @classmethod
     def from_config(cls, config: ConfigContext, installed: InstalledEntryPoints) -> Self:
-        """The routing of *config*, read as written so that nothing of ``storage`` resolves.
+        """The routing of *config*, resolving the name and store of each table and nothing else.
 
         Raises:
-            ConfigError: As :meth:`from_routes`.
+            ConfigError: As :meth:`from_routes`, or when a name or store does not resolve.
         """
+        document = config.document()
         entries = normalise_routes(config.raw(_TABLES_KEY) or [], "tables")
-        routes = {
-            str(entry["name"]): str(entry["store"])
+        routed = [
+            {"name": entry["name"], "store": entry["store"]}
             for entry in entries
             if isinstance(entry, Mapping) and entry.get("store")
+        ]
+        if not routed:
+            return cls()
+        document[ConfigSection.STORAGE] = {**document[ConfigSection.STORAGE], "tables": routed}
+        resolved = ConfigContext.from_dict(document, environment=config.environment)
+        routes = {
+            entry["name"]: entry["store"]
+            for entry in resolved.section(_TABLES_KEY, list[dict[str, str]])
         }
         return cls.from_routes(routes, config, installed)
 
