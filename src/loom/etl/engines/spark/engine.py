@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, cast
+from types import MappingProxyType
+from typing import Any, ClassVar, cast
 
 from loom.core.errors import InvalidUse
 from loom.etl.engines.spark._reader import SparkSourceReader
@@ -18,6 +20,7 @@ from loom.etl.ports import (
     ETLEngine,
     RunBackends,
     SourceReader,
+    StoreConnector,
     TargetWriter,
 )
 from loom.etl.storage._config import StorageConfig, StorageEngine
@@ -29,6 +32,8 @@ _log = logging.getLogger(__name__)
 
 class SparkETLEngine(ETLEngine):
     """The Spark engine of the ``loom.etl.engines`` entry point group."""
+
+    store_connectors: ClassVar[Mapping[str, type[StoreConnector]]] = MappingProxyType({})
 
     def for_run(self, storage: StorageConfig, spark: Any = None) -> SparkRunBackends:
         """Bind the engine to *storage* and the session *spark*.
@@ -56,8 +61,10 @@ class SparkRunBackends(RunBackends):
     storage: StorageConfig
     session: Any
 
-    def io(self) -> tuple[SourceReader, TargetWriter]:
-        """Build the Spark reader and writer."""
+    def io(
+        self, routed: Mapping[str, StoreConnector] = MappingProxyType({})
+    ) -> tuple[SourceReader, TargetWriter]:
+        """Build the Spark reader and writer; Spark has no connector to route a table to."""
         locator = StorageLocator.from_config(self.storage, StorageEngine.SPARK)
         file_locator = self.storage.to_file_locator()
         return (

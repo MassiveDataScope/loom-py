@@ -20,12 +20,13 @@ Static validation
 * with a config context, every ``FromConfig`` key resolves and validates
 * every ``WithAgent`` has a matching ``*``-only param in ``execute()``
 * with a config context or an agent runner, every ``WithAgent`` can be served
+* every table routed to a store is one its connector can serve
 """
 
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from typing import Any, cast
 
 from loom.core.config import ConfigContext
@@ -51,11 +52,13 @@ from loom.etl.compiler._validators_agents import (
     validate_step_agents,
 )
 from loom.etl.compiler._validators_plan import CatalogTables, WrittenTemps
+from loom.etl.compiler._validators_routes import RoutedTables
 from loom.etl.compiler._validators_step import StepCompilationContext, validate_params_compat
 from loom.etl.event import ETLEvent, ETLKey
 from loom.etl.pipeline._pipeline import ETLPipeline, ETLProcess
 from loom.etl.pipeline._step import ETLStep
-from loom.etl.ports import AgentBatchRunner, TableDiscovery
+from loom.etl.ports import AgentBatchRunner, StoreConnector, TableDiscovery
+from loom.etl.storage._routing import TableRouting
 
 _log = logging.getLogger(__name__)
 
@@ -77,6 +80,9 @@ class ETLCompiler:
         agents:  Optional agent runner.  When provided, or when a config
                  context is, every ``WithAgent`` is validated through it at
                  compile time; without one, a declared agent cannot be served.
+        routing: The tables ``storage.tables`` routes to a store; none when omitted.
+        store_connectors: The connector the engine of the run has for each store
+                 backend.
 
     Example::
 
@@ -90,7 +96,10 @@ class ETLCompiler:
         catalog: TableDiscovery | None = None,
         config_context: ConfigContext | None = None,
         agents: AgentBatchRunner | None = None,
+        routing: TableRouting | None = None,
+        store_connectors: Mapping[str, type[StoreConnector]] | None = None,
     ) -> None:
+        self._routed = RoutedTables(routing or TableRouting(), store_connectors or {})
         self._catalog = catalog
         self._config_context = config_context
         self._agents = agents
@@ -119,6 +128,7 @@ class ETLCompiler:
         plan = WrittenTemps().add_pipeline(
             PipelinePlan(pipeline_type=pipeline_type, params_type=params_type, nodes=nodes)
         )
+        self._routed.check(plan.steps)
         if self._catalog is not None:
             CatalogTables(self._catalog).add_pipeline(plan)
         if self._config_context is not None:
@@ -143,6 +153,7 @@ class ETLCompiler:
                 or a ``WithAgent`` cannot be served.
         """
         plan = self._get_or_build_process(process_type)
+        self._routed.check(plan.steps)
         if self._catalog is not None:
             CatalogTables(self._catalog).add_process(plan)
         if self._config_context is not None:
@@ -166,6 +177,7 @@ class ETLCompiler:
                 or a ``WithAgent`` cannot be served.
         """
         plan = self._get_or_build_step(step_type)
+        self._routed.check((plan,))
         if self._catalog is not None:
             CatalogTables(self._catalog).add_step(plan)
         if self._config_context is not None:

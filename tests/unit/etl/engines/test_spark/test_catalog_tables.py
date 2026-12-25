@@ -12,8 +12,8 @@ from loom.core.model.redaction import Dsn, Secret
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.source import TableSourceSpec
 from loom.etl.engines.spark._schema import SparkPhysicalTable
+from loom.etl.ports._engines import ETLEngines
 from loom.etl.runner import ETLRunner
-from loom.etl.runner._engines import ETLEngines
 from loom.etl.storage import CatalogConnection, CatalogLocation, StorageConfig
 
 _ORDERS = "default.loom_catalog_orders"

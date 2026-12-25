@@ -1,4 +1,4 @@
-"""ETL engine loading for runner wiring."""
+"""ETL engine loading, for the runner and ``loom check``."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from typing import cast
 
 from loom.core.config import ConfigError
 from loom.core.plugins.entrypoints import EntryPointNotFoundError, InstalledEntryPoints
-from loom.etl.ports import ETLEngine
+from loom.etl.ports._contracts import ETLEngine
 
 _ENGINE_ENTRY_POINT_GROUP = "loom.etl.engines"
 

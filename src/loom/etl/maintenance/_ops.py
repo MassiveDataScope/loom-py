@@ -190,7 +190,7 @@ class DeclaredOps:
     def specs_for(
         self, routes: Iterable[TableRoute], schemas: Iterable[str]
     ) -> list[MaintenanceSpec]:
-        """One :class:`MaintenanceSpec` per route whose name falls under *schemas*.
+        """One :class:`MaintenanceSpec` per Delta route whose name falls under *schemas*.
 
         No *schemas* matches every route. ``"raw"`` matches ``"raw.events"``
         but not ``"raw_backup.events"``.
@@ -199,7 +199,7 @@ class DeclaredOps:
         return [
             MaintenanceSpec(table_ref=route.name, ops=self.ops)
             for route in routes
-            if not prefixes or route.name.startswith(prefixes)
+            if not route.store and (not prefixes or route.name.startswith(prefixes))
         ]
 
     def _has(self, kind: type[OpSpec]) -> bool:

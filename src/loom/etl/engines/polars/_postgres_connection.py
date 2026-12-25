@@ -1,0 +1,153 @@
+"""A ``stores.<name>`` Postgres section as the ETL connects to it through ADBC."""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Generator, Mapping
+from contextlib import contextmanager
+from typing import TYPE_CHECKING, Final
+
+from loom.connections.postgres import postgres_island
+from loom.core.config import ConfigError
+from loom.core.errors import InvalidUse
+from loom.core.model.redaction import reveal_for_driver
+from loom.core.stores.catalog import StoreSpec
+from loom.core.stores.database import DatabaseConfig
+
+if TYPE_CHECKING:
+    from adbc_driver_manager import dbapi
+
+    from loom.connections.postgres import PostgresIsland
+
+_POSTGRES: Final = "postgresql"
+_STATEMENT_TIMEOUT: Final = "command_timeout"
+"""The asyncpg argument ``read_timeout`` becomes, a ``statement_timeout`` here."""
+_LIBPQ_KEYS: Final = frozenset(
+    {
+        "application_name",
+        "channel_binding",
+        "client_encoding",
+        "connect_timeout",
+        "dbname",
+        "gssencmode",
+        "host",
+        "hostaddr",
+        "keepalives",
+        "keepalives_count",
+        "keepalives_idle",
+        "keepalives_interval",
+        "krbsrvname",
+        "options",
+        "passfile",
+        "password",
+        "port",
+        "service",
+        "sslcert",
+        "sslcrl",
+        "sslkey",
+        "sslmode",
+        "sslnegotiation",
+        "sslrootcert",
+        "target_session_attrs",
+        "user",
+    }
+)
+_ASYNCPG_KEYS: Final = {"timeout": "connect_timeout", "ssl": "sslmode"}
+_INSUFFICIENT_PRIVILEGE: Final = "42501"
+_ROW_SECURITY: Final = "row-level security"
+
+
+class PostgresAccess:
+    """One connection per read of the Postgres store of a section, closed after it.
+
+    Args:
+        spec: The ``stores.<name>`` section, whose backend is ``sqlalchemy``.
+        island: What opens the connections; the ADBC island when omitted.
+
+    Raises:
+        ConfigError: When the section does not decode, its URL is not Postgres, or a
+            URL query parameter or ``connect_args`` key has no libpq equivalent.
+        MissingExtraError: When the ``etl-postgres`` extra is not installed.
+    """
+
+    def __init__(self, spec: StoreSpec, island: PostgresIsland | None = None) -> None:
+        self._island = island or postgres_island()
+        self._path = spec.path
+        config = spec.decode(DatabaseConfig)
+        if config.backend_name != _POSTGRES:
+            raise ConfigError(
+                f"{spec.path}.url is not a {_POSTGRES}:// URL, and the ETL reads "
+                "Postgres stores only"
+            )
+        url = self._island.parse_url(config.url.reveal())
+        options = reveal_for_driver(config.client_options())
+        timeout = options.pop(_STATEMENT_TIMEOUT, None)
+        parameters: dict[str, object] = {
+            "host": url.host,
+            "port": url.port,
+            "user": url.username,
+            "password": url.password,
+            "dbname": url.database,
+        }
+        parameters.update(self._libpq(url.query, f"{spec.path}.url query parameter "))
+        parameters.update(self._libpq(options, f"{spec.path}.connect_args."))
+        if config.username is not None:
+            parameters["user"] = config.username
+        if config.password is not None:
+            parameters["password"] = config.password.reveal()
+        self._conninfo = " ".join(
+            f"{key}={self._quoted(value)}" for key, value in parameters.items() if value is not None
+        )
+        self._session = [
+            "SET TRANSACTION READ ONLY",
+            "SET LOCAL row_security = off",
+            "SET LOCAL TIME ZONE 'UTC'",
+        ]
+        if config.isolation_level is not None:
+            self._session.insert(0, f"SET TRANSACTION ISOLATION LEVEL {config.isolation_level}")
+        if timeout is not None:
+            self._session.append(f"SET LOCAL statement_timeout = {int(timeout * 1000)}")
+
+    @contextmanager
+    def read_only(self, table: str) -> Generator[dbapi.Cursor]:
+        """Open a connection, and a read-only transaction that hides no row of *table*.
+
+        Args:
+            table: Logical table being read, named by the errors.
+
+        Raises:
+            InvalidUse: When a row-level security policy would filter the rows.
+        """
+        try:
+            with self._island.connect(self._conninfo) as connection, connection.cursor() as cursor:
+                for statement in self._session:
+                    cursor.execute(statement)
+                yield cursor
+        except self._island.ProgrammingError as exc:
+            if exc.sqlstate != _INSUFFICIENT_PRIVILEGE or _ROW_SECURITY not in str(exc):
+                raise
+            raise InvalidUse(
+                f"Table {table!r}: a row-level security policy applies to the role of "
+                f"{self._path}, so the read would drop rows and is refused. Read it with a "
+                "role the policy does not apply to."
+            ) from exc
+
+    @staticmethod
+    def _libpq(options: Mapping[str, object], owner: str) -> dict[str, object]:
+        """The driver *options* under their libpq names, *owner* naming them in errors."""
+        translated: dict[str, object] = {}
+        for key, value in options.items():
+            name = _ASYNCPG_KEYS.get(key, key)
+            scalar = isinstance(value, str | int | float) and not isinstance(value, bool)
+            if name not in _LIBPQ_KEYS or not scalar:
+                raise ConfigError(f"{owner}{key} has no libpq equivalent, which the ETL needs")
+            translated[name] = math.ceil(float(str(value))) if name == "connect_timeout" else value
+        return translated
+
+    @staticmethod
+    def _quoted(value: object) -> str:
+        escaped = str(value).replace("\\", "\\\\").replace("'", "\\'")
+        return f"'{escaped}'"
+
+
+__all__ = ["PostgresAccess"]

@@ -10,7 +10,7 @@ import pytest
 from loom.core.model.redaction import Dsn
 from loom.etl.lineage._config import LineageConfig
 from loom.etl.lineage.sinks import LineageStore, TableLineageStore
-from loom.etl.runner._engines import ETLEngines
+from loom.etl.ports._engines import ETLEngines
 from loom.etl.storage import MissingTablePolicy, StorageConfig, StorageDefaults, TablePathConfig
 from loom.testing import make
 

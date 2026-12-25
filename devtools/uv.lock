@@ -635,6 +635,7 @@ cli = [
 [package.metadata]
 requires-dist = [
     { name = "a2a-sdk", marker = "extra == 'ai-a2a'", specifier = ">=1.1,<2" },
+    { name = "adbc-driver-postgresql", marker = "extra == 'etl-postgres'", specifier = ">=1.8,<2.0" },
     { name = "aiocache", specifier = ">=0.12,<1.0" },
     { name = "aiocache", marker = "extra == 'cache'", specifier = ">=0.12,<1.0" },
     { name = "aiosqlite", marker = "extra == 'testing'", specifier = ">=0.20.0" },
@@ -698,6 +699,7 @@ requires-dist = [
     { name = "prometheus-client", marker = "extra == 'prometheus'", specifier = ">=0.20" },
     { name = "prometheus-client", marker = "extra == 'rest'", specifier = ">=0.20" },
     { name = "pyarrow", marker = "extra == 'etl-polars'", specifier = ">=14.0" },
+    { name = "pyarrow", marker = "extra == 'etl-postgres'", specifier = ">=14.0" },
     { name = "pydantic", marker = "extra == 'lambda'", specifier = ">=2.0,<3.0" },
     { name = "pydantic", marker = "extra == 'rest'", specifier = ">=2.0,<3.0" },
     { name = "pydantic-ai-harness", extras = ["skills"], marker = "extra == 'ai-harness'", specifier = ">=0.66,<1" },
@@ -714,6 +716,7 @@ requires-dist = [
     { name = "pytest", marker = "extra == 'testing'", specifier = ">=8.3.0" },
     { name = "pyyaml", marker = "extra == 'cli'", specifier = ">=6" },
     { name = "pyyaml", marker = "extra == 'prefect'", specifier = ">=6.0" },
+    { name = "sqlalchemy", marker = "extra == 'etl-postgres'", specifier = ">=2.0,<3.0" },
     { name = "sqlalchemy", marker = "extra == 'sqlalchemy'", specifier = ">=2.0,<3.0" },
     { name = "sse-starlette", marker = "extra == 'rest'", specifier = ">=3.4.8,<3.5" },
     { name = "typer", marker = "extra == 'cli'", specifier = ">=0.12,<1" },
@@ -722,11 +725,12 @@ requires-dist = [
     { name = "uvloop", marker = "sys_platform != 'win32' and extra == 'rest'", specifier = ">=0.21,<1.0" },
     { name = "uvloop", marker = "sys_platform != 'win32' and extra == 'streaming'", specifier = ">=0.21,<1.0" },
 ]
-provides-extras = ["ai-a2a", "ai-anthropic", "ai-bedrock", "ai-harness", "ai-openai", "ai-pydantic", "ai-templates", "ai-typesafe", "aws", "cache", "celery", "cli", "clickhouse", "config", "config-ssm", "etl-otel", "etl-polars", "etl-spark", "jwt", "lambda", "logfire", "mongo", "prefect", "prometheus", "pyspark", "rest", "sqlalchemy", "streaming", "testing", "testing-aws"]
+provides-extras = ["ai-a2a", "ai-anthropic", "ai-bedrock", "ai-harness", "ai-openai", "ai-pydantic", "ai-templates", "ai-typesafe", "aws", "cache", "celery", "cli", "clickhouse", "config", "config-ssm", "etl-otel", "etl-polars", "etl-postgres", "etl-spark", "jwt", "lambda", "logfire", "mongo", "prefect", "prometheus", "pyspark", "rest", "sqlalchemy", "streaming", "testing", "testing-aws"]
 
 [package.metadata.requires-dev]
 dev = [
     { name = "a2a-sdk", specifier = ">=1.1,<2" },
+    { name = "adbc-driver-postgresql", specifier = ">=1.8,<2.0" },
     { name = "aiocache", specifier = ">=0.12,<1.0" },
     { name = "aiosqlite", specifier = ">=0.20.0" },
     { name = "alembic", specifier = ">=1.13,<2" },

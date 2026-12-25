@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, cast
+from types import MappingProxyType
+from typing import Any, ClassVar, cast
 
 from loom.connections.aws import AwsClients
+from loom.core.stores.catalog import SQLALCHEMY_BACKEND
 from loom.etl.engines._store_connectors import StoreConnectors
 from loom.etl.engines.polars._connectors import (
     ClickHouseConnector,
@@ -14,6 +17,7 @@ from loom.etl.engines.polars._connectors import (
     MongoConnector,
 )
 from loom.etl.engines.polars._file_reader import PolarsFileReader
+from loom.etl.engines.polars._postgres_connector import PostgresConnector
 from loom.etl.engines.polars._reader import PolarsSourceReader
 from loom.etl.engines.polars._table_reader import PolarsTableReader
 from loom.etl.engines.polars._temp import PolarsTempIO
@@ -41,6 +45,10 @@ class PolarsETLEngine(ETLEngine):
             the provider owns its own when none is given.
     """
 
+    store_connectors: ClassVar[Mapping[str, type[StoreConnector]]] = MappingProxyType(
+        {SQLALCHEMY_BACKEND: PostgresConnector}
+    )
+
     def __init__(self, clients: AwsClients | None = None) -> None:
         self._clients = clients or AwsClients()
 
@@ -61,8 +69,13 @@ class PolarsRunBackends(RunBackends):
     storage: StorageConfig
     clients: AwsClients
 
-    def io(self) -> tuple[SourceReader, TargetWriter]:
+    def io(
+        self, routed: Mapping[str, StoreConnector] = MappingProxyType({})
+    ) -> tuple[SourceReader, TargetWriter]:
         """Build the Polars reader and the store connectors, which write every target.
+
+        Args:
+            routed: Connector of each table routed to a store, by logical table name.
 
         Raises:
             MissingExtraError: A store is configured and its extra is not installed.
@@ -76,16 +89,23 @@ class PolarsRunBackends(RunBackends):
             file_locator=file_locator,
             audit_config=storage.audit,
         )
-        connectors = self.connectors(DeltaConnector(PolarsTableReader(locator), lake_writer))
+        connectors = self.connectors(
+            DeltaConnector(PolarsTableReader(locator), lake_writer), routed
+        )
         return (PolarsSourceReader(connectors, PolarsFileReader(file_locator)), connectors)
 
-    def connectors(self, lake: StoreConnector) -> StoreConnectors:
+    def connectors(
+        self,
+        lake: StoreConnector,
+        routed: Mapping[str, StoreConnector] = MappingProxyType({}),
+    ) -> StoreConnectors:
         """Register the stores of the run beside the *lake* connector."""
         return StoreConnectors(
             lake,
             ClickHouseConnector(self.storage.clickhouse),
             MongoConnector(self.storage.mongo),
             DynamoDBConnector(self.storage.dynamodb, self.clients),
+            routed=routed,
         )
 
     def lineage_writer(self, lineage: LineageConfig) -> TargetLineageWriter:

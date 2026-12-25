@@ -15,7 +15,7 @@ import yaml
 
 from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.etl.pipeline import ETLParams
-from loom.etl.runner._engines import ETLEngines
+from loom.etl.ports._engines import ETLEngines
 from loom.testing import make
 from tests.helpers.deploy_checks import FailingCheckModule, write_failing_check_module
 from tests.unit.etl.engine_doubles import (
