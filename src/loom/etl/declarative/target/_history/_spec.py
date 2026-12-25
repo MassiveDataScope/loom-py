@@ -96,7 +96,7 @@ class HistorifySpec(ModelBoundSpec):
 
     @property
     def change_columns(self) -> tuple[str, ...]:
-        """The columns whose change opens another LOG row: ``track`` plus the delete marker."""
+        """The columns whose change ends the open LOG period: ``track`` plus the delete marker."""
         marker = (self.delete_marker,) if self.delete_marker is not None else ()
         return (*(self.track or ()), *marker)
 
