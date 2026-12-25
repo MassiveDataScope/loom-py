@@ -15,7 +15,7 @@ from loom.etl.declarative.source import FromClickHouse, FromDynamoDB, FromMongo,
 from loom.etl.declarative.target import IntoFile, IntoTable
 from loom.etl.declarative.target._clickhouse import IntoClickHouse
 from loom.etl.engines._store_connectors import StoreConnectors
-from loom.etl.engines.polars._connectors import MongoConnector
+from loom.etl.engines.polars._connectors import ClickHouseConnector, MongoConnector
 from loom.etl.engines.polars._file_reader import PolarsFileReader
 from loom.etl.engines.polars._reader import PolarsSourceReader
 from loom.etl.lineage._records import WriteContext
@@ -62,6 +62,13 @@ class TestStoreRouting:
         stores.connectors.write("frame", spec, "params", streaming=True, write_ctx=context)
 
         assert stores.stubs[store].writes == [("frame", spec, "params", True, context)]
+
+    def test_a_streaming_read_reaches_the_clickhouse_reader(self, tmp_path: Path) -> None:
+        reader = lake_reader(tmp_path, ClickHouseConnector(None))
+        spec = FromClickHouse("db.orders").unbounded()._to_spec("orders")
+
+        with pytest.raises(InvalidUse, match="ClickHouseSourceReader has no ClickHouse connection"):
+            reader.read_streaming(spec, None)
 
     def test_two_connectors_of_one_store_are_refused(self) -> None:
         first, second, third = (StubConnector(name) for name in ("delta", "mongo", "mongo"))
