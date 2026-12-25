@@ -12,7 +12,6 @@ from loom.core.config import ConfigContext
 from loom.core.discovery.base import AppComponents
 from loom.core.model import BaseModel, ColumnField, RowScoped, ScopedField
 from loom.core.model.types import String
-from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.etl.checks import CHECKS
 from loom.etl.compiler import ETLCompilationError, ETLCompiler
 from loom.etl.declarative.source import FromTable
@@ -24,7 +23,7 @@ from loom.etl.storage._routing import TableRouting
 from tests.helpers.deploy_checks import DeployReportFactory
 from tests.unit.etl.doubles import RunDateIgnoredParams
 
-from .conftest import UNRESOLVABLE_STORE, StoreConfigs
+from .conftest import UNRESOLVABLE_STORE
 
 _POLARS = PolarsETLEngine.store_connectors
 
@@ -60,11 +59,6 @@ class _Process(ETLProcess[RunDateIgnoredParams]):
 
 class _Writing(ETLPipeline[RunDateIgnoredParams]):
     processes = [_Process]
-
-
-@pytest.fixture
-def routed(store_config: StoreConfigs, installed: InstalledEntryPoints) -> TableRouting:
-    return TableRouting.from_routes({"shop.order": "default"}, store_config(), installed)
 
 
 class TestRoutedRefusals:

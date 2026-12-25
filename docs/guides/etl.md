@@ -168,7 +168,8 @@ orders = FromTable(Order).where(col("total") > params.minimum).columns("id", "to
   `RowScoped` model is refused when the pipeline is compiled, so `loom check`
   reports it without opening a connection.
 - The table is the model's `__tablename__`, or the reference, resolved by the
-  `search_path` of the store's login role, as the repository resolves it.
+  `search_path` of the store's login role, as the repository resolves it. A
+  dotted reference, `sales.order`, names the schema and the table.
 - With a model or a schema, its columns are read; else every column, or the
   ones `.columns()` names.
 - Each read is one read-only transaction with `row_security = off`: it fails

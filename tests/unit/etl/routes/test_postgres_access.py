@@ -41,13 +41,16 @@ class TestPostgresAccess:
     def test_reads_in_a_read_only_transaction_and_closes_the_connection(
         self, default_store: Callable[..., StoreSpec], island: RecordingIsland
     ) -> None:
-        access = PostgresAccess(default_store(read_timeout=2), island)
+        access = PostgresAccess(
+            default_store(read_timeout=2, isolation_level="SERIALIZABLE"), island
+        )
 
         with access.read_only("order"):
             pass
 
         assert (island.statements, island.closed) == (
             [
+                "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE",
                 "SET TRANSACTION READ ONLY",
                 "SET LOCAL row_security = off",
                 "SET LOCAL TIME ZONE 'UTC'",
@@ -60,7 +63,7 @@ class TestPostgresAccess:
         ("section", "message"),
         [
             pytest.param(
-                {"url": "sqlite+aiosqlite:///x.db"}, "is a sqlite database", id="not-postgres"
+                {"url": "sqlite+aiosqlite:///x.db"}, "is not a postgresql:// URL", id="not-postgres"
             ),
             pytest.param(
                 {"connect_args": {"statement_cache_size": 0}},
@@ -85,6 +88,16 @@ class TestPostgresAccess:
 
         with pytest.raises(ConfigError, match=message):
             PostgresAccess(spec, island)
+
+    def test_a_libpq_string_as_url_does_not_leak_its_password(
+        self, default_store: Callable[..., StoreSpec], island: RecordingIsland
+    ) -> None:
+        spec = default_store(url="host=db dbname=shop password=s3cret")
+
+        with pytest.raises(ConfigError) as refusal:
+            PostgresAccess(spec, island)
+
+        assert "s3cret" not in str(refusal.value)
 
 
 class TestPostgresTableReader:

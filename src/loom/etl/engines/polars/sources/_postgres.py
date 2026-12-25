@@ -122,6 +122,8 @@ class PostgresPredicateDialect(SqlPredicateDialect):
         column_type = self._column_types[column]
         if not isinstance(value, str | UUID) or column_type == _UUID:
             return quoted
+        if column_type in _MONEY_TYPES:
+            quoted = f"{quoted}::numeric"
         text = quoted if column_type in _TEXT_TYPES else f"{quoted}::text"
         return f'{text} COLLATE "C"' if ordered else text
 

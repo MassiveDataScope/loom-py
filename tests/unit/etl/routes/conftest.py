@@ -13,6 +13,7 @@ from sqlalchemy.engine import URL, make_url
 from loom.core.config import ConfigContext
 from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.core.stores.catalog import DEFAULT_STORE, StoreCatalog, StoreSpec
+from loom.etl.storage._routing import TableRouting
 
 POSTGRES_URL = "postgresql+asyncpg://reader@db.example:6543/shop"
 UNRESOLVABLE_STORE = {"backend": "sqlalchemy", "url": "${oc.env:NOT_SET}"}
@@ -52,6 +53,12 @@ def default_store(
         return StoreCatalog.from_config(config, installed=installed).specs[DEFAULT_STORE]
 
     return build
+
+
+@pytest.fixture
+def routed(store_config: StoreConfigs, installed: InstalledEntryPoints) -> TableRouting:
+    """``shop.order`` routed to the ``default`` store."""
+    return TableRouting.from_routes({"shop.order": "default"}, store_config(), installed)
 
 
 class RecordingIsland:

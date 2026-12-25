@@ -550,7 +550,7 @@ def normalise_storage_section(raw: Mapping[str, Any]) -> dict[str, Any]:
     normalised = dict(raw)
     for collection in _ROUTE_PROFILE_FIELDS:
         if collection in normalised:
-            normalised[collection] = _normalise_routes(normalised[collection], collection)
+            normalised[collection] = normalise_routes(normalised[collection], collection)
     profiles = normalised.get("profiles")
     return _StorageProfiles(profiles if isinstance(profiles, Mapping) else {}).apply(normalised)
 
@@ -640,7 +640,12 @@ def _route_key(route: Any, idx: int) -> str:
     return str(idx)
 
 
-def _normalise_routes(routes: Any, collection: str) -> Any:
+def normalise_routes(routes: Any, collection: str) -> Any:
+    """The entries of ``storage.<collection>`` as a list, its mapping form given their ``name``.
+
+    Raises:
+        ConfigError: When a mapping entry carries a ``name`` other than its key.
+    """
     if not isinstance(routes, Mapping):
         return routes
     return [_route_from_entry(key, value, collection) for key, value in routes.items()]

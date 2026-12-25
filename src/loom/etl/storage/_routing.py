@@ -9,6 +9,7 @@ from typing import Self, TypeVar
 from loom.core.config import ConfigContext, ConfigError, ConfigSection
 from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.core.stores.catalog import StoreCatalog, StoreSpec
+from loom.etl.storage._config import normalise_routes
 
 T = TypeVar("T")
 
@@ -68,13 +69,12 @@ class TableRouting:
         Raises:
             ConfigError: As :meth:`from_routes`.
         """
-        declared = config.raw(_TABLES_KEY) or ()
-        entries = (
-            declared.items()
-            if isinstance(declared, Mapping)
-            else ((entry.get("name"), entry) for entry in declared)
-        )
-        routes = {str(name): str(entry["store"]) for name, entry in entries if entry.get("store")}
+        entries = normalise_routes(config.raw(_TABLES_KEY) or [], "tables")
+        routes = {
+            str(entry["name"]): str(entry["store"])
+            for entry in entries
+            if isinstance(entry, Mapping) and entry.get("store")
+        }
         return cls.from_routes(routes, config, installed)
 
     def __bool__(self) -> bool:

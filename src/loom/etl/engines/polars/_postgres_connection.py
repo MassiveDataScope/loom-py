@@ -76,7 +76,7 @@ class PostgresAccess:
         config = spec.decode(DatabaseConfig)
         if config.backend_name != _POSTGRES:
             raise ConfigError(
-                f"{spec.path}.url is a {config.backend_name} database, and the ETL reads "
+                f"{spec.path}.url is not a {_POSTGRES}:// URL, and the ETL reads "
                 "Postgres stores only"
             )
         url = self._island.parse_url(config.url.reveal())
@@ -103,6 +103,8 @@ class PostgresAccess:
             "SET LOCAL row_security = off",
             "SET LOCAL TIME ZONE 'UTC'",
         ]
+        if config.isolation_level is not None:
+            self._session.insert(0, f"SET TRANSACTION ISOLATION LEVEL {config.isolation_level}")
         if timeout is not None:
             self._session.append(f"SET LOCAL statement_timeout = {int(timeout * 1000)}")
 
