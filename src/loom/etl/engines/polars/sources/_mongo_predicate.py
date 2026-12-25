@@ -68,6 +68,7 @@ class MongoTablePredicateDialect(PredicateDialect[MongoTruth]):
     """Render the predicates of a ``FromTable`` with the null semantics of Polars.
 
     A side MongoDB cannot compare as Polars does is ``None``, and Polars decides it.
+    So does it for a value stored in another type the read converts.
 
     Args:
         params: Parameters of the run.
@@ -75,6 +76,7 @@ class MongoTablePredicateDialect(PredicateDialect[MongoTruth]):
             absent here is stored under its own name.
         dtypes: Declared dtype of each field; empty for a schemaless read, whose
             predicates MongoDB alone applies and every one is rendered.
+        extended_json: Whether the read unwraps Extended JSON objects.
     """
 
     def __init__(
@@ -83,11 +85,13 @@ class MongoTablePredicateDialect(PredicateDialect[MongoTruth]):
         *,
         names: Mapping[str, tuple[str, ...]],
         dtypes: Mapping[str, pl.DataType | DataTypeClass],
+        extended_json: bool = False,
     ) -> None:
         super().__init__(params)
         self._mongo = MongoPredicateDialect(params)
         self._names = names
         self._dtypes = dtypes
+        self._extended_json = extended_json
 
     def where(self, predicates: tuple[ExprNode, ...]) -> dict[str, object]:
         """Return the filter of the documents where every predicate may be true."""
@@ -132,13 +136,35 @@ class MongoTablePredicateDialect(PredicateDialect[MongoTruth]):
         return MongoTruth(operand.when_false, operand.when_true)
 
     def _leaf(self, column: str, leaf: Callable[[str], dict[str, object]]) -> MongoTruth:
-        """True where *leaf* holds; false where the value is not null and *leaf* does not."""
+        """True where *leaf* holds; false where the value is not null and *leaf* does not.
+
+        MongoDB holds no comparison across types, so a value the read converts is always
+        in the false side and is added to the true one.
+        """
         holds = self._coalesced(column, leaf)
         present: list[dict[str, object]] = [
             {name: {"$ne": None}} for name in self._names.get(column, (column,))
         ]
         not_null: dict[str, object] = present[0] if len(present) == 1 else {"$or": present}
-        return MongoTruth(holds, self._mongo.and_(not_null, self._mongo.not_(holds)))
+        fails = self._mongo.and_(not_null, self._mongo.not_(holds))
+        converted = self._converted(column)
+        return MongoTruth({"$or": [holds, *converted]} if converted else holds, fails)
+
+    def _converted(self, column: str) -> list[dict[str, object]]:
+        """The documents whose stored value the read converts to the declared type."""
+        dtype = self._dtypes.get(column)
+        if dtype is None:
+            return []
+        types = [*self._converted_types(dtype), *(("object",) if self._extended_json else ())]
+        return [{name: {"$type": types}} for name in self._names[column]]
+
+    @staticmethod
+    def _converted_types(dtype: pl.DataType | DataTypeClass) -> tuple[str, ...]:
+        if dtype == pl.String:
+            return ("number", "bool")
+        if dtype == pl.Boolean or dtype.base_type() == pl.Datetime:
+            return ("string", "number")
+        return ("string",)
 
     def _never(self, column: str) -> MongoTruth:
         """A comparison with null is neither true nor false."""

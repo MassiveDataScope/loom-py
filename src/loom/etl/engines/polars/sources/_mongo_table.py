@@ -164,15 +164,12 @@ class MongoTableReader(SourceReader):
             params_instance,
             names=names,
             dtypes={column.name: frame_type_to_polars(column.dtype) for column in columns},
+            extended_json=layout.normalize_extended_json,
         )
-        pushed = dialect.where(spec.predicates)
-        if pushed and layout.normalize_extended_json:
-            wrapped = [{s: {"$type": "object"}} for name in filtered for s in names[name]]
-            pushed = {"$or": [pushed, *wrapped]}
         frame = self._documents.scan(
             DocumentScan(
                 collection=collection,
-                filter=pushed,
+                filter=dialect.where(spec.predicates),
                 projection=DocumentScan.projection_of(chain.from_iterable(names.values())),
                 columns=tuple(requested),
                 normalize_extended_json=layout.normalize_extended_json,

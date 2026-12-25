@@ -225,6 +225,8 @@ incidences = FromTable(IncidenceDocument).where(col("vehicle_year") > 2020)
 - `where`, `columns` and `parse_json` use the model's names. A filter keeps the rows
   it keeps on a Delta table (a null never satisfies `!=` or `not`), and a 24-digit
   hex operand also matches that `ObjectId`. A nested field is not filtered.
+- A value stored in another type (`"2021"` in an `int` field) is filtered as it is read.
+  A filter fetches every document that stores its field so, and Polars decides.
 - A field no document holds is warned; a read holding none of the requested ones fails.
 - The collection is the table name, or the store's `collections` entry of the model.
 - Without a model or a schema, `FromTable("incidences")` infers the schema from the

@@ -52,6 +52,9 @@ class TestMongoParity:
             pytest.param(col("year") != 2021, id="names-ne"),
             pytest.param(~(col("year") >= 2021), id="names-not-ge"),
             pytest.param(col("year").isin([2019, 1999]), id="names-in"),
+            pytest.param(col("car_name") == "28001", id="text-stored-as-number"),
+            pytest.param(~(col("car_name") != "28001"), id="not-ne-stored-as-number"),
+            pytest.param(col("paid") == False, id="bool-stored-as-number"),  # noqa: E712
             pytest.param(col("id") == IDS[1], id="object-id"),
             pytest.param(col("id") != IDS[1], id="object-id-ne"),
             pytest.param(col("id").isin([IDS[0], IDS[3]]), id="object-id-in"),

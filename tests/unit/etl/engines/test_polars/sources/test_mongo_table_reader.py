@@ -187,7 +187,12 @@ class TestPushedFilter:
         [
             pytest.param(
                 FromTable(Incidence).where(col("car_license") == "x"),
-                {"carLicense": {"$in": ["x"]}},
+                {
+                    "$or": [
+                        {"carLicense": {"$in": ["x"]}},
+                        {"carLicense": {"$type": ["number", "bool"]}},
+                    ]
+                },
                 id="stored-name",
             ),
             pytest.param(
@@ -202,7 +207,12 @@ class TestPushedFilter:
             ),
             pytest.param(
                 FromTable(Incidence).where((col("car_license") == "x") & (col("year") == "2000")),
-                {"carLicense": {"$in": ["x"]}},
+                {
+                    "$or": [
+                        {"carLicense": {"$in": ["x"]}},
+                        {"carLicense": {"$type": ["number", "bool"]}},
+                    ]
+                },
                 id="half-an-and",
             ),
             pytest.param(
@@ -216,7 +226,7 @@ class TestPushedFilter:
                 FromTable("orders")
                 .with_schema((ColumnSchema("ratio", LoomDtype.FLOAT64),))
                 .where(col("ratio") > 0.5),
-                {"ratio": {"$gt": 0.5}},
+                {"$or": [{"ratio": {"$gt": 0.5}}, {"ratio": {"$type": ["string"]}}]},
                 id="float64",
             ),
             pytest.param(FromTable(Visit).where(col("price") > 1), {}, id="decimal-column"),

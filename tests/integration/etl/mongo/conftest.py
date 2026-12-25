@@ -30,7 +30,7 @@ from loom.stores.mongo import MongoCollection
 _URI_ENV_VAR = "LOOM_MONGO_IT_URI"
 _DEFAULT_URI = "mongodb://localhost:27017/?replicaSet=rs0"
 
-IDS = tuple(f"65f0000000000000000000a{n}" for n in range(1, 6))
+IDS = tuple(f"65f0000000000000000000a{n}" for n in range(1, 7))
 
 
 class Visit(BaseModel):
@@ -70,6 +70,7 @@ _ROWS = [
     (IDS[2], None, None, None, None, None, None, None, 2019),
     (IDS[3], "gamma", 3, True, Decimal("10.00"), date(2024, 2, 1), _EIGHT, _EIGHT, 2022),
     (IDS[4], None, None, None, None, None, None, None, None),
+    (IDS[5], "28001", 4, False, None, date(2024, 4, 1), _MARCH, _EIGHT, 2023),
 ]
 _DOCUMENTS: list[dict[str, Any]] = [
     {
@@ -106,6 +107,15 @@ _DOCUMENTS: list[dict[str, Any]] = [
         "model_year": 1999,
     },
     {},
+    {
+        "carName": 28001,
+        "amount": "4",
+        "paid": 0,
+        "day": "2024-04-01",
+        "seen": "2024-03-01T00:00:00Z",
+        "sent": 1704096000,
+        "model_year": "2023",
+    },
 ]
 
 
