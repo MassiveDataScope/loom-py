@@ -435,8 +435,14 @@ target = IntoHistory(
 | `deleted_at` | `"deleted_at"` | Soft-delete audit column (only written when `delete_policy="soft_delete"`) |
 | `delete_policy` | `"close"` | `"ignore"` / `"close"` / `"soft_delete"` (SNAPSHOT mode only) |
 | `delete_marker` | `None` | LOG mode only: boolean column flagging tombstone events; never written to the table |
-| `partition_scope` | `None` | Partition columns for read/write pruning |
+| `partition_scope` | `None` | Partition columns for read/write pruning; each must be one of `keys` |
 | `allow_temporal_rerun` | `False` | Allow backfills with past `effective_date` |
+
+A run with `partition_scope` reads only the partitions of the incoming rows. An
+entity that moved to another partition would keep its earlier rows open, so a
+`partition_scope` column outside `keys` fails at compile time. Add a column to
+`keys` only if it identifies the entity; otherwise remove it from
+`partition_scope`, and the run reads the whole history.
 
 ### SNAPSHOT mode example
 

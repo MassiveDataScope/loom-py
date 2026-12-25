@@ -645,12 +645,13 @@ What the hotfix did where this ADR left a choice, and what it found:
   `IntoTemp('x')`), the call site passes the formatted text, so messages keep
   their text.
 - ETL: the historify checks get their own codes (open question 4). Since
-  #368 there are eight: `HISTORIFY_KEYS_EMPTY`,
+  #368 they are `HISTORIFY_KEYS_EMPTY`,
   `HISTORIFY_KEYS_TRACK_OVERLAP`, `HISTORIFY_EFFECTIVE_DATE_IN_TRACK`,
   `HISTORIFY_BOUNDARY_IN_KEYS`, `HISTORIFY_BOUNDARY_IN_TRACK`,
   `HISTORIFY_LOG_EFFECTIVE_DATE_NOT_COLUMN`,
-  `HISTORIFY_DELETE_MARKER_REQUIRES_LOG` and
-  `HISTORIFY_DELETE_MARKER_DECLARED_COLUMN`. The run-time historify errors in
+  `HISTORIFY_DELETE_MARKER_REQUIRES_LOG`,
+  `HISTORIFY_DELETE_MARKER_DECLARED_COLUMN` and
+  `HISTORIFY_PARTITION_SCOPE_NOT_IN_KEYS`. The run-time historify errors in
   `declarative/target/_history/_errors.py` stay where they are: they report
   the data of a run, not a compile failure.
 - ETL: `INVALID_SOURCES_TYPE` is removed as dead code. `ETLStep` classifies
