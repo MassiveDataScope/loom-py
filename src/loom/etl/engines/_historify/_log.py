@@ -4,7 +4,11 @@ from __future__ import annotations
 
 from typing import Final, Self, TypeVar, override
 
-from loom.etl.declarative.target._history import HistorifyRepairReport, HistorifySpec
+from loom.etl.declarative.target._history import (
+    HistorifyDeleteMarkerError,
+    HistorifyRepairReport,
+    HistorifySpec,
+)
 from loom.etl.engines._historify._ops import HistorifyOps
 from loom.etl.engines._historify._transform import HistoryTransform
 
@@ -33,10 +37,28 @@ class LogHistory(HistoryTransform[F]):
 
     @override
     def _check(self, frame: F) -> None:
+        if self._spec.delete_marker is not None:
+            self._check_delete_marker(frame, self._spec.delete_marker)
         super()._check(frame)
         self._ops.assert_no_date_collisions(
             frame, self._join_key(frame), self._effective_col, self._spec
         )
+
+    def _check_delete_marker(self, frame: F, marker: str) -> None:
+        """Raise unless the incoming frame carries ``marker`` as a boolean column."""
+        if marker not in self._ops.columns(frame):
+            raise HistorifyDeleteMarkerError(marker, "is missing from the incoming frame")
+        dtype = self._ops.non_boolean_dtype(frame, marker)
+        if dtype is not None:
+            raise HistorifyDeleteMarkerError(
+                marker,
+                f"has dtype {dtype}, not boolean; cast it to Boolean (null = regular event)",
+            )
+
+    @override
+    def _track_cols(self, frame: F) -> tuple[str, ...]:
+        marker = self._spec.delete_marker
+        return tuple(c for c in super()._track_cols(frame) if c != marker)
 
     @override
     def _unique_key(self, frame: F) -> list[str]:

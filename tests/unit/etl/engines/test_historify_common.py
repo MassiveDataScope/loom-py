@@ -24,18 +24,15 @@ from loom.etl.engines.polars._historify import PolarsHistorifyOps  # noqa: E402
 
 def _spec(
     *,
-    mode: HistorifyInputMode = HistorifyInputMode.SNAPSHOT,
     effective_date: str | ParamExpr = "run_date",
     track: tuple[str, ...] | None = None,
-    delete_marker: str | None = None,
 ) -> HistorifySpec:
     return HistorifySpec(
         table_ref=TableRef("t"),
         keys=("id",),
         effective_date=effective_date,
-        mode=mode,
+        mode=HistorifyInputMode.SNAPSHOT,
         track=track,
-        delete_marker=delete_marker,
     )
 
 
@@ -60,9 +57,8 @@ class TestTrackedColumns:
         [
             (_spec(track=("a", "b")), {"id": 1, "a": 1, "b": 1, "c": 1}),
             (_spec(), {"id": 1, "valid_from": 1, "valid_to": 1, "a": 1, "b": 1}),
-            (_spec(delete_marker="gone"), {"id": 1, "a": 1, "b": 1, "gone": False}),
         ],
-        ids=["explicit_track", "auto_excludes_boundaries", "auto_excludes_delete_marker"],
+        ids=["explicit_track", "auto_excludes_boundaries"],
     )
     def test_duplicates_are_judged_on_keys_and_tracked_columns(
         self, spec: HistorifySpec, row: dict[str, object]
