@@ -6,7 +6,7 @@ backend implementations (Spark, Polars, stubs).
 Dependency direction
 --------------------
 ``contracts.py`` depends at runtime only on ETL domain types (``TableRef``,
-``SourceSpec``, ``TargetSpec``) and the loom errors. The storage, lineage and temp types its
+``SourceSpec``, ``TargetSpec``). The storage, lineage and temp types its
 signatures name are imported for type checking only, although importing the
 domain types already loads ``loom.etl.temp`` (through
 ``loom.etl.declarative.target``). It does not import compiler or runner modules.
@@ -21,7 +21,6 @@ from decimal import Decimal
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
-from loom.core.errors import InvalidUse
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.source import SourceSpec
 from loom.etl.declarative.target import TargetSpec
@@ -219,27 +218,28 @@ class TargetWriter(Protocol):
 class StoreConnector(ABC):
     """Facade of one store: the objects that read it and write it.
 
+    Asking a connector builds no client and does no I/O.
+
     Attributes:
         backend: Name of the store, the ``kind`` of the specs that name it.
     """
 
     backend: str
 
+    @property
     @abstractmethod
     def reader(self) -> SourceReader:
-        """Return the reader of the store."""
+        """Reader of the store."""
 
+    @property
     def streaming_reader(self) -> StreamingSourceReader | None:
-        """Return the memory-bounded reader, ``None`` when the store cannot stream."""
+        """Memory-bounded reader of the store, ``None`` when the store cannot stream."""
         return None
 
-    def writer(self) -> TargetWriter:
-        """Return the writer of the store.
-
-        Raises:
-            InvalidUse: When the store is read-only.
-        """
-        raise InvalidUse(f"The {self.backend} store is read-only.")
+    @property
+    def writer(self) -> TargetWriter | None:
+        """Writer of the store, ``None`` when the store is read-only."""
+        return None
 
 
 @runtime_checkable

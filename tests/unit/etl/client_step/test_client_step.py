@@ -318,7 +318,6 @@ class TestClientSpecWriteGuards:
         from loom.etl.engines.polars.targets._clickhouse import ClickHouseTargetWriter
 
         writer = ClickHouseTargetWriter.__new__(ClickHouseTargetWriter)
-        writer._client = MagicMock()  # type: ignore[attr-defined]
 
         spec = ClientSpec()
         params = SimpleParams(value=1)

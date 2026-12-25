@@ -21,7 +21,7 @@ from loom.etl.engines.polars._reader import PolarsSourceReader
 from loom.etl.lineage._records import WriteContext
 from tests.unit.etl.engines.doubles import StubConnector, lake_reader
 
-from .conftest import RecordingAwsClients, RecordingClickHouse, Stores
+from .conftest import RecordingAwsClients, RecordingClickHouse, RecordingMongo, Stores
 
 
 class TestStoreRouting:
@@ -79,10 +79,11 @@ class TestStoreRouting:
 
 class TestStoreRefusals:
     def test_a_read_only_store_refuses_to_write(self) -> None:
-        connector = MongoConnector(None)
+        connectors = StoreConnectors(MongoConnector(None))
+        spec = IntoTable("mart.orders").replace()._to_spec()
 
         with pytest.raises(InvalidUse, match="The mongo store is read-only."):
-            connector.writer()
+            connectors.write("frame", spec, None)
 
     def test_a_store_that_cannot_stream_is_refused_without_opening_its_client(
         self, tmp_path: Path, aws_clients: RecordingAwsClients
@@ -97,18 +98,19 @@ class TestStoreRefusals:
 
 
 class TestClientOnFirstUse:
-    def test_the_dynamodb_client_is_built_once_by_concurrent_first_reads(
-        self, aws_clients: RecordingAwsClients
+    def test_the_mongo_client_is_built_once_by_concurrent_first_reads(
+        self, mongo: RecordingMongo
     ) -> None:
-        connector = aws_clients.connector()
-        before = list(aws_clients.requests)
+        reader = mongo.connector().reader
+        spec = FromMongo("orders").columns("id")._to_spec("orders")
+        before = mongo.opened
 
         with ThreadPoolExecutor(max_workers=4) as pool:
-            list(pool.map(lambda _: connector.reader(), range(4)))
+            list(pool.map(lambda _: reader.read(spec, None), range(4)))
 
-        assert (before, aws_clients.requests) == ([], ["dynamodb"])
+        assert (before, mongo.opened) == (0, 1)
 
-    def test_the_clickhouse_client_opens_on_the_first_write(
+    def test_the_clickhouse_client_opens_on_the_first_write_with_rows(
         self, clickhouse: RecordingClickHouse
     ) -> None:
         writer = clickhouse.run_writer()
@@ -116,6 +118,8 @@ class TestClientOnFirstUse:
         before = clickhouse.opened
 
         writer.write(pl.LazyFrame({"id": []}), spec, None)
-        writer.write(pl.LazyFrame({"id": []}), spec, None)
+        after_empty = clickhouse.opened
+        writer.write(pl.LazyFrame({"id": [1]}), spec, None)
+        writer.write(pl.LazyFrame({"id": [2]}), spec, None)
 
-        assert (before, clickhouse.opened) == (0, 1)
+        assert (before, after_empty, clickhouse.opened) == (0, 0, 1)

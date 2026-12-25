@@ -12,12 +12,15 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 from unittest.mock import MagicMock
 
+import polars as pl
 import pytest
 
 from loom.connections.aws import AwsClients
 from loom.core.connections import AwsClientConfig, ClickHouseConnection
 from loom.core.errors import InvalidUse
 from loom.core.model.redaction import Dsn, Secret
+from loom.etl.declarative.target._clickhouse import ClickHouseTableSpec
+from loom.etl.engines.polars.targets._clickhouse import ClickHouseTargetWriter
 from tests.helpers.aws import OTHER_REGION
 
 _CONNECTION = ClickHouseConnection(
@@ -37,12 +40,14 @@ def _driver_options(recorder: MagicMock) -> dict[str, Any]:
 
 
 class TestETLContextClients:
+    @staticmethod
+    def _write_one_row(writer: ClickHouseTargetWriter) -> None:
+        writer.write(pl.DataFrame({"id": [1]}), ClickHouseTableSpec(table="t"), None)
+
     def test_the_etl_target_hands_credentials_and_bounds_to_the_driver(
         self, get_client: MagicMock
     ) -> None:
-        from loom.etl.engines.polars.targets._clickhouse import ClickHouseTargetWriter
-
-        ClickHouseTargetWriter(connection=_CONNECTION)
+        self._write_one_row(ClickHouseTargetWriter(connection=_CONNECTION))
 
         assert _driver_options(get_client) == {
             "dsn": "clickhouse://h:8123/db",
@@ -69,9 +74,7 @@ class TestETLContextClients:
         assert (source["username"], source["password"]) == ("etl", "pw")
 
     def test_a_bare_dsn_is_a_connection_holding_only_that_dsn(self, get_client: MagicMock) -> None:
-        from loom.etl.engines.polars.targets._clickhouse import ClickHouseTargetWriter
-
-        ClickHouseTargetWriter("clickhouse://h:8123/db")
+        self._write_one_row(ClickHouseTargetWriter("clickhouse://h:8123/db"))
 
         assert _driver_options(get_client) == {"dsn": "clickhouse://h:8123/db"}
 
@@ -90,14 +93,13 @@ class TestETLContextClients:
         from loom.etl.engines.polars.sources._clickhouse import ClickHouseSourceReader
         from loom.etl.engines.polars.targets._clickhouse import (
             ClickHouseClientExecutor,
-            ClickHouseTargetWriter,
         )
 
         reader, executor = ClickHouseSourceReader(), ClickHouseClientExecutor()
         spec = FromClickHouse("t").unbounded()._to_spec("t")
         first_use: dict[str, Callable[[], object]] = {
             "ClickHouseSourceReader": lambda: reader.read(spec, None),
-            "ClickHouseTargetWriter": ClickHouseTargetWriter,
+            "ClickHouseTargetWriter": lambda: self._write_one_row(ClickHouseTargetWriter()),
             "ClickHouseClientExecutor": lambda: executor.command(lambda _client: None),
         }
 

@@ -22,14 +22,21 @@ import polars as pl  # noqa: E402 — import after importorskip guard
 from deltalake import write_deltalake  # noqa: E402
 
 from loom.connections.aws import AwsClients  # noqa: E402
-from loom.core.connections import AwsClientConfig, ClickHouseConnection  # noqa: E402
+from loom.core.connections import (  # noqa: E402
+    AwsClientConfig,
+    ClickHouseConnection,
+    MongoConnection,
+)
 from loom.core.model.redaction import Dsn  # noqa: E402
 from loom.etl.declarative.expr._refs import TableRef  # noqa: E402
 from loom.etl.declarative.source import JsonColumnSpec, SourceSpec  # noqa: E402
 from loom.etl.declarative.target import TargetSpec  # noqa: E402
 from loom.etl.declarative.target._table import ReplaceSpec  # noqa: E402
 from loom.etl.engines._store_connectors import StoreConnectors  # noqa: E402
-from loom.etl.engines.polars._connectors import DynamoDBConnector  # noqa: E402
+from loom.etl.engines.polars._connectors import (  # noqa: E402
+    DynamoDBConnector,
+    MongoConnector,
+)
 from loom.etl.engines.polars._declared_read import PolarsDeclaredRead  # noqa: E402
 from loom.etl.engines.polars.engine import PolarsETLEngine  # noqa: E402
 from loom.etl.ports import TargetWriter  # noqa: E402
@@ -44,6 +51,7 @@ from loom.etl.testing import InMemoryCatalog  # noqa: E402
 from loom.testing import make  # noqa: E402
 from tests.unit.etl.engines.doubles import StubConnector, table_path  # noqa: E402
 from tests.unit.etl.engines.stored_polars_types import polars_to_frame_type  # noqa: E402
+from tests.unit.etl.engines.test_polars.sources._doubles import FakeMongoClient  # noqa: E402
 
 
 @pytest.fixture
@@ -210,7 +218,6 @@ class RecordingAwsClients(AwsClients):
         self.requests: list[str] = []
 
     def client(self, service: str, config: AwsClientConfig) -> Any:
-        time.sleep(0.05)
         self.requests.append(service)
         return object()
 
@@ -224,6 +231,29 @@ def aws_clients() -> RecordingAwsClients:
     return RecordingAwsClients()
 
 
+class RecordingMongo:
+    """A ``pymongo.MongoClient`` that counts the clients it opens."""
+
+    def __init__(self) -> None:
+        self.opened = 0
+
+    def __call__(self, **options: Any) -> FakeMongoClient:
+        time.sleep(0.05)
+        self.opened += 1
+        return FakeMongoClient({})
+
+    def connector(self) -> MongoConnector:
+        """A MongoDB connector of a configured ``storage.mongo``."""
+        return MongoConnector(MongoConnection(url=Dsn("mongodb://host:27017"), database="app"))
+
+
+@pytest.fixture
+def mongo(monkeypatch: pytest.MonkeyPatch) -> RecordingMongo:
+    recording = RecordingMongo()
+    monkeypatch.setattr("loom.connections.mongo.client.MongoClient", recording)
+    return recording
+
+
 class RecordingClickHouse:
     """A ``clickhouse_connect.get_client`` that counts the clients it opens."""
 
@@ -231,9 +261,12 @@ class RecordingClickHouse:
         self._root = root
         self.opened = 0
 
-    def __call__(self, **options: Any) -> object:
+    def __call__(self, **options: Any) -> RecordingClickHouse:
         self.opened += 1
-        return object()
+        return self
+
+    def insert(self, table: str, data: list[Any], **options: Any) -> None:
+        """Accept the rows and keep none."""
 
     def run_writer(self) -> TargetWriter:
         """The writer of a Polars run that configures ``storage.clickhouse``."""

@@ -11,11 +11,12 @@ from typing import Any
 
 import polars as pl
 
-from loom.core.errors import InvalidUse
+from loom.core.connections import MongoConnection
 from loom.core.log_names import LogField
 from loom.core.observability.span import elapsed_ms
 from loom.etl.declarative.source._from_mongo import FromMongo
 from loom.etl.declarative.source._specs import MongoSourceSpec
+from loom.etl.engines.polars._mongo_connection import MongoAccess
 from loom.etl.engines.polars.sources._mongo_batch import (
     DocumentReadSchema,
     InferredReadSchema,
@@ -41,28 +42,25 @@ class MongoSourceReader:
     opens a fresh cursor on each ``.collect()``.
 
     Args:
-        client:   pymongo ``MongoClient`` (or compatible).
-        database: MongoDB database name.
+        client:     pymongo ``MongoClient`` (or compatible).  Takes precedence over
+                    *connection*.
+        database:   Database read through *client*.
+        connection: The ``storage.mongo`` connection; its client opens on the first read.
     """
 
     def __init__(
         self,
         client: Any = None,
         database: str = "",
+        *,
+        connection: MongoConnection | None = None,
     ) -> None:
-        self._client = client
-        self._database = database
+        self._access = MongoAccess(connection, client, database, owner="MongoSourceReader")
 
     def read(self, spec: Any, params_instance: Any, /) -> pl.LazyFrame:
         from polars.io.plugins import register_io_source
 
-        if self._client is None:
-            raise InvalidUse(
-                "MongoSourceReader: no client configured. "
-                "Configure storage.mongo, or pass a pymongo MongoClient and database name."
-            )
-
-        collection = self._client[self._database][spec.collection]
+        collection = self._access.database()[spec.collection]
         filter_dict = (
             MongoPredicateDialect(params_instance).render(spec.filter) if spec.filter else {}
         )

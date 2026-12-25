@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import Counter
 from typing import TYPE_CHECKING, Any
 
-from loom.core.errors import InvalidValue
+from loom.core.errors import InvalidUse, InvalidValue
 from loom.etl.declarative.source import SourceSpec
 from loom.etl.declarative.target import TargetSpec
 from loom.etl.ports import StoreConnector, TargetWriter
@@ -59,9 +59,11 @@ class StoreConnectors(TargetWriter):
         Raises:
             InvalidUse: When the store is read-only or not configured.
         """
-        self.of(spec).writer().write(
-            frame, spec, params_instance, streaming=streaming, write_ctx=write_ctx
-        )
+        connector = self.of(spec)
+        writer = connector.writer
+        if writer is None:
+            raise InvalidUse(f"The {connector.backend} store is read-only.")
+        writer.write(frame, spec, params_instance, streaming=streaming, write_ctx=write_ctx)
 
 
 __all__ = ["StoreConnectors"]

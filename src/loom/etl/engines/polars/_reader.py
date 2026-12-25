@@ -30,7 +30,7 @@ class PolarsSourceReader(SourceReader):
         """Read source spec and return lazy frame."""
         if isinstance(spec, FileSourceSpec):
             return self._files.read(spec, params_instance)
-        frame: pl.LazyFrame = self._connectors.of(spec).reader().read(spec, params_instance)
+        frame: pl.LazyFrame = self._connectors.of(spec).reader.read(spec, params_instance)
         return frame
 
     def read_streaming(self, spec: SourceSpec, params_instance: Any, /) -> pl.LazyFrame:
@@ -46,7 +46,7 @@ class PolarsSourceReader(SourceReader):
         Raises:
             InvalidType: When the store of *spec* cannot stream.
         """
-        reader = self._connectors.of(spec).streaming_reader()
+        reader = self._connectors.of(spec).streaming_reader
         if reader is None:
             raise InvalidType(
                 f"PolarsSourceReader does not support streaming for source kind {spec.kind!r}."

@@ -250,9 +250,11 @@ class StubConnector(StoreConnector):
         self.reads: list[tuple[Any, Any]] = []
         self.writes: list[tuple[Any, ...]] = []
 
+    @property
     def reader(self) -> SourceReader:
         return self
 
+    @property
     def writer(self) -> TargetWriter:
         return self
 

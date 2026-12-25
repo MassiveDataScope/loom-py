@@ -23,23 +23,22 @@ class ClickHouseTargetWriter:
     """Writes a Polars DataFrame to ClickHouse via clickhouse-connect.
 
     Uses the native HTTP/2 columnar insert protocol — no SQLAlchemy required.
+    The client opens at the first write that has rows.
 
     Args:
         url:        ClickHouse DSN, e.g. ``clickhouse://host:8123/default``; a
                     shortcut for ``connection=ClickHouseConnection(url=url)``.
         connection: The ``storage.clickhouse`` connection: DSN, credentials and
-                    bounds.  Exactly one of *url* and *connection* is given.
+                    bounds.  Mutually exclusive with *url*.
 
     Raises:
-        ImportError: If ``clickhouse-connect`` is not installed.
         InvalidValue: When both *url* and *connection* are given.
-        InvalidUse: When neither is given.
     """
 
     def __init__(
         self, url: str | None = None, *, connection: ClickHouseConnection | None = None
     ) -> None:
-        self._client = ClickHouseAccess(url, connection, owner="ClickHouseTargetWriter").open()
+        self._access = ClickHouseAccess(url, connection, owner="ClickHouseTargetWriter")
 
     def write(
         self,
@@ -66,6 +65,10 @@ class ClickHouseTargetWriter:
                        before the network call.
             write_ctx: Execution context for audit-column injection (unused
                        in ClickHouse targets).
+
+        Raises:
+            InvalidUse: When a frame with rows arrives and no connection was given.
+            MissingExtraError: When ``clickhouse-connect`` is not installed.
         """
         if isinstance(spec, ClientSpec):
             raise InternalError(
@@ -89,9 +92,10 @@ class ClickHouseTargetWriter:
             return
 
         qualified = f"{spec.database}.{spec.table}" if spec.database else spec.table
+        client = self._access.open()
 
         if spec.write_mode == "replace":
-            self._client.command(f"TRUNCATE TABLE IF EXISTS {qualified}")
+            client.command(f"TRUNCATE TABLE IF EXISTS {qualified}")
             _log.debug(ETLEvent.CLICKHOUSE_TABLE_TRUNCATED, extra={ETLKey.TABLE: qualified})
 
         column_names = df.columns
@@ -103,7 +107,7 @@ class ClickHouseTargetWriter:
                 ETLKey.TABLE: qualified,
             },
         )
-        self._client.insert(
+        client.insert(
             qualified,
             data,
             column_names=column_names,

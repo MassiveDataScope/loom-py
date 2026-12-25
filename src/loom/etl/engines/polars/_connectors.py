@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import threading
-from collections.abc import Callable
 from functools import partial
 
 from loom.connections.aws import AwsClients, aws_island
@@ -16,21 +14,6 @@ from loom.etl.engines.polars.sources._dynamodb import DynamoDBSourceReader
 from loom.etl.engines.polars.sources._mongo import MongoSourceReader
 from loom.etl.engines.polars.targets._clickhouse import ClickHouseTargetWriter
 from loom.etl.ports import SourceReader, StoreConnector, StreamingSourceReader, TargetWriter
-
-
-class _OnFirstUse[BuiltT]:
-    """One object, built by the first caller and shared by every thread."""
-
-    def __init__(self, build: Callable[[], BuiltT]) -> None:
-        self._build = build
-        self._built: BuiltT | None = None
-        self._lock = threading.Lock()
-
-    def get(self) -> BuiltT:
-        with self._lock:
-            if self._built is None:
-                self._built = self._build()
-            return self._built
 
 
 class DeltaConnector(StoreConnector):
@@ -47,9 +30,11 @@ class DeltaConnector(StoreConnector):
         self._reader = reader
         self._writer = writer
 
+    @property
     def reader(self) -> SourceReader:
         return self._reader
 
+    @property
     def writer(self) -> TargetWriter:
         return self._writer
 
@@ -70,16 +55,19 @@ class ClickHouseConnector(StoreConnector):
         if connection is not None:
             clickhouse_island()
         self._reader = ClickHouseSourceReader(connection=connection)
-        self._writer = _OnFirstUse(partial(ClickHouseTargetWriter, connection=connection))
+        self._writer = ClickHouseTargetWriter(connection=connection)
 
+    @property
     def reader(self) -> SourceReader:
         return self._reader
 
+    @property
     def streaming_reader(self) -> StreamingSourceReader:
         return self._reader
 
+    @property
     def writer(self) -> TargetWriter:
-        return self._writer.get()
+        return self._writer
 
 
 class MongoConnector(StoreConnector):
@@ -97,17 +85,11 @@ class MongoConnector(StoreConnector):
     def __init__(self, connection: MongoConnection | None) -> None:
         if connection is not None:
             mongo_island()
-        self._connection = connection
-        self._reader = _OnFirstUse(self._open_reader)
+        self._reader = MongoSourceReader(connection=connection)
 
+    @property
     def reader(self) -> SourceReader:
-        return self._reader.get()
-
-    def _open_reader(self) -> MongoSourceReader:
-        if self._connection is None:
-            return MongoSourceReader()
-        client = mongo_island().build_mongo_client(self._connection)
-        return MongoSourceReader(client, self._connection.database)
+        return self._reader
 
 
 class DynamoDBConnector(StoreConnector):
@@ -124,19 +106,15 @@ class DynamoDBConnector(StoreConnector):
     backend = SourceKind.DYNAMODB
 
     def __init__(self, config: AwsClientConfig | None, clients: AwsClients) -> None:
+        open_client = None
         if config is not None:
             aws_island()
-        self._config = config
-        self._clients = clients
-        self._reader = _OnFirstUse(self._open_reader)
+            open_client = partial(clients.client, "dynamodb", config)
+        self._reader = DynamoDBSourceReader(open_client=open_client)
 
+    @property
     def reader(self) -> SourceReader:
-        return self._reader.get()
-
-    def _open_reader(self) -> DynamoDBSourceReader:
-        if self._config is None:
-            return DynamoDBSourceReader()
-        return DynamoDBSourceReader(self._clients.client("dynamodb", self._config))
+        return self._reader
 
 
 __all__ = ["ClickHouseConnector", "DeltaConnector", "DynamoDBConnector", "MongoConnector"]
