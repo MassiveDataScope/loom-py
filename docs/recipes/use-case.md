@@ -1,12 +1,12 @@
 # Use case recipe
 
-A command, a stored model, two derived fields, two rules and the unit test. Copy
-it, change the names, and replace `tests.docs.examples` with your own package.
+Create an entity, with two derived fields and two rules, and change one that exists,
+with their unit tests. Copy it, change the names, and replace `tests.docs.examples` with your own package.
 loom's tests run this code.
 
 **Needs** the `testing` extra, and `pytest` with `pytest-asyncio`.
 
-**The use case**, for instance `app/bookings.py`:
+**The use cases**, for instance `app/bookings.py`:
 
 ```{literalinclude} ../../tests/docs/examples/bookings.py
 :language: python
@@ -35,6 +35,10 @@ In `tests/conftest.py`:
 
 **What usually goes wrong**
 
+- `LoadById` reads the repository of the model, not `main_repo`. A test registers both,
+  `with_main_repo(bookings).with_deps(Booking, bookings)`, even when they are the same.
+- `LoadById` raises `NotFound` before the rules and `execute` run: over HTTP, a 404. A
+  change the stored state does not allow raises `Conflict`, a 409.
 - The request and the response use camelCase names, `guestName`. A payload may
   also send `guest_name`; a violation names the field as Python does.
 - `Rule.check` takes a function that returns the error, a text or a
@@ -45,7 +49,7 @@ In `tests/conftest.py`:
 - Import what the annotations of `execute` name at module level, not under
   `TYPE_CHECKING`: loom reads them when it runs.
 
-**To go further**: load or check an entity first
+**To go further**: load by another field or check that an entity exists
 ([input markers](../rest/use-case-dsl.md#input-markers)), partial updates
 ([commands](../rest/use-case-dsl.md#commands)) and routes
 ([REST quickstart](../getting-started/rest.md)).

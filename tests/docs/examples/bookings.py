@@ -1,11 +1,12 @@
-"""Book seats for a session."""
+"""Book seats for a session, and change them later."""
 
 from decimal import Decimal
 
 from loom.core.command import Command, Computed
+from loom.core.errors import Conflict, NotFound
 from loom.core.model import BaseModel, ColumnField, Numeric
-from loom.core.stores.repository import Creatable
-from loom.core.use_case import Compute, F, Input, Rule, UseCase
+from loom.core.stores.repository import Creatable, Updatable
+from loom.core.use_case import Compute, F, Input, LoadById, Rule, UseCase
 
 
 class Booking(BaseModel):
@@ -67,3 +68,29 @@ class CreateBookingUseCase(UseCase[Booking, Booking, Creatable[Booking]]):
 
     async def execute(self, command: CreateBooking = Input()) -> Booking:
         return await self.main_repo.create(command)
+
+
+class ChangeSeats(Command, frozen=True):
+    """The new number of seats."""
+
+    seats: int
+
+
+class ChangeSeatsUseCase(UseCase[Booking, Booking, Updatable[Booking]]):
+    """Loads the booking first; one that does not exist is a ``NotFound``."""
+
+    async def execute(
+        self,
+        booking_id: int,
+        command: ChangeSeats = Input(),
+        booking: Booking = LoadById(Booking, by="booking_id"),
+    ) -> Booking:
+        if _has_no_adult(booking.children, command.seats):
+            raise Conflict("the children of the booking need an adult")
+        changed = await self.main_repo.update(
+            booking_id,
+            {"seats": command.seats, "amount": _amount(booking.price, command.seats)},
+        )
+        if changed is None:
+            raise NotFound("Booking", id=booking_id)
+        return changed
