@@ -723,6 +723,9 @@ row = await repo.get_by_id(("run_1", "https://..."))
 - `time_to_live_attribute` names an `int` field holding epoch seconds. loom
   neither fills it nor creates the table: DynamoDB deletes expired items only
   once TTL is enabled on the table for that attribute.
+- [`loom deploy manifest`](../getting-started/deploy-manifest.md) publishes the
+  shape as the store's `table_shape`, for a deployment tool that creates the
+  table.
 
 ## `dynamodb` client
 

@@ -68,7 +68,7 @@ class KeyAttribute:
 
 
 @dataclass(frozen=True, slots=True)
-class _TableShape:
+class TableShape:
     """What the models of one physical table must agree on."""
 
     keys: tuple[KeyAttribute, ...]
@@ -111,8 +111,11 @@ class DynamoDBTable:
         )
 
     @classmethod
-    def require_one_shape(cls, models: Sequence[type]) -> None:
+    def require_one_shape(cls, models: Sequence[type]) -> TableShape | None:
         """Require *models*, which share one physical table, to declare one shape that fits each.
+
+        Returns:
+            That shape; ``None`` when there is no model or none declares a table.
 
         Raises:
             ConfigError: If a declaration does not fit its model, or the models
@@ -125,13 +128,14 @@ class DynamoDBTable:
             raise ConfigError(
                 f"DynamoDB models of one store share one table, so they need one shape: {found}"
             )
+        return shapes[0][1] if shapes else None
 
     @classmethod
-    def _shape_of(cls, model: type) -> _TableShape | None:
+    def _shape_of(cls, model: type) -> TableShape | None:
         table = cls.declared_by(model)
         if table is None:
             return None
-        return _TableShape(table.keys_for(model), table.time_to_live_attribute)
+        return TableShape(table.keys_for(model), table.time_to_live_attribute)
 
     @property
     def key_fields(self) -> tuple[str, ...]:
