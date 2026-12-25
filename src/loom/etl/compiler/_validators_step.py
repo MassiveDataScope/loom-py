@@ -281,7 +281,6 @@ class HistorifyRules:
             )
 
     def _check_partition_scope_in_keys(self) -> None:
-        """Raise if a partition_scope column is not one of the keys."""
         outside_keys = frozenset(self.spec.partition_scope or ()) - frozenset(self.spec.keys)
         if outside_keys:
             raise ETLCompilationError.from_issue(

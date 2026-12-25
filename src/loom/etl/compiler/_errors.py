@@ -299,8 +299,7 @@ class ETLErrorCode(IssueCode):
             "{component}: IntoHistory 'partition_scope' columns {columns} must be in 'keys'. "
             "An entity can move to another partition, and a run reads only the partitions of "
             "the incoming rows, so its earlier rows would stay open. Add a column to 'keys' "
-            "only if it identifies the entity; otherwise remove it from 'partition_scope', "
-            "and the run reads the whole history.",
+            "only if it identifies the entity; otherwise remove it from 'partition_scope'.",
             field="partition_scope",
         ),
     )

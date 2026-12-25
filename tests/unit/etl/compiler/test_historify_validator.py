@@ -232,10 +232,12 @@ class TestHistorifyRulesLogModeParamExpr:
 
 
 class TestHistorifyRulesDeleteMarker:
-    def _spec(self, mode: HistorifyInputMode, delete_marker: str) -> HistorifySpec:
+    def _spec(
+        self, mode: HistorifyInputMode, delete_marker: str, keys: tuple[str, ...] = ("id",)
+    ) -> HistorifySpec:
         return HistorifySpec(
             table_ref=TableRef("wh.dim"),
-            keys=("id", "season"),
+            keys=keys,
             track=("status",),
             effective_date="event_date" if mode is HistorifyInputMode.LOG else p.run_date,
             mode=mode,
@@ -244,10 +246,8 @@ class TestHistorifyRulesDeleteMarker:
         )
 
     def test_log_mode_marker_passes(self) -> None:
-        _CONTEXT(
-            source_bindings=(),
-            target_binding=_target(self._spec(HistorifyInputMode.LOG, "is_deleted")),
-        ).check_historify()
+        spec = self._spec(HistorifyInputMode.LOG, "is_deleted", keys=("id", "season"))
+        _CONTEXT(source_bindings=(), target_binding=_target(spec)).check_historify()
 
     def test_snapshot_mode_marker_raises(self) -> None:
         spec = self._spec(HistorifyInputMode.SNAPSHOT, "is_deleted")

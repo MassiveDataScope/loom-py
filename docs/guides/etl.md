@@ -442,7 +442,7 @@ A run with `partition_scope` reads only the partitions of the incoming rows. An
 entity that moved to another partition would keep its earlier rows open, so a
 `partition_scope` column outside `keys` fails at compile time. Add a column to
 `keys` only if it identifies the entity; otherwise remove it from
-`partition_scope`, and the run reads the whole history.
+`partition_scope`.
 
 ### SNAPSHOT mode example
 

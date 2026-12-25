@@ -644,8 +644,8 @@ What the hotfix did where this ADR left a choice, and what it found:
   Where a message showed a sorted list or a repr (`['a', 'b']`,
   `IntoTemp('x')`), the call site passes the formatted text, so messages keep
   their text.
-- ETL: the historify checks get their own codes (open question 4). Since
-  #368 they are `HISTORIFY_KEYS_EMPTY`,
+- ETL: the historify checks get their own codes (open question 4). They
+  are `HISTORIFY_KEYS_EMPTY`,
   `HISTORIFY_KEYS_TRACK_OVERLAP`, `HISTORIFY_EFFECTIVE_DATE_IN_TRACK`,
   `HISTORIFY_BOUNDARY_IN_KEYS`, `HISTORIFY_BOUNDARY_IN_TRACK`,
   `HISTORIFY_LOG_EFFECTIVE_DATE_NOT_COLUMN`,
