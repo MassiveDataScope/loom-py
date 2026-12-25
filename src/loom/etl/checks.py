@@ -36,8 +36,11 @@ def _discovered_pipelines(run: CheckRun) -> tuple[type[ETLPipeline[Any]], ...]:
     A base declares no process and another discovered pipeline extends it.
     """
     found = [cls for cls in run.discovered.classes if issubclass(cls, ETLPipeline)]
-    extended = {base for cls in found for base in cls.__mro__[1:]}
-    return tuple(cls for cls in found if cls.processes or cls not in extended)
+    return tuple(
+        cls
+        for cls in found
+        if cls.processes or not any(issubclass(other, cls) for other in found if other is not cls)
+    )
 
 
 CHECKS: Final = CheckSet(prepare=_discovered_pipelines)

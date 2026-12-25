@@ -117,7 +117,7 @@ pipeline reports its first error. A `storage` section with no pipeline
 discovered is a warning (`loom.etl.W001`).
 
 A pipeline with no `processes` is taken as a shared base, and not compiled, only
-when another pipeline in `app.packages` extends it.
+when another discovered pipeline extends it.
 
 The values of `FromConfig` and the agents of `WithAgent` are validated at
 launch. Neither the check nor the launch looks up whether the tables exist: a
