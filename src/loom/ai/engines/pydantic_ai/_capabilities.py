@@ -121,6 +121,23 @@ class _UsecaseGrant:
         doc = (self.use_case.__doc__ or "").strip()
         return doc.splitlines()[0] if doc else f"Run the '{self.key}' operation."
 
+    def tool(self, context: BuildContext) -> Tool[Any]:
+        """The tool that invokes the use case, behind the call boundary of *context*."""
+
+        async def call(run: RunContext[Any], **arguments: Any) -> ToolReturn:
+            del run
+            require_authenticated(f"tool '{self.tool_name}'")
+            async with capability_call(context, "usecase", self.tool_name):
+                return await guarded(self.tool_name, lambda: self.invoke(arguments), ok_return)
+
+        return Tool.from_schema(
+            call,
+            name=self.tool_name,
+            description=self.description,
+            json_schema=self.schema,
+            takes_ctx=True,
+        )
+
     async def invoke(self, arguments: Mapping[str, Any]) -> object:
         """Invoke the granted use case through the application's invoker, as the identity acting.
 
@@ -161,7 +178,7 @@ class UsecaseTools:
             self._grant(key, use_case, invoker)
             for key, use_case in zip(self.capability.keys, self.capability.use_cases, strict=True)
         )
-        return FunctionToolset([self._tool(grant) for grant in grants])
+        return FunctionToolset([grant.tool(self.context) for grant in grants])
 
     def _grant(
         self, key: str, use_case: type[Compilable], invoker: ApplicationInvoker | None
@@ -185,21 +202,6 @@ class UsecaseTools:
             use_case=use_case,
             execution=execution,
             invoker=invoker,
-        )
-
-    def _tool(self, grant: _UsecaseGrant) -> Tool[Any]:
-        async def call(run: RunContext[Any], **arguments: Any) -> ToolReturn:
-            del run
-            require_authenticated(f"tool '{grant.tool_name}'")
-            async with capability_call(self.context, "usecase", grant.tool_name):
-                return await guarded(grant.tool_name, lambda: grant.invoke(arguments), ok_return)
-
-        return Tool.from_schema(
-            call,
-            name=grant.tool_name,
-            description=grant.description,
-            json_schema=grant.schema,
-            takes_ctx=True,
         )
 
 
@@ -235,15 +237,16 @@ class SqlTools:
         return FunctionToolset([tool])
 
     async def _call(self, run: RunContext[Any], sql: str) -> ToolReturn:
+        name = self.name
         container = bundle_container(run)
-        caller = require_authenticated(f"tool '{self.name}'")
+        caller = require_authenticated(f"tool '{name}'")
         oversized = self._oversized(sql)
         if oversized is not None:
             return oversized
         roles = self.capability.roles_of(caller)
-        async with capability_call(self.context, "sql", self.name):
+        async with capability_call(self.context, "sql", name):
             return await guarded(
-                self.name,
+                name,
                 lambda: self._query(container, sql, roles),
                 lambda result: bounded_return(self.capability, result),
             )
@@ -563,9 +566,9 @@ def build_toolsets(
 
     Args:
         plan: Compiled plan whose capabilities carry resolved handles.
-        container: Application container; a ``python`` factory receives it on
-            its context here, at build time, and every other toolset resolves
-            through the per-invocation bundle instead.
+        container: Application container: the invoker of the ``usecase`` tools and what
+            a ``python`` factory reaches come from it, at build time. An ``sql`` tool
+            resolves its service through the per-invocation bundle instead.
         mcp: The worker's MCP toolsets. Passing the *same* store for every plan
             is what makes an ``mcp`` grant reuse the connection the host
             already opened instead of adding one per agent.
