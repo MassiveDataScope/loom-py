@@ -58,7 +58,7 @@ _ROW_SECURITY: Final = "row-level security"
 
 
 class PostgresAccess:
-    """One connection per read of the Postgres store of a section, closed after it.
+    """One connection per transaction on the Postgres store of a section, closed after it.
 
     Args:
         spec: The ``stores.<name>`` section, whose backend is ``sqlalchemy``.
@@ -98,15 +98,12 @@ class PostgresAccess:
         self._conninfo = " ".join(
             f"{key}={self._quoted(value)}" for key, value in parameters.items() if value is not None
         )
-        self._session = [
-            "SET TRANSACTION READ ONLY",
-            "SET LOCAL row_security = off",
-            "SET LOCAL TIME ZONE 'UTC'",
-        ]
+        self._isolation: tuple[str, ...] = ()
         if config.isolation_level is not None:
-            self._session.insert(0, f"SET TRANSACTION ISOLATION LEVEL {config.isolation_level}")
+            self._isolation = (f"SET TRANSACTION ISOLATION LEVEL {config.isolation_level}",)
+        self._settings = ["SET LOCAL row_security = off", "SET LOCAL TIME ZONE 'UTC'"]
         if timeout is not None:
-            self._session.append(f"SET LOCAL statement_timeout = {int(timeout * 1000)}")
+            self._settings.append(f"SET LOCAL statement_timeout = {int(timeout * 1000)}")
 
     @contextmanager
     def read_only(self, table: str) -> Generator[dbapi.Cursor]:
@@ -118,18 +115,41 @@ class PostgresAccess:
         Raises:
             InvalidUse: When a row-level security policy would filter the rows.
         """
+        with self._transaction(table, "SET TRANSACTION READ ONLY") as (_, cursor):
+            yield cursor
+
+    @contextmanager
+    def read_write(self, table: str) -> Generator[dbapi.Cursor]:
+        """Open a connection and a transaction that commits when the block succeeds.
+
+        An error leaves the block without a commit, so the server rolls everything back.
+
+        Args:
+            table: Logical table being written, named by the errors.
+
+        Raises:
+            InvalidUse: When a row-level security policy applies to the role.
+        """
+        with self._transaction(table) as (connection, cursor):
+            yield cursor
+            connection.commit()
+
+    @contextmanager
+    def _transaction(
+        self, table: str, *mode: str
+    ) -> Generator[tuple[dbapi.Connection, dbapi.Cursor]]:
         try:
             with self._island.connect(self._conninfo) as connection, connection.cursor() as cursor:
-                for statement in self._session:
+                for statement in (*self._isolation, *mode, *self._settings):
                     cursor.execute(statement)
-                yield cursor
+                yield connection, cursor
         except self._island.ProgrammingError as exc:
             if exc.sqlstate != _INSUFFICIENT_PRIVILEGE or _ROW_SECURITY not in str(exc):
                 raise
             raise InvalidUse(
                 f"Table {table!r}: a row-level security policy applies to the role of "
-                f"{self._path}, so the read would drop rows and is refused. Read it with a "
-                "role the policy does not apply to."
+                f"{self._path}, so it would not see every row and is refused. Use a role the "
+                "policy does not apply to."
             ) from exc
 
     @staticmethod

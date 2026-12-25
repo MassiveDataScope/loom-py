@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Final, Self, override
+from typing import TYPE_CHECKING, Any, Final, Self, override
 from uuid import UUID
 
 import polars as pl
@@ -23,6 +23,9 @@ from loom.etl.engines.polars._json_decoder import JsonDecoder
 from loom.etl.engines.polars._postgres_connection import PostgresAccess
 from loom.etl.ports import SourceReader
 from loom.etl.schema import ColumnSchema, JsonMismatch, ListType, StructType
+
+if TYPE_CHECKING:
+    from adbc_driver_manager import dbapi
 
 _TEXT_TYPES: Final = frozenset({"text", "varchar", "bpchar"})
 _UUID: Final = "uuid"
@@ -139,6 +142,68 @@ class PostgresPredicateDialect(SqlPredicateDialect):
         return placeholder
 
 
+@dataclass(frozen=True, slots=True)
+class PostgresSelection:
+    """Columns of one table as a read selects them, described by Postgres.
+
+    Args:
+        table: Logical table.
+        columns: The selected columns.
+        types: Postgres type name of every described column.
+    """
+
+    table: str
+    columns: tuple[_PostgresColumn, ...]
+    types: Mapping[str, str]
+
+    @classmethod
+    def describe(
+        cls,
+        cursor: dbapi.Cursor,
+        table: str,
+        names: Sequence[str],
+        filtered: Iterable[str] = (),
+    ) -> Self:
+        """Describe *names* of *table*, or every column, without reading rows.
+
+        Args:
+            cursor: Cursor of the transaction.
+            table: Logical table.
+            names: Columns to select; empty selects every column.
+            filtered: Columns a predicate names, described and not selected.
+        """
+        described_columns = dict.fromkeys((*names, *filtered)) if names else ()
+        described = ", ".join(map(PostgresPredicateDialect.quote_identifier, described_columns))
+        schema = cursor.adbc_execute_schema(
+            f"SELECT {described or '*'} FROM {PostgresPredicateDialect.quote_identifier(table)}"  # noqa: S608
+        )
+        columns = {field.name: _PostgresColumn.from_field(field) for field in schema}
+        return cls(
+            table=table,
+            columns=tuple(columns[name] for name in names or columns),
+            types={name: column.type_name for name, column in columns.items()},
+        )
+
+    @property
+    def query(self) -> str:
+        """The ``SELECT`` of the columns.
+
+        Raises:
+            InvalidType: When a column is an ``interval``.
+        """
+        projection = ", ".join(column.selected(self.table) for column in self.columns)
+        quoted = PostgresPredicateDialect.quote_identifier(self.table)
+        return f"SELECT {projection} FROM {quoted}"  # noqa: S608
+
+    def frame(self, rows: pa.Table) -> pl.DataFrame:
+        """The fetched *rows* in the dtypes the table is read with."""
+        return pl.DataFrame(rows).with_columns(
+            pl.col(column.name).cast(column.decimal)
+            for column in self.columns
+            if column.decimal is not None
+        )
+
+
 class PostgresTableReader(SourceReader):
     """Read the tables of one Postgres store in Arrow, filtering and projecting in Postgres.
 
@@ -172,7 +237,6 @@ class PostgresTableReader(SourceReader):
 
     def _fetch(self, spec: TableSourceSpec, params_instance: Any) -> pl.DataFrame:
         table = spec.table_ref.ref
-        quoted_table = PostgresPredicateDialect.quote_identifier(table)
         names = spec.columns or tuple(column.name for column in spec.full_schema)
         filtered = PredicateRefs(spec.predicates).columns
         if nested := [name for name in filtered if "." in name]:
@@ -180,28 +244,14 @@ class PostgresTableReader(SourceReader):
                 f"Table {table!r}: where() names the nested field {nested[0]!r}, which is "
                 "not filtered in Postgres; filter it in the step"
             )
-        described_columns = dict.fromkeys((*names, *filtered)) if names else ()
-        described = ", ".join(map(PostgresPredicateDialect.quote_identifier, described_columns))
         with self._access.read_only(table) as cursor:
-            schema = cursor.adbc_execute_schema(
-                f"SELECT {described or '*'} FROM {quoted_table}"  # noqa: S608
-            )
-            columns = {field.name: _PostgresColumn.from_field(field) for field in schema}
-            selected = [columns[name] for name in names or columns]
-            dialect = PostgresPredicateDialect(
-                params_instance, {name: column.type_name for name, column in columns.items()}
-            )
-            projection = ", ".join(column.selected(table) for column in selected)
-            query = f"SELECT {projection} FROM {quoted_table}"  # noqa: S608
+            selection = PostgresSelection.describe(cursor, table, names, filtered)
+            dialect = PostgresPredicateDialect(params_instance, selection.types)
+            query = selection.query
             if predicates := [dialect.render(predicate) for predicate in spec.predicates]:
                 query += " WHERE " + " AND ".join(f"({predicate})" for predicate in predicates)
             cursor.execute(query, parameters=dialect.parameters or None)
-            frame = pl.DataFrame(cursor.fetch_arrow_table())
-        return frame.with_columns(
-            pl.col(column.name).cast(column.decimal)
-            for column in selected
-            if column.decimal is not None
-        )
+            return selection.frame(cursor.fetch_arrow_table())
 
     @staticmethod
     def _decode_nested(frame: pl.DataFrame, schema: tuple[ColumnSchema, ...]) -> pl.DataFrame:
@@ -214,4 +264,4 @@ class PostgresTableReader(SourceReader):
         )
 
 
-__all__ = ["PostgresPredicateDialect", "PostgresTableReader"]
+__all__ = ["PostgresPredicateDialect", "PostgresSelection", "PostgresTableReader"]

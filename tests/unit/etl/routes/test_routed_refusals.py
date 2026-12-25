@@ -11,8 +11,9 @@ import pytest
 
 from loom.core.config import ConfigContext
 from loom.core.discovery.base import AppComponents
-from loom.core.model import BaseModel, ColumnField, RowScoped, ScopedField
+from loom.core.model import Audited, BaseModel, ColumnField, RowScoped, ScopedField
 from loom.core.model.types import String
+from loom.core.schema import SchemaMode
 from loom.etl.checks import CHECKS
 from loom.etl.compiler import ETLCompilationError, ETLCompiler
 from loom.etl.declarative.source import FromTable
@@ -95,6 +96,55 @@ class _ReadDoubled(_Read):
 
 class _WriteMongo(_Write):
     target = IntoTable(_Incidence).append()
+
+
+class _AuditedOrder(BaseModel, Audited):
+    __tablename__ = "shop.order"
+    id: Annotated[int, ColumnField(primary_key=True)]
+
+
+class _Upsert(_Write):
+    target = IntoTable("shop.order").upsert(keys=("id",), delete_flag="gone")
+
+
+class _UpsertByDay(_Write):
+    target = IntoTable("shop.order").upsert(keys=("id",), partitions=("day",))
+
+
+class _UpsertEvolving(_Write):
+    target = IntoTable("shop.order").upsert(keys=("id",), schema_mode=SchemaMode.EVOLVE)
+
+
+class _UpsertOverwriting(_Write):
+    target = IntoTable("shop.order").upsert(keys=("id",), schema_mode=SchemaMode.OVERWRITE)
+
+
+class _UpsertAudited(_Write):
+    target = IntoTable(_AuditedOrder).upsert(keys=("id",))
+
+
+class TestUpsertOptions:
+    def test_a_postgres_route_accepts_an_upsert(self, routed: TableRouting) -> None:
+        compiler = ETLCompiler(routing=routed, store_connectors=_POLARS)
+
+        assert compiler.compile_step(_Upsert).name == "_Upsert"
+
+    @pytest.mark.parametrize(
+        ("step", "message"),
+        [
+            pytest.param(_UpsertByDay, "partitions=", id="partitions"),
+            pytest.param(_UpsertEvolving, "schema_mode=EVOLVE", id="evolve"),
+            pytest.param(_UpsertOverwriting, "schema_mode=OVERWRITE", id="overwrite"),
+            pytest.param(_UpsertAudited, "_AuditedOrder, which is Audited", id="audited"),
+        ],
+    )
+    def test_a_postgres_route_refuses_it(
+        self, routed: TableRouting, step: type[ETLStep[RunDateIgnoredParams]], message: str
+    ) -> None:
+        compiler = ETLCompiler(routing=routed, store_connectors=_POLARS)
+
+        with pytest.raises(ETLCompilationError, match=f"table 'shop.order'.*{message}"):
+            compiler.compile_step(step)
 
 
 class TestModelDeclarations:

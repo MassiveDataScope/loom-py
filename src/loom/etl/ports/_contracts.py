@@ -31,6 +31,7 @@ from loom.etl.schema._schema import ColumnSchema
 
 if TYPE_CHECKING:
     from loom.core.stores.catalog import StoreSpec
+    from loom.etl.declarative.target._table import TableTargetSpec
     from loom.etl.lineage._config import LineageConfig
     from loom.etl.lineage._records import WriteContext
     from loom.etl.lineage.sinks import LineageWriter
@@ -258,6 +259,17 @@ class StoreConnector(ABC):
                 f"{model.__name__} declares __table__ = {type(declared).__name__}(...), "
                 "which this store does not use"
             )
+
+    @classmethod
+    def check_write(cls, target: TableTargetSpec) -> None:
+        """Refuse a write of an accepted mode that the store cannot do as declared.
+
+        By default every option of an accepted mode is served.
+
+        Raises:
+            ConfigError: When the store cannot do what *target* declares.
+        """
+        del target
 
     @property
     @abstractmethod

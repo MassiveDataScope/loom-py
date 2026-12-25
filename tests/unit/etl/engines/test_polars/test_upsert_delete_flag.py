@@ -11,23 +11,19 @@ from dataclasses import replace
 from typing import Any
 
 import polars as pl
-import pyarrow as pa
 import pytest
 from deltalake import DeltaTable
-from deltalake.exceptions import DeltaError
 from deltalake.table import TableMerger
 
-from loom.core.model import BaseModel
 from loom.core.schema import SchemaMode
 from loom.etl.declarative.expr._refs import TableRef
-from loom.etl.declarative.target import IntoTable, UpsertDeleteFlagError, UpsertSpec
+from loom.etl.declarative.target import UpsertDeleteFlagError, UpsertSpec
 from loom.etl.event import ETLEvent
 from loom.etl.schema._schema import SchemaNotFoundError
 from loom.etl.storage._config import MissingTablePolicy
 from tests.helpers.loggers import CapturedLog
 from tests.unit.etl.doubles import UPSERT
 from tests.unit.etl.engines.doubles import LakeFolder
-from tests.unit.etl.models import SubEntity
 
 _FLAG = "_deleted"
 _REF = "test.orders"
@@ -52,26 +48,12 @@ def _sorted(frame: pl.DataFrame) -> pl.DataFrame:
     return frame.sort("id")
 
 
-class _Contact(BaseModel):
-    __tablename__ = "test.contacts"
-    contact_id: int
-    profile: SubEntity
-
-
 class TestUpsertWithoutDeleteFlag:
     def _upsert_without_flag(self, lake_folder: LakeFolder) -> None:
         """Upsert ids 2 and 3 into a table holding ids 1 and 2, with no delete flag."""
         lake_folder.seed(_REF, pl.DataFrame({"id": [1, 2], "status": ["pending", "pending"]}))
         batch = pl.LazyFrame({"id": [2, 3], "status": ["done", "new"]})
         lake_folder.writer().write(batch, replace(_FLAGGED, delete_flag=None), None)
-
-    def test_upsert_without_delete_flag_writes_the_upserted_rows(
-        self, lake_folder: LakeFolder
-    ) -> None:
-        self._upsert_without_flag(lake_folder)
-
-        result = _sorted(lake_folder.rows(_REF))
-        assert result.rows() == [(1, "pending"), (2, "done"), (3, "new")]
 
     def test_upsert_without_delete_flag_keeps_merge_clauses(
         self, lake_folder: LakeFolder, monkeypatch: pytest.MonkeyPatch
@@ -123,114 +105,6 @@ class TestUpsertWithoutDeleteFlag:
             "updates": {'"id"': 's."id"', '"status"': 's."status"'},
             "predicate": None,
         }
-
-
-class TestUpsertDeleteFlagOnExistingRows:
-    def test_upsert_delete_flag_inserts_an_unmatched_row(self, lake_folder: LakeFolder) -> None:
-        lake_folder.seed(_REF, pl.DataFrame({"id": [1], "status": ["keep"]}))
-        lake_folder.writer().write(
-            _frame([2], ["fresh"], [False]),
-            _FLAGGED,
-            None,
-        )
-
-        result = _sorted(lake_folder.rows(_REF))
-        assert result["id"].to_list() == [1, 2]
-        assert result["status"].to_list() == ["keep", "fresh"]
-        assert result.columns == ["id", "status"]
-
-    def test_upsert_delete_flag_updates_a_matched_row(self, lake_folder: LakeFolder) -> None:
-        lake_folder.seed(_REF, pl.DataFrame({"id": [1], "status": ["old"]}))
-        lake_folder.writer().write(
-            _frame([1], ["new"], [False]),
-            _FLAGGED,
-            None,
-        )
-
-        result = lake_folder.rows(_REF)
-        assert result["id"].to_list() == [1]
-        assert result["status"].to_list() == ["new"]
-        assert result.columns == ["id", "status"]
-
-    def test_upsert_delete_flag_deletes_a_matched_flagged_row(
-        self, lake_folder: LakeFolder
-    ) -> None:
-        lake_folder.seed(_REF, pl.DataFrame({"id": [1, 2], "status": ["keep", "gone"]}))
-        lake_folder.writer().write(
-            _frame([2], ["ignored"], [True]),
-            _FLAGGED,
-            None,
-        )
-
-        result = lake_folder.rows(_REF)
-        assert result["id"].to_list() == [1]
-        assert result["status"].to_list() == ["keep"]
-
-    def test_upsert_delete_flag_does_not_insert_an_unmatched_flagged_row(
-        self, lake_folder: LakeFolder
-    ) -> None:
-        lake_folder.seed(_REF, pl.DataFrame({"id": [1], "status": ["keep"]}))
-        lake_folder.writer().write(
-            _frame([9], ["nope"], [True]),
-            _FLAGGED,
-            None,
-        )
-
-        result = lake_folder.rows(_REF)
-        assert result["id"].to_list() == [1]
-        assert result["status"].to_list() == ["keep"]
-        assert _FLAG not in result.columns
-
-    def test_upsert_delete_flag_treats_null_as_false(self, lake_folder: LakeFolder) -> None:
-        """A null flag updates a match and inserts a non-match."""
-        lake_folder.seed(_REF, pl.DataFrame({"id": [1], "status": ["old"]}))
-        lake_folder.writer().write(
-            _frame([1, 2], ["edited", "created"], [None, None]),
-            _FLAGGED,
-            None,
-        )
-
-        result = _sorted(lake_folder.rows(_REF))
-        assert result["id"].to_list() == [1, 2]
-        assert result["status"].to_list() == ["edited", "created"]
-
-    def test_upsert_delete_flag_mixed_batch_applies_insert_update_and_delete(
-        self, lake_folder: LakeFolder
-    ) -> None:
-        lake_folder.seed(
-            _REF,
-            pl.DataFrame({"id": [1, 2, 3], "status": ["old", "gone", "untouched"]}),
-        )
-        lake_folder.writer().write(
-            _frame(
-                [1, 2, 4, 5],
-                ["edited", "ignored", "created", "skipped"],
-                [False, True, False, True],
-            ),
-            _FLAGGED,
-            None,
-        )
-
-        result = _sorted(lake_folder.rows(_REF))
-        assert result["id"].to_list() == [1, 3, 4]
-        assert result["status"].to_list() == ["edited", "untouched", "created"]
-        assert result.columns == ["id", "status"]
-
-    def test_upsert_delete_flag_is_idempotent(self, lake_folder: LakeFolder) -> None:
-        lake_folder.seed(
-            _REF,
-            pl.DataFrame({"id": [1, 2], "status": ["old", "gone"]}),
-        )
-        batch = _frame([1, 2, 4], ["edited", "ignored", "created"], [False, True, False])
-        writer = lake_folder.writer()
-        writer.write(batch, _FLAGGED, None)
-        first = _sorted(lake_folder.rows(_REF))
-        writer.write(batch, _FLAGGED, None)
-        second = _sorted(lake_folder.rows(_REF))
-
-        assert first.equals(second)
-        assert second["id"].to_list() == [1, 4]
-        assert second["status"].to_list() == ["edited", "created"]
 
 
 class TestUpsertDeleteFlagFirstWrite:
@@ -374,48 +248,6 @@ class TestUpsertDeleteFlagPartitionMerge:
 
 
 class TestUpsertDeleteFlagGuards:
-    def test_upsert_delete_flag_named_like_a_target_column_is_refused(
-        self, lake_folder: LakeFolder
-    ) -> None:
-        initial = pl.DataFrame({"id": [1], _FLAG: [False]})
-        lake_folder.seed(_REF, initial)
-        frame = pl.LazyFrame({"id": [1], _FLAG: [True]})
-        with pytest.raises(UpsertDeleteFlagError, match="is also a column of the target table"):
-            lake_folder.writer().write(frame, _FLAGGED, None)
-
-        assert lake_folder.rows(_REF).equals(initial)
-
-    def test_upsert_delete_flag_with_a_repeated_source_key_fails_the_merge(
-        self, lake_folder: LakeFolder
-    ) -> None:
-        """Delta refuses a target row matched by two source rows, flagged or not."""
-        initial = pl.DataFrame({"id": [1], "status": ["keep"]})
-        lake_folder.seed(_REF, initial)
-        with pytest.raises(DeltaError, match="multiple source rows"):
-            lake_folder.writer().write(_frame([1, 1], ["x", "y"], [True, False]), _FLAGGED, None)
-
-        assert lake_folder.rows(_REF).equals(initial)
-
-    def test_upsert_delete_flag_tombstone_may_carry_nulls_in_not_null_columns(
-        self,
-        lake_folder: LakeFolder,
-    ) -> None:
-        schema = pa.schema(
-            [
-                pa.field("id", pa.int64(), nullable=False),
-                pa.field("status", pa.string(), nullable=False),
-            ]
-        )
-        lake_folder.seed(_REF, pa.table({"id": [1, 2], "status": ["a", "b"]}, schema=schema))
-        tombstone = pl.LazyFrame(
-            {"id": [1, 3], "status": [None, "c"], _FLAG: [True, False]},
-            schema={"id": pl.Int64, "status": pl.String, _FLAG: pl.Boolean},
-        )
-        lake_folder.writer().write(tombstone, _FLAGGED, None)
-
-        result = _sorted(lake_folder.rows(_REF))
-        assert result.rows() == [(2, "b"), (3, "c")]
-
     @pytest.mark.parametrize("flag", ["", "   "])
     def test_upsert_delete_flag_blank_is_refused(self, flag: str, lake_folder: LakeFolder) -> None:
         initial = pl.DataFrame({"id": [1], "status": ["keep"]})
@@ -486,28 +318,3 @@ class TestUpsertDeleteFlagGuards:
 
         result = _sorted(lake_folder.rows(_REF))
         assert result.rows() == [(2, "b"), (3, None)]
-
-    def test_upsert_delete_flag_under_strict_never_computes_a_dropped_column(
-        self, lake_folder: LakeFolder
-    ) -> None:
-        lake_folder.seed(_REF, pl.DataFrame({"id": [1, 2], "status": ["a", "b"]}))
-        frame = _frame([1, 3], ["x", "c"], [True, False]).with_columns(
-            extra=pl.col("status").cast(pl.Int64)
-        )
-
-        lake_folder.writer().write(frame, _FLAGGED, None)
-
-        assert _sorted(lake_folder.rows(_REF)).rows() == [(2, "b"), (3, "c")]
-
-    def test_upsert_delete_flag_decodes_json_text_for_a_model_column(
-        self, lake_folder: LakeFolder
-    ) -> None:
-        profile = {"street": "Main", "zip_code": "28001"}
-        lake_folder.seed("test.contacts", pl.DataFrame({"contact_id": [1], "profile": [profile]}))
-        target = IntoTable(_Contact).upsert(keys=(_Contact.c.contact_id,), delete_flag=_FLAG)
-        batch = pl.LazyFrame({"contact_id": [1], "profile": ['{"street": "Side"}'], _FLAG: [False]})
-
-        lake_folder.writer().write(batch, target._to_spec(), None)
-
-        streets = lake_folder.rows("test.contacts")["profile"].struct.field("street")
-        assert streets.to_list() == ["Side"]

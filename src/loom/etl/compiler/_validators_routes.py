@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from functools import partial
 
 from loom.core.config import ConfigError
 from loom.core.model.introspection import ModelDeclaration
@@ -34,7 +35,7 @@ class RoutedTables:
         Raises:
             ETLCompilationError: A store has no connector in the engine, a model is
                 row-scoped, a model declares a ``__table__`` its store does not use, or
-                a connector does not accept the write of a target.
+                a connector does not accept the write of a target or one of its options.
         """
         for step in steps:
             for binding in step.source_bindings:
@@ -92,14 +93,21 @@ class RoutedTables:
 
     def _check_write(self, step: StepPlan, target: TableTargetSpec) -> None:
         connector = self._connector_of(step, target)
-        if connector is None or self.routing is None or type(target) in connector.write_modes:
+        if connector is None or self.routing is None:
             return
         store = self.routing.stores[target.table_ref.ref]
-        raise ETLCompilationError.from_issue(
-            ETLErrorCode.STORE_WRITE_UNSUPPORTED.issue(
-                component=step.step_type, table_ref=target.table_ref.ref, store=store.key
-            )
+        refused = partial(
+            ETLErrorCode.STORE_WRITE_UNSUPPORTED.issue,
+            component=step.step_type,
+            table_ref=target.table_ref.ref,
+            store=store.key,
         )
+        if type(target) not in connector.write_modes:
+            raise ETLCompilationError.from_issue(refused(reason="this write"))
+        try:
+            connector.check_write(target)
+        except ConfigError as exc:
+            raise ETLCompilationError.from_issue(refused(reason=str(exc))) from exc
 
 
 __all__ = ["RoutedTables"]

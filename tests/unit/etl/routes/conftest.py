@@ -91,6 +91,7 @@ class RecordingIsland:
         self.conninfo = ""
         self.statements: list[str] = []
         self.closed = False
+        self.committed = False
 
     def parse_url(self, url: str) -> URL:
         return make_url(url)
@@ -110,6 +111,9 @@ class RecordingIsland:
 
     def execute(self, statement: str) -> None:
         self.statements.append(statement)
+
+    def commit(self) -> None:
+        self.committed = True
 
 
 @pytest.fixture
