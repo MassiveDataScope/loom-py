@@ -487,6 +487,18 @@ class TestUpsertDeleteFlagGuards:
         result = _sorted(lake_folder.rows(_REF))
         assert result.rows() == [(2, "b"), (3, None)]
 
+    def test_upsert_delete_flag_under_strict_never_computes_a_dropped_column(
+        self, lake_folder: LakeFolder
+    ) -> None:
+        lake_folder.seed(_REF, pl.DataFrame({"id": [1, 2], "status": ["a", "b"]}))
+        frame = _frame([1, 3], ["x", "c"], [True, False]).with_columns(
+            extra=pl.col("status").cast(pl.Int64)
+        )
+
+        lake_folder.writer().write(frame, _FLAGGED, None)
+
+        assert _sorted(lake_folder.rows(_REF)).rows() == [(2, "b"), (3, "c")]
+
     def test_upsert_delete_flag_decodes_json_text_for_a_model_column(
         self, lake_folder: LakeFolder
     ) -> None:

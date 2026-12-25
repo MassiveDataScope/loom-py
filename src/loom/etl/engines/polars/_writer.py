@@ -314,7 +314,7 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
 
         Rows whose flag is true are omitted when the table is created. A null
         flag is false. The source is aligned and collected in one pass, so
-        every flag stays on its row.
+        every flag stays on its row and a column STRICT drops is never computed.
         """
         rows = UpsertRows(frame, spec)
         if not table.exists():
@@ -323,7 +323,7 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
         rows.require_flag_absent_from(table.schema())
         schema = cast(PolarsPhysicalSchema, self._target_schema(frame, table, spec))
         collected = rows.collect_as(schema)
-        PolarsFrameSchema.of(collected).require_storable()
+        PolarsFrameSchema.of(collected.drop(flag)).require_storable()
         self._warn_when_empty(collected, table.ref)
         self._merge(self._prepared_at_latest_commit(table, collected, spec.schema_mode), spec)
 
