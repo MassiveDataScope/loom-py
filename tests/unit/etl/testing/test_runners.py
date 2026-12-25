@@ -99,14 +99,14 @@ class TestPolarsStepRunner:
                 ReplaceWhereSpec(
                     table_ref=TableRef("staging.out"), replace_predicate=_DAY_IS_RUN_DAY
                 ),
-                "day = 7",
+                '"day" = 7',
                 id="where",
             ),
             pytest.param(
                 ReplacePartitionValuesSpec(
                     table_ref=TableRef("staging.out"), values=(("day", params.run_day),)
                 ),
-                "(day = 7)",
+                '("day" = 7)',
                 id="partition-values",
             ),
         ],

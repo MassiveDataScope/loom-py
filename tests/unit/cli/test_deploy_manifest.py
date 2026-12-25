@@ -137,6 +137,51 @@ _RECEIPTS_QUEUE = SetKey(
 )
 
 
+_CARTS_STORE = {"backend": "dynamodb", "table": "shop-carts"}
+_CART_SOURCE = """\
+from loom.core.model import BaseModel, ColumnField
+from loom.stores.dynamodb import DynamoDBTable
+
+
+class Cart(BaseModel):
+    __tablename__ = "manifest_carts"
+    __store__ = "carts"
+    __table__ = DynamoDBTable(
+        partition_key="shop", sort_key="cart", time_to_live_attribute="delete_after"
+    )
+    shop: str = ColumnField(primary_key=True)
+    cart: str = ColumnField(primary_key=True)
+    delete_after: int | None = None
+"""
+_COUNTER_SOURCE = """\
+from loom.core.model import BaseModel, ColumnField
+from loom.stores.dynamodb import DynamoDBTable
+
+
+class Counter(BaseModel):
+    __tablename__ = "manifest_counters"
+    __store__ = "carts"
+    __table__ = DynamoDBTable(partition_key="number")
+    number: int = ColumnField(primary_key=True)
+"""
+_SHAPELESS_SOURCE = """\
+from loom.core.model import BaseModel, ColumnField
+
+
+class Wishlist(BaseModel):
+    __tablename__ = "manifest_wishlists"
+    __store__ = "carts"
+    id: str = ColumnField(primary_key=True)
+"""
+_EVENT_SOURCE = """\
+from loom.core.model import BaseModel, ColumnField
+
+
+class Event(BaseModel):
+    __tablename__ = "manifest_events"
+    __store__ = "events"
+    id: str = ColumnField(primary_key=True)
+"""
 _JWT_SECRET = "app.rest.auth.jwt.secret"
 _STORE_URL = "stores.default.url"
 _PUBLIC_OPENS_THE_STORE = SetKey("services.public.stores", ["default"])
@@ -183,7 +228,7 @@ class TestDeployManifest:
             }
         }
         return {
-            "manifest_version": 4,
+            "manifest_version": 5,
             "environment": "production",
             "code_path": "src",
             "queues": {
@@ -191,8 +236,18 @@ class TestDeployManifest:
                 "jobs": {"url": _QUEUE_URL, "abandoned": "dead_letter", **_UNDECLARED_QUEUE},
             },
             "stores": {
-                "default": {"backend": "sqlalchemy", "table": None, "bucket": None},
-                "reports": {"backend": "none", "table": None, "bucket": None},
+                "default": {
+                    "backend": "sqlalchemy",
+                    "table": None,
+                    "bucket": None,
+                    "table_shape": None,
+                },
+                "reports": {
+                    "backend": "none",
+                    "table": None,
+                    "bucket": None,
+                    "table_shape": None,
+                },
             },
             "services": {
                 "admin": {
@@ -296,8 +351,8 @@ class TestDeployManifest:
         assert result.exit_code == 0, result.stderr
         assert json.loads(result.stdout) == self._expected()
 
-    def test_the_printed_manifest_round_trips(self, project: Project) -> None:
-        result = self._manifest(project())
+    def test_the_printed_manifest_round_trips(self, project: Project, declare: Declare) -> None:
+        result = self._manifest(project(declare("stores.carts", _CARTS_STORE, _COUNTER_SOURCE)))
 
         assert result.exit_code == 0, result.stderr
         manifest = msgspec.json.decode(result.stdout, type=DeployManifest)
@@ -571,9 +626,86 @@ class TestDeployManifest:
         assert result.exit_code == 0, result.stderr
         assert json.loads(result.stdout)["stores"] == {
             **self._expected()["stores"],
-            "carts": {"backend": "dynamodb", "table": "shop-carts", "bucket": None},
-            "raw": {"backend": "s3", "table": None, "bucket": "shop-raw"},
+            "carts": {**_CARTS_STORE, "bucket": None, "table_shape": None},
+            "raw": {"backend": "s3", "table": None, "bucket": "shop-raw", "table_shape": None},
         }
+
+    @pytest.mark.parametrize(
+        ("source", "shape"),
+        [
+            pytest.param(
+                _CART_SOURCE,
+                {
+                    "hash_key": "pk",
+                    "range_key": "sk",
+                    "attributes": [{"name": "pk", "type": "S"}, {"name": "sk", "type": "S"}],
+                    "ttl": {"attribute_name": "delete_after", "enabled": True},
+                },
+                id="composite-key-with-ttl",
+            ),
+            pytest.param(
+                _COUNTER_SOURCE,
+                {"hash_key": "pk", "attributes": [{"name": "pk", "type": "N"}]},
+                id="numeric-partition-key-only",
+            ),
+            pytest.param(_SHAPELESS_SOURCE, None, id="no-declared-shape"),
+        ],
+    )
+    def test_the_manifest_publishes_the_table_shape_of_a_dynamodb_store(
+        self, project: Project, declare: Declare, source: str, shape: dict[str, Any] | None
+    ) -> None:
+        result = self._manifest(project(declare("stores.carts", _CARTS_STORE, source)))
+
+        assert result.exit_code == 0, result.stderr
+        assert json.loads(result.stdout)["stores"]["carts"]["table_shape"] == shape
+
+    def test_a_model_only_a_yaml_route_brings_publishes_its_table_shape(
+        self, project: Project, declare: Declare
+    ) -> None:
+        route = {"use_case": "PACKAGE_outside:ReadLedger", "method": "GET", "path": ""}
+        ledgers = declare("app.rest.interfaces.ledgers", {"prefix": "/l", "routes": [route]}, "")
+
+        result = self._manifest(project(ledgers, SetKey("stores.carts", _CARTS_STORE)))
+
+        assert result.exit_code == 0, result.stderr
+        assert json.loads(result.stdout)["stores"]["carts"]["table_shape"] == {
+            "hash_key": "pk",
+            "attributes": [{"name": "pk", "type": "S"}],
+        }
+
+    def test_a_dynamodb_store_leaves_the_other_stores_unresolved(
+        self, project: Project, declare: Declare, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv("SHOP_TRANSACTIONS", raising=False)
+        events = {"backend": "mongo", "transactions": "${oc.env:SHOP_TRANSACTIONS}"}
+        mongo = declare("stores.events", events, _EVENT_SOURCE)
+
+        result = self._manifest(project(mongo, SetKey("stores.carts", _CARTS_STORE)))
+
+        assert result.exit_code == 0, result.stderr
+
+    @pytest.mark.parametrize(
+        ("source", "message"),
+        [
+            pytest.param(
+                _CART_SOURCE + _SHAPELESS_SOURCE,
+                "DynamoDB models of one store share one table, so they need one shape",
+                id="different-shapes",
+            ),
+            pytest.param(
+                _COUNTER_SOURCE.replace('partition_key="number"', 'partition_key="total"'),
+                "they must match, in that order",
+                id="shape-not-fitting-its-model",
+            ),
+        ],
+    )
+    def test_a_table_shape_start_up_refuses_refuses_the_manifest(
+        self, project: Project, declare: Declare, source: str, message: str
+    ) -> None:
+        result = self._manifest(project(declare("stores.carts", _CARTS_STORE, source)))
+
+        assert (result.exit_code, result.stdout) == (1, "")
+        assert message in result.stderr
 
     def test_a_store_backend_given_by_a_placeholder_is_refused_even_when_it_resolves(
         self, project: Project, monkeypatch: pytest.MonkeyPatch

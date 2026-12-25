@@ -3,9 +3,11 @@
 With partition values, the MERGE ON predicate starts with a literal partition filter, and
 partition columns join null-safely so a null partition matches itself::
 
-    ((t.year = 2023 AND t.month = 1) OR (t.year = 2024 AND t.month IS NULL))
-    AND (t.id = s.id AND t.year IS NOT DISTINCT FROM s.year
-         AND t.month IS NOT DISTINCT FROM s.month)
+    ((t."year" = 2023 AND t."month" = 1) OR (t."year" = 2024 AND t."month" IS NULL))
+    AND (t."id" = s."id" AND t."year" IS NOT DISTINCT FROM s."year"
+         AND t."month" IS NOT DISTINCT FROM s."month")
+
+Column names are quoted by the engine's dialect, in the predicates and in both action maps.
 """
 
 from __future__ import annotations
@@ -56,12 +58,15 @@ class MergePlan:
         columns = spec.written_columns(df_columns)
         predicate = cls._predicate(spec, combos, dialect)
         update_set = {
-            column: f"{SOURCE_ALIAS}.{column}" for column in spec.update_columns(df_columns)
+            name: f"{SOURCE_ALIAS}.{name}"
+            for name in map(dialect.quote_identifier, spec.update_columns(df_columns))
         }
-        insert_values = {column: f"{SOURCE_ALIAS}.{column}" for column in columns}
+        insert_values = {
+            name: f"{SOURCE_ALIAS}.{name}" for name in map(dialect.quote_identifier, columns)
+        }
         if spec.delete_flag is None:
             return cls(predicate, update_set, insert_values)
-        delete = f"coalesce({SOURCE_ALIAS}.{spec.delete_flag}, false)"
+        delete = f"coalesce({SOURCE_ALIAS}.{dialect.quote_identifier(spec.delete_flag)}, false)"
         keep = f"NOT {delete}"
         return cls(predicate, update_set, insert_values, delete, keep, keep)
 
@@ -69,10 +74,13 @@ class MergePlan:
     def _predicate(
         spec: MergeSpec, combos: list[dict[str, Any]], dialect: type[SqlPredicateDialect]
     ) -> str:
-        keys = (f"{TARGET_ALIAS}.{column} = {SOURCE_ALIAS}.{column}" for column in spec.keys)
+        keys = (
+            f"{TARGET_ALIAS}.{name} = {SOURCE_ALIAS}.{name}"
+            for name in map(dialect.quote_identifier, spec.keys)
+        )
         partitions = (
-            f"{TARGET_ALIAS}.{column} IS NOT DISTINCT FROM {SOURCE_ALIAS}.{column}"
-            for column in spec.partitions
+            f"{TARGET_ALIAS}.{name} IS NOT DISTINCT FROM {SOURCE_ALIAS}.{name}"
+            for name in map(dialect.quote_identifier, spec.partitions)
         )
         join = " AND ".join((*keys, *partitions))
         if not combos or not spec.partitions:

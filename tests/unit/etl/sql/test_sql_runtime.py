@@ -65,21 +65,21 @@ class TestSqlPredicateDialect:
             col("country").isin(params.countries)
         )
         sql = SqlPredicateDialect(sql_run_params).render(node)
-        assert sql == "((year = 2024) AND (active = TRUE)) OR (country IN ('ES', 'FR'))"
+        assert sql == '(("year" = 2024) AND ("active" = TRUE)) OR ("country" IN (\'ES\', \'FR\'))'
 
     @pytest.mark.parametrize(
         "node,expected",
         [
-            (col("amount") > 10, "amount > 10"),
-            (col("amount") >= 10, "amount >= 10"),
-            (col("amount") < 10, "amount < 10"),
-            (col("amount") <= 10, "amount <= 10"),
-            (col("status") != "deleted", "status != 'deleted'"),
+            (col("amount") > 10, '"amount" > 10'),
+            (col("amount") >= 10, '"amount" >= 10'),
+            (col("amount") < 10, '"amount" < 10'),
+            (col("amount") <= 10, '"amount" <= 10'),
+            (col("status") != "deleted", "\"status\" != 'deleted'"),
             (
                 col("updated_at") >= datetime(2026, 5, 25, 0, 0, tzinfo=UTC),
-                "updated_at >= '2026-05-25T00:00:00+00:00'",
+                "\"updated_at\" >= '2026-05-25T00:00:00+00:00'",
             ),
-            (~(col("active") == True), "NOT (active = TRUE)"),  # noqa: E712
+            (~(col("active") == True), 'NOT ("active" = TRUE)'),  # noqa: E712
         ],
         ids=["gt", "ge", "lt", "le", "ne", "datetime", "not"],
     )

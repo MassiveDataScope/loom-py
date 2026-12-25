@@ -188,7 +188,7 @@ class TestHistorifyResultWrite:
     def test_existing_table_with_partition_scope_replaces_by_the_scope(self) -> None:
         writer = _HistorifyWriter(exists=True)
         writer.write([1], replace(_DIM_PLAYERS, partition_scope=("season",)), None)
-        predicate = "(season = 1) OR (season = -1) OR (season = 0)"
+        predicate = '("season" = 1) OR ("season" = -1) OR ("season" = 0)'
         assert writer.writes == [("replace_where", [1, -1], predicate, "historify")]
 
     def test_no_rows_read_or_rebuilt_replaces_nothing_and_warns(

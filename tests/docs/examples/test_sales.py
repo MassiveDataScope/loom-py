@@ -35,7 +35,7 @@ class TestSnapshotShops:
         result = runner.run(SnapshotShops, RUN)
 
         assert result.to_polars()["snapshot_date"].to_list() == [MARCH_2]
-        assert runner.resolved_predicate == "(snapshot_date = '2026-03-02')"
+        assert runner.resolved_predicate == "(\"snapshot_date\" = '2026-03-02')"
 
 
 class TestBuildDailySales:

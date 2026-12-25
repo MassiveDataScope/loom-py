@@ -11,6 +11,7 @@ from loom.core.stores.repository import (
     RepositoryBuildContext,
     RepositoryRegistrationModule,
 )
+from loom.stores.dynamodb.table import DynamoDBTable
 
 __all__ = ["DynamoDBRepositoryBuilder"]
 
@@ -56,7 +57,9 @@ class DynamoDBRepositoryBuilder:
     ) -> RepositoryRegistrationModule:
         """Build the DI module for the store's repository bindings.
 
-        A builder already registered for the store takes precedence.
+        A builder already registered for the store takes precedence. Every
+        model the module binds shares one table, so all need one ``__table__``
+        shape.
 
         Args:
             models: Persistible models to register repositories for.
@@ -64,11 +67,17 @@ class DynamoDBRepositoryBuilder:
             repository_type: The default repository class and the family whose
                 registered subclasses use the store's builder by default.
             logical_models: Extra models with explicit repository registrations.
+
+        Raises:
+            ConfigError: If a bound model's ``__table__`` does not fit it, or
+                the bound models differ in shape.
         """
-        return RepositoryRegistrationModule.for_store(
+        module = RepositoryRegistrationModule.for_store(
             models=models,
             explicit_models=logical_models,
             builder=self,
             repository_type=repository_type,
             store=store,
         )
+        DynamoDBTable.require_one_shape([spec.registration.model for spec in module.specs])
+        return module

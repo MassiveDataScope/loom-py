@@ -12,9 +12,11 @@ A ``ServerDefault.NOW`` field left empty on create and a ``ServerOnUpdate.NOW``
 field on every update receive the current UTC time, as in the Mongo repository.
 
 Model-to-table mapping is intentionally simple: every model is stored in the
-single table configured under ``stores.<name>.table``. The item primary
-key attribute is the model's ``primary_key`` field, resolved via
-:func:`loom.core.model.introspection.get_id_attribute`.
+single table configured under ``stores.<name>.table``. The item key is the
+model's single ``primary_key`` field, stored under its own name, unless the
+model declares ``__table__ = DynamoDBTable(...)``: then the key is stored as
+``pk`` and ``sk``, and a composite id is a tuple in key order.
+:class:`~loom.stores.dynamodb.table.KeyLayout` answers both.
 """
 
 from __future__ import annotations
@@ -53,6 +55,7 @@ from loom.core.stores.repository.record import (
 )
 from loom.core.stores.uow.coordinator import Participant
 from loom.core.stores.uow.scope import InvocationScope
+from loom.stores.dynamodb.table import KeyLayout
 
 _CONDITIONAL_CHECK_FAILED = "ConditionalCheckFailedException"
 _CONDITION_FAILED_REASON = "ConditionalCheckFailed"
@@ -89,12 +92,13 @@ class DynamoDBRepository(
             ``transact_write_items`` with the client-shaped ``TableName`` + ``AttributeValue`` API).
         table_name: Name of the DynamoDB table backing this repository.
         model: The Loom struct model this repository is bound to. Its
-            ``primary_key`` field becomes the DynamoDB partition key.
+            ``primary_key`` fields become the DynamoDB key.
         executor: Threads the blocking client calls run on; ``None`` uses the
             event loop's default executor.
 
     Raises:
-        ConfigError: If the model's primary key is composite, or it declares a
+        ConfigError: If the model's primary key is composite and it declares no
+            ``__table__``, its ``__table__`` does not fit it, or it declares a
             business key without deriving its primary key from it.
     """
 
@@ -124,9 +128,7 @@ class DynamoDBRepository(
             model, WriteCapabilities({**CLIENT_FILL_GENERATORS, **generators})
         )
         self._store = ModelDeclaration(model).store
-        self._id_attr = ModelDeclaration(model).single_id_attribute(
-            why_single="the repository keys each item by one partition key"
-        )
+        self._layout = KeyLayout.of(model)
         self._column_fields = frozenset(ModelDeclaration(model).column_fields.keys())
         self._serializer = TypeSerializer()
         self._deserializer = TypeDeserializer()
@@ -147,7 +149,7 @@ class DynamoDBRepository(
         return self._writes.schema.entity_name
 
     async def get_by_id(self, obj_id: IdT, profile: str = "default") -> OutputT | None:
-        """Fetch one entity by its partition key via ``GetItem``."""
+        """Fetch one entity by its key via ``GetItem``."""
         response = await run_in_executor(
             self._executor,
             self._client.get_item,
@@ -186,6 +188,8 @@ class DynamoDBRepository(
                 repeated in *writes*.
         """
         items = [self._stored_values(write) for write in writes]
+        for item in items:
+            self._layout.require_types(item)
         if on_conflict is OnConflict.ERROR:
             self._refuse_repeated_keys(items)
         puts = [self._new_item_put(item) for item in items]
@@ -209,7 +213,7 @@ class DynamoDBRepository(
     async def _apply(self, obj_id: IdT, write: RecordWrite) -> OutputT | None:
         """Update decided attributes, returning the complete item from DynamoDB."""
         changes = self._stored_values(write)
-        names = {"#pk": self._id_attr}
+        names = {"#pk": self._layout.partition_attribute}
         values = {}
         assignments = []
         for index, (name, value) in enumerate(changes.items()):
@@ -235,14 +239,14 @@ class DynamoDBRepository(
         return self._to_output(self._decode_item(response["Attributes"]))
 
     async def delete(self, obj_id: IdT) -> bool:
-        """Delete an item by partition key, returning whether it existed."""
+        """Delete an item by its key, returning whether it existed."""
         try:
             await self._write(
                 self._client.delete_item,
                 TableName=self._table_name,
                 Key=self._encode_key(obj_id),
                 ConditionExpression="attribute_exists(#pk)",
-                ExpressionAttributeNames={"#pk": self._id_attr},
+                ExpressionAttributeNames={"#pk": self._layout.partition_attribute},
             )
         except self._client_error as exc:
             if aws_error_code(exc) == _CONDITIONAL_CHECK_FAILED:
@@ -256,7 +260,7 @@ class DynamoDBRepository(
             "TableName": self._table_name,
             "Item": self._encode_item(item),
             "ConditionExpression": "attribute_not_exists(#pk)",
-            "ExpressionAttributeNames": {"#pk": self._id_attr},
+            "ExpressionAttributeNames": {"#pk": self._layout.partition_attribute},
         }
 
     async def _put_new(self, put: dict[str, Any]) -> None:
@@ -295,16 +299,17 @@ class DynamoDBRepository(
         Raises:
             Conflict: If a key repeats.
         """
-        seen: set[Any] = set()
+        seen: set[tuple[Any, ...]] = set()
         for item in items:
-            key = item.get(self._id_attr)
+            key = self._layout.identity_in(item)
             if key in seen:
                 raise self._conflict()
             seen.add(key)
 
     def _conflict(self) -> Conflict:
-        """The error for an item whose key repeats another's, naming the key field only."""
-        return Conflict(f"{self._model.__name__} with the same {self._id_attr} already exists.")
+        """The error for an item whose key repeats another's, naming the key fields only."""
+        fields = " and ".join(self._layout.key.names)
+        return Conflict(f"{self._model.__name__} with the same {fields} already exists.")
 
     def _check_write(self) -> tuple[InvocationScope | None, Participant | None]:
         """Pass a write through the invocation scope's checkpoint, on the event loop."""
@@ -372,20 +377,27 @@ class DynamoDBRepository(
         return _decimals_to_number(self._deserializer.deserialize(value))
 
     def _encode_item(self, item: dict[str, Any]) -> dict[str, Any]:
-        """Serialize a full item dict to low-level ``AttributeValue`` form."""
-        return {key: self._encode_value(value) for key, value in item.items()}
+        """Serialize a full item, named by field, to stored ``AttributeValue`` form."""
+        stored = self._layout.to_stored(item)
+        return {key: self._encode_value(value) for key, value in stored.items()}
 
     def _decode_item(self, item: dict[str, Any]) -> dict[str, Any]:
-        """Deserialize a full low-level item dict back to plain Python values."""
-        return {key: self._decode_value(value) for key, value in item.items()}
+        """Deserialize a full stored item to plain Python values named by field."""
+        return self._layout.to_fields(
+            {key: self._decode_value(value) for key, value in item.items()}
+        )
 
     def _encode_key(self, obj_id: Any) -> dict[str, Any]:
-        """Build the low-level ``Key`` dict for the partition key.
+        """Build the low-level ``Key`` dict of the item *obj_id* names.
 
-        The key is converted with :func:`msgspec.to_builtins`, as ``create``
-        stores it, so a key such as a ``UUID`` matches its stored form.
+        Raises:
+            InvalidValue: If *obj_id* does not name a key of the model
+                (:meth:`~loom.stores.dynamodb.table.KeyLayout.key_of`).
         """
-        return {self._id_attr: self._encode_value(msgspec.to_builtins(obj_id))}
+        return {
+            attribute: self._encode_value(value)
+            for attribute, value in self._layout.key_of(obj_id).items()
+        }
 
     def _to_dynamodb_numbers(self, value: Any) -> Any:
         """Convert nested floats to Decimal and translate unsupported numbers."""
