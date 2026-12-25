@@ -296,7 +296,9 @@ class Project:
         ``loom.deploy_checks`` entry-point group run for the paths the
         configuration declares; ``app.rest`` always runs when ``app.entry`` is
         ``fastapi``. Under the same scope, the report warns about required
-        ``app.entry_points`` groups with no installed entry point.
+        ``app.entry_points`` groups with no installed entry point. It compiles
+        the discovered ETL pipelines (:mod:`loom.etl.checks`), which start-up
+        never does.
 
         Args:
             excluded: Configuration paths whose checks the process does not
@@ -314,7 +316,11 @@ class Project:
                 business key names a store-filled field, or a discovered use case
                 or job does not compile.
         """
-        report = self.check_run.run(CheckScope.declared_by(self.config, excluded=excluded))
+        from loom.etl.checks import CHECKS as ETL_CHECKS
+
+        report = self.check_run.run(
+            CheckScope.declared_by(self.config, excluded=excluded), also=(ETL_CHECKS,)
+        )
         self.discovered.check_installers(self.config)
         for model in self.discovered.models:
             ModelKeys.business_key(model)

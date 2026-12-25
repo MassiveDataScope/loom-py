@@ -107,6 +107,11 @@ class ParamsOmittedStep(ETLStep[RunDateCountriesParams]):
         return None
 
 
+class ExecuteNotCallableStep(ETLStep[RunDateCountriesParams]):
+    target = IntoTable("staging.x").replace()
+    execute = None  # type: ignore[assignment]
+
+
 class StringTarget(ETLStep[RunDateCountriesParams]):
     target = "staging.out"  # type: ignore[assignment]
 
@@ -360,6 +365,7 @@ class TestCompileStep:
             (MissingFrame, "customers", ETLErrorCode.MISSING_SOURCE_PARAMS),
             (ExtraFrame, "ghost", ETLErrorCode.EXTRA_SOURCE_PARAMS),
             (ParamsOmittedStep, "params", ETLErrorCode.INVALID_PARAMS_TYPE),
+            (ExecuteNotCallableStep, "execute", ETLErrorCode.INVALID_PARAMS_TYPE),
             (BareStep, "missing generic parameter", ETLErrorCode.MISSING_GENERIC_PARAM),
             (StringTarget, "must be IntoTable", ETLErrorCode.INVALID_TARGET_TYPE),
         ],

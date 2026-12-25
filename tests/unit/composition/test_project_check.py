@@ -12,6 +12,7 @@ from loom.core.config import ConfigError
 from loom.core.plugins.entrypoints import InstalledEntryPoints
 from tests.helpers.composition import NO_DOCS, SQLITE_STORE, WriteConfig
 from tests.helpers.deploy_checks import ONLY_BILLING
+from tests.helpers.package_writer import PackageWriter
 
 _UNAUTHENTICATED = {"app": {"name": "acme", "rest": NO_DOCS}}
 _UNSCANNABLE = {"name": "acme", "packages": ["acme_unscannable_pkg"], "rest": NO_DOCS}
@@ -61,6 +62,22 @@ class TestProjectCheck:
         report = Project.as_written(config, environment="test").check()
 
         assert "loom.rest.E001" in [result.id for result in report.errors]
+
+    def test_compiles_the_discovered_etl_pipelines(
+        self, write_config: WriteConfig, write_package: PackageWriter
+    ) -> None:
+        write_package(
+            "acme_untyped_etl",
+            {
+                "daily.py": "from loom.etl.pipeline import ETLPipeline\n"
+                "class Daily(ETLPipeline): pass\n"
+            },
+        )
+        config = write_config({"app": {"name": "acme", "packages": ["acme_untyped_etl"]}})
+
+        report = Project.as_written(config, environment="test").check()
+
+        assert [result.id for result in report.errors] == ["loom.etl.E001"]
 
 
 class TestProjectAsWritten:

@@ -434,8 +434,8 @@ class _Selection:
     skipped: tuple[SkippedCheck, ...]
 
     @classmethod
-    def choose(cls, run: CheckRun, scope: CheckScope) -> _Selection:
-        """Load the installed sets *scope* uses, then add the application's set.
+    def choose(cls, run: CheckRun, scope: CheckScope, also: tuple[CheckSet, ...]) -> _Selection:
+        """Load the installed sets *scope* uses, then add *also* and the application's set.
 
         Raises:
             ModuleNotFoundError: When a used set misses a module of loom.
@@ -458,8 +458,9 @@ class _Selection:
                 loaded = entry.load()
                 loaded.add_to(checks)
                 used.append(loaded)
-        run.application.add_to(checks)
-        used.append(run.application)
+        for given in (*also, run.application):
+            given.add_to(checks)
+            used.append(given)
         return cls(
             checks=checks,
             sets=tuple(dict.fromkeys(used)),
@@ -613,8 +614,12 @@ class CheckRun:
         """Whether the environment is deployed and *check_id* is not silenced."""
         return self.environment.is_deployed and check_id not in self.silenced
 
-    def run(self, scope: CheckScope = UNSCOPED) -> DeployReport:
+    def run(self, scope: CheckScope = UNSCOPED, *, also: tuple[CheckSet, ...] = ()) -> DeployReport:
         """Import application checks and run the checks of every path *scope* uses.
+
+        Args:
+            scope: The configuration paths the process uses.
+            also: Sets that run whatever the scope, which no entry point installs.
 
         Raises:
             ConfigError: When the checks section, its modules or silenced ids are
@@ -625,7 +630,7 @@ class CheckRun:
         """
         self._written.import_modules()
         silenced = self.silenced
-        selection = _Selection.choose(self, scope)
+        selection = _Selection.choose(self, scope, also)
         judged = replace(self, prepared=selection.prepared(self, scope))
         results = tuple(
             CheckResult(id=check_id, message=finding.message, hint=finding.hint)

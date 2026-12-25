@@ -1,5 +1,22 @@
 # Changelog
 
+## [12.2.0](https://github.com/MassiveDataScope/loom-py/compare/v12.1.0...v12.2.0) (2026-12-25)
+
+
+### Features
+
+* **core:** start-up and loom check refuse use cases that read missing names ([#954](https://github.com/MassiveDataScope/loom-py/issues/954)) ([aeba62c](https://github.com/MassiveDataScope/loom-py/commit/aeba62c0fcaa399db67f8cca8459ccf423a0aa94))
+* **devtools:** api_get lists the members a class defines ([#950](https://github.com/MassiveDataScope/loom-py/issues/950)) ([32cbaf4](https://github.com/MassiveDataScope/loom-py/commit/32cbaf4e7a5aa05186933dbdadf3a79ccefd5ca4))
+* **devtools:** ship a Claude Code plugin with the skill and the server ([#948](https://github.com/MassiveDataScope/loom-py/issues/948)) ([59b57a2](https://github.com/MassiveDataScope/loom-py/commit/59b57a22e00ef4412df072bba42ce29194560ee8))
+* **devtools:** the project instructions start from the recipes ([#959](https://github.com/MassiveDataScope/loom-py/issues/959)) ([6af3669](https://github.com/MassiveDataScope/loom-py/commit/6af3669e6d7ffcf14c79112ab55339ed6cddf1d8))
+* **etl:** run on Polars 2.2 ([#952](https://github.com/MassiveDataScope/loom-py/issues/952)) ([851368e](https://github.com/MassiveDataScope/loom-py/commit/851368e590ad5d73e7fe2f3e03e283c857cce1fd))
+* **testing:** ScopedPostgres runs a TestApp under row-level security ([#957](https://github.com/MassiveDataScope/loom-py/issues/957)) ([5bba63a](https://github.com/MassiveDataScope/loom-py/commit/5bba63a8fff253873209eff762e9e8e77833837d))
+
+
+### Bug Fixes
+
+* **devtools:** docs_get returns the code of included examples ([#949](https://github.com/MassiveDataScope/loom-py/issues/949)) ([f046995](https://github.com/MassiveDataScope/loom-py/commit/f046995f7fc68c62e8e6c8c74a7a6ac02ad40e86))
+
 ## [12.1.0](https://github.com/MassiveDataScope/loom-py/compare/v12.0.0...v12.1.0) (2026-12-23)
 
 
