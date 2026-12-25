@@ -101,8 +101,8 @@ class ReplaceBySpec(TableTargetSpec):
         table_ref:   Logical table reference.
         columns:     Columns whose frame values pick the replaced rows.
         partitioned: Whether the table must be physically partitioned by
-                     ``columns``, and a missing table is created partitioned
-                     by them.
+                     ``columns``. Without model partitions, a missing table
+                     is created partitioned by them.
         schema_mode: Schema evolution strategy.
         streaming:   When ``True`` the writer spools the frame, takes the
                      distinct combinations from the spool and writes it as a
@@ -132,7 +132,7 @@ class ReplaceBySpec(TableTargetSpec):
 
 @dataclass(frozen=True)
 class ReplacePartitionValuesSpec(TableTargetSpec):
-    """Overwrite the one physical partition whose column values come from the run params.
+    """Overwrite the physical partitions whose column values come from the run params.
 
     The writer resolves ``values`` against the run params and replaces the
     rows matching them, a null value matching a null partition.

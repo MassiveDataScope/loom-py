@@ -255,8 +255,8 @@ class IntoTable:
 
         The writer collects the distinct values of *columns* from the frame
         and replaces the rows equal to one of them; the table need not be
-        partitioned by *columns*, and a missing table is created
-        unpartitioned.  This is the natural write mode for a table built
+        partitioned by *columns*, and a missing table is created with the
+        partitions of its model, if any.  This is the natural write mode for a table built
         slice by slice (a fact keyed by day): the run recomputes its slices
         whole and substitutes exactly those rows, idempotently.
 

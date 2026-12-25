@@ -308,7 +308,7 @@ target = IntoTable("staging.orders").replace_partitions(
 Replaces the rows whose values of the named columns **appear in the batch**.
 The writer collects the distinct values from the frame and replaces exactly
 those rows; the table need not be partitioned by the columns, and a missing
-table is created unpartitioned.
+table is created with the partitions of its model, if any.
 
 ```python
 target = IntoTable("mart.fact_daily_orders").replace_by("day")
