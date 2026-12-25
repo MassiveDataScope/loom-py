@@ -358,7 +358,7 @@ class DevtoolsTools:
             str, Field(description="A slug of docs_search, of guides or of subsections.")
         ],
     ) -> DocsSectionResult:
-        """A documentation section, whole, with the slugs of the sections right under it."""
+        """A documentation section with those below it, or their slugs when they are too long."""
         section = self.index.section(slug)
         if section is None:
             return DocsSectionResult(

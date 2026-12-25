@@ -18,7 +18,7 @@ server, which answers for that exact version and works offline.
 | `api_search` | Find a public symbol by name or text. |
 | `api_get` | Read a symbol's signature, docstring, module, the extra it needs and its relations; one that is not listed may still exist. A class comes with the signature of each member it defines. |
 | `docs_search` | Search the documentation of the installed version (configuration keys, guides). |
-| `docs_get` | Read a section whole, by the slug `docs_search` or `upgrade_notes` gives. |
+| `docs_get` | Read a section with those below it, by the slug `docs_search` or `upgrade_notes` gives. When they are too long together, `subsections` lists the ones to read apart. |
 | `check` | Run `loom check --deploy --format json` and get its findings. |
 | `explain_check` | Read what a check id means and how to fix it. |
 | `upgrade_notes` | List the breaking changes between two versions, and the migration guides that say how to apply them. |
@@ -31,9 +31,8 @@ the same version as `loom-kernel`) before trusting `api_get`,
 ## Recipes
 
 Before you write one of these, read its recipe with `docs_get`. It is a whole
-example, code, test and project setup, that loom's own tests run; when the
-answer lists `subsections`, the code is in them. Adapt it, and look up only what
-it does not cover.
+example, code, test and project setup, that loom's own tests run. Adapt it, and
+look up only what it does not cover.
 
 | To write | Read |
 |---|---|

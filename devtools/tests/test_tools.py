@@ -104,12 +104,7 @@ class TestDocsGet:
         guide = tools.docs_get("migration/12.0.md#upgrade-to-120").section
 
         assert guide is not None
-        assert [link.model_dump() for link in guide.subsections] == [
-            {"slug": "migration/12.0.md#stores", "heading": "Stores"}
-        ]
-        stores = tools.docs_get(guide.subsections[0].slug).section
-        assert stores is not None
-        assert (stores.body, stores.subsections) == ("Rename the stores.", [])
+        assert (guide.body, guide.subsections) == ("## Stores\n\nRename the stores.", [])
 
     def test_an_unknown_slug_is_a_not_found_answer(self, index: DevtoolsIndex) -> None:
         found = devtools_tools(index, Path.cwd()).docs_get("guides/rest.md#nothing")
