@@ -42,10 +42,6 @@ from tests.unit.etl.engines._historify_contract import (  # noqa: E402
 )
 from tests.unit.etl.engines.doubles import RunDateParams  # noqa: E402
 
-# ---------------------------------------------------------------------------
-# Concrete contract implementation — Polars backend
-# ---------------------------------------------------------------------------
-
 
 class TestHistorifyPolars(HistorifyContractTests):
     """Run all shared behavioral scenarios against PolarsTargetWriter."""
@@ -102,11 +98,6 @@ class TestLogDeleteMarkerZeroWidthVector:
             writer.write(frame.lazy(), _replacement_spec(), None)
             rows = pl.scan_delta(str(tmp_path / "dim_replacements")).collect()
             assert sorted(rows.select("cost", "valid_from", "valid_to").iter_rows()) == expected
-
-
-# ---------------------------------------------------------------------------
-# Polars-specific helper tests (backend-specific operations)
-# ---------------------------------------------------------------------------
 
 
 def _stamp_new_rows(frame: pl.DataFrame, spec: HistorifySpec, eff_date: Any) -> pl.DataFrame:
@@ -211,13 +202,10 @@ class TestBackendHelpers:
 
 
 _CLOSURE_HISTORY = [
-    # Contiguous, open tail: no deletion.
     {"id": 1, "valid_from": date(2024, 1, 1), "valid_to": date(2024, 1, 31)},
     {"id": 1, "valid_from": date(2024, 2, 1), "valid_to": None},
-    # Zero-width vector sharing valid_from with the open one: no deletion.
     {"id": 2, "valid_from": date(2024, 1, 1), "valid_to": date(2024, 1, 1)},
     {"id": 2, "valid_from": date(2024, 1, 1), "valid_to": None},
-    # Gap before a reopen, then a closed tail: two deletions.
     {"id": 3, "valid_from": date(2024, 1, 1), "valid_to": date(2024, 1, 31)},
     {"id": 3, "valid_from": date(2024, 3, 1), "valid_to": date(2024, 3, 31)},
 ]
@@ -329,7 +317,6 @@ class TestBuildLogBoundariesClampsSameInstant:
             track=("state",),
             declared_date_type=HistoryDateType.DATE,
         )
-        # Two events on the same day -> zero-width [D, D], not D-1.
         events = pl.DataFrame(
             {
                 "id": [1, 1, 1],
@@ -347,10 +334,6 @@ class TestBuildLogBoundariesClampsSameInstant:
         assert result.filter(pl.col("valid_to").is_null())["state"].to_list() == ["done"]
 
     def test_same_instant_via_log_history_reweave(self) -> None:
-        # Existing history already holds two vectors at the same valid_from (e.g. a
-        # false/true flip stamped in the same snapshot ms). Re-weaving through
-        # LogHistory feeds both same-instant rows into build_log_boundaries; the clamp
-        # must keep the earlier one at zero width rather than inverting it.
         existing = pl.DataFrame(
             {
                 "id": [1, 1],
