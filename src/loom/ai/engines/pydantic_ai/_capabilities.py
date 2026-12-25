@@ -121,6 +121,23 @@ class _UsecaseGrant:
         doc = (self.use_case.__doc__ or "").strip()
         return doc.splitlines()[0] if doc else f"Run the '{self.key}' operation."
 
+    def tool(self, context: BuildContext) -> Tool[Any]:
+        """The tool that invokes the use case, behind the call boundary of *context*."""
+
+        async def call(run: RunContext[Any], **arguments: Any) -> ToolReturn:
+            del run
+            require_authenticated(f"tool '{self.tool_name}'")
+            async with capability_call(context, "usecase", self.tool_name):
+                return await guarded(self.tool_name, lambda: self.invoke(arguments), ok_return)
+
+        return Tool.from_schema(
+            call,
+            name=self.tool_name,
+            description=self.description,
+            json_schema=self.schema,
+            takes_ctx=True,
+        )
+
     async def invoke(self, arguments: Mapping[str, Any]) -> object:
         """Invoke the granted use case through the application's invoker, as the identity acting.
 
@@ -142,135 +159,146 @@ class _UsecaseGrant:
         return dict(supplied) if isinstance(supplied, Mapping) else None
 
 
-def _grant(
-    key: str, use_case: type[Compilable], invoker: ApplicationInvoker | None, agent: str
-) -> _UsecaseGrant:
-    execution = use_case.__execution_plan__
-    if execution is None:
-        raise AgentCompilationError([AgentErrorCode.USECASE_NOT_COMPILED.issue(key=key)])
-    if invoker is None:
-        raise AgentCompilationError(
-            [
-                AgentErrorCode.USECASE_INVOKER_MISSING.issue(
-                    agents=[agent], reason=INVOKER_MISSING_REASON
-                )
-            ]
-        )
-    if getattr(invoker, "identity", None) is not None:
-        raise AgentCompilationError([AgentErrorCode.INVOKER_BOUND.issue()])
-    return _UsecaseGrant(
-        tool_name=tool_name("usecase", key),
-        key=key,
-        use_case=use_case,
-        execution=execution,
-        invoker=invoker,
-    )
+@dataclass(frozen=True, slots=True)
+class UsecaseTools:
+    """The tools of one ``usecase`` grant, one per granted key.
 
-
-def _usecase_toolset(
-    capability: CompiledUsecaseCapability, context: BuildContext
-) -> AbstractToolset[Any]:
-    """One tool per granted key, each invoking through the container's application invoker."""
-    invoker = context.container.resolve_or_none(ApplicationInvoker)
-    grants = tuple(
-        _grant(key, use_case, invoker, context.agent)
-        for key, use_case in zip(capability.keys, capability.use_cases, strict=True)
-    )
-    return FunctionToolset([_usecase_tool(grant, context) for grant in grants])
-
-
-def _usecase_tool(grant: _UsecaseGrant, context: BuildContext) -> Tool[Any]:
-    async def call(run: RunContext[Any], **arguments: Any) -> ToolReturn:
-        del run
-        require_authenticated(f"tool '{grant.tool_name}'")
-        async with capability_call(context, "usecase", grant.tool_name):
-            return await guarded(grant.tool_name, lambda: grant.invoke(arguments), ok_return)
-
-    return Tool.from_schema(
-        call,
-        name=grant.tool_name,
-        description=grant.description,
-        json_schema=grant.schema,
-        takes_ctx=True,
-    )
-
-
-def _sql_toolset(capability: CompiledSqlCapability, context: BuildContext) -> AbstractToolset[Any]:
-    """One tool per granted connection; neither roles nor connection are caller inputs."""
-    name = tool_name("sql", capability.connection)
-
-    async def call(run: RunContext[Any], sql: str) -> ToolReturn:
-        container = bundle_container(run)
-        caller = require_authenticated(f"tool '{name}'")
-        oversized = _oversized_statement(capability, sql)
-        if oversized is not None:
-            return oversized
-        roles = capability.roles_of(caller)
-        async with capability_call(context, "sql", name):
-            return await guarded(
-                name,
-                lambda: _query(capability, container, sql, roles),
-                lambda result: bounded_return(capability, result),
-            )
-
-    tool = Tool.from_schema(
-        call,
-        name=name,
-        description=(
-            f"Run a read-only query against the '{capability.connection}' connection, "
-            f"as the calling user."
-        ),
-        json_schema=sql_schema(),
-        takes_ctx=True,
-    )
-    return FunctionToolset([tool])
-
-
-def _oversized_statement(capability: CompiledSqlCapability, sql: str) -> ToolReturn | None:
-    """Apply ``max_sql_bytes`` to the model-authored statement, as REST does."""
-    if capability.config.admits_statement(sql):
-        return None
-    return refusal(
-        f"the statement is {len(sql.encode())} bytes, above the max_sql_bytes bound of "
-        f"{capability.config.max_sql_bytes}; shorten the query"
-    )
-
-
-async def _query(
-    capability: CompiledSqlCapability,
-    container: LoomContainer,
-    sql: str,
-    roles: tuple[str, ...],
-) -> SqlQueryResult:
-    service: SqlQueryService = container.resolve(SqlQueryService)
-    return await service.execute(
-        sql, connection=capability.connection, roles=roles, limit=capability.max_rows
-    )
-
-
-def _mcp_toolset(capability: CompiledMcpCapability, context: BuildContext) -> AbstractToolset[Any]:
-    """Filter the worker's shared toolset of the grant's server, then guard it."""
-    toolset: AbstractToolset[Any] = context.mcp.for_build(capability, context.agent)
-    if capability.include or capability.exclude:
-        toolset = toolset.filtered(_tool_predicate(capability.include, capability.exclude))
-    return guarded_toolset(toolset, context, "mcp")
-
-
-def _tool_predicate(
-    include: Sequence[str], exclude: Sequence[str]
-) -> Callable[[RunContext[Any], ToolDefinition], bool]:
-    """Turn the artifact's glob allow/deny lists into the engine's predicate.
-
-    Same rule as :func:`loom.ai._filters.select_names`, evaluated per tool
-    definition: an empty ``include`` admits every tool, and ``exclude`` is
-    applied afterwards so it always wins.
+    Attributes:
+        capability: The compiled grant.
+        context: Build facts of the plan.
     """
 
-    def allowed(run: RunContext[Any], definition: ToolDefinition) -> bool:
-        del run
-        return admits(definition.name, include=include, exclude=exclude)
+    capability: CompiledUsecaseCapability
+    context: BuildContext
 
-    return allowed
+    def toolset(self) -> AbstractToolset[Any]:
+        """One tool per granted key, each invoking through the container's application invoker."""
+        invoker = self.context.container.resolve_or_none(ApplicationInvoker)
+        grants = tuple(
+            self._grant(key, use_case, invoker)
+            for key, use_case in zip(self.capability.keys, self.capability.use_cases, strict=True)
+        )
+        return FunctionToolset([grant.tool(self.context) for grant in grants])
+
+    def _grant(
+        self, key: str, use_case: type[Compilable], invoker: ApplicationInvoker | None
+    ) -> _UsecaseGrant:
+        execution = use_case.__execution_plan__
+        if execution is None:
+            raise AgentCompilationError([AgentErrorCode.USECASE_NOT_COMPILED.issue(key=key)])
+        if invoker is None:
+            raise AgentCompilationError(
+                [
+                    AgentErrorCode.USECASE_INVOKER_MISSING.issue(
+                        agents=[self.context.agent], reason=INVOKER_MISSING_REASON
+                    )
+                ]
+            )
+        if getattr(invoker, "identity", None) is not None:
+            raise AgentCompilationError([AgentErrorCode.INVOKER_BOUND.issue()])
+        return _UsecaseGrant(
+            tool_name=tool_name("usecase", key),
+            key=key,
+            use_case=use_case,
+            execution=execution,
+            invoker=invoker,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class SqlTools:
+    """The query tool of one ``sql`` grant; neither roles nor connection are caller inputs.
+
+    Attributes:
+        capability: The compiled grant.
+        context: Build facts of the plan.
+    """
+
+    capability: CompiledSqlCapability
+    context: BuildContext
+
+    @property
+    def name(self) -> str:
+        """The tool name derived from the granted connection."""
+        return tool_name("sql", self.capability.connection)
+
+    def toolset(self) -> AbstractToolset[Any]:
+        """The one tool that queries the granted connection."""
+        tool = Tool.from_schema(
+            self._call,
+            name=self.name,
+            description=(
+                f"Run a read-only query against the '{self.capability.connection}' connection, "
+                f"as the calling user."
+            ),
+            json_schema=sql_schema(),
+            takes_ctx=True,
+        )
+        return FunctionToolset([tool])
+
+    async def _call(self, run: RunContext[Any], sql: str) -> ToolReturn:
+        name = self.name
+        container = bundle_container(run)
+        caller = require_authenticated(f"tool '{name}'")
+        oversized = self._oversized(sql)
+        if oversized is not None:
+            return oversized
+        roles = self.capability.roles_of(caller)
+        async with capability_call(self.context, "sql", name):
+            return await guarded(
+                name,
+                lambda: self._query(container, sql, roles),
+                lambda result: bounded_return(self.capability, result),
+            )
+
+    def _oversized(self, sql: str) -> ToolReturn | None:
+        """Apply ``max_sql_bytes`` to the model-authored statement, as REST does."""
+        if self.capability.config.admits_statement(sql):
+            return None
+        return refusal(
+            f"the statement is {len(sql.encode())} bytes, above the max_sql_bytes bound of "
+            f"{self.capability.config.max_sql_bytes}; shorten the query"
+        )
+
+    async def _query(
+        self, container: LoomContainer, sql: str, roles: tuple[str, ...]
+    ) -> SqlQueryResult:
+        service: SqlQueryService = container.resolve(SqlQueryService)
+        return await service.execute(
+            sql,
+            connection=self.capability.connection,
+            roles=roles,
+            limit=self.capability.max_rows,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class McpTools:
+    """The tools of one ``mcp`` grant, over the worker's shared toolset of its server.
+
+    Attributes:
+        capability: The compiled grant.
+        context: Build facts of the plan.
+    """
+
+    capability: CompiledMcpCapability
+    context: BuildContext
+
+    def toolset(self) -> AbstractToolset[Any]:
+        """Filter the worker's shared toolset of the grant's server, then guard it."""
+        toolset: AbstractToolset[Any] = self.context.mcp.for_build(
+            self.capability, self.context.agent
+        )
+        if self.capability.include or self.capability.exclude:
+            toolset = toolset.filtered(self._admits)
+        return guarded_toolset(toolset, self.context, "mcp")
+
+    def _admits(self, run: RunContext[Any], definition: ToolDefinition) -> bool:
+        """Whether the grant's ``include`` and ``exclude`` globs admit one tool."""
+        del run
+        return admits(
+            definition.name, include=self.capability.include, exclude=self.capability.exclude
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -311,88 +339,79 @@ class _PythonToolsetContext:
         return session
 
 
-def _python_context(
-    capability: CompiledPythonCapability, context: BuildContext
-) -> _PythonToolsetContext:
-    """Build the factory's context over the shared sessions of the plan's own ``mcp`` grants."""
-    remotes = {
-        grant.server: context.mcp.session_for(grant, context.agent) for grant in context.mcp_grants
-    }
-    return _PythonToolsetContext(
-        agent=context.agent,
-        container=context.container,
-        factory_ref=capability.factory_ref,
-        remotes=remotes,
-    )
+@dataclass(frozen=True, slots=True)
+class PythonTools:
+    """The tools the factory of one ``python`` grant builds.
 
-
-def _python_toolset(
-    capability: CompiledPythonCapability, context: BuildContext
-) -> AbstractToolset[Any]:
-    """Call the factory once, at build, with its context and ``params``; guard its tools."""
-    toolset = _call_factory(capability, context)
-    if not isinstance(toolset, AbstractToolset):
-        raise AgentCompilationError(
-            [
-                AgentErrorCode.PYTHON_FACTORY_NOT_CALLABLE.issue(
-                    component=context.agent, factory=capability.factory_ref
-                )
-            ]
-        )
-    return guarded_toolset(toolset, context, "python")
-
-
-def _call_factory(capability: CompiledPythonCapability, context: BuildContext) -> object:
-    """Run the factory; anything but a context refusal becomes an issue naming its class only."""
-    python_context: ToolsetContext = _python_context(capability, context)
-    try:
-        return capability.factory(python_context, **capability.params)
-    except AgentCompilationError:
-        raise
-    except Exception as exc:
-        raise AgentCompilationError(
-            [
-                AgentErrorCode.PYTHON_FACTORY_FAILED.issue(
-                    component=context.agent,
-                    factory=capability.factory_ref,
-                    error=type(exc).__name__,
-                )
-            ]
-        ) from exc
-
-
-def _a2a_toolset(capability: CompiledA2ACapability, context: BuildContext) -> AbstractToolset[Any]:
-    """One delegation tool per remote agent, behind the call boundary.
-
-    A2A ``SendMessage`` carries no skill selector — the remote agent routes
-    the message itself — so a tool per skill would publish names that differ
-    only in their description while sending byte-identical requests, promising
-    the model a routing guarantee
-    the protocol does not give. The card, which is the only authority on what
-    the remote really exposes, is not available here either: this build is
-    synchronous and start-up is where the network is allowed. The granted
-    skill filter therefore travels two ways instead: its ``include`` patterns
-    are named in the tool description so the model knows what may be delegated,
-    and the whole filter is applied to the card at start-up by
-    :func:`~loom.ai.engines.pydantic_ai._a2a.create_a2a_client`, which fails
-    start-up when it selects none of the advertised skills.
-
-    Delegation is a remote call on the caller's behalf, so it sits behind the
-    same authenticated boundary, the same ``tool_timeout_ms`` and the same
-    ``Scope.TOOL`` span as ``mcp``.
+    Attributes:
+        capability: The compiled grant.
+        context: Build facts of the plan.
     """
-    require_a2a_sdk()
-    delegation = RemoteDelegation(capability, context.remote_sender)
-    toolset = FunctionToolset([delegation.tool()])
-    return guarded_toolset(toolset, context, "a2a")
+
+    capability: CompiledPythonCapability
+    context: BuildContext
+
+    def toolset(self) -> AbstractToolset[Any]:
+        """Call the factory once, at build, with its context and ``params``; guard its tools."""
+        toolset = self._call_factory()
+        if not isinstance(toolset, AbstractToolset):
+            raise AgentCompilationError(
+                [
+                    AgentErrorCode.PYTHON_FACTORY_NOT_CALLABLE.issue(
+                        component=self.context.agent, factory=self.capability.factory_ref
+                    )
+                ]
+            )
+        return guarded_toolset(toolset, self.context, "python")
+
+    def _call_factory(self) -> object:
+        """Run the factory; anything but a context refusal becomes an issue naming its class."""
+        factory_context: ToolsetContext = self._factory_context()
+        try:
+            return self.capability.factory(factory_context, **self.capability.params)
+        except AgentCompilationError:
+            raise
+        except Exception as exc:
+            raise AgentCompilationError(
+                [
+                    AgentErrorCode.PYTHON_FACTORY_FAILED.issue(
+                        component=self.context.agent,
+                        factory=self.capability.factory_ref,
+                        error=type(exc).__name__,
+                    )
+                ]
+            ) from exc
+
+    def _factory_context(self) -> _PythonToolsetContext:
+        """The factory's context, over the shared sessions of the plan's own ``mcp`` grants."""
+        return _PythonToolsetContext(
+            agent=self.context.agent,
+            container=self.context.container,
+            factory_ref=self.capability.factory_ref,
+            remotes={
+                grant.server: self.context.mcp.session_for(grant, self.context.agent)
+                for grant in self.context.mcp_grants
+            },
+        )
 
 
 @dataclass(frozen=True, slots=True)
 class RemoteDelegation:
-    """The delegation tool of one grant, bound to its sender."""
+    """The delegation tool of one ``a2a`` grant."""
 
     capability: CompiledA2ACapability
-    send: RemoteSender
+    context: BuildContext
+
+    def toolset(self) -> AbstractToolset[Any]:
+        """One delegation tool per remote agent, behind the call boundary.
+
+        ``SendMessage`` names no skill, so the granted skills are not tools of their own:
+        :meth:`description` names them, and
+        :func:`~loom.ai.engines.pydantic_ai._a2a.create_a2a_client` checks them against the
+        remote's card at start-up.
+        """
+        require_a2a_sdk()
+        return guarded_toolset(FunctionToolset([self.tool()]), self.context, "a2a")
 
     @property
     def name(self) -> str:
@@ -433,7 +452,7 @@ class RemoteDelegation:
         TOOL_UNAVAILABLE. The enclosing deadline reports TOOL_TIMEOUT.
         """
         try:
-            return await self.send(self.capability, prompt)
+            return await self.context.remote_sender(self.capability, prompt)
         except (RemoteReplyError, RemoteTransportError) as known:
             failure = known
         except Exception as exc:
@@ -471,9 +490,9 @@ class _KindBinding(NamedTuple):
     """How this engine serves one capability kind.
 
     Attributes:
-        destination: Whether the built object is a toolset or a capability.
-        builder: Builds one object from one grant; a toolset builder also
-            takes the agent's build context.
+        destination: Whether the grant becomes a toolset or a capability.
+        builder: The class that serves the grant with ``toolset()``, made of it and
+            the agent's build context; or what builds its engine capability.
     """
 
     destination: _Destination
@@ -517,11 +536,11 @@ class _SkillsSdk(Protocol):
 
 _KINDS: Final[Mapping[type[CompiledCapability], _KindBinding]] = MappingProxyType(
     {
-        CompiledUsecaseCapability: _KindBinding(_Destination.TOOLSET, _usecase_toolset),
-        CompiledSqlCapability: _KindBinding(_Destination.TOOLSET, _sql_toolset),
-        CompiledMcpCapability: _KindBinding(_Destination.TOOLSET, _mcp_toolset),
-        CompiledPythonCapability: _KindBinding(_Destination.TOOLSET, _python_toolset),
-        CompiledA2ACapability: _KindBinding(_Destination.TOOLSET, _a2a_toolset),
+        CompiledUsecaseCapability: _KindBinding(_Destination.TOOLSET, UsecaseTools),
+        CompiledSqlCapability: _KindBinding(_Destination.TOOLSET, SqlTools),
+        CompiledMcpCapability: _KindBinding(_Destination.TOOLSET, McpTools),
+        CompiledPythonCapability: _KindBinding(_Destination.TOOLSET, PythonTools),
+        CompiledA2ACapability: _KindBinding(_Destination.TOOLSET, RemoteDelegation),
         CompiledSkillsCapability: _KindBinding(_Destination.CAPABILITY, _skills_capability),
         CompiledNativeCapability: _KindBinding(_Destination.CAPABILITY, native_capability),
     }
@@ -547,9 +566,9 @@ def build_toolsets(
 
     Args:
         plan: Compiled plan whose capabilities carry resolved handles.
-        container: Application container; a ``python`` factory receives it on
-            its context here, at build time, and every other toolset resolves
-            through the per-invocation bundle instead.
+        container: Application container: the invoker of the ``usecase`` tools and what
+            a ``python`` factory reaches come from it, at build time. An ``sql`` tool
+            resolves its service through the per-invocation bundle instead.
         mcp: The worker's MCP toolsets. Passing the *same* store for every plan
             is what makes an ``mcp`` grant reuse the connection the host
             already opened instead of adding one per agent.
@@ -567,7 +586,7 @@ def build_toolsets(
     """
     context = BuildContext.from_plan(plan, container, mcp, remote_sender)
     reject_unusable_names(plan.capabilities, context.agent)
-    return tuple(_build(plan, _Destination.TOOLSET, context))
+    return tuple(tools.toolset() for tools in _build(plan, _Destination.TOOLSET, context))
 
 
 def build_capabilities(plan: AgentPlan) -> tuple[AbstractCapability[Any], ...]:

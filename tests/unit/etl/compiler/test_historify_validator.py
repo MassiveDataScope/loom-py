@@ -232,10 +232,12 @@ class TestHistorifyRulesLogModeParamExpr:
 
 
 class TestHistorifyRulesDeleteMarker:
-    def _spec(self, mode: HistorifyInputMode, delete_marker: str) -> HistorifySpec:
+    def _spec(
+        self, mode: HistorifyInputMode, delete_marker: str, keys: tuple[str, ...] = ("id",)
+    ) -> HistorifySpec:
         return HistorifySpec(
             table_ref=TableRef("wh.dim"),
-            keys=("id",),
+            keys=keys,
             track=("status",),
             effective_date="event_date" if mode is HistorifyInputMode.LOG else p.run_date,
             mode=mode,
@@ -244,10 +246,8 @@ class TestHistorifyRulesDeleteMarker:
         )
 
     def test_log_mode_marker_passes(self) -> None:
-        _CONTEXT(
-            source_bindings=(),
-            target_binding=_target(self._spec(HistorifyInputMode.LOG, "is_deleted")),
-        ).check_historify()
+        spec = self._spec(HistorifyInputMode.LOG, "is_deleted", keys=("id", "season"))
+        _CONTEXT(source_bindings=(), target_binding=_target(spec)).check_historify()
 
     def test_snapshot_mode_marker_raises(self) -> None:
         spec = self._spec(HistorifyInputMode.SNAPSHOT, "is_deleted")
@@ -269,6 +269,41 @@ class TestHistorifyRulesDeleteMarker:
         assert exc_info.value.field == "delete_marker"
 
 
+class TestHistorifyRulesPartitionScope:
+    @pytest.mark.parametrize(
+        ("keys", "partition_scope"),
+        [
+            pytest.param(("id",), ("month",), id="not-in-keys"),
+            pytest.param(("id", "year"), ("year", "month"), id="one-in-one-out"),
+        ],
+    )
+    def test_scope_column_outside_keys_raises(
+        self, keys: tuple[str, ...], partition_scope: tuple[str, ...]
+    ) -> None:
+        spec = _history_spec(keys=keys, partition_scope=partition_scope)
+        context = _CONTEXT(source_bindings=(), target_binding=_target(spec))
+
+        with pytest.raises(ETLCompilationError) as exc_info:
+            context.check_historify()
+        assert exc_info.value.code is ETLErrorCode.HISTORIFY_PARTITION_SCOPE_NOT_IN_KEYS
+        assert exc_info.value.field == "partition_scope"
+        assert "columns ['month'] must be in 'keys'" in str(exc_info.value)
+
+    @pytest.mark.parametrize(
+        ("keys", "partition_scope"),
+        [
+            pytest.param(("id", "month"), ("month",), id="one-column"),
+            pytest.param(("id", "year", "month"), ("year", "month"), id="several-columns"),
+        ],
+    )
+    def test_scope_columns_in_keys_pass(
+        self, keys: tuple[str, ...], partition_scope: tuple[str, ...]
+    ) -> None:
+        spec = _history_spec(keys=keys, partition_scope=partition_scope)
+
+        _CONTEXT(source_bindings=(), target_binding=_target(spec)).check_historify()
+
+
 class TestHistorifyRulesWarnNoPartitionScope:
     def test_emits_warning_when_partition_scope_none(
         self, caplog: pytest.LogCaptureFixture
@@ -279,7 +314,7 @@ class TestHistorifyRulesWarnNoPartitionScope:
         assert ETLEvent.HISTORIFY_SCOPE_MISSING in CapturedLog(caplog).messages
 
     def test_no_warning_when_partition_scope_set(self, caplog: pytest.LogCaptureFixture) -> None:
-        spec = _history_spec(partition_scope=("season",))
+        spec = _history_spec(keys=("player_id", "season"), partition_scope=("season",))
         with caplog.at_level(logging.WARNING, logger="loom.etl.compiler._validators_step"):
             _CONTEXT(source_bindings=(), target_binding=_target(spec)).check_historify()
         assert ETLEvent.HISTORIFY_SCOPE_MISSING not in CapturedLog(caplog).messages
@@ -293,7 +328,9 @@ class TestHistorifyRulesWarnRerunWithoutScope:
         assert ETLEvent.HISTORIFY_RERUN_UNSCOPED in CapturedLog(caplog).messages
 
     def test_no_rerun_warning_when_scope_is_set(self, caplog: pytest.LogCaptureFixture) -> None:
-        spec = _history_spec(allow_temporal_rerun=True, partition_scope=("season",))
+        spec = _history_spec(
+            keys=("player_id", "season"), allow_temporal_rerun=True, partition_scope=("season",)
+        )
         with caplog.at_level(logging.WARNING, logger="loom.etl.compiler._validators_step"):
             _CONTEXT(source_bindings=(), target_binding=_target(spec)).check_historify()
         assert ETLEvent.HISTORIFY_RERUN_UNSCOPED not in CapturedLog(caplog).messages
@@ -307,7 +344,9 @@ class TestHistorifyRulesWarnTrackNone:
         assert ETLEvent.HISTORIFY_TRACK_INFERRED in CapturedLog(caplog).messages
 
     def test_no_track_warning_when_track_is_set(self, caplog: pytest.LogCaptureFixture) -> None:
-        spec = _history_spec(track=("team_id",), partition_scope=("season",))
+        spec = _history_spec(
+            keys=("player_id", "season"), track=("team_id",), partition_scope=("season",)
+        )
         with caplog.at_level(logging.WARNING, logger="loom.etl.compiler._validators_step"):
             _CONTEXT(source_bindings=(), target_binding=_target(spec)).check_historify()
         assert ETLEvent.HISTORIFY_TRACK_INFERRED not in CapturedLog(caplog).messages

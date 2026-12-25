@@ -10,6 +10,7 @@ from loom.core.errors import InvalidValue
 from loom.core.expr.nodes import ExprNode
 from loom.etl.declarative.expr import col
 from loom.etl.declarative.expr._sql_dialect import SqlPredicateDialect
+from loom.etl.engines.spark._predicate import SparkPredicateDialect
 
 
 class TestSqlLiteral:
@@ -18,16 +19,25 @@ class TestSqlLiteral:
         [
             ("hello", "'hello'"),
             ("it's", "'it''s'"),
+            ("a\\b", "'a\\b'"),
             (True, "TRUE"),
             (False, "FALSE"),
             (42, "42"),
             (3.14, "3.14"),
             (None, "NULL"),
         ],
-        ids=["string", "apostrophe", "true", "false", "integer", "float", "null"],
+        ids=["string", "apostrophe", "backslash", "true", "false", "integer", "float", "null"],
     )
     def test_a_value_renders_as_its_sql_literal(self, value: object, expected: str) -> None:
         assert SqlPredicateDialect.literal(value) == expected
+
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [("it's", r"'it\'s'"), ("a\\b", r"'a\\b'"), ("${x}", r"'$\{x}'"), (None, "NULL")],
+        ids=["apostrophe", "backslash", "variable", "null"],
+    )
+    def test_a_value_renders_as_its_spark_literal(self, value: object, expected: str) -> None:
+        assert SparkPredicateDialect.literal(value) == expected
 
 
 class TestPartitionFiltering:

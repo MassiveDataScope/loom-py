@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import ClassVar
+from datetime import timedelta
+from typing import Any, ClassVar
 
 from loom.core.schema import SchemaMode
 from loom.etl.declarative._declared_table import ModelBoundSpec
@@ -41,8 +42,8 @@ class HistorifySpec(ModelBoundSpec):
             Must not overlap with ``keys`` or ``track``.
         delete_policy: Action for absent keys in SNAPSHOT mode.
             Ignored in LOG mode.
-        partition_scope: Partition columns used to limit Delta reads/writes.
-            Strongly recommended for large tables.
+        partition_scope: Partition columns used to limit Delta reads/writes, for
+            large tables. The compiler requires each one to be one of ``keys``.
         valid_from: Name of the period-start boundary column.
         valid_to: Name of the period-end boundary column.
             ``NULL`` in the table means the vector is currently open. In LOG
@@ -92,6 +93,25 @@ class HistorifySpec(ModelBoundSpec):
     def date_type(self) -> HistoryDateType:
         """The precision of the boundary columns: declared, else the model's, else ``DATE``."""
         return self.declared_date_type or self.model_boundary_type or HistoryDateType.DATE
+
+    @property
+    def change_columns(self) -> tuple[str, ...]:
+        """The columns whose change ends the open LOG period: ``track`` plus the delete marker."""
+        marker = (self.delete_marker,) if self.delete_marker is not None else ()
+        return (*(self.track or ()), *marker)
+
+    def valid_to_before(self, effective_date: Any) -> Any:
+        """Return the ``valid_to`` of a row closed by one starting at ``effective_date``.
+
+        Args:
+            effective_date: Start of the row that closes the previous one.
+
+        Returns:
+            One day earlier for ``DATE`` boundaries, else one microsecond earlier.
+        """
+        if self.date_type is HistoryDateType.DATE:
+            return effective_date - timedelta(days=1)
+        return effective_date - timedelta(microseconds=1)
 
     @property
     def declared_columns(self) -> Mapping[str, tuple[str, ...]]:

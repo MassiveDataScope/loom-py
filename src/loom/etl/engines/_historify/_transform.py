@@ -1,132 +1,92 @@
-"""Backend-agnostic SCD2 transform delegating frame operations to a HistorifyOps."""
+"""Root of the SCD Type 2 transforms: the order of the steps every history mode follows."""
 
 from __future__ import annotations
 
-from typing import Any, TypeVar
+from abc import ABC, abstractmethod
+from typing import Generic, Self, TypeVar
 
 from loom.etl.declarative.target._history import (
-    HistorifyDeleteMarkerError,
-    HistorifyInputMode,
     HistorifyKeyConflictError,
     HistorifyRepairReport,
     HistorifySpec,
-    HistorifyTemporalConflictError,
 )
-from loom.etl.engines._historify._common import (
-    build_rewind_report,
-    resolve_effective_date,
-    resolve_track_cols,
-)
-from loom.etl.engines._historify._log import apply_log, build_log_history
 from loom.etl.engines._historify._ops import HistorifyOps
-from loom.etl.engines._historify._snapshot import apply_snapshot
 
 F = TypeVar("F")
 
 
-def scd2_transform(
-    ops: HistorifyOps[F],
-    frame: F,
-    existing: F | None,
-    spec: HistorifySpec,
-    params_instance: object,
-) -> tuple[F, HistorifyRepairReport | None]:
-    """Apply SCD Type 2 logic and return the transformed frame plus repair report.
+class HistoryTransform(ABC, Generic[F]):
+    """One SCD Type 2 rebuild of a history, delegating frame operations to the engine.
 
     Args:
-        ops:             Backend-specific frame operations.
-        frame:           Incoming data frame.
-        existing:        Current target frame, or ``None`` for first run.
-        spec:            Compiled HistorifySpec.
-        params_instance: Runtime params for ParamExpr resolution.
-
-    Returns:
-        Tuple of the transformed frame ready to be written to Delta and a
-        repair report when a temporal rerun rewound strictly-future history
-        (SNAPSHOT mode with ``allow_temporal_rerun``), otherwise ``None``.
-
-    Raises:
-        HistorifyDeleteMarkerError:     ``delete_marker`` column missing or not boolean.
-        HistorifyKeyConflictError:      Duplicate entity state vectors.
-        HistorifyDateCollisionError:    Same-date collisions in LOG mode.
-        HistorifyTemporalConflictError: Future-open records, re-weave off.
+        ops:  Backend-specific frame operations.
+        spec: Compiled HistorifySpec.
     """
-    track_cols = resolve_track_cols(spec, ops.columns(frame))
-    join_key = list(spec.keys) + list(track_cols)
-    eff_date = resolve_effective_date(spec, params_instance)
 
-    if spec.delete_marker is not None:
-        _assert_delete_marker(ops, frame, spec.delete_marker)
-    is_log = spec.mode is HistorifyInputMode.LOG
-    unique_key = [*spec.keys, str(spec.effective_date)] if is_log else join_key
-    if ops.has_duplicates(frame, unique_key):
-        raise HistorifyKeyConflictError(str(unique_key), mode=spec.mode)
-    if is_log:
-        ops.assert_no_date_collisions(frame, join_key, str(spec.effective_date), spec)
+    def __init__(self, ops: HistorifyOps[F], spec: HistorifySpec) -> None:
+        self._ops = ops
+        self._spec = spec
 
-    if existing is None:
-        return _first_run(ops, frame, spec, eff_date), None
+    @classmethod
+    @abstractmethod
+    def from_spec(cls, ops: HistorifyOps[F], spec: HistorifySpec, params_instance: object) -> Self:
+        """Build the transform of one run.
 
-    _temporal_guard(ops, existing, spec, eff_date)
+        Args:
+            ops:             Backend-specific frame operations.
+            spec:            Compiled HistorifySpec.
+            params_instance: Runtime params of the run.
+        """
 
-    if spec.mode is HistorifyInputMode.SNAPSHOT:
-        report = _rewind_report_if_enabled(ops, existing, spec, eff_date)
-        return apply_snapshot(ops, frame, existing, spec, join_key, eff_date), report
-    return apply_log(ops, frame, existing, spec), None
+    def apply(self, frame: F, existing: F | None) -> tuple[F, HistorifyRepairReport | None]:
+        """Apply SCD Type 2 logic and return the transformed frame plus repair report.
 
+        Args:
+            frame:    Incoming data frame.
+            existing: Current target frame, or ``None`` for first run.
 
-def _assert_delete_marker(ops: HistorifyOps[F], frame: F, marker: str) -> None:
-    """Raise unless the incoming frame carries ``marker`` as a boolean column."""
-    if marker not in ops.columns(frame):
-        raise HistorifyDeleteMarkerError(marker, "is missing from the incoming frame")
-    dtype = ops.non_boolean_dtype(frame, marker)
-    if dtype is not None:
-        raise HistorifyDeleteMarkerError(
-            marker, f"has dtype {dtype}, not boolean; cast it to Boolean (null = regular event)"
-        )
+        Returns:
+            Tuple of the transformed frame ready to be written to Delta and a
+            repair report when a temporal rerun rewound strictly-future history
+            (SNAPSHOT mode with ``allow_temporal_rerun``), otherwise ``None``.
 
+        Raises:
+            HistorifyDeleteMarkerError:     ``delete_marker`` column missing or not boolean.
+            HistorifyKeyConflictError:      Duplicate entity state vectors.
+            HistorifyDateCollisionError:    Same-date collisions in LOG mode.
+            HistorifyTemporalConflictError: Future-open records, re-weave off.
+        """
+        self._check(frame)
+        if existing is None:
+            return self._first_run(frame), None
+        return self._merge(frame, existing)
 
-def _first_run(
-    ops: HistorifyOps[F],
-    frame: F,
-    spec: HistorifySpec,
-    eff_date: Any,
-) -> F:
-    """Build the initial history frame when the target table is empty."""
-    if spec.mode is HistorifyInputMode.SNAPSHOT:
-        dtype = ops.history_dtype(spec)
-        result = ops.stamp_col(
-            ops.stamp_col(frame, spec.valid_from, eff_date, dtype),
-            spec.valid_to,
-            None,
-            dtype,
-        )
-        return ops.ensure_soft_delete_col(result, spec)
-    return build_log_history(ops, frame, spec)
+    def _check(self, frame: F) -> None:
+        """Raise unless the incoming frame is fit to be applied."""
+        unique_key = self._unique_key(frame)
+        if self._ops.has_duplicates(frame, unique_key):
+            raise HistorifyKeyConflictError(str(unique_key), mode=self._spec.mode)
 
+    def _join_key(self, frame: F) -> list[str]:
+        """Return the entity key plus the tracked columns of ``frame``."""
+        return [*self._spec.keys, *self._track_cols(frame)]
 
-def _rewind_report_if_enabled(
-    ops: HistorifyOps[F],
-    existing: F,
-    spec: HistorifySpec,
-    eff_date: Any,
-) -> HistorifyRepairReport | None:
-    """Report strictly-future rows rewound by a temporal rerun, if enabled."""
-    if not spec.allow_temporal_rerun:
-        return None
-    return build_rewind_report(ops.collect_future_rows(existing, spec, eff_date), eff_date)
+    def _track_cols(self, frame: F) -> tuple[str, ...]:
+        """Return tracked columns — explicit or all non-key, non-history columns."""
+        spec = self._spec
+        if spec.track is not None:
+            return spec.track
+        excluded = set(spec.keys) | {spec.valid_from, spec.valid_to}
+        return tuple(c for c in self._ops.columns(frame) if c not in excluded)
 
+    @abstractmethod
+    def _unique_key(self, frame: F) -> list[str]:
+        """Return the columns whose combination must not repeat in the incoming frame."""
 
-def _temporal_guard(
-    ops: HistorifyOps[F],
-    existing: F,
-    spec: HistorifySpec,
-    eff_date: Any,
-) -> None:
-    """Raise if future-open records exist and re-weave is disabled."""
-    if spec.allow_temporal_rerun or spec.mode is HistorifyInputMode.LOG:
-        return
-    min_conflict = ops.temporal_conflict_min_date(existing, spec, eff_date)
-    if min_conflict is None:
-        return
-    raise HistorifyTemporalConflictError(min_conflict, eff_date)
+    @abstractmethod
+    def _first_run(self, frame: F) -> F:
+        """Build the initial history frame when the target table is empty."""
+
+    @abstractmethod
+    def _merge(self, frame: F, existing: F) -> tuple[F, HistorifyRepairReport | None]:
+        """Merge the incoming frame into the existing history."""

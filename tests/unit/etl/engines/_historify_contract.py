@@ -38,10 +38,6 @@ from loom.etl.declarative.target._history import (
 )
 from tests.unit.etl.engines.doubles import RunDateParams
 
-# ---------------------------------------------------------------------------
-# Shared helpers (module-level — imported by concrete test modules too)
-# ---------------------------------------------------------------------------
-
 
 def _snapshot_spec(
     *,
@@ -311,10 +307,10 @@ _SCOPED_SPEC = HistorifySpec(
 
 _EMPTIED_PARTITION_CASES = [
     pytest.param(
-        [("ES", 10, "a", False), ("FR", 10, "a", False)],
-        [("ES", 10, "a", True)],
-        [("FR", "a", 10, None)],
-        id="only_partition_of_the_batch",
+        [("O'Brien", 10, "a", False), ("OBrien", 10, "a", False)],
+        [("O'Brien", 10, "a", True)],
+        [("OBrien", "a", 10, None)],
+        id="quoted_partition_beside_its_unquoted_twin",
     ),
     pytest.param(
         [("ES", 10, "a", False), ("FR", 10, "a", False)],
@@ -329,11 +325,6 @@ _EMPTIED_PARTITION_CASES = [
         id="null_partition",
     ),
 ]
-
-
-# ---------------------------------------------------------------------------
-# Abstract behavioral contract
-# ---------------------------------------------------------------------------
 
 
 class HistorifyContractTests:
@@ -355,16 +346,8 @@ class HistorifyContractTests:
         Reads a Delta table at the given URI and returns rows as plain dicts.
     """
 
-    # ------------------------------------------------------------------
-    # Helpers
-    # ------------------------------------------------------------------
-
     def _uri(self, root: Path, name: str = "dim_players") -> str:
         return str(root / name)
-
-    # ------------------------------------------------------------------
-    # Bootstrap
-    # ------------------------------------------------------------------
 
     def test_creates_table(
         self,
@@ -401,10 +384,6 @@ class HistorifyContractTests:
         rows = read_table(self._uri(root))
         assert all(r["valid_to"] is None for r in rows)
 
-    # ------------------------------------------------------------------
-    # No-op (no tracked changes)
-    # ------------------------------------------------------------------
-
     def test_no_new_rows_when_unchanged(
         self,
         writer: Any,
@@ -431,10 +410,6 @@ class HistorifyContractTests:
         writer.write(frame, _snapshot_spec(), RunDateParams(run_date=date(2024, 1, 2)))
         rows = read_table(self._uri(root))
         assert rows[0]["valid_from"] == date(2024, 1, 1)
-
-    # ------------------------------------------------------------------
-    # Null-safe track comparison (no-op when the tracked value is null)
-    # ------------------------------------------------------------------
 
     def test_null_tracked_value_is_stable_across_runs(
         self,
@@ -520,10 +495,6 @@ class HistorifyContractTests:
         assert player_1[1]["team_id"] == "BCA"
         assert player_1[1]["valid_to"] is None
 
-    # ------------------------------------------------------------------
-    # New entity
-    # ------------------------------------------------------------------
-
     def test_new_player_inserted(
         self,
         writer: Any,
@@ -564,10 +535,6 @@ class HistorifyContractTests:
         p2 = [r for r in rows if r["player_id"] == 2]
         assert p2[0]["valid_from"] == date(2024, 1, 5)
         assert p2[0]["valid_to"] is None
-
-    # ------------------------------------------------------------------
-    # Tracked column change
-    # ------------------------------------------------------------------
 
     def test_two_rows_after_team_change(
         self,
@@ -665,10 +632,6 @@ class HistorifyContractTests:
         new = [r for r in rows if r["team_id"] == "BCA"]
         assert new[0]["valid_from"] == date(2024, 6, 1)
         assert new[0]["valid_to"] is None
-
-    # ------------------------------------------------------------------
-    # Delete policies
-    # ------------------------------------------------------------------
 
     def test_close_sets_valid_to_on_deleted_entity(
         self,
@@ -799,10 +762,6 @@ class HistorifyContractTests:
         new = [r for r in rows if r["team_id"] == "BCA"]
         assert new[0]["valid_to"] is None
         assert new[0]["deleted_at"] is None
-
-    # ------------------------------------------------------------------
-    # Loan case — multiple simultaneous open vectors
-    # ------------------------------------------------------------------
 
     def test_two_vectors_open_simultaneously(
         self,
@@ -966,13 +925,9 @@ class HistorifyContractTests:
             ]
         )
         writer.write(frame2, spec, RunDateParams(run_date=date(2024, 6, 1)))
-        writer.write(frame2, spec, RunDateParams(run_date=date(2024, 6, 1)))  # rerun
+        writer.write(frame2, spec, RunDateParams(run_date=date(2024, 6, 1)))
         rows = read_table(self._uri(root))
         assert len(rows) == 4
-
-    # ------------------------------------------------------------------
-    # Passive columns
-    # ------------------------------------------------------------------
 
     def test_passive_change_does_not_trigger_new_row(
         self,
@@ -995,10 +950,6 @@ class HistorifyContractTests:
         rows = read_table(self._uri(root))
         assert len(rows) == 1
         assert rows[0]["salary"] == 100
-
-    # ------------------------------------------------------------------
-    # Idempotency
-    # ------------------------------------------------------------------
 
     def test_same_day_rerun_stable_row_count(
         self,
@@ -1058,17 +1009,13 @@ class HistorifyContractTests:
         writer.write(
             make_frame([{"player_id": 1, "team_id": "RM"}, {"player_id": 2, "team_id": "BCA"}]),
             spec,
-            RunDateParams(run_date=date(2024, 6, 1)),  # rerun
+            RunDateParams(run_date=date(2024, 6, 1)),
         )
         rows = read_table(self._uri(root))
         p2 = [r for r in rows if r["player_id"] == 2]
         assert len(p2) == 1
         assert p2[0]["valid_to"] is None
         assert p2[0]["deleted_at"] is None
-
-    # ------------------------------------------------------------------
-    # Backfill rewind (allow_temporal_rerun)
-    # ------------------------------------------------------------------
 
     def test_backfill_rewind_rebuilds_history(
         self,
@@ -1130,10 +1077,6 @@ class HistorifyContractTests:
             ("LIV", date(2024, 3, 1), None),
         ]
 
-    # ------------------------------------------------------------------
-    # Temporal conflict guard
-    # ------------------------------------------------------------------
-
     def test_backfill_raises_when_disabled(
         self,
         writer: Any,
@@ -1171,10 +1114,6 @@ class HistorifyContractTests:
             _snapshot_spec(allow_temporal_rerun=True),
             RunDateParams(run_date=date(2024, 1, 1)),
         )
-
-    # ------------------------------------------------------------------
-    # LOG mode
-    # ------------------------------------------------------------------
 
     def test_log_events_get_valid_from(
         self,
@@ -1318,7 +1257,7 @@ class HistorifyContractTests:
             {"subscription_id": 1, "plan": "basic", "event_date": date(2024, 9, 1)},
         ]
         writer.write(make_frame(events), _log_spec(), None)
-        writer.write(make_frame(events), _log_spec(), None)  # replay
+        writer.write(make_frame(events), _log_spec(), None)
         rows = read_table(self._uri(root, "dim_subs"))
         assert len(rows) == 3
         froms = [r["valid_from"] for r in rows]
@@ -1394,10 +1333,6 @@ class HistorifyContractTests:
             ("pro", date(2024, 6, 1), None),
         ]
 
-    # ------------------------------------------------------------------
-    # LOG mode — same-track collapse + overwrite (table-driven)
-    # ------------------------------------------------------------------
-
     @pytest.mark.parametrize(("spec_kwargs", "batches", "expected"), _LOG_COLLAPSE_CASES)
     def test_log_same_track_collapse(
         self,
@@ -1421,10 +1356,6 @@ class HistorifyContractTests:
         assert len(rows) == len(expected)
         for actual, want in zip(rows, expected, strict=True):
             assert {col: actual[col] for col in want} == want
-
-    # ------------------------------------------------------------------
-    # LOG mode — delete marker (tombstones)
-    # ------------------------------------------------------------------
 
     def _replacement_vectors(self, root: Path, read_table: Callable) -> list[tuple[Any, ...]]:
         rows = read_table(self._uri(root, "dim_replacements"))
@@ -1887,10 +1818,6 @@ class HistorifyContractTests:
             for c, state, start, end in expected
         ]
         assert sorted(rows, key=str) == sorted(stored, key=str)
-
-    # ------------------------------------------------------------------
-    # Overwrite columns
-    # ------------------------------------------------------------------
 
     def test_overwrite_col_updated_on_unchanged_entity(
         self,

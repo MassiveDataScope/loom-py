@@ -39,7 +39,11 @@ class MergePlan:
 
     @classmethod
     def from_spec(
-        cls, spec: MergeSpec, combos: list[dict[str, Any]], df_columns: tuple[str, ...]
+        cls,
+        spec: MergeSpec,
+        combos: list[dict[str, Any]],
+        df_columns: tuple[str, ...],
+        dialect: type[SqlPredicateDialect],
     ) -> MergePlan:
         """The MERGE of *spec* for a frame of *df_columns* holding the partition *combos*.
 
@@ -47,9 +51,10 @@ class MergePlan:
             spec: The upsert or update spec.
             combos: The distinct partition values of the frame; empty without partitions.
             df_columns: The columns of the source frame, in order.
+            dialect: The SQL dialect of the engine that runs the MERGE.
         """
         columns = spec.written_columns(df_columns)
-        predicate = cls._predicate(spec, combos)
+        predicate = cls._predicate(spec, combos, dialect)
         update_set = {
             column: f"{SOURCE_ALIAS}.{column}" for column in spec.update_columns(df_columns)
         }
@@ -61,7 +66,9 @@ class MergePlan:
         return cls(predicate, update_set, insert_values, delete, keep, keep)
 
     @staticmethod
-    def _predicate(spec: MergeSpec, combos: list[dict[str, Any]]) -> str:
+    def _predicate(
+        spec: MergeSpec, combos: list[dict[str, Any]], dialect: type[SqlPredicateDialect]
+    ) -> str:
         keys = (f"{TARGET_ALIAS}.{column} = {SOURCE_ALIAS}.{column}" for column in spec.keys)
         partitions = (
             f"{TARGET_ALIAS}.{column} IS NOT DISTINCT FROM {SOURCE_ALIAS}.{column}"
@@ -70,5 +77,5 @@ class MergePlan:
         join = " AND ".join((*keys, *partitions))
         if not combos or not spec.partitions:
             return join
-        written = SqlPredicateDialect.matching_rows(combos, spec.partitions, alias=TARGET_ALIAS)
+        written = dialect.matching_rows(combos, spec.partitions, alias=TARGET_ALIAS)
         return f"({written}) AND ({join})"

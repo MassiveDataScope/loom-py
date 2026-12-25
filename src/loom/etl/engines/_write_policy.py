@@ -14,7 +14,7 @@ from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from functools import reduce
-from typing import TYPE_CHECKING, Any, Generic, Protocol, Self, TypeVar, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Generic, Protocol, Self, TypeVar, cast
 
 from loom.core.errors import InternalError, InvalidType, InvalidValue
 from loom.core.schema import SchemaMode
@@ -39,7 +39,7 @@ from loom.etl.declarative.target import (
     UpsertSpec,
 )
 from loom.etl.declarative.target._history import HistorifyRepairReport, HistorifySpec
-from loom.etl.engines._historify import HistorifyOps, scd2_transform
+from loom.etl.engines._historify import HISTORY_TRANSFORMS, HistorifyOps
 from loom.etl.engines._merge import MergePlan
 from loom.etl.event import ETLEvent, ETLKey
 from loom.etl.lineage._records import LineageRecord
@@ -133,6 +133,8 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
 
     Backend subclasses implement the hooks (_physical_table, _append, etc.).
     """
+
+    _dialect: ClassVar[type[SqlPredicateDialect]]
 
     def __init__(
         self,
@@ -430,7 +432,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
     ) -> None:
         """Partition-value policy: resolve the row → check exists → create OR align → write."""
         row = spec.partition_row(params_instance)
-        predicate = SqlPredicateDialect.matching_rows([row], tuple(row))
+        predicate = self._dialect.matching_rows([row], tuple(row))
         self._replace_matching(
             frame, table, spec, predicate, streaming, partitions=spec.physical_partitions
         )
@@ -477,7 +479,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
         if not rows:
             _log.warning(ETLEvent.REPLACE_PARTITIONS_EMPTY, extra={ETLKey.TABLE: ref.ref})
             return None
-        return SqlPredicateDialect.matching_rows(rows, columns)
+        return self._dialect.matching_rows(rows, columns)
 
     def _check_physical_partitions(
         self, table: PhysicalTableT, partitions: tuple[str, ...]
@@ -508,7 +510,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
         streaming: bool,
     ) -> None:
         """Replace where policy: compile predicate → check exists → create OR align → write."""
-        predicate = SqlPredicateDialect(params_instance).render(spec.replace_predicate)
+        predicate = self._dialect(params_instance).render(spec.replace_predicate)
         self._replace_matching(frame, table, spec, predicate, streaming)
 
     def _replace_matching(
@@ -657,7 +659,10 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
         params_instance: Any,
     ) -> tuple[WriteFrameT, HistorifyRepairReport | None]:
         """Merge *frame* into the *existing* history with the engine's frame operations."""
-        return scd2_transform(self._historify_ops(), frame, existing, spec, params_instance)
+        history = HISTORY_TRANSFORMS[spec.mode].from_spec(
+            self._historify_ops(), spec, params_instance
+        )
+        return history.apply(frame, existing)
 
     def _write_history(
         self,
@@ -802,13 +807,13 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
         table_ref = ref.ref
         if not spec.partitions:
             _log.warning(ETLEvent.MERGE_PARTITIONS_UNDECLARED, extra={ETLKey.TABLE: table_ref})
-            return MergePlan.from_spec(spec, [], columns)
+            return MergePlan.from_spec(spec, [], columns, self._dialect)
         combos = self._distinct_rows(frame, spec.partitions)
         _log.debug(
             ETLEvent.MERGE_PARTITIONS_FOUND,
             extra={ETLKey.TABLE: table_ref, ETLKey.PARTITIONS: len(combos)},
         )
-        return MergePlan.from_spec(spec, combos, columns)
+        return MergePlan.from_spec(spec, combos, columns, self._dialect)
 
     def _partition_filter(
         self, combos: list[dict[str, Any]], partitions: tuple[str, ...]

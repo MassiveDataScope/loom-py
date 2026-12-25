@@ -13,6 +13,7 @@ from deltalake import write_deltalake
 from loom.core.errors import InvalidValue
 from loom.core.schema import SchemaMode
 from loom.etl.declarative.expr._refs import TableRef
+from loom.etl.declarative.expr._sql_dialect import SqlPredicateDialect
 from loom.etl.declarative.target._file import FileSpec
 from loom.etl.declarative.target._history import HistorifySpec
 from loom.etl.declarative.target._table import (
@@ -101,6 +102,8 @@ class DeltaWriteLog:
 
 class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysicalTable]):
     """Polars target writer using delta-rs for Delta tables."""
+
+    _dialect = SqlPredicateDialect
 
     def __init__(
         self,
