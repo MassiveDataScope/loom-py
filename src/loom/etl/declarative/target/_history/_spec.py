@@ -41,8 +41,8 @@ class HistorifySpec(ModelBoundSpec):
             Must not overlap with ``keys`` or ``track``.
         delete_policy: Action for absent keys in SNAPSHOT mode.
             Ignored in LOG mode.
-        partition_scope: Partition columns used to limit Delta reads/writes.
-            Strongly recommended for large tables.
+        partition_scope: Partition columns used to limit Delta reads/writes, for
+            large tables. The compiler requires each one to be one of ``keys``.
         valid_from: Name of the period-start boundary column.
         valid_to: Name of the period-end boundary column.
             ``NULL`` in the table means the vector is currently open. In LOG

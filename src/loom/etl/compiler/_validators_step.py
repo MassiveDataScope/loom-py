@@ -190,6 +190,7 @@ class HistorifyRules:
         self._check_boundary_cols_disjoint()
         self._check_log_mode_not_param_expr()
         self._check_delete_marker()
+        self._check_partition_scope_in_keys()
         self._warn_no_partition_scope()
         self._warn_rerun_without_scope()
         self._warn_track_none()
@@ -276,6 +277,15 @@ class HistorifyRules:
             raise ETLCompilationError.from_issue(
                 ETLErrorCode.HISTORIFY_DELETE_MARKER_DECLARED_COLUMN.issue(
                     component=self.step_type, marker=marker
+                )
+            )
+
+    def _check_partition_scope_in_keys(self) -> None:
+        outside_keys = frozenset(self.spec.partition_scope or ()) - frozenset(self.spec.keys)
+        if outside_keys:
+            raise ETLCompilationError.from_issue(
+                ETLErrorCode.HISTORIFY_PARTITION_SCOPE_NOT_IN_KEYS.issue(
+                    component=self.step_type, columns=str(sorted(outside_keys))
                 )
             )
 

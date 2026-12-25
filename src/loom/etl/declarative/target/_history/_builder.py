@@ -56,7 +56,8 @@ class IntoHistory:
       re-processed — re-running the later days is the caller's responsibility.
     * A snapshot covering only part of the entity universe applies
       ``delete_policy`` to every absent entity. For partial backfills use
-      ``delete_policy=\"ignore\"`` or restrict the run with ``partition_scope``.
+      ``delete_policy=\"ignore\"`` or restrict the run with ``partition_scope``
+      (columns of ``keys``).
     * LOG mode is idempotent by construction: replaying events converges, and a
       same-date correction for an entity replaces the stored event (incoming
       wins).
@@ -114,8 +115,11 @@ class IntoHistory:
             ``valid_from`` removes that row, so downstream copies must be synced
             by full or partition replace, not by a keyed upsert on
             ``(keys, valid_from)``. Defaults to ``None`` (no tombstones).
-        partition_scope: Partition columns to constrain Delta reads/writes.
-            Strongly recommended for large tables.
+        partition_scope: Partition columns to constrain Delta reads/writes, for
+            large tables. Each one must be one of ``keys``, or the pipeline does
+            not compile: a run reads only the partitions of the incoming rows, so
+            the earlier rows of an entity that moved to another partition would
+            stay open.
         valid_from: Name of the period-start column in the Delta table.
             Defaults to ``\"valid_from\"``.
         valid_to: Name of the period-end column in the Delta table.
@@ -148,7 +152,7 @@ class IntoHistory:
 
         target = IntoHistory(
             "warehouse.dim_players",
-            keys=("player_id",),
+            keys=("player_id", "season"),
             track=("team_id", "contract_value"),
             effective_date=params.run_date,
             mode="snapshot",
