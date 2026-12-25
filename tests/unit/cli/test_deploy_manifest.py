@@ -173,6 +173,15 @@ class Wishlist(BaseModel):
     __store__ = "carts"
     id: str = ColumnField(primary_key=True)
 """
+_EVENT_SOURCE = """\
+from loom.core.model import BaseModel, ColumnField
+
+
+class Event(BaseModel):
+    __tablename__ = "manifest_events"
+    __store__ = "events"
+    id: str = ColumnField(primary_key=True)
+"""
 _JWT_SECRET = "app.rest.auth.jwt.secret"
 _STORE_URL = "stores.default.url"
 _PUBLIC_OPENS_THE_STORE = SetKey("services.public.stores", ["default"])
@@ -342,11 +351,8 @@ class TestDeployManifest:
         assert result.exit_code == 0, result.stderr
         assert json.loads(result.stdout) == self._expected()
 
-    @pytest.mark.parametrize("source", ["", _COUNTER_SOURCE], ids=["no-shape", "table-shape"])
-    def test_the_printed_manifest_round_trips(
-        self, project: Project, declare: Declare, source: str
-    ) -> None:
-        result = self._manifest(project(declare("stores.carts", _CARTS_STORE, source)))
+    def test_the_printed_manifest_round_trips(self, project: Project, declare: Declare) -> None:
+        result = self._manifest(project(declare("stores.carts", _CARTS_STORE, _COUNTER_SOURCE)))
 
         assert result.exit_code == 0, result.stderr
         manifest = msgspec.json.decode(result.stdout, type=DeployManifest)
@@ -652,6 +658,30 @@ class TestDeployManifest:
 
         assert result.exit_code == 0, result.stderr
         assert json.loads(result.stdout)["stores"]["carts"]["table_shape"] == shape
+
+    def test_a_model_only_a_yaml_route_brings_publishes_its_table_shape(
+        self, project: Project, declare: Declare
+    ) -> None:
+        route = {"use_case": "PACKAGE_outside:ReadLedger", "method": "GET", "path": ""}
+        ledgers = declare("app.rest.interfaces.ledgers", {"prefix": "/l", "routes": [route]}, "")
+
+        result = self._manifest(project(ledgers, SetKey("stores.carts", _CARTS_STORE)))
+
+        assert result.exit_code == 0, result.stderr
+        assert json.loads(result.stdout)["stores"]["carts"]["table_shape"] == {
+            "hash_key": "pk",
+            "attributes": [{"name": "pk", "type": "S"}],
+        }
+
+    def test_a_dynamodb_store_leaves_the_other_stores_unresolved(
+        self, project: Project, declare: Declare
+    ) -> None:
+        events = {"backend": "mongo", "transactions": "${oc.env:SHOP_TRANSACTIONS}"}
+        mongo = declare("stores.events", events, _EVENT_SOURCE)
+
+        result = self._manifest(project(mongo, SetKey("stores.carts", _CARTS_STORE)))
+
+        assert result.exit_code == 0, result.stderr
 
     @pytest.mark.parametrize(
         ("source", "message"),

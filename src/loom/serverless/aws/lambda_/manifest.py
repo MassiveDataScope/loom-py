@@ -23,13 +23,13 @@ from loom.core.config.secret_reads import SecretOrigin
 from loom.core.config.secrets import SecretSource, ServiceSecrets
 from loom.core.errors import InternalError
 from loom.core.model import BaseModel, LoomFrozenStruct
+from loom.core.model.introspection import ModelDeclaration
 from loom.core.stores.catalog import (
     BACKEND_KEY,
     BUCKET_KEY,
     DYNAMODB_BACKEND,
     S3_BACKEND,
     SETTINGS_KEY,
-    StoreKey,
     StoreSpec,
 )
 from loom.jobs.aws.queue import QueueConfig
@@ -142,10 +142,14 @@ class StoreManifest(LoomFrozenStruct, frozen=True, kw_only=True):
     table_shape: TableShapeManifest | None = None
 
     @classmethod
-    def declared_in(cls, project: Project) -> dict[str, StoreManifest]:
+    def declared_in(
+        cls, project: Project, models: Sequence[type[BaseModel]]
+    ) -> dict[str, StoreManifest]:
         """Describe every store *project* declares, by name.
 
-        ``app.packages`` is scanned for models only when a store is ``dynamodb``.
+        Args:
+            project: What declares the stores.
+            models: The models the application composes, those its REST routes bring included.
 
         Raises:
             ConfigError: When the store catalog does not load, the backend,
@@ -156,19 +160,9 @@ class StoreManifest(LoomFrozenStruct, frozen=True, kw_only=True):
         for key in written if isinstance(written, Mapping) else ():
             if key != SETTINGS_KEY:
                 cls._written_name(project.config, f"{ConfigSection.STORES}.{key}.{BACKEND_KEY}")
-        models = cls._table_models(project)
         return {
-            key: cls.from_spec(spec, models.get(key, ()))
-            for key, spec in sorted(project.catalog.specs.items())
+            key: cls.from_spec(spec, models) for key, spec in sorted(project.catalog.specs.items())
         }
-
-    @staticmethod
-    def _table_models(project: Project) -> Mapping[StoreKey, Sequence[type[BaseModel]]]:
-        """The models of each store, when a store has a table to describe."""
-        catalog = project.catalog
-        if all(spec.backend != DYNAMODB_BACKEND for spec in catalog.specs.values()):
-            return {}
-        return catalog.models_by_store(project.discovered.models)
 
     @classmethod
     def from_spec(cls, spec: StoreSpec, models: Sequence[type[BaseModel]] = ()) -> StoreManifest:
@@ -176,8 +170,8 @@ class StoreManifest(LoomFrozenStruct, frozen=True, kw_only=True):
 
         Args:
             spec: The declared store.
-            models: The models the store serves; a ``dynamodb`` one takes its
-                table shape from them.
+            models: The application's models; a ``dynamodb`` store takes its table
+                shape from those whose ``__store__`` names it.
 
         Raises:
             ConfigError: When the table or the bucket is missing, or is not a
@@ -185,10 +179,11 @@ class StoreManifest(LoomFrozenStruct, frozen=True, kw_only=True):
                 are refused as at start-up.
         """
         if spec.backend == DYNAMODB_BACKEND:
+            served = tuple(m for m in models if ModelDeclaration(m).store == spec.key)
             return cls(
                 backend=spec.backend,
                 table=cls._written_name(spec.config, f"{spec.path}.table"),
-                table_shape=TableShapeManifest.declared_by(models),
+                table_shape=TableShapeManifest.declared_by(served),
             )
         if spec.backend == S3_BACKEND:
             bucket = cls._written_name(spec.config, f"{spec.path}.{BUCKET_KEY}")
@@ -272,7 +267,7 @@ class DeployManifest(LoomFrozenStruct, frozen=True, kw_only=True):
             environment=str(project.environment),
             code_path=project.app.code_path,
             queues=queues,
-            stores=StoreManifest.declared_in(project),
+            stores=StoreManifest.declared_in(project, builder.models),
             services={name: builder.service(name, found) for name, found in deployed.items()},
         )
 
@@ -304,6 +299,11 @@ class _ManifestBuilder:
         self._jobs = jobs
         with UncomposableDeclaration.at("app.rest declarations"):
             self._routes = RestRoutes(project)
+
+    @property
+    def models(self) -> tuple[type[BaseModel], ...]:
+        """The models start-up binds: the scanned ones and those only a route brings."""
+        return self._routes.components.models
 
     def service(self, name: str, service: Service) -> ServiceManifest:
         """Describe the service *name* and the resources its trigger uses."""
