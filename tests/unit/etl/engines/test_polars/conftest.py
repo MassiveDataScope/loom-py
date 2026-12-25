@@ -39,7 +39,7 @@ from loom.etl.engines.polars._connectors import (  # noqa: E402
 )
 from loom.etl.engines.polars._declared_read import PolarsDeclaredRead  # noqa: E402
 from loom.etl.engines.polars.engine import PolarsETLEngine  # noqa: E402
-from loom.etl.ports import TargetWriter  # noqa: E402
+from loom.etl.ports import SourceReader, TargetWriter  # noqa: E402
 from loom.etl.schema import FrameType, JsonMismatch  # noqa: E402
 from loom.etl.schema._schema import ColumnSchema  # noqa: E402
 from loom.etl.storage._config import (  # noqa: E402
@@ -51,7 +51,10 @@ from loom.etl.testing import InMemoryCatalog  # noqa: E402
 from loom.testing import make  # noqa: E402
 from tests.unit.etl.engines.doubles import StubConnector, table_path  # noqa: E402
 from tests.unit.etl.engines.stored_polars_types import polars_to_frame_type  # noqa: E402
-from tests.unit.etl.engines.test_polars.sources._doubles import FakeMongoClient  # noqa: E402
+from tests.unit.etl.engines.test_polars.sources._doubles import (  # noqa: E402
+    FakeDynamoDBClient,
+    FakeMongoClient,
+)
 
 
 @pytest.fixture
@@ -211,7 +214,7 @@ def stores() -> Stores:
 
 
 class RecordingAwsClients(AwsClients):
-    """AWS clients that record each client asked for and open none."""
+    """AWS clients that record each client asked for; each one serves one stored item."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -219,7 +222,7 @@ class RecordingAwsClients(AwsClients):
 
     def client(self, service: str, config: AwsClientConfig) -> Any:
         self.requests.append(service)
-        return object()
+        return FakeDynamoDBClient([{"id": {"S": "a"}}])
 
     def connector(self) -> DynamoDBConnector:
         """A DynamoDB connector that takes its client from here."""
@@ -268,13 +271,13 @@ class RecordingClickHouse:
     def insert(self, table: str, data: list[Any], **options: Any) -> None:
         """Accept the rows and keep none."""
 
-    def run_writer(self) -> TargetWriter:
-        """The writer of a Polars run that configures ``storage.clickhouse``."""
+    def run_io(self) -> tuple[SourceReader, TargetWriter]:
+        """The reader and writer of a Polars run that configures ``storage.clickhouse``."""
         config = StorageConfig(
             defaults=StorageDefaults(table_path=TablePathConfig(uri=Dsn(str(self._root)))),
             clickhouse=ClickHouseConnection(url=Dsn("clickhouse://host:8123/db")),
         )
-        return PolarsETLEngine().for_run(config).io()[1]
+        return PolarsETLEngine().for_run(config).io()
 
 
 @pytest.fixture

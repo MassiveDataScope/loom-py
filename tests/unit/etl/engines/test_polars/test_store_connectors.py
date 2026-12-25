@@ -15,10 +15,11 @@ from loom.etl.declarative.source import FromClickHouse, FromDynamoDB, FromMongo,
 from loom.etl.declarative.target import IntoFile, IntoTable
 from loom.etl.declarative.target._clickhouse import IntoClickHouse
 from loom.etl.engines._store_connectors import StoreConnectors
-from loom.etl.engines.polars._connectors import ClickHouseConnector, MongoConnector
+from loom.etl.engines.polars._connectors import MongoConnector
 from loom.etl.engines.polars._file_reader import PolarsFileReader
 from loom.etl.engines.polars._reader import PolarsSourceReader
 from loom.etl.lineage._records import WriteContext
+from loom.etl.ports import StreamingSourceReader
 from tests.unit.etl.engines.doubles import StubConnector, lake_reader
 
 from .conftest import RecordingAwsClients, RecordingClickHouse, RecordingMongo, Stores
@@ -63,11 +64,14 @@ class TestStoreRouting:
 
         assert stores.stubs[store].writes == [("frame", spec, "params", True, context)]
 
-    def test_a_streaming_read_reaches_the_clickhouse_reader(self, tmp_path: Path) -> None:
-        reader = lake_reader(tmp_path, ClickHouseConnector(None))
+    def test_a_streaming_read_of_clickhouse_asks_its_client_for_a_stream(
+        self, clickhouse: RecordingClickHouse
+    ) -> None:
+        reader, _ = clickhouse.run_io()
         spec = FromClickHouse("db.orders").unbounded()._to_spec("orders")
+        assert isinstance(reader, StreamingSourceReader)
 
-        with pytest.raises(InvalidUse, match="ClickHouseSourceReader has no ClickHouse connection"):
+        with pytest.raises(InvalidType, match="to read in streaming mode"):
             reader.read_streaming(spec, None)
 
     def test_two_connectors_of_one_store_are_refused(self) -> None:
@@ -110,10 +114,21 @@ class TestClientOnFirstUse:
 
         assert (before, mongo.opened) == (0, 1)
 
+    def test_the_dynamodb_client_is_asked_for_on_the_first_read(
+        self, aws_clients: RecordingAwsClients
+    ) -> None:
+        reader = aws_clients.connector().reader
+        spec = FromDynamoDB("orders").columns("id")._to_spec("orders")
+        before = list(aws_clients.requests)
+
+        rows = reader.read(spec, None).collect().to_dicts()
+
+        assert (before, rows) == ([], [{"id": "a"}])
+
     def test_the_clickhouse_client_opens_on_the_first_write_with_rows(
         self, clickhouse: RecordingClickHouse
     ) -> None:
-        writer = clickhouse.run_writer()
+        _, writer = clickhouse.run_io()
         spec: Any = IntoClickHouse("orders").append()._to_spec()
         before = clickhouse.opened
 
