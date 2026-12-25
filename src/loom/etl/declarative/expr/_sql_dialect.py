@@ -43,7 +43,7 @@ class SqlPredicateDialect(PredicateDialect[str]):
     @classmethod
     @override
     def _column(cls, term: object) -> str:
-        return cls.quote_identifier(PredicateDialect._column(term))
+        return cls.quote_identifier(super()._column(term))
 
     @classmethod
     def literal(cls, value: object) -> str:

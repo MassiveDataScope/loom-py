@@ -69,8 +69,8 @@ class PredicateDialect(ABC, Generic[T]):
     @abstractmethod
     def not_(self, operand: T) -> T: ...
 
-    @staticmethod
-    def _column(term: object) -> str:
+    @classmethod
+    def _column(cls, term: object) -> str:
         if not isinstance(term, UnboundColumnRef):
             raise InvalidType(
                 f"predicate: the left side of a comparison must be col(...), got {term!r}"
