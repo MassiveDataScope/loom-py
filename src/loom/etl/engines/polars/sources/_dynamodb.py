@@ -63,7 +63,7 @@ class DynamoDBSourceReader:
         if self._client is None:
             raise InvalidUse(
                 "DynamoDBSourceReader: no client configured. "
-                "Pass a boto3 dynamodb client at construction time."
+                "Configure storage.dynamodb, or pass a boto3 dynamodb client."
             )
 
         scan_kwargs = self._build_scan_kwargs(spec, params_instance)

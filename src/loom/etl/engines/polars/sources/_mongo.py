@@ -59,7 +59,7 @@ class MongoSourceReader:
         if self._client is None:
             raise InvalidUse(
                 "MongoSourceReader: no client configured. "
-                "Pass a pymongo MongoClient and database name at construction time."
+                "Configure storage.mongo, or pass a pymongo MongoClient and database name."
             )
 
         collection = self._client[self._database][spec.collection]

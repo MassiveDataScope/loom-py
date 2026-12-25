@@ -6,7 +6,9 @@ The entire package is skipped automatically when either is absent.
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -19,16 +21,28 @@ pytest.importorskip("deltalake")
 import polars as pl  # noqa: E402 — import after importorskip guard
 from deltalake import write_deltalake  # noqa: E402
 
+from loom.connections.aws import AwsClients  # noqa: E402
+from loom.core.connections import AwsClientConfig, ClickHouseConnection  # noqa: E402
+from loom.core.model.redaction import Dsn  # noqa: E402
 from loom.etl.declarative.expr._refs import TableRef  # noqa: E402
 from loom.etl.declarative.source import JsonColumnSpec, SourceSpec  # noqa: E402
 from loom.etl.declarative.target import TargetSpec  # noqa: E402
 from loom.etl.declarative.target._table import ReplaceSpec  # noqa: E402
+from loom.etl.engines._store_connectors import StoreConnectors  # noqa: E402
+from loom.etl.engines.polars._connectors import DynamoDBConnector  # noqa: E402
 from loom.etl.engines.polars._declared_read import PolarsDeclaredRead  # noqa: E402
+from loom.etl.engines.polars.engine import PolarsETLEngine  # noqa: E402
+from loom.etl.ports import TargetWriter  # noqa: E402
 from loom.etl.schema import FrameType, JsonMismatch  # noqa: E402
 from loom.etl.schema._schema import ColumnSchema  # noqa: E402
+from loom.etl.storage._config import (  # noqa: E402
+    StorageConfig,
+    StorageDefaults,
+    TablePathConfig,
+)
 from loom.etl.testing import InMemoryCatalog  # noqa: E402
 from loom.testing import make  # noqa: E402
-from tests.unit.etl.engines.doubles import table_path  # noqa: E402
+from tests.unit.etl.engines.doubles import StubConnector, table_path  # noqa: E402
 from tests.unit.etl.engines.stored_polars_types import polars_to_frame_type  # noqa: E402
 
 
@@ -172,3 +186,66 @@ def decode_json() -> DecodeJson:
         return read.apply(texts.alias("payload").to_frame())["payload"]
 
     return decode
+
+
+@dataclass(frozen=True)
+class Stores:
+    """Store connectors over recording doubles, and each double by its store."""
+
+    stubs: dict[str, StubConnector]
+    connectors: StoreConnectors
+
+
+@pytest.fixture
+def stores() -> Stores:
+    stubs = {name: StubConnector(name) for name in ("delta", "clickhouse", "mongo", "dynamodb")}
+    return Stores(stubs, StoreConnectors(*stubs.values()))
+
+
+class RecordingAwsClients(AwsClients):
+    """AWS clients that record each client asked for and open none."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.requests: list[str] = []
+
+    def client(self, service: str, config: AwsClientConfig) -> Any:
+        time.sleep(0.05)
+        self.requests.append(service)
+        return object()
+
+    def connector(self) -> DynamoDBConnector:
+        """A DynamoDB connector that takes its client from here."""
+        return DynamoDBConnector(make(AwsClientConfig), self)
+
+
+@pytest.fixture
+def aws_clients() -> RecordingAwsClients:
+    return RecordingAwsClients()
+
+
+class RecordingClickHouse:
+    """A ``clickhouse_connect.get_client`` that counts the clients it opens."""
+
+    def __init__(self, root: Path) -> None:
+        self._root = root
+        self.opened = 0
+
+    def __call__(self, **options: Any) -> object:
+        self.opened += 1
+        return object()
+
+    def run_writer(self) -> TargetWriter:
+        """The writer of a Polars run that configures ``storage.clickhouse``."""
+        config = StorageConfig(
+            defaults=StorageDefaults(table_path=TablePathConfig(uri=Dsn(str(self._root)))),
+            clickhouse=ClickHouseConnection(url=Dsn("clickhouse://host:8123/db")),
+        )
+        return PolarsETLEngine().for_run(config).io()[1]
+
+
+@pytest.fixture
+def clickhouse(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> RecordingClickHouse:
+    recording = RecordingClickHouse(tmp_path)
+    monkeypatch.setattr("clickhouse_connect.get_client", recording)
+    return recording

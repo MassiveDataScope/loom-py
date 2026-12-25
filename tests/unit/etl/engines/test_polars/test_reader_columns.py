@@ -15,8 +15,7 @@ from loom.etl.declarative._format import Format
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.source import FileSourceSpec, FromFile, FromTable, TableSourceSpec
 from loom.etl.engines.polars._reader import PolarsSourceReader
-from tests.unit.etl.doubles import lake
-from tests.unit.etl.engines.doubles import table_path
+from tests.unit.etl.engines.doubles import lake_reader, table_path
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -31,7 +30,7 @@ def _seed_delta(root: Path, ref: str, data: pl.DataFrame) -> Path:
 
 
 def _reader(root: Path) -> PolarsSourceReader:
-    return PolarsSourceReader(lake(root))
+    return lake_reader(root)
 
 
 def _table_spec(ref: str, columns: tuple[str, ...] = ()) -> TableSourceSpec:

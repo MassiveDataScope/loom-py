@@ -56,14 +56,14 @@ class TestETLEngineBackends:
     def test_engine_creates_backends_polars_path_defaults_returns_polars_types(
         self, tmp_path: Path, etl_engines: ETLEngines
     ) -> None:
+        from loom.etl.engines._store_connectors import StoreConnectors
         from loom.etl.engines.polars._reader import PolarsSourceReader
-        from loom.etl.engines.polars._writer import PolarsTargetWriter
 
         config = StorageConfig(defaults=_path_defaults(str(tmp_path / "test-lake")))
         reader, writer = etl_engines.load("polars").for_run(config).io()
 
         assert isinstance(reader, PolarsSourceReader)
-        assert isinstance(writer, PolarsTargetWriter)
+        assert isinstance(writer, StoreConnectors)
 
     def test_the_polars_engine_builds_its_backends_whatever_session_is_given(
         self, tmp_path: Path, etl_engines: ETLEngines
@@ -74,7 +74,7 @@ class TestETLEngineBackends:
 
         assert (type(reader).__name__, type(writer).__name__) == (
             "PolarsSourceReader",
-            "PolarsTargetWriter",
+            "StoreConnectors",
         )
 
     def test_the_spark_engine_requires_a_session(self, etl_engines: ETLEngines) -> None:
@@ -106,8 +106,8 @@ class TestETLEngineBackends:
     def test_engine_creates_backends_polars_catalog_route_builds_backends(
         self, etl_engines: ETLEngines
     ) -> None:
+        from loom.etl.engines._store_connectors import StoreConnectors
         from loom.etl.engines.polars._reader import PolarsSourceReader
-        from loom.etl.engines.polars._writer import PolarsTargetWriter
 
         config = StorageConfig(
             catalogs={
@@ -120,13 +120,13 @@ class TestETLEngineBackends:
         reader, writer = etl_engines.load("polars").for_run(config).io()
 
         assert isinstance(reader, PolarsSourceReader)
-        assert isinstance(writer, PolarsTargetWriter)
+        assert isinstance(writer, StoreConnectors)
 
     def test_engine_creates_backends_polars_mixed_routes_builds_backends(
         self, tmp_path: Path, etl_engines: ETLEngines
     ) -> None:
+        from loom.etl.engines._store_connectors import StoreConnectors
         from loom.etl.engines.polars._reader import PolarsSourceReader
-        from loom.etl.engines.polars._writer import PolarsTargetWriter
 
         config = StorageConfig(
             defaults=_path_defaults(str(tmp_path / "lake")),
@@ -146,7 +146,7 @@ class TestETLEngineBackends:
 
         reader, writer = etl_engines.load("polars").for_run(config).io()
         assert isinstance(reader, PolarsSourceReader)
-        assert isinstance(writer, PolarsTargetWriter)
+        assert isinstance(writer, StoreConnectors)
 
     def test_engine_creates_backends_polars_two_part_uc_ref_requires_catalog_key(
         self, etl_engines: ETLEngines

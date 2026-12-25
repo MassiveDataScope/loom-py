@@ -76,7 +76,7 @@ class ClickHouseTargetWriter:
         if not isinstance(spec, ClickHouseTableSpec):
             raise InternalError(
                 f"ClickHouseTargetWriter.write() does not handle {type(spec).__qualname__}. "
-                "The writer registry dispatches a spec to this writer by its 'clickhouse' "
+                "The store connectors send a spec to this writer by its 'clickhouse' "
                 "kind, so this is an internal error."
             )
         _ = write_ctx

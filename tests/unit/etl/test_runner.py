@@ -346,8 +346,8 @@ class TestRunnerFromConfig:
         temp_enabled: bool,
         has_temp_store: bool,
     ) -> None:
+        from loom.etl.engines._store_connectors import StoreConnectors
         from loom.etl.engines.polars._reader import PolarsSourceReader
-        from loom.etl.engines.polars._writer import PolarsTargetWriter
 
         config = StorageConfig(
             defaults=StorageDefaults(table_path=TablePathConfig(uri=Dsn(str(tmp_path)))),
@@ -356,7 +356,7 @@ class TestRunnerFromConfig:
         runner = ETLRunner.from_config(config)
 
         assert isinstance(runner._executor._reader, PolarsSourceReader)
-        assert isinstance(runner._executor._writer, PolarsTargetWriter)
+        assert isinstance(runner._executor._writer, StoreConnectors)
         assert (runner._temp_store is not None) is has_temp_store
 
     def test_from_config_with_clickhouse_url_wires_client_executor(

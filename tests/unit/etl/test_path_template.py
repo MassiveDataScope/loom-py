@@ -13,9 +13,9 @@ from loom.etl.declarative._format import Format
 from loom.etl.declarative._path_template import PathTemplate
 from loom.etl.declarative.source import FileSourceSpec
 from loom.etl.declarative.target._file import FileSpec
-from loom.etl.engines.polars._reader import PolarsSourceReader
 from loom.etl.engines.polars._writer import PolarsTargetWriter
 from tests.unit.etl.doubles import lake
+from tests.unit.etl.engines.doubles import lake_reader
 
 
 class RunDateCountryParams(msgspec.Struct, frozen=True):
@@ -75,7 +75,7 @@ class TestPolarsFileTemplating:
             path=str(tmp_path / "orders_{run_date:%Y%m%d}_{country}.csv"),
             format=Format.CSV,
         )
-        reader = PolarsSourceReader(lake(tmp_path))
+        reader = lake_reader(tmp_path)
         df = reader.read(spec, PARAMS).collect()
         assert df.shape == (1, 2)
 
