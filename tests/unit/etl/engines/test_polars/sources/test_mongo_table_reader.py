@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from datetime import UTC, date, datetime
+from contextlib import nullcontext
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -13,7 +14,6 @@ from bson import ObjectId
 from polars.testing import assert_frame_equal
 
 from loom.core.errors import InvalidUse, InvalidValue
-from loom.core.expr.nodes import ExprNode
 from loom.core.model import BaseModel, ColumnField
 from loom.core.model.types import Numeric
 from loom.etl.declarative.expr import col
@@ -24,7 +24,6 @@ from loom.etl.engines.polars.sources._mongo_table import MongoTableReader
 from loom.etl.event import ETLEvent, ETLKey
 from loom.etl.schema._schema import ColumnSchema, LoomDtype
 from loom.stores.mongo import MongoCollection
-from loom.testing import make
 from tests.helpers.loggers import CapturedLog
 from tests.unit.etl.engines.test_polars.sources._doubles import FakeMongoClient, _FakeDatabase
 
@@ -62,19 +61,6 @@ class _LakeNamed:
 
 
 class TestMongoTableReader:
-    def test_a_read_names_the_columns_as_the_model(self, read_table: TableReads) -> None:
-        documents = [
-            {"_id": ObjectId(_HEX), "carLicense": "x", "year": None, "model_year": 2019},
-            {"_id": "b", "carLicense": None, "year": 2020, "model_year": 1999},
-        ]
-
-        frame = read_table(FromTable(Incidence), documents)
-
-        assert frame.to_dicts() == [
-            {"id": _HEX, "car_license": "x", "year": 2019},
-            {"id": "b", "car_license": None, "year": 2020},
-        ]
-
     def test_only_the_stored_names_of_the_columns_are_requested(
         self, read_table: TableReads, table_client: FakeMongoClient
     ) -> None:
@@ -112,18 +98,6 @@ class TestMongoTableReader:
         frame = read_table(FromTable(Visit).columns("id", "day", "seen", "note"), documents)
 
         assert_frame_equal(frame, reader.read(legacy, None).collect().rename({"_id": "id"}))
-
-    def test_a_table_without_model_keeps_the_stored_names(self, read_table: TableReads) -> None:
-        frame = read_table(FromTable("incidences"), [{"_id": "a", "carLicense": "x"}])
-
-        assert frame.to_dicts() == [{"_id": "a", "carLicense": "x"}]
-
-    def test_a_schema_names_the_fields_as_stored(self, read_table: TableReads) -> None:
-        schema = (make(ColumnSchema, name="total", dtype=LoomDtype.INT64),)
-
-        frame = read_table(FromTable("orders").with_schema(schema), [{"total": 3}])
-
-        assert frame.to_dicts() == [{"total": 3}]
 
     @pytest.mark.parametrize(
         ("declaration", "error", "message"),
@@ -188,100 +162,70 @@ class TestAbsentFields:
     ) -> None:
         assert read_table(declaration, documents).height == len(documents)
 
-    def test_a_read_cut_short_is_not_judged(self, table_client: FakeMongoClient) -> None:
-        documents = [{"_id": "a"}, {"_id": "b", "year": 1}]
+    @pytest.mark.parametrize(
+        ("rows", "expected"),
+        [
+            pytest.param(1, ["a"], id="cut-short"),
+            pytest.param(5, None, id="exhausted"),
+        ],
+    )
+    def test_is_judged_unless_the_limit_cuts_the_read(
+        self, table_client: FakeMongoClient, rows: int, expected: list[str] | None
+    ) -> None:
+        documents = [{"_id": "a"}, {"_id": "b"}]
         table_client.databases["app"] = _FakeDatabase({"incidences": documents})
         reader = MongoTableReader(MongoSourceReader(table_client, "app"), {})
+        read = reader.read(FromTable(Incidence)._to_spec("rows"), None).head(rows)
 
-        frame = reader.read(FromTable(Incidence)._to_spec("rows"), None).head(1).collect()
-
-        assert frame.height == 1
+        with pytest.raises(InvalidValue) if expected is None else nullcontext():
+            assert read.collect()["id"].to_list() == expected
 
 
 class TestPushedFilter:
     @pytest.mark.parametrize(
-        ("predicate", "expected"),
-        [
-            pytest.param(col("car_license") == "x", {"carLicense": "x"}, id="one-name"),
-            pytest.param(col("car_license") != "x", {"carLicense": {"$ne": "x"}}, id="ne"),
-            pytest.param(
-                col("year") > 2000,
-                {
-                    "$or": [
-                        {"$and": [{"year": {"$ne": None}}, {"year": {"$gt": 2000}}]},
-                        {"$and": [{"year": None}, {"model_year": {"$gt": 2000}}]},
-                    ]
-                },
-                id="several-names",
-            ),
-            pytest.param(
-                col("id") == _HEX, {"_id": {"$in": [_HEX, ObjectId(_HEX)]}}, id="object-id"
-            ),
-            pytest.param(
-                col("id") != _HEX, {"_id": {"$nin": [_HEX, ObjectId(_HEX)]}}, id="object-id-ne"
-            ),
-            pytest.param(
-                col("id") > _HEX,
-                {"$or": [{"_id": {"$gt": _HEX}}, {"_id": {"$gt": ObjectId(_HEX)}}]},
-                id="object-id-range",
-            ),
-            pytest.param(col("id") == _HEX.upper(), {"_id": _HEX.upper()}, id="upper-case-hex"),
-            pytest.param(col("year") == "2000", {}, id="operand-of-another-type"),
-            pytest.param(
-                (col("car_license") == "x") | (col("year") == "2000"), {}, id="half-pushable"
-            ),
-            pytest.param(~(col("year") == "2000"), {}, id="not-unpushable"),
-        ],
-    )
-    def test_names_the_stored_fields(
-        self,
-        pushed_filter: Callable[[FromTable], Any],
-        predicate: ExprNode,
-        expected: dict[str, Any],
-    ) -> None:
-        assert pushed_filter(FromTable(Incidence).where(predicate)) == expected
-
-    @pytest.mark.parametrize(
-        ("predicate", "expected"),
+        ("declaration", "expected"),
         [
             pytest.param(
-                col("day") == date(2024, 1, 2),
-                {"day": {"$in": ["2024-01-02", datetime(2024, 1, 2, tzinfo=UTC)]}},
-                id="date-both-storages",
+                FromTable(Incidence).where(col("car_license") == "x"),
+                {"carLicense": {"$in": ["x"]}},
+                id="stored-name",
             ),
             pytest.param(
-                col("seen") >= datetime(2024, 1, 1, 0, 0, 0, 500),
-                {"seen": {"$gt": datetime(2024, 1, 1)}},
-                id="sub-millisecond-floored",
+                FromTable("orders").where(col("status") == {"$ne": None}),
+                {"status": {"$in": [{"$ne": None}]}},
+                id="a-mapping-is-data",
             ),
             pytest.param(
-                col("seen") == datetime(2024, 1, 1, 0, 0, 0, 500),
-                {"seen": {"$in": []}},
-                id="sub-millisecond-never-equal",
+                FromTable(Incidence).where((col("car_license") == "x") | (col("year") == "2000")),
+                {},
+                id="half-an-or",
             ),
-            pytest.param(col("price") > 1, {}, id="decimal-column"),
+            pytest.param(
+                FromTable(Incidence).where((col("car_license") == "x") & (col("year") == "2000")),
+                {"carLicense": {"$in": ["x"]}},
+                id="half-an-and",
+            ),
+            pytest.param(
+                FromTable("orders")
+                .with_schema((ColumnSchema("ratio", LoomDtype.FLOAT32),))
+                .where(col("ratio") > 0.5),
+                {},
+                id="float32-rounds",
+            ),
+            pytest.param(
+                FromTable("orders")
+                .with_schema((ColumnSchema("ratio", LoomDtype.FLOAT64),))
+                .where(col("ratio") > 0.5),
+                {"ratio": {"$gt": 0.5}},
+                id="float64",
+            ),
+            pytest.param(FromTable(Visit).where(col("price") > 1), {}, id="decimal-column"),
         ],
     )
-    def test_keeps_wrapped_values_for_polars(
+    def test_asks_mongo_only_what_it_compares_as_polars(
         self,
         pushed_filter: Callable[[FromTable], Any],
-        predicate: ExprNode,
+        declaration: FromTable,
         expected: dict[str, Any],
     ) -> None:
-        pushed = pushed_filter(FromTable(Visit).where(predicate))
-
-        assert (pushed.get("$or") or [{}])[0] == expected
-
-    def test_a_document_holding_a_wrapper_is_always_returned(
-        self, pushed_filter: Callable[[FromTable], Any]
-    ) -> None:
-        pushed = pushed_filter(FromTable(Visit).where(col("note") == "x"))
-
-        assert pushed == {"$or": [{"note": "x"}, {"note": {"$type": "object"}}]}
-
-    def test_polars_filters_what_mongo_returns(self, read_table: TableReads) -> None:
-        documents = [{"year": 1}, {"year": None}, {"year": 2}]
-
-        frame = read_table(FromTable(Incidence).where(col("year") != 1).columns("id"), documents)
-
-        assert frame.height == 1
+        assert pushed_filter(declaration) == expected

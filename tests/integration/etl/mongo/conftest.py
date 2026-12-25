@@ -133,8 +133,18 @@ def database(mongo_uri: str) -> Iterator[Database[Any]]:
             client.drop_database(name)
 
 
+_ORDERS: list[dict[str, Any]] = [
+    {"ref": "a", "status": "open", "total": 2},
+    {"ref": "b", "status": "closed", "total": 1},
+    {"ref": "c", "status": None, "total": 3},
+    {"ref": "d", "total": 0},
+    {"ref": "e", "status": "open", "total": None},
+]
+
+
 @pytest.fixture(scope="module")
 def visits(database: Database[Any]) -> None:
+    database["orders"].insert_many([dict(order) for order in _ORDERS])
     documents = zip(IDS, _DOCUMENTS, strict=True)
     database["visit"].insert_many([{"_id": ObjectId(key), **doc} for key, doc in documents])
 
@@ -155,6 +165,7 @@ def lake(tmp_path_factory: pytest.TempPathFactory) -> Path:
     rows = [
         (*row[:7], None if row[7] is None else row[7].replace(tzinfo=UTC), row[8]) for row in _ROWS
     ]
+    write_deltalake(str(root / "orders"), pl.DataFrame(_ORDERS))
     write_deltalake(str(root / "visit"), pl.DataFrame(rows, schema=_SCHEMA, orient="row"))
     return root
 

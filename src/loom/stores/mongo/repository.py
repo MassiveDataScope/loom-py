@@ -75,6 +75,7 @@ from loom.core.stores.repository.record import (
     RecordWrites,
     WriteCapabilities,
 )
+from loom.stores.mongo.collection import MongoCollection
 from loom.stores.mongo.event import MongoEvent, MongoKey
 from loom.stores.mongo.ids import IdPolicy, Uuid4IdPolicy
 from loom.stores.mongo.query_compiler import MongoFilter, MongoQueryCompiler, MongoSort
@@ -194,7 +195,8 @@ class MongoRepository(
 
     Raises:
         ValueError: If the model declares no primary key.
-        ConfigError: If the primary key is composite: ``_id`` holds one value.
+        ConfigError: If the primary key is composite (``_id`` holds one value), or the
+            model declares ``rename`` or ``field_names``, which are not applied.
 
     Example::
 
@@ -214,6 +216,7 @@ class MongoRepository(
         cursor_codec: CursorCodec,
         generators: Mapping[StoreFill, Callable[[], Any]] = CLIENT_FILL_GENERATORS,
     ) -> None:
+        MongoCollection.require_field_names((model,))
         self._model = model
         self._cursor_codec = cursor_codec
         self._collection = collection

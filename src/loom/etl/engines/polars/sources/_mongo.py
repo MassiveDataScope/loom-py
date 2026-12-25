@@ -248,7 +248,7 @@ class MongoSourceReader:
                     },
                 )
                 yield asked.shape(frame)
-            if asked.n_rows is None:
+            if budget is None or total_rows < budget:
                 naming.finish()
         finally:
             if cursor is not None:

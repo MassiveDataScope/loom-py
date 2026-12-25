@@ -228,7 +228,8 @@ incidences = FromTable(IncidenceDocument).where(col("vehicle_year") > 2020)
 - A field no document holds is warned; a read holding none of the requested ones fails.
 - The collection is the table name, or the store's `collections` entry of the model.
 - Without a model or a schema, `FromTable("incidences")` infers the schema from the
-  first documents, keeps the stored names and filters in MongoDB only.
+  first documents, keeps the stored names and filters in MongoDB only, with the same
+  null semantics: `!=` and `not` keep no null or missing value.
 - Polars only and read-only. The Mongo repository does not apply `rename` or
   `field_names` and refuses a model that declares them.
 

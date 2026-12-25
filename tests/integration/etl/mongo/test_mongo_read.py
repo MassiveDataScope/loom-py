@@ -56,7 +56,7 @@ class TestMongoParity:
             pytest.param(col("id") != IDS[1], id="object-id-ne"),
             pytest.param(col("id").isin([IDS[0], IDS[3]]), id="object-id-in"),
             pytest.param(~(col("id") < IDS[2]), id="object-id-order"),
-            pytest.param(col("id") > "7", id="object-id-below-any-text"),
+            pytest.param(col("id") != IDS[1].upper(), id="upper-case-hex"),
         ],
     )
     def test_a_predicate_matches_the_rows_it_matches_on_delta(
@@ -70,6 +70,28 @@ class TestMongoParity:
         assert_frame_equal(
             read(declaration), from_delta, check_row_order=False, check_column_order=False
         )
+
+    @pytest.mark.parametrize(
+        "predicate",
+        [
+            pytest.param(col("status") != "closed", id="ne"),
+            pytest.param(~(col("status") == "closed"), id="not-eq"),
+            pytest.param(~col("status").isin(["closed", None]), id="not-in"),
+            pytest.param(col("status") != None, id="ne-null"),  # noqa: E711
+            pytest.param(~((col("status") == "closed") | (col("total") > 1)), id="not-or"),
+            pytest.param(~((col("status") == "open") & (col("total") > 1)), id="not-and"),
+            pytest.param(~~(col("status") != "closed"), id="not-not"),
+        ],
+    )
+    def test_a_predicate_without_schema_matches_the_rows_it_matches_on_delta(
+        self, lake: Path, read: Reads, predicate: ExprNode
+    ) -> None:
+        declaration = FromTable("orders").where(predicate).columns("ref")
+        delta = PolarsTableReader(StorageLocator(TablePathConfig(uri=Dsn(str(lake))).to_location()))
+
+        from_delta = delta.read(declaration._to_spec("rows"), object()).collect()
+
+        assert_frame_equal(read(declaration), from_delta, check_row_order=False)
 
     def test_a_column_read_only_for_the_filter_does_not_reach_the_step(self, read: Reads) -> None:
         frame = read(FromTable(Visit).where(col("year") == 2021).columns("car_name"))

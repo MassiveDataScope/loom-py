@@ -9,9 +9,11 @@ import pytest
 
 from loom.core.config import ConfigError
 from loom.core.model import BaseModel, ColumnField
+from loom.core.stores.repository import CursorCodec
 from loom.stores.mongo import MongoCollection
+from loom.stores.mongo.repository import MongoRepository
 
-from ._fake import FakeMongoClient
+from ._fake import FakeCollection, FakeMongoClient
 from .doubles import Article, RegistryContainer
 from .test_composite_key import AcmeMongoLine
 
@@ -25,6 +27,13 @@ class Claim(BaseModel):
     claim_id: str = ColumnField(primary_key=True)
     car_license: str = ColumnField()
     version: int = ColumnField()
+
+
+class Twice(BaseModel):
+    __tablename__ = "twice"
+    claim_id: str = ColumnField(primary_key=True)
+    car_license: str = ColumnField()
+    Car_license: str = ColumnField()
 
 
 class Renamed(Claim):
@@ -63,6 +72,11 @@ class TestMongoCollection:
     ) -> None:
         assert collection.stored_names(Claim) == expected
 
+    def test_field_names_resolve_a_collision_of_rename(self) -> None:
+        collection = MongoCollection(rename="pascal", field_names={"Car_license": "legacy"})
+
+        assert collection.stored_names(Twice)["car_license"] == ("CarLicense",)
+
     @pytest.mark.parametrize(
         ("options", "message"),
         [
@@ -97,6 +111,12 @@ class TestRepositoryGuard:
     ) -> None:
         with pytest.raises(ConfigError, match=f"{model.__name__}: the Mongo repository"):
             registry_container(FakeMongoClient(), models=(model,))
+
+    def test_a_repository_built_by_hand_refuses_it_too(
+        self, ephemeral_cursor_codec: CursorCodec
+    ) -> None:
+        with pytest.raises(ConfigError, match="Renamed: the Mongo repository"):
+            MongoRepository(Renamed, FakeCollection(), cursor_codec=ephemeral_cursor_codec)
 
     def test_a_model_with_neither_is_registered(
         self, registry_container: RegistryContainer

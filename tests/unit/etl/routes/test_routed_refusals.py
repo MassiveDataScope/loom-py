@@ -97,22 +97,6 @@ class _WriteMongo(_Write):
     target = IntoTable(_Incidence).append()
 
 
-def _checking(
-    step: type[ETLStep[RunDateIgnoredParams]],
-) -> type[ETLPipeline[RunDateIgnoredParams]]:
-    """A pipeline of *step* alone."""
-    process = new_class(
-        "_Checked",
-        (ETLProcess[RunDateIgnoredParams],),
-        exec_body=lambda namespace: namespace.update(steps=[step]),
-    )
-    return new_class(
-        "_Checking",
-        (ETLPipeline[RunDateIgnoredParams],),
-        exec_body=lambda namespace: namespace.update(processes=[process]),
-    )
-
-
 class TestModelDeclarations:
     @pytest.mark.parametrize(
         "step",
@@ -169,12 +153,28 @@ class TestModelDeclarations:
             },
             environment="local",
         )
-        pipeline = _checking(step)
+        pipeline = self._checking(step)
         scan = partial(AppComponents.from_classes, (pipeline,))
 
         (result,) = deploy_report(config, scan=scan, application=CHECKS).results
 
         assert message in result.message
+
+    @staticmethod
+    def _checking(
+        step: type[ETLStep[RunDateIgnoredParams]],
+    ) -> type[ETLPipeline[RunDateIgnoredParams]]:
+        """A pipeline of *step* alone."""
+        process = new_class(
+            "_Checked",
+            (ETLProcess[RunDateIgnoredParams],),
+            exec_body=lambda namespace: namespace.update(steps=[step]),
+        )
+        return new_class(
+            "_Checking",
+            (ETLPipeline[RunDateIgnoredParams],),
+            exec_body=lambda namespace: namespace.update(processes=[process]),
+        )
 
     def test_a_compiler_that_knows_no_route_accepts_it(self) -> None:
         assert ETLCompiler().compile_step(_ReadMongo).name == "_ReadMongo"

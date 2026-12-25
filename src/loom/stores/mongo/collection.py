@@ -95,11 +95,11 @@ class MongoCollection:
                 f"{model.__name__}.{keyed[0]} is the primary key, always stored as _id; "
                 "remove it from field_names"
             )
-        renamed = self._renamed(model, fields)
-        names = {
-            name: (_ID,) if name in key else self._listed(self.field_names.get(name, renamed[name]))
-            for name in fields
-        }
+        renamed = self._renamed(
+            model, tuple(name for name in fields if name not in (*key, *self.field_names))
+        )
+        stored_as = {**renamed, **self.field_names}
+        names = {name: (_ID,) if name in key else self._listed(stored_as[name]) for name in fields}
         counts = Counter(stored for listed in names.values() for stored in set(listed))
         if repeated := sorted(stored for stored, count in counts.items() if count > 1):
             raise ConfigError(f"{model.__name__}: two fields read {', '.join(repeated)}")

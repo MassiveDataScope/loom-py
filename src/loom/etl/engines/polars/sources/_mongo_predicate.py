@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Final
 
@@ -51,19 +52,29 @@ class MongoPredicateDialect(PredicateDialect[dict[str, object]]):
         return {"$nor": [operand]}
 
 
-class MongoTablePredicateDialect(PredicateDialect[dict[str, object] | None]):
-    """Render the predicates of a ``FromTable`` for MongoDB to narrow what Polars filters.
+@dataclass(frozen=True, slots=True)
+class MongoTruth:
+    """Where a predicate is true and where it is false, as two MongoDB filters.
 
-    A filter keeps every document whose predicate is true in Polars and rejects every
-    one where it is false, so it also holds under ``not``. A predicate that cannot
-    promise that renders as ``None`` and is left to Polars.
+    Each one keeps at least the documents of its case; ``None`` keeps every document.
+    A null or missing value is in neither, as in Polars.
+    """
+
+    when_true: dict[str, object] | None = None
+    when_false: dict[str, object] | None = None
+
+
+class MongoTablePredicateDialect(PredicateDialect[MongoTruth]):
+    """Render the predicates of a ``FromTable`` with the null semantics of Polars.
+
+    A side MongoDB cannot compare as Polars does is ``None``, and Polars decides it.
 
     Args:
         params: Parameters of the run.
         names: Stored names of each field, in the order they are read; a field
             absent here is stored under its own name.
         dtypes: Declared dtype of each field; empty for a schemaless read, whose
-            predicates MongoDB alone applies.
+            predicates MongoDB alone applies and every one is rendered.
     """
 
     def __init__(
@@ -79,41 +90,72 @@ class MongoTablePredicateDialect(PredicateDialect[dict[str, object] | None]):
         self._dtypes = dtypes
 
     def where(self, predicates: tuple[ExprNode, ...]) -> dict[str, object]:
-        """Return the filter of the predicates MongoDB can apply, ``{}`` for none."""
-        rendered = [each for each in map(self.render, predicates) if each is not None]
-        if len(rendered) > 1:
-            return {"$and": rendered}
-        return rendered[0] if rendered else {}
+        """Return the filter of the documents where every predicate may be true."""
+        rendered = [self.render(predicate).when_true for predicate in predicates]
+        known = [each for each in rendered if each is not None]
+        if len(known) > 1:
+            return {"$and": known}
+        return known[0] if known else {}
 
-    def comparison(
-        self, kind: ComparisonKind, column: str, value: object
-    ) -> dict[str, object] | None:
+    def comparison(self, kind: ComparisonKind, column: str, value: object) -> MongoTruth:
+        if kind is NeExpr:
+            return self.not_(self.comparison(EqExpr, column, value))
         if not self._pushes(column, value):
-            return None
+            return MongoTruth()
+        if value is None:
+            return self._never(column)
         if isinstance(value, datetime) and value.microsecond % _MILLISECOND and kind in _FLOORED:
             kind = _FLOORED[kind]
             value -= timedelta(microseconds=value.microsecond % _MILLISECOND)
         forms = self._forms(value)
-        return self._coalesced(column, lambda name: self._compare(kind, name, forms))
+        return self._leaf(column, lambda name: self._compare(kind, name, forms))
 
-    def in_(self, column: str, values: tuple[object, ...]) -> dict[str, object] | None:
+    def in_(self, column: str, values: tuple[object, ...]) -> MongoTruth:
         if not all(self._pushes(column, value) for value in values):
-            return None
-        forms = tuple(form for value in values for form in self._forms(value))
-        return self._coalesced(column, lambda name: self._mongo.in_(name, forms))
+            return MongoTruth()
+        forms = tuple(form for value in values if value is not None for form in self._forms(value))
+        return self._leaf(column, lambda name: self._mongo.in_(name, forms))
 
-    def and_(
+    def and_(self, left: MongoTruth, right: MongoTruth) -> MongoTruth:
+        return MongoTruth(
+            self._both(left.when_true, right.when_true),
+            self._either(left.when_false, right.when_false),
+        )
+
+    def or_(self, left: MongoTruth, right: MongoTruth) -> MongoTruth:
+        return MongoTruth(
+            self._either(left.when_true, right.when_true),
+            self._both(left.when_false, right.when_false),
+        )
+
+    def not_(self, operand: MongoTruth) -> MongoTruth:
+        return MongoTruth(operand.when_false, operand.when_true)
+
+    def _leaf(self, column: str, leaf: Callable[[str], dict[str, object]]) -> MongoTruth:
+        """True where *leaf* holds; false where the value is not null and *leaf* does not."""
+        holds = self._coalesced(column, leaf)
+        present: list[dict[str, object]] = [
+            {name: {"$ne": None}} for name in self._names.get(column, (column,))
+        ]
+        not_null: dict[str, object] = present[0] if len(present) == 1 else {"$or": present}
+        return MongoTruth(holds, self._mongo.and_(not_null, self._mongo.not_(holds)))
+
+    def _never(self, column: str) -> MongoTruth:
+        """A comparison with null is neither true nor false."""
+        nothing = self._mongo.in_(column, ())
+        return MongoTruth(nothing, nothing)
+
+    def _both(
         self, left: dict[str, object] | None, right: dict[str, object] | None
     ) -> dict[str, object] | None:
-        return None if left is None or right is None else self._mongo.and_(left, right)
+        if left is None or right is None:
+            return right if left is None else left
+        return self._mongo.and_(left, right)
 
-    def or_(
+    def _either(
         self, left: dict[str, object] | None, right: dict[str, object] | None
     ) -> dict[str, object] | None:
         return None if left is None or right is None else self._mongo.or_(left, right)
-
-    def not_(self, operand: dict[str, object] | None) -> dict[str, object] | None:
-        return None if operand is None else self._mongo.not_(operand)
 
     def _pushes(self, column: str, value: object) -> bool:
         """Whether MongoDB compares *value* with the stored values as Polars does."""
@@ -126,7 +168,7 @@ class MongoTablePredicateDialect(PredicateDialect[dict[str, object] | None]):
             case bool():
                 return dtype == pl.Boolean
             case int() | float():
-                return dtype.is_integer() or dtype.is_float()
+                return dtype.is_integer() or dtype == pl.Float64
             case datetime():
                 return dtype.base_type() == pl.Datetime
             case date():
@@ -154,29 +196,26 @@ class MongoTablePredicateDialect(PredicateDialect[dict[str, object] | None]):
     def _compare(
         self, kind: ComparisonKind, name: str, forms: tuple[object, ...]
     ) -> dict[str, object]:
-        if len(forms) == 1:
-            return self._mongo.comparison(kind, name, forms[0])
         if kind is EqExpr:
             return self._mongo.in_(name, forms)
-        if kind is NeExpr:
-            return {name: {"$nin": list(forms)}}
+        if len(forms) == 1:
+            return self._mongo.comparison(kind, name, forms[0])
         first, second = (self._mongo.comparison(kind, name, form) for form in forms)
         return self._mongo.or_(first, second)
 
     def _coalesced(
         self, column: str, leaf: Callable[[str], dict[str, object]]
     ) -> dict[str, object]:
-        """Apply *leaf* to the first of the stored names of *column* that is not null."""
+        """Apply *leaf*, which holds on no null, to the first stored name that is not null."""
         names = self._names.get(column, (column,))
         if len(names) == 1:
             return leaf(names[0])
-        branches: list[dict[str, object]] = []
-        for index, name in enumerate(names):
-            terms: list[dict[str, object]] = [{earlier: None} for earlier in names[:index]]
-            if index < len(names) - 1:
-                terms.append({name: {"$ne": None}})
-            branches.append({"$and": [*terms, leaf(name)]})
-        return {"$or": branches}
+        return {
+            "$or": [
+                {"$and": [*({earlier: None} for earlier in names[:index]), leaf(name)]}
+                for index, name in enumerate(names)
+            ]
+        }
 
 
-__all__ = ["MongoPredicateDialect", "MongoTablePredicateDialect"]
+__all__ = ["MongoPredicateDialect", "MongoTablePredicateDialect", "MongoTruth"]
