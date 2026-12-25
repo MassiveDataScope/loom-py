@@ -8,10 +8,10 @@ from typing import Self
 from pyspark.sql import DataFrame
 from pyspark.sql import functions as F
 
-from loom.etl.declarative.expr._sql_dialect import SqlPredicateDialect
 from loom.etl.declarative.source import FileSourceSpec, TableSourceSpec
 
 from ._from_json import json_decoded
+from ._predicate import SparkPredicateDialect
 from .dtype import frame_type_to_spark
 
 
@@ -33,7 +33,7 @@ class SparkDeclaredRead:
         if spec is None:
             return df
         if isinstance(spec, TableSourceSpec):
-            dialect = SqlPredicateDialect(self._params)
+            dialect = SparkPredicateDialect(self._params)
             for predicate in spec.predicates:
                 df = df.filter(dialect.render(predicate))
         if spec.columns:

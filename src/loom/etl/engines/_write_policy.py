@@ -134,6 +134,8 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
     Backend subclasses implement the hooks (_physical_table, _append, etc.).
     """
 
+    _dialect: type[SqlPredicateDialect] = SqlPredicateDialect
+
     def __init__(
         self,
         *,
@@ -430,7 +432,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
     ) -> None:
         """Partition-value policy: resolve the row → check exists → create OR align → write."""
         row = spec.partition_row(params_instance)
-        predicate = SqlPredicateDialect.matching_rows([row], tuple(row))
+        predicate = self._dialect.matching_rows([row], tuple(row))
         self._replace_matching(
             frame, table, spec, predicate, streaming, partitions=spec.physical_partitions
         )
@@ -467,7 +469,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
         if not rows:
             _log.warning(ETLEvent.REPLACE_PARTITIONS_EMPTY, extra={ETLKey.TABLE: ref.ref})
             return None
-        return SqlPredicateDialect.matching_rows(rows, columns)
+        return self._dialect.matching_rows(rows, columns)
 
     def _check_physical_partitions(
         self, table: PhysicalTableT, partitions: tuple[str, ...]
@@ -498,7 +500,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
         streaming: bool,
     ) -> None:
         """Replace where policy: compile predicate → check exists → create OR align → write."""
-        predicate = SqlPredicateDialect(params_instance).render(spec.replace_predicate)
+        predicate = self._dialect(params_instance).render(spec.replace_predicate)
         self._replace_matching(frame, table, spec, predicate, streaming)
 
     def _replace_matching(
@@ -779,7 +781,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
             ETLEvent.MERGE_PARTITIONS_FOUND,
             extra={ETLKey.TABLE: table_ref, ETLKey.PARTITIONS: len(combos)},
         )
-        return MergePlan.from_spec(spec, combos, columns)
+        return MergePlan.from_spec(spec, combos, columns, self._dialect)
 
     def _partition_filter(
         self, combos: list[dict[str, Any]], partitions: tuple[str, ...]

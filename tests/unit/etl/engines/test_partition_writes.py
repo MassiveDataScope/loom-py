@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date, datetime
+from operator import itemgetter
 
 import pytest
 
 from loom.etl.declarative.expr import col
 from loom.etl.declarative.expr._params import params as p
+from loom.etl.declarative.source import FromTable
 from loom.etl.declarative.target import IntoTable
 from loom.etl.event import ETLEvent, ETLKey
 from loom.etl.schema import LoomDtype
@@ -18,6 +20,7 @@ from tests.unit.etl.engines.doubles import ModelEngine, PolarsEngine
 _KEYED = "staging.keyed"
 _INTS = {"k": LoomDtype.INT64, "v": LoomDtype.INT64}
 _MERGED = {"id": LoomDtype.INT64, "k": LoomDtype.INT64, "v": LoomDtype.INT64}
+_TEXT_KEYED = _MERGED | {"k": LoomDtype.UTF8}
 
 _BY = IntoTable(_KEYED).replace_by("k")
 _BY_STREAMING = IntoTable(_KEYED).replace_by("k", streaming=True)
@@ -120,6 +123,50 @@ class TestPartialReplace:
 
         with pytest.raises(ValueError, match="partitioned by nothing but the write asked"):
             engine.writer.write(frame, spec, params)
+
+    @pytest.mark.parametrize(
+        "declared",
+        [
+            pytest.param(_VALUES, id="values"),
+            pytest.param(_WHERE, id="where"),
+            pytest.param(IntoTable(_KEYED).upsert(keys=("id",), partitions=("k",)), id="upsert"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        ("replaced", "stored"),
+        [
+            pytest.param("O'Brien", [99, 20, 30, 40], id="apostrophe"),
+            pytest.param("a\\b", [10, 20, 99, 40], id="backslash"),
+            pytest.param("${x}", [10, 20, 30, 99], id="variable"),
+        ],
+    )
+    def test_a_partition_is_matched_by_the_exact_text_of_its_value(
+        self, engine: ModelEngine, declared: IntoTable, replaced: str, stored: list[int]
+    ) -> None:
+        keys = ["O'Brien", "OBrien", "a\\b", "${x}"]
+        seeded = {"id": [1, 2, 3, 4], "k": keys, "v": [10, 20, 30, 40]}
+        engine.seed(_KEYED, seeded, _TEXT_KEYED, ("k",))
+        row = {"id": [keys.index(replaced) + 1], "k": [replaced], "v": [99]}
+
+        engine.writer.write(
+            engine.frame(row, _TEXT_KEYED), declared._to_spec(), _KeyParams(replaced)
+        )
+
+        rows = sorted(engine.stored(_KEYED), key=itemgetter("id"))
+        assert [(r["k"], r["v"]) for r in rows] == list(zip(keys, stored, strict=True))
+
+    @pytest.mark.parametrize(
+        "key", ["O'Brien", "a\\b", "${x}"], ids=["apostrophe", "backslash", "variable"]
+    )
+    def test_a_read_filter_matches_the_exact_text_of_its_value(
+        self, engine: ModelEngine, key: str
+    ) -> None:
+        engine.seed(_KEYED, {"k": ["O'Brien", "OBrien", "a\\b", "${x}"]}, {"k": LoomDtype.UTF8})
+        source = FromTable(_KEYED).where(col("k") == p.key)._to_spec("keyed")
+
+        frame = engine.reader.read(source, _KeyParams(key))
+
+        assert engine.rows(frame) == [{"k": key}]
 
     def test_a_streaming_replace_by_two_columns_replaces_only_their_combinations(
         self, engine: ModelEngine

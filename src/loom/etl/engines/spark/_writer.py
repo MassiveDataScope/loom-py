@@ -29,6 +29,7 @@ from loom.etl.engines._merge import SOURCE_ALIAS, TARGET_ALIAS
 from loom.etl.engines._write_policy import _PreparedWrite, _WritePolicy
 from loom.etl.engines.spark._from_json import is_json_decode_failure
 from loom.etl.engines.spark._historify import SparkHistorifyOps
+from loom.etl.engines.spark._predicate import SparkPredicateDialect
 from loom.etl.engines.spark._schema import SparkPhysicalSchema, SparkPhysicalTable
 from loom.etl.engines.spark.dtype import frame_type_to_spark
 from loom.etl.event import ETLEvent, ETLKey
@@ -42,6 +43,8 @@ _log = logging.getLogger(__name__)
 
 class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalTable]):
     """Spark target writer using Delta Lake."""
+
+    _dialect = SparkPredicateDialect
 
     def __init__(
         self,
