@@ -6,7 +6,7 @@ from typing import Any
 
 from pyspark.sql import Column, DataFrame
 from pyspark.sql import functions as F
-from pyspark.sql.types import BooleanType
+from pyspark.sql.types import BooleanType, TimestampNTZType, TimestampType
 from pyspark.sql.window import Window
 
 from loom.etl.declarative.target._history import (
@@ -31,6 +31,10 @@ class SparkHistorifyOps:
     def non_boolean_dtype(self, frame: DataFrame, col: str) -> str | None:
         dtype = frame.schema[col].dataType
         return None if isinstance(dtype, BooleanType) else dtype.simpleString()
+
+    def datetime_columns(self, frame: DataFrame, cols: tuple[str, ...]) -> list[str]:
+        fields = frame.select(*cols).schema.fields
+        return [f.name for f in fields if isinstance(f.dataType, (TimestampType, TimestampNTZType))]
 
     def history_dtype(self, spec: HistorifySpec) -> str:
         return "date" if spec.date_type is HistoryDateType.DATE else "timestamp"

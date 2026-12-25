@@ -627,12 +627,16 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
             HistorifyKeyConflictError:      Duplicate entity state vectors.
             HistorifyDateCollisionError:    Same-date ties in LOG mode.
             HistorifyTemporalConflictError: Future-open records detected.
+            InvalidValue:                   A ``partition_scope`` column holds a date and time.
         """
         if not table.exists():
             self._ensure_can_create(table, spec)
         materialized = self._materialize_checked(frame, table.ref, streaming=False)
+        self._check_partition_scope(materialized, spec)
         table.refresh()
         existing = self._read_existing_data(table, materialized, spec) if table.exists() else None
+        if existing is not None:
+            self._check_partition_scope(existing, spec)
         result, report = self._rebuild_history(materialized, existing, spec, params_instance)
         read_partitions = (
             self._distinct_rows(existing, spec.partition_scope)
@@ -648,8 +652,25 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
                     ETLKey.RERUN_DATES: [str(d) for d in report.dates_requiring_rerun],
                 },
             )
-        self._write_history(self._align(result, table, spec), table, spec, read_partitions)
+        aligned = self._align(result, table, spec)
+        self._check_partition_scope(aligned, spec)
+        self._write_history(aligned, table, spec, read_partitions)
         return report
+
+    def _check_partition_scope(self, frame: WriteFrameT, spec: HistorifySpec) -> None:
+        """Refuse a ``partition_scope`` column that *frame* types as date and time.
+
+        Raises:
+            InvalidValue: Such a column exists.
+        """
+        if not spec.partition_scope:
+            return
+        columns = self._historify_ops().datetime_columns(frame, spec.partition_scope)
+        if columns:
+            raise InvalidValue(
+                f"IntoHistory: 'partition_scope' columns {columns} hold a date and time. "
+                "Partition by a date column instead, or remove them from 'partition_scope'."
+            )
 
     def _rebuild_history(
         self,
@@ -673,8 +694,8 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
     ) -> None:
         """Write rebuilt history: create the absent table, or replace the existing content.
 
-        An existing table is written on the snapshot its history was read from.
-        With ``partition_scope`` it replaces the partitions of *result* and *read_partitions*.
+        With ``partition_scope``, an existing table has the partitions of *result* and
+        *read_partitions* replaced.
 
         Args:
             read_partitions: Distinct ``partition_scope`` values of the history

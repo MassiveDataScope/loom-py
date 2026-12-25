@@ -78,6 +78,14 @@ class PassthroughTable:
             raise self.refresh_error
 
 
+class ListHistorifyOps:
+    """The history operations a write policy asks of lists of ints, which hold no datetimes."""
+
+    def datetime_columns(self, frame: list[int], cols: tuple[str, ...]) -> list[str]:
+        """No column of a list of ints holds a date and time."""
+        return []
+
+
 class RecordingWritePolicy(_WritePolicy[list[int], list[int], PassthroughTable]):
     """A write policy over lists of ints that records each write it would make.
 
@@ -175,7 +183,7 @@ class RecordingWritePolicy(_WritePolicy[list[int], list[int], PassthroughTable])
         return [0]
 
     def _historify_ops(self) -> Any:
-        raise NotImplementedError
+        return ListHistorifyOps()
 
     def _write_file(
         self, frame: list[int], spec: Any, params_instance: Any, /, *, streaming: bool

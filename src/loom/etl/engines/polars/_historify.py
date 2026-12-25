@@ -25,6 +25,10 @@ class PolarsHistorifyOps:
         dtype = frame.collect_schema()[col]
         return None if dtype == pl.Boolean else str(dtype)
 
+    def datetime_columns(self, frame: pl.DataFrame, cols: tuple[str, ...]) -> list[str]:
+        schema = frame.collect_schema()
+        return [col for col in cols if isinstance(schema.get(col), pl.Datetime)]
+
     def history_dtype(self, spec: HistorifySpec) -> type[pl.Date] | pl.Datetime:
         return pl.Date if spec.date_type is HistoryDateType.DATE else pl.Datetime("us", "UTC")
 

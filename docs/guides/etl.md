@@ -442,7 +442,8 @@ A run with `partition_scope` reads only the partitions of the incoming rows. An
 entity that moved to another partition would keep its earlier rows open, so a
 `partition_scope` column outside `keys` fails at compile time. Add a column to
 `keys` only if it identifies the entity; otherwise remove it from
-`partition_scope`.
+`partition_scope`. A `partition_scope` column cannot hold a date and time, with or
+without time zone: the run fails before writing, so partition by a date column.
 
 ### SNAPSHOT mode example
 

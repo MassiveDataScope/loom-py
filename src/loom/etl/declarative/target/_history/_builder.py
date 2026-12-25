@@ -119,7 +119,8 @@ class IntoHistory:
             large tables. Each one must be one of ``keys``, or the pipeline does
             not compile: a run reads only the partitions of the incoming rows, so
             the earlier rows of an entity that moved to another partition would
-            stay open.
+            stay open. A column that holds a date and time, with or without time
+            zone, makes the run fail before anything is written.
         valid_from: Name of the period-start column in the Delta table.
             Defaults to ``\"valid_from\"``.
         valid_to: Name of the period-end column in the Delta table.

@@ -24,6 +24,7 @@ from typing import Any
 
 import pytest
 
+from loom.core.errors import InvalidValue
 from loom.core.schema import SchemaMode
 from loom.etl.declarative.expr._params import params as p
 from loom.etl.declarative.expr._refs import TableRef
@@ -35,8 +36,10 @@ from loom.etl.declarative.target._history import (
     HistorifySpec,
     HistorifyTemporalConflictError,
     HistoryDateType,
+    IntoHistory,
 )
 from tests.unit.etl.engines.doubles import RunDateParams
+from tests.unit.etl.models import Order
 
 
 def _snapshot_spec(
@@ -589,6 +592,57 @@ class HistorifyContractTests:
             (1, "RM", date(2024, 5, 31)),
             (2, "RM", None),
         ]
+
+    def test_a_datetime_partition_scope_column_fails_before_the_table_is_created(
+        self, writer: Any, root: Path, make_frame: Callable
+    ) -> None:
+        spec = _snapshot_spec(keys=("player_id", "ts"), partition_scope=("ts",))
+        frame = make_frame([{"player_id": 1, "team_id": "RM", "ts": _OCT10}])
+
+        with pytest.raises(InvalidValue, match=r"\['ts'\] hold a date and time"):
+            writer.write(frame, spec, RunDateParams(run_date=date(2024, 1, 1)))
+
+        assert not (root / "dim_players").exists()
+
+    def test_a_stored_datetime_partition_scope_column_fails_the_run(
+        self, writer: Any, make_frame: Callable
+    ) -> None:
+        keys = ("player_id", "ts")
+        writer.write(
+            make_frame([{"player_id": 1, "team_id": "RM", "ts": _OCT10}]),
+            _snapshot_spec(keys=keys),
+            RunDateParams(run_date=date(2024, 1, 1)),
+        )
+        frame = make_frame([{"player_id": 1, "team_id": "BCA", "ts": date(2026, 10, 10)}])
+        spec = _snapshot_spec(keys=keys, partition_scope=("ts",))
+
+        with pytest.raises(InvalidValue, match=r"\['ts'\] hold a date and time"):
+            writer.write(frame, spec, RunDateParams(run_date=date(2024, 2, 1)))
+
+    def test_text_the_model_turns_into_a_datetime_partition_scope_column_fails(
+        self, writer: Any, root: Path, make_frame: Callable
+    ) -> None:
+        target = IntoHistory(
+            Order,
+            keys=(Order.c.order_id, Order.c.placed_at),
+            partition_scope=(Order.c.placed_at,),
+            effective_date=p.run_date,
+        )
+        frame = make_frame(
+            [
+                {
+                    "order_id": "o1",
+                    "customer_id": "c1",
+                    "amount": 1.5,
+                    "placed_at": "2026-01-10T12:00:00Z",
+                }
+            ]
+        )
+
+        with pytest.raises(InvalidValue, match=r"\['placed_at'\] hold a date and time"):
+            writer.write(frame, target._to_spec(), RunDateParams(run_date=date(2024, 1, 1)))
+
+        assert not (root / "sales" / "order").exists()
 
     def test_old_row_valid_to_is_prev_day(
         self,
