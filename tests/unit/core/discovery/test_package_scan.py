@@ -133,10 +133,24 @@ class TestPackageScan:
 
         assert isinstance(error.value.__cause__, RuntimeError)
 
-    def test_a_missing_package_is_named(self, build_scanner: ScannerFactory) -> None:
-        scanner = build_scanner("acme_missing")
+    @pytest.mark.parametrize("entry", ["acme_missing", "acme_missing.models", "acme_held.models"])
+    def test_a_missing_package_points_at_code_path(
+        self, write_package: PackageWriter, build_scanner: ScannerFactory, entry: str
+    ) -> None:
+        write_package("acme_held", {})
+        scanner = build_scanner(entry)
 
-        with pytest.raises(ConfigError, match="acme_missing"):
+        hint = "set app.code_path .* first configuration file .'src' by default"
+        with pytest.raises(ConfigError, match=f"module '{entry}'.*{hint}"):
+            scanner.discover()
+
+    def test_a_missing_dependency_does_not_point_at_code_path(
+        self, write_package: PackageWriter, build_scanner: ScannerFactory
+    ) -> None:
+        write_package("acme_dependent", {"client.py": "import acme_sdk\n"})
+        scanner = build_scanner("acme_dependent")
+
+        with pytest.raises(ConfigError, match="No module named 'acme_sdk'$"):
             scanner.discover()
 
     def test_a_module_entry_is_scanned_alone_and_a_package_entry_walked(
