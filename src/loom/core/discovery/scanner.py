@@ -162,11 +162,11 @@ class PackageScanner:
     def _import_error(module_name: str, cause: BaseException | None) -> ConfigError:
         """The refusal of *module_name*, pointing at ``app.code_path`` when nothing holds it."""
         message = f"Cannot import discovered module {module_name!r}: {cause}"
-        root = module_name.partition(".")[0]
-        if isinstance(cause, ModuleNotFoundError) and cause.name == root:
+        missing = cause.name if isinstance(cause, ModuleNotFoundError) else None
+        if missing and f"{module_name}.".startswith(f"{missing}."):
             message += (
-                f"; if {root!r} is code of this project, set app.code_path to the directory that "
-                f"holds it, relative to the first configuration file ({DEFAULT_CODE_PATH!r} by "
-                "default)"
+                f"; check the name and, if {missing!r} is code of this project, set app.code_path "
+                "to the directory that holds its top package, relative to that of the first "
+                f"configuration file ({DEFAULT_CODE_PATH!r} by default)"
             )
         return ConfigError(message)

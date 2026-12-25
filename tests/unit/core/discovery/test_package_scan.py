@@ -133,13 +133,15 @@ class TestPackageScan:
 
         assert isinstance(error.value.__cause__, RuntimeError)
 
-    @pytest.mark.parametrize("entry", ["acme_missing", "acme_missing.models"])
+    @pytest.mark.parametrize("entry", ["acme_missing", "acme_missing.models", "acme_held.models"])
     def test_a_missing_package_points_at_code_path(
-        self, build_scanner: ScannerFactory, entry: str
+        self, write_package: PackageWriter, build_scanner: ScannerFactory, entry: str
     ) -> None:
+        write_package("acme_held", {})
         scanner = build_scanner(entry)
 
-        with pytest.raises(ConfigError, match=f"module '{entry}'.*set app.code_path"):
+        hint = "set app.code_path .* first configuration file .'src' by default"
+        with pytest.raises(ConfigError, match=f"module '{entry}'.*{hint}"):
             scanner.discover()
 
     def test_a_missing_dependency_does_not_point_at_code_path(
