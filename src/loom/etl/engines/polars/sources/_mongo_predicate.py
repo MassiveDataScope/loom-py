@@ -156,7 +156,7 @@ class MongoTablePredicateDialect(PredicateDialect[MongoTruth]):
         if dtype is None:
             return []
         types = [*self._converted_types(dtype), *(("object",) if self._extended_json else ())]
-        return [{name: {"$type": types}} for name in self._names[column]]
+        return [{name: {"$type": types}} for name in self._names.get(column, (column,))]
 
     @staticmethod
     def _converted_types(dtype: pl.DataType | DataTypeClass) -> tuple[str, ...]:
