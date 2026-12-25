@@ -13,6 +13,7 @@ from deltalake import DeltaTable, write_deltalake
 
 from loom.core.schema import SchemaMode
 from loom.etl.declarative.expr import TableRef
+from loom.etl.declarative.expr._sql_dialect import SqlPredicateDialect
 from loom.etl.declarative.source import FromTable
 from loom.etl.declarative.target import MergeSpec
 from loom.etl.declarative.target._history import HistorifySpec
@@ -90,6 +91,8 @@ class RecordingWritePolicy(_WritePolicy[list[int], list[int], PassthroughTable])
         missing_table_policy: How a missing table is handled.
         refresh_error:        What a refresh of the present table raises.
     """
+
+    _dialect = SqlPredicateDialect
 
     def __init__(
         self,

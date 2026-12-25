@@ -43,7 +43,7 @@ class MergePlan:
         spec: MergeSpec,
         combos: list[dict[str, Any]],
         df_columns: tuple[str, ...],
-        dialect: type[SqlPredicateDialect] = SqlPredicateDialect,
+        dialect: type[SqlPredicateDialect],
     ) -> MergePlan:
         """The MERGE of *spec* for a frame of *df_columns* holding the partition *combos*.
 

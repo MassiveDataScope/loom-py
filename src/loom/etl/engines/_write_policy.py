@@ -14,7 +14,7 @@ from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from functools import reduce
-from typing import TYPE_CHECKING, Any, Generic, Protocol, Self, TypeVar, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Generic, Protocol, Self, TypeVar, cast
 
 from loom.core.errors import InternalError, InvalidType, InvalidValue
 from loom.core.schema import SchemaMode
@@ -134,7 +134,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
     Backend subclasses implement the hooks (_physical_table, _append, etc.).
     """
 
-    _dialect: type[SqlPredicateDialect] = SqlPredicateDialect
+    _dialect: ClassVar[type[SqlPredicateDialect]]
 
     def __init__(
         self,
@@ -775,7 +775,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
         table_ref = ref.ref
         if not spec.partitions:
             _log.warning(ETLEvent.MERGE_PARTITIONS_UNDECLARED, extra={ETLKey.TABLE: table_ref})
-            return MergePlan.from_spec(spec, [], columns)
+            return MergePlan.from_spec(spec, [], columns, self._dialect)
         combos = self._distinct_rows(frame, spec.partitions)
         _log.debug(
             ETLEvent.MERGE_PARTITIONS_FOUND,

@@ -127,6 +127,7 @@ class TestPartialReplace:
     @pytest.mark.parametrize(
         "declared",
         [
+            pytest.param(_BY, id="by"),
             pytest.param(_VALUES, id="values"),
             pytest.param(_WHERE, id="where"),
             pytest.param(IntoTable(_KEYED).upsert(keys=("id",), partitions=("k",)), id="upsert"),
