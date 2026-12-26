@@ -119,20 +119,23 @@ PUBLISHED_VIEWS: Final = (
     "JOIN pg_class v ON v.oid = w.ev_class AND v.relkind IN ('v', 'm')) "
     "SELECT DISTINCT CASE WHEN n.nspname = :schema THEN v.relname "
     "ELSE n.nspname || '.' || v.relname END AS name, "
-    "t.relname AS table_name, a.bypasses, coalesce(g.rolname, 'PUBLIC') AS role "
+    "a.kind, CASE WHEN a.kind <> 'stored' THEN t.relname END AS table_name, "
+    "coalesce(g.rolname, 'PUBLIC') AS role "
     "FROM reader r JOIN pg_class v ON v.oid = r.oid AND v.relkind IN ('v', 'm') "
     "JOIN pg_namespace n ON n.oid = v.relnamespace JOIN pg_class t ON t.oid = r.source "
     "JOIN pg_roles o ON o.oid = v.relowner "
     "CROSS JOIN LATERAL ("
-    "SELECT (aclexplode(v.relacl)).grantee, false AS bypasses "
-    "UNION ALL SELECT (aclexplode(c.attacl)).grantee, false FROM pg_attribute c "
+    "SELECT 'granted' AS kind, (aclexplode(v.relacl)).grantee "
+    "UNION ALL SELECT 'granted', (aclexplode(c.attacl)).grantee FROM pg_attribute c "
     "WHERE c.attrelid = v.oid "
-    "UNION ALL SELECT v.relowner, true WHERE (o.rolsuper OR o.rolbypassrls) "
-    "AND r.via = r.source AND n.nspname <> :schema "
+    "UNION ALL SELECT 'stored', v.relowner WHERE v.relkind = 'm' AND n.nspname <> :schema "
+    "UNION ALL SELECT 'bypasses', v.relowner WHERE (o.rolsuper OR o.rolbypassrls) "
+    "AND v.relkind = 'v' AND r.via = r.source AND n.nspname <> :schema "
     "AND NOT EXISTS (SELECT 1 FROM pg_options_to_table(v.reloptions) "
-    "WHERE option_name = 'security_invoker' AND option_value::boolean)) a "
+    "WHERE CASE WHEN option_name = 'security_invoker' THEN option_value::boolean END)) a "
     "LEFT JOIN pg_roles g ON g.oid = a.grantee "
-    "WHERE a.bypasses OR (a.grantee <> v.relowner "
+    "WHERE a.kind <> 'granted' OR (a.grantee <> v.relowner "
+    "AND (v.relkind = 'v' OR n.nspname = :schema) "
     "AND coalesce(g.rolname, 'PUBLIC') <> ALL (CAST(:declared AS text[]))) "
     "ORDER BY 1, 2, 3, 4"
 )
@@ -272,8 +275,9 @@ class SchemaReview:
         foreign_partitions: The partitions of the schema's tables that live elsewhere.
         memberships: The role memberships that reach around row-level security.
         published_views: The views over tables with row-level security that a role
-            the bootstrap does not declare may use, or that read one directly from
-            outside the schema as an owner that bypasses it.
+            the bootstrap does not declare may use, that read one directly from
+            outside the schema as an owner that bypasses it, or that are materialized
+            outside the schema.
         columns: Each column's number, by table and column name. Empty before head.
         scoped: The tables that must be protected, by name: the scoped model
             tables the database holds and their partitions. Empty before head.
@@ -520,15 +524,19 @@ class SchemaReview:
         return findings
 
     def _published_views(self) -> list[Finding]:
-        """A view applies the policies as its owner, and its reader chooses the scope."""
+        """A view applies the policies as its owner, a materialized one stores the rows."""
         findings: list[Finding] = []
         for row in self.published_views:
-            rule, found = "no grant to an undeclared role", f"granted to {row.role}"
-            if row.bypasses:
+            check, rule = "view.published", "no grant to an undeclared role"
+            reason, found = f"it reads table {row.table_name}", f"granted to {row.role}"
+            if row.kind == "bypasses":
                 rule = "an owner that row-level security binds"
                 found = f"owned by {row.role}, which bypasses it"
-            expected = f"{rule}: it reads table {row.table_name}"
-            findings.append(Finding(str(row.name), "view.published", expected, found))
+            elif row.kind == "stored":
+                check, rule = "materialized_view", "no copy of a protected table"
+                reason = "it stores rows outside row-level security"
+                found = f"materialized view owned by {row.role}"
+            findings.append(Finding(str(row.name), check, f"{rule}: {reason}", found))
         return findings
 
     def _scope_columns(self) -> list[Finding]:

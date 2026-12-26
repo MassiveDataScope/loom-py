@@ -1422,13 +1422,15 @@ The review compares the Postgres catalogue with what the models declare. It read
 guard. `verify` reports its findings, a structural revision does not commit with any, and an upgrade
 or a `stamp` that ends at head, with or without pending revisions, fails with `ConfigError` listing
 them.
+A `stamp` whose review fails records no new version; `stamp --purge` has committed the deletion of
+the version rows by then and leaves the table empty, so fix the schema and stamp again.
 
 The models describe head, so a revision that does not reach head, and a downgrade, are held only to
 the first group. `revision` (with or without `--autogenerate`) and `check` close with no review.
 
 | Applies | `check` of each finding |
 |---|---|
-| Always | `schema.owner` and `relation.owner` (the declared owner owns the schema and its relations), `materialized_view`, `table.rules` and `table.column_grants` on tables with row-level security, `table.rls` (a table with row-level security, forced or enabled, or with policies, has it both enabled and forced), `partition.schema` (no partition of the schema's tables lives in another schema), `membership.owner` (only the migrator is a member of the owner), `membership.bypass` (no member of the readers or writers is a member of a role that bypasses RLS) and `view.published` (no view that reads a table with row-level security, directly or through other views, is granted to `PUBLIC` or to a role the bootstrap does not declare; and no view outside the schema reads such a table as an owner that is a superuser or has `BYPASSRLS`, unless it is `security_invoker`) |
+| Always | `schema.owner` and `relation.owner` (the declared owner owns the schema and its relations), `materialized_view`, `table.rules` and `table.column_grants` on tables with row-level security, `table.rls` (a table with row-level security, forced or enabled, or with policies, has it both enabled and forced), `partition.schema` (no partition of the schema's tables lives in another schema), `membership.owner` (only the migrator is a member of the owner), `membership.bypass` (no member of the readers or writers is a member of a role that bypasses RLS) and `view.published` (no view that reads a table with row-level security, directly or through other views, is granted to `PUBLIC` or to a role the bootstrap does not declare; and no view outside the schema reads such a table as an owner that is a superuser or has `BYPASSRLS`, unless it is `security_invoker`); a materialized view outside the schema that reads such a table is reported as `materialized_view`, whoever owns it |
 | At head | `table.rls` on every scoped model table and its partitions, and on them `table.policies` (name, command, roles, permissiveness and expression of each policy) and `table.scope_column`; `index.boundary` (unique and exclusion indexes and primary keys hold the boundary column); `fk.boundary`, `fk.action` and `fk.unscoped`; `table.undeclared` (row-level security or policies no model declares); `group.privileges` and `grant.undeclared` on scoped tables |
 
 Both membership checks follow memberships through other roles. A superuser is exempt, and so is a
@@ -1441,9 +1443,12 @@ database against the models, so it fails while they are ahead of the revisions.
 `view.published` exists because Postgres applies the policies of a table as the owner of the view
 that reads it, and whoever reads the view chooses the scope setting: the isolation of the rows would
 depend on the other application. Views granted only to the declared roles, and views over tables
-without row-level security, are allowed. Materialized views count like views. A view whose owner is
-a superuser or has `BYPASSRLS` returns every row to whoever may read it, so outside the schema it is
-reported whoever that is; inside it, `relation.owner` already reports it.
+without row-level security, are allowed. A materialized view stores the rows its creator saw, where
+no policy applies, so outside the schema one that reads a protected table, directly or through
+views, is always reported as `materialized_view`, with or without grants; a view over it is held to
+`view.published`. A view whose owner is a superuser or has `BYPASSRLS` returns every row to whoever
+may read it, so outside the schema it is reported whoever that is; inside it, `relation.owner`
+already reports it.
 
 A `security_invoker` view applies the policies as its reader, so it hands rows only to a reader
 that also holds a grant on the table. The rule still reports it in this version: it does not tell the

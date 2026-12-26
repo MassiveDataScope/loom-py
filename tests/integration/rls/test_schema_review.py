@@ -48,7 +48,6 @@ PUBLISHED = (
     "ALTER VIEW {s}_other.bound OWNER TO {s}_extra",
     "CREATE MATERIALIZED VIEW {s}_other.copy AS SELECT * FROM {s}.notes",
     "ALTER MATERIALIZED VIEW {s}_other.copy OWNER TO {s}_ro",
-    "GRANT SELECT ON {s}_other.copy TO PUBLIC",
 )
 INDEXED = """op.execute("SELECT count(*) FROM {s}.notes")
 with op.get_context().autocommit_block():
@@ -401,11 +400,13 @@ class TestSchemaReview:
         granted = "no grant to an undeclared role: it reads table notes"
         bound = "an owner that row-level security binds: it reads table notes"
         owned = f"owned by {schema}_extra, which bypasses it"
+        stored = "no copy of a protected table: it stores rows outside row-level security"
+        kept = f"materialized view owned by {schema}_ro"
         assert findings == [
             Finding("again", "view.published", granted, f"granted to {schema}_extra"),
             Finding("direct", "view.published", granted, "granted to PUBLIC"),
             Finding(f"{schema}_other.bound", "view.published", bound, owned),
-            Finding(f"{schema}_other.copy", "view.published", granted, "granted to PUBLIC"),
+            Finding(f"{schema}_other.copy", "materialized_view", stored, kept),
         ]
 
     @pytest.mark.parametrize(
