@@ -1,6 +1,6 @@
 {
   "name": "loom",
-  "version": "12.2.0",
+  "version": "12.3.0",
   "description": "Write, review and migrate loom-kernel code with the API, documentation and deploy checks of the installed version",
   "author": {
     "name": "MassiveDataScope",
