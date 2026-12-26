@@ -75,7 +75,8 @@ class PostgresAccess:
     Raises:
         ConfigError: When the section does not decode, its URL is not Postgres, or a
             URL query parameter or ``connect_args`` key has no libpq equivalent.
-        MissingExtraError: When the ``etl-postgres`` extra is not installed.
+        MissingExtraError: When the ``etl-postgres`` extra is not installed, or the
+            ``aws`` extra with ``rds_iam``.
     """
 
     def __init__(self, spec: StoreSpec, island: PostgresIsland | None = None) -> None:

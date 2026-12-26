@@ -114,8 +114,7 @@ def settings_session(sqlite_engine: Engine) -> Callable[[SessionSettings], Sessi
     return build
 
 
-class DriverArguments(Protocol):
-    async def __call__(self, engine: AsyncEngine) -> dict[str, Any]: ...
+DriverArguments = Callable[[AsyncEngine], Awaitable[dict[str, Any]]]
 
 
 class _Connected(Exception):
@@ -126,7 +125,7 @@ class _Connected(Exception):
 def driver_arguments() -> DriverArguments:
     """What *engine* hands its driver's ``connect()``; the engine is disposed."""
 
-    async def record(engine: AsyncEngine) -> dict[str, Any]:
+    async def connect(engine: AsyncEngine) -> dict[str, Any]:
         received: dict[str, Any] = {}
 
         def stop(dialect: Any, record: Any, cargs: Any, cparams: dict[str, Any]) -> None:
@@ -139,7 +138,7 @@ def driver_arguments() -> DriverArguments:
         await engine.dispose()
         return received
 
-    return record
+    return connect
 
 
 class MockSessionManager:

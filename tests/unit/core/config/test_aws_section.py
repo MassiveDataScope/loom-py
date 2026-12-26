@@ -103,7 +103,9 @@ class TestDynamoDbAwsInheritance:
         ],
     )
     def test_a_field_inherits_through_the_layers_around_its_type(self, target: object) -> None:
-        inherited = AwsInheritance({"region": OTHER_REGION}).apply(target, {"read_timeout": 3}, "x")
+        inherited = AwsInheritance(lambda: {"region": OTHER_REGION}).apply(
+            target, {"read_timeout": 3}, "x"
+        )
 
         assert inherited == {"region": OTHER_REGION, "read_timeout": 3}
 

@@ -20,7 +20,7 @@ from loom.etl.storage._config import (
 from loom.testing import make
 from tests.helpers.aws_island import FakeAwsIsland
 from tests.helpers.persistence import catalog_of
-from tests.helpers.rds import FakeRdsSigner, FakeWallClock
+from tests.helpers.rds import FakeRdsSigner
 
 SinkConnectionAt = Callable[[dict[str, Any]], ClickHouseConnection]
 StorageAt = Callable[[dict[str, Any]], StorageConfig]
@@ -81,7 +81,5 @@ def sink_connection() -> SinkConnectionAt:
 
 
 @pytest.fixture
-def rds_token(rds_signer: FakeRdsSigner, wall_clock: FakeWallClock) -> RdsAuthToken:
-    return RdsAuthToken(
-        make(AwsClientConfig), host="db.invalid", port=6543, username="app", clock=wall_clock
-    )
+def rds_token(rds_signer: FakeRdsSigner) -> RdsAuthToken:
+    return RdsAuthToken(make(AwsClientConfig), host="db.invalid", port=6543, username="app")

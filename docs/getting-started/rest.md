@@ -525,6 +525,8 @@ stores:
   without a username, with a URL that is not `postgresql+asyncpg`, or with
   `host`, `port`, `user`, `ssl`, `sslmode` or `sslrootcert` in `connect_args`
   or in the URL query.
+- The row-level security guard does not support `rds_iam` yet, so a store with
+  `RowScoped` or `Audited` models keeps its passwords.
 
 The RDS certificate authority is not part of loom. Put its bundle in the image
 and name it in `PGSSLROOTCERT`, the standard Postgres variable both drivers read:

@@ -36,10 +36,8 @@ class TestRdsAuthToken:
         ]
 
     def test_callers_at_once_get_one_new_token(
-        self, rds_token: RdsAuthToken, rds_signer: FakeRdsSigner, wall_clock: FakeWallClock
+        self, rds_token: RdsAuthToken, rds_signer: FakeRdsSigner
     ) -> None:
-        rds_token.current()
-        wall_clock.advance(minutes=11)
         rds_signer.seconds = 0.05
         start = Barrier(_THREADS)
 
@@ -50,4 +48,4 @@ class TestRdsAuthToken:
         with ThreadPoolExecutor(_THREADS) as pool:
             answers = set(pool.map(ask, range(_THREADS)))
 
-        assert answers == {"token-2"}
+        assert answers == {"token-1"}

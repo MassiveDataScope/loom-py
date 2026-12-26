@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from functools import cache
 from typing import TYPE_CHECKING, Any, get_args, get_origin
 
 import msgspec
@@ -25,25 +24,22 @@ class AwsInheritance:
     keeps its default.
 
     Args:
-        aws: The ``aws:`` section, empty when there is none.
+        section: Returns the ``aws:`` section, empty when there is none; called
+            only when a field takes from it.
     """
 
-    def __init__(self, aws: Mapping[str, Any]) -> None:
-        self._section: Callable[[], Mapping[str, Any]] = lambda: aws
+    def __init__(self, section: Callable[[], Mapping[str, Any]]) -> None:
+        self._section = section
 
     @classmethod
     def resolved(cls, ctx: ConfigContext) -> AwsInheritance:
         """The inheritance from the ``aws:`` section of *ctx*, its placeholders resolved.
 
-        The section is read once, when a field first takes it, so data with no AWS client
-        settings does not need its placeholders to resolve.
+        Data with no AWS client settings does not need the placeholders to resolve.
         """
         from loom.core.config.keys import ConfigSection
 
-        inheritance = cls({})
-        if ctx.has(ConfigSection.AWS):
-            inheritance._section = cache(lambda: ctx.section(ConfigSection.AWS, dict))
-        return inheritance
+        return cls(lambda: ctx.section_or_default(ConfigSection.AWS, dict, {}))
 
     @classmethod
     def as_written(cls, ctx: ConfigContext) -> AwsInheritance:
@@ -51,7 +47,7 @@ class AwsInheritance:
         from loom.core.config.keys import ConfigSection
 
         written = ctx.raw(ConfigSection.AWS, {})
-        return cls(written if isinstance(written, dict) else {})
+        return cls(lambda: written if isinstance(written, dict) else {})
 
     def apply(self, target: Any, written: Any, path: str) -> Any:
         """Return *written*, the data of a *target*, with every AWS client field filled in.

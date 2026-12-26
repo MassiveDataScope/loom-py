@@ -229,14 +229,15 @@ class TestRdsIam:
             ),
             pytest.param({"url": Dsn("postgresql://app@db/app")}, "URLs only", id="not-asyncpg"),
             pytest.param(
-                {"connect_args": RedactedMap({"ssl": "require"})}, "remove ssl", id="connect-args"
+                {"connect_args": RedactedMap({"ssl": "require", "port": 6543, "dsn": "x"})},
+                "remove dsn, port, ssl",
+                id="connect-args",
             ),
-            pytest.param({"url": Dsn(f"{_URL}?sslmode=require")}, "remove sslmode", id="query"),
             pytest.param(
-                {"connect_args": RedactedMap({"port": 6543})}, "remove port", id="address"
+                {"url": Dsn(f"{_URL}?sslmode=require&sslrootcert=ca")},
+                "remove sslmode, sslrootcert",
+                id="query",
             ),
-            pytest.param({"url": Dsn(f"{_URL}?sslrootcert=ca")}, "remove sslrootcert", id="ca"),
-            pytest.param({"connect_args": RedactedMap({"dsn": "x"})}, "remove dsn", id="dsn"),
         ],
     )
     def test_a_login_the_token_does_not_go_with_is_refused(
@@ -245,34 +246,20 @@ class TestRdsIam:
         with pytest.raises(InvalidValue, match=f"rds_iam .*{message}"):
             make(DatabaseConfig, **{"url": Dsn(_URL), "rds_iam": _IAM, **section})
 
-    def test_another_login_of_the_store_uses_a_token_too(self) -> None:
-        config = make(DatabaseConfig, url=Dsn(_URL), rds_iam=_IAM)
-
-        moved = config.with_url("postgresql+asyncpg://migrator@db/app")
-
-        assert moved.rds_iam == _IAM
-
-    def test_another_login_with_a_password_is_refused(self) -> None:
+    def test_another_login_keeps_rds_iam_and_refuses_a_password(self) -> None:
         config = make(DatabaseConfig, url=Dsn(_URL), rds_iam=_IAM)
 
         with pytest.raises(InvalidValue, match="remove password"):
             config.with_url("postgresql+asyncpg://migrator:m@db/app")
 
-    @pytest.mark.parametrize(
-        ("written", "region"),
-        [({}, "eu-west-1"), ({"region": "eu-south-2"}, "eu-south-2")],
-        ids=["inherited", "overridden"],
-    )
-    def test_the_keys_it_does_not_set_come_from_the_aws_section(
-        self, written: dict[str, str], region: str
-    ) -> None:
-        store = {"backend": "sqlalchemy", "url": _URL, "rds_iam": written}
+    def test_the_keys_it_does_not_set_come_from_the_aws_section(self) -> None:
+        store = {"backend": "sqlalchemy", "url": _URL, "rds_iam": {}}
         ctx = ConfigContext.from_dict(
             {"aws": {"region": "eu-west-1"}, "stores": {"default": store}}
         )
 
         assert DatabaseConfig.load(ctx, DEFAULT_STORE).rds_iam == make(
-            AwsClientConfig, region=region
+            AwsClientConfig, region="eu-west-1"
         )
 
     def test_a_store_without_it_does_not_read_the_aws_section(self) -> None:

@@ -305,9 +305,11 @@ _BUFFER_KEYS: frozenset[str] = frozenset(
     {"buffer_max_records", "buffer_max_bytes", "buffer_max_age_s", "flush_on_shutdown"}
 )
 SQLALCHEMY_INLINE_DATABASE_KEYS: frozenset[str] = frozenset(DatabaseConfig.__struct_fields__) - {
-    "schema"
+    "schema",
+    "rds_iam",
 }
-"""Database keys an inline-``url`` sink takes: the relational store contract but ``schema``."""
+"""Database keys an inline-``url`` sink takes: the relational store contract but ``schema``
+and ``rds_iam``, which a sink takes from a ``stores.<name>`` section."""
 _SQLALCHEMY_SINK_KEYS: frozenset[str] = _BUFFER_KEYS | {"table", "store", "url", "chunk_size"}
 _DELTA_SINK_KEYS: frozenset[str] = _BUFFER_KEYS | {
     "table",

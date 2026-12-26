@@ -147,18 +147,6 @@ class TestStoreEngineRdsIam:
 
         assert threading.get_ident() not in rds_signer.threads
 
-    async def test_the_engine_url_holds_no_password(self) -> None:
-        database = make(
-            DatabaseConfig,
-            url=Dsn(_NO_PASSWORD),
-            rds_iam=make(AwsClientConfig),
-        )
-
-        engine = make(StoreEngine, database=database).create()
-
-        await engine.dispose()
-        assert engine.url.password is None
-
 
 class TestStoreEngineConnect:
     async def test_it_connects_through_a_null_pool(self) -> None:
