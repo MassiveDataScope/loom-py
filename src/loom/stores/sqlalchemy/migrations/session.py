@@ -25,10 +25,11 @@ _SET_TIMEOUTS: Final = (
 _HAS_WRITTEN: Final = "SELECT pg_current_xact_id_if_assigned() IS NOT NULL"
 _REVIEWED: Final = "loom.reviewed"
 _CONCURRENT_INDEX: Final = re.compile(
-    r"\s*(CREATE\s+(UNIQUE\s+)?INDEX|DROP\s+INDEX|REINDEX\s*(\([^)]*\))?\s*[A-Z]+)"
-    r"\s+CONCURRENTLY\b",
+    r"\s*((CREATE\s+(UNIQUE\s+)?INDEX|DROP\s+INDEX|REINDEX\s*(\([^)]*\))?\s*[A-Z]+)"
+    r"\s+CONCURRENTLY|REINDEX\s*\([^)]*\bCONCURRENTLY)\b",
     re.IGNORECASE,
 )
+_TRANSACTION_END: Final = re.compile(r"\s*(COMMIT|END|ABORT|ROLLBACK(?!\s+TO\b))\b", re.IGNORECASE)
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,14 +94,15 @@ class MigrationSession:
     def reviewed_commits(self) -> Generator[None]:
         """Let the block commit no unreviewed change.
 
-        A transaction that wrote commits only after :meth:`mark_reviewed`, and
-        in ``AUTOCOMMIT`` only the ``CONCURRENTLY`` index statements run.
+        A transaction that wrote commits only after :meth:`mark_reviewed`, no
+        statement ends a transaction, and in ``AUTOCOMMIT`` only the
+        ``CONCURRENTLY`` index statements run.
 
         Raises:
             ConfigError: Before the statement runs or the transaction commits.
         """
         listeners = (
-            ("before_cursor_execute", self._require_concurrent_index),
+            ("before_cursor_execute", self._require_reviewable),
             ("commit", self._require_reviewed),
         )
         for name, listener in listeners:
@@ -110,6 +112,8 @@ class MigrationSession:
         finally:
             for name, listener in listeners:
                 event.remove(self.connection, name, listener)
+            if self._is_live:
+                self.connection.info.pop(_REVIEWED, None)
 
     def mark_reviewed(self) -> None:
         """Let the open transaction commit."""
@@ -132,9 +136,12 @@ class MigrationSession:
         return conn.get_execution_options().get("isolation_level") == "AUTOCOMMIT"
 
     @staticmethod
-    def _require_concurrent_index(
-        conn: Connection, _cursor: Any, statement: str, *_args: Any
-    ) -> None:
+    def _require_reviewable(conn: Connection, _cursor: Any, statement: str, *_args: Any) -> None:
+        if _TRANSACTION_END.match(statement):
+            raise ConfigError(
+                f"{statement.strip()!r} ends the transaction before its review: remove it; "
+                "CONCURRENTLY index statements run inside autocommit_block()"
+            )
         if not MigrationSession._is_autocommit(conn) or _CONCURRENT_INDEX.match(statement):
             return
         raise ConfigError(
@@ -144,16 +151,20 @@ class MigrationSession:
 
     @staticmethod
     def _require_reviewed(conn: Connection) -> None:
+        """Refuse the commit of unreviewed changes, rolling them back at the driver first.
+
+        SQLAlchemy drops the transaction of a failed commit without rolling it
+        back, so the next commit on the connection would take the changes.
+        """
         if MigrationSession._is_autocommit(conn) or conn.info.pop(_REVIEWED, False):
             return
         if not conn.execute(text(_HAS_WRITTEN)).scalar():
             return
-        # SQLAlchemy drops the transaction of a failed commit without rolling it back.
         conn.connection.rollback()
         raise ConfigError(
-            "a revision that uses autocommit_block() holds nothing but the CONCURRENTLY "
-            "index statements inside it: move the changes made before the block to a "
-            "revision of their own"
+            "this commit holds changes no review has seen: loom commits a revision after its "
+            "review, so remove any commit of its own; before autocommit_block() a revision "
+            "changes nothing, so move those changes to a revision of their own"
         )
 
     @property

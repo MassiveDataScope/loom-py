@@ -156,7 +156,8 @@ platform_sessions = SessionManager(DatabaseConfig(url=Dsn(PLATFORM_URL)), store=
   Postgres evaluates a view's policies as the view's owner, so a view owned by a
   `BYPASSRLS` role would hand every boundary's rows to whoever can select from it.
   Create views over protected tables `WITH (security_invoker = true)` (Postgres 15 or
-  later) and avoid `SECURITY DEFINER` functions that read them.
+  later) and avoid `SECURITY DEFINER` functions that read them. In this version the
+  [schema review](#the-schema-review) holds such a view to `view.published` too.
 - **Application.** `app` owns nothing and cannot bypass policies. It can only ever see
   the rows its transaction's settings select, and only on tables it was granted
   explicitly together with their policy.
@@ -1427,7 +1428,7 @@ the first group. `revision` (with or without `--autogenerate`) and `check` close
 
 | Applies | `check` of each finding |
 |---|---|
-| Always | `schema.owner` and `relation.owner` (the declared owner owns the schema and its relations), `materialized_view`, `table.rules` and `table.column_grants` on tables with row-level security, `table.rls` (a table with row-level security, forced or enabled, or with policies, has it both enabled and forced), `partition.schema` (no partition of the schema's tables lives in another schema), `membership.owner` (only the migrator is a member of the owner), `membership.bypass` (no member of the readers or writers is a member of a role that bypasses RLS) and `view.published` (no view that reads a table with row-level security, directly or through other views, is granted to `PUBLIC` or to a role the bootstrap does not declare) |
+| Always | `schema.owner` and `relation.owner` (the declared owner owns the schema and its relations), `materialized_view`, `table.rules` and `table.column_grants` on tables with row-level security, `table.rls` (a table with row-level security, forced or enabled, or with policies, has it both enabled and forced), `partition.schema` (no partition of the schema's tables lives in another schema), `membership.owner` (only the migrator is a member of the owner), `membership.bypass` (no member of the readers or writers is a member of a role that bypasses RLS) and `view.published` (no view that reads a table with row-level security, directly or through other views, is granted to `PUBLIC` or to a role the bootstrap does not declare; and no view outside the schema reads such a table as an owner that is a superuser or has `BYPASSRLS`, unless it is `security_invoker`) |
 | At head | `table.rls` on every scoped model table and its partitions, and on them `table.policies` (name, command, roles, permissiveness and expression of each policy) and `table.scope_column`; `index.boundary` (unique and exclusion indexes and primary keys hold the boundary column); `fk.boundary`, `fk.action` and `fk.unscoped`; `table.undeclared` (row-level security or policies no model declares); `group.privileges` and `grant.undeclared` on scoped tables |
 
 Both membership checks follow memberships through other roles. A superuser is exempt, and so is a
@@ -1440,7 +1441,14 @@ database against the models, so it fails while they are ahead of the revisions.
 `view.published` exists because Postgres applies the policies of a table as the owner of the view
 that reads it, and whoever reads the view chooses the scope setting: the isolation of the rows would
 depend on the other application. Views granted only to the declared roles, and views over tables
-without row-level security, are allowed.
+without row-level security, are allowed. Materialized views count like views. A view whose owner is
+a superuser or has `BYPASSRLS` returns every row to whoever may read it, so outside the schema it is
+reported whoever that is; inside it, `relation.owner` already reports it.
+
+A `security_invoker` view applies the policies as its reader, so it hands rows only to a reader
+that also holds a grant on the table. The rule still reports it in this version: it does not tell the
+two kinds of view apart there, and a role the bootstrap does not declare that reads the view chooses
+the scope setting itself.
 
 #### What a structural revision may not do
 
@@ -1457,6 +1465,29 @@ own, before any review, so:
 - the revision changes nothing before the block; loom refuses that commit and rolls the changes
   back. Reading is allowed.
 
+For the same reason a structural revision runs no SQL `COMMIT`, `END`, `ROLLBACK` or `ABORT`, the
+old way to get out of the transaction before a concurrent index: loom refuses the statement before it
+runs. Use `autocommit_block`. A `commit()` on `op.get_bind()` of a changed database is refused too.
+`stamp --purge` runs no revision, so its deletion of the version rows commits as Alembic does it.
+
+The statements inside the block get neither `lock_timeout` nor `statement_timeout` from loom. Set
+them on the session before the block, where loom's transaction-local values do not stay:
+
+```python
+def upgrade() -> None:
+    op.execute("SET lock_timeout = '5s'")
+    with op.get_context().autocommit_block():
+        op.create_index(
+            "ix_notes_body", "notes", ["body"], schema="app", postgresql_concurrently=True
+        )
+```
+
+The value lasts until the run ends, for the statements of later blocks too; every transaction still
+starts with loom's own.
+
+A history that drops a model table in one revision and creates it again in a later one fails on a
+database that sits before the drop and holds the table: merge the two into one revision for it.
+
 When an old revision mixes other changes with `autocommit_block`, a database that already applied it
 is not affected, but a database that replays it fails. Split the revision: move the changes made
 before the block into a revision of their own, and take out of the block every statement that runs
@@ -1465,7 +1496,8 @@ value cannot be used before that revision commits.
 
 What the block ran stays when a later step refuses the revision. A unique index without the boundary
 column, for one, is reported by the review after it exists: drop it before you run the upgrade
-again. A `CONCURRENTLY` statement that fails leaves an invalid index to drop, as in any Postgres.
+again. A concurrent build or rebuild that fails can leave an invalid index, as in any Postgres:
+check `pg_index.indisvalid` before you drop anything.
 
 To compare policy expressions as Postgres prints them, the review creates a temporary table inside a
 savepoint it rolls back, so its login needs `TEMPORARY` on the database.

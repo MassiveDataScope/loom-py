@@ -109,26 +109,32 @@ POLICIES: Final = (
     "JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = :schema"
 )
 PUBLISHED_VIEWS: Final = (
-    "WITH RECURSIVE reader (oid, source) AS ("
-    "SELECT c.oid, c.oid FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+    "WITH RECURSIVE reader (oid, source, via) AS ("
+    "SELECT c.oid, c.oid, c.oid FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
     "WHERE n.nspname = :schema AND c.relrowsecurity "
-    "UNION SELECT v.oid, r.source FROM reader r "
+    "UNION SELECT v.oid, r.source, r.oid FROM reader r "
     "JOIN pg_depend d ON d.refclassid = 'pg_class'::regclass AND d.refobjid = r.oid "
     "AND d.classid = 'pg_rewrite'::regclass "
-    "JOIN pg_rewrite w ON w.oid = d.objid "
-    "JOIN pg_class v ON v.oid = w.ev_class AND v.relkind = 'v') "
+    "JOIN pg_rewrite w ON w.oid = d.objid AND w.rulename = '_RETURN' "
+    "JOIN pg_class v ON v.oid = w.ev_class AND v.relkind IN ('v', 'm')) "
     "SELECT DISTINCT CASE WHEN n.nspname = :schema THEN v.relname "
     "ELSE n.nspname || '.' || v.relname END AS name, "
-    "t.relname AS table_name, coalesce(g.rolname, 'PUBLIC') AS grantee "
-    "FROM reader r JOIN pg_class v ON v.oid = r.oid AND v.relkind = 'v' "
+    "t.relname AS table_name, a.bypasses, coalesce(g.rolname, 'PUBLIC') AS role "
+    "FROM reader r JOIN pg_class v ON v.oid = r.oid AND v.relkind IN ('v', 'm') "
     "JOIN pg_namespace n ON n.oid = v.relnamespace JOIN pg_class t ON t.oid = r.source "
-    "CROSS JOIN LATERAL (SELECT (aclexplode(v.relacl)).grantee "
-    "UNION ALL SELECT (aclexplode(a.attacl)).grantee FROM pg_attribute a "
-    "WHERE a.attrelid = v.oid) acl "
-    "LEFT JOIN pg_roles g ON g.oid = acl.grantee "
-    "WHERE acl.grantee <> v.relowner "
-    "AND coalesce(g.rolname, 'PUBLIC') <> ALL (CAST(:declared AS text[])) "
-    "ORDER BY 1, 3, 2"
+    "JOIN pg_roles o ON o.oid = v.relowner "
+    "CROSS JOIN LATERAL ("
+    "SELECT (aclexplode(v.relacl)).grantee, false AS bypasses "
+    "UNION ALL SELECT (aclexplode(c.attacl)).grantee, false FROM pg_attribute c "
+    "WHERE c.attrelid = v.oid "
+    "UNION ALL SELECT v.relowner, true WHERE (o.rolsuper OR o.rolbypassrls) "
+    "AND r.via = r.source AND n.nspname <> :schema "
+    "AND NOT EXISTS (SELECT 1 FROM pg_options_to_table(v.reloptions) "
+    "WHERE option_name = 'security_invoker' AND option_value::boolean)) a "
+    "LEFT JOIN pg_roles g ON g.oid = a.grantee "
+    "WHERE a.bypasses OR (a.grantee <> v.relowner "
+    "AND coalesce(g.rolname, 'PUBLIC') <> ALL (CAST(:declared AS text[]))) "
+    "ORDER BY 1, 2, 3, 4"
 )
 SET_PROBE: Final = "SELECT set_config('loom.review.probe', :probe, true)"
 CREATE_PROBE: Final = """
@@ -266,7 +272,8 @@ class SchemaReview:
         foreign_partitions: The partitions of the schema's tables that live elsewhere.
         memberships: The role memberships that reach around row-level security.
         published_views: The views over tables with row-level security that a role
-            the bootstrap does not declare may use.
+            the bootstrap does not declare may use, or that read one directly from
+            outside the schema as an owner that bypasses it.
         columns: Each column's number, by table and column name. Empty before head.
         scoped: The tables that must be protected, by name: the scoped model
             tables the database holds and their partitions. Empty before head.
@@ -374,7 +381,7 @@ class SchemaReview:
             + self._row_security()
             + self._partitions_elsewhere()
             + self._role_memberships()
-            + self._published_view_grants()
+            + self._published_views()
         )
         if not self.at_head:
             return findings
@@ -512,17 +519,17 @@ class SchemaReview:
         ]
         return findings
 
-    def _published_view_grants(self) -> list[Finding]:
+    def _published_views(self) -> list[Finding]:
         """A view applies the policies as its owner, and its reader chooses the scope."""
-        return [
-            Finding(
-                str(row.name),
-                "view.published",
-                f"no grant to an undeclared role: it reads table {row.table_name}",
-                f"granted to {row.grantee}",
-            )
-            for row in self.published_views
-        ]
+        findings: list[Finding] = []
+        for row in self.published_views:
+            rule, found = "no grant to an undeclared role", f"granted to {row.role}"
+            if row.bypasses:
+                rule = "an owner that row-level security binds"
+                found = f"owned by {row.role}, which bypasses it"
+            expected = f"{rule}: it reads table {row.table_name}"
+            findings.append(Finding(str(row.name), "view.published", expected, found))
+        return findings
 
     def _scope_columns(self) -> list[Finding]:
         return [

@@ -21,6 +21,7 @@ from contextlib import AbstractContextManager, asynccontextmanager, contextmanag
 from dataclasses import dataclass, field, replace
 from datetime import date
 from pathlib import Path
+from textwrap import indent
 from types import ModuleType
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
@@ -969,26 +970,20 @@ def outsider_roles(reviewed_notes: ReviewedSchema, created_roles: set[str]) -> N
     created_roles.update(f"{schema}_{suffix}" for suffix in ("mid", "extra", "admin"))
 
 
-_SQL_REVISION = """revision = {revision!r}
+_REVISION = """revision = {revision!r}
 down_revision = {down!r}
 
 
 def upgrade() -> None:
     from alembic import op
 
-    for statement in {statements!r}:
-        op.execute(statement)
-    if {outside!r}:
-        with op.get_context().autocommit_block():
-            for statement in {outside!r}:
-                op.execute(statement)
+{upgrade}
 
 
 def downgrade() -> None:
     from alembic import op
 
-    for statement in {undo!r}:
-        op.execute(statement)
+{downgrade}
 """
 
 
@@ -1003,24 +998,22 @@ class MigratedSchema:
     def config(self) -> Config:
         return self.trees.config(self.trees.structural, self.reviewed.database.migrator)
 
-    def add_revision(
-        self,
-        revision: str,
-        *statements: str,
-        outside: tuple[str, ...] = (),
-        undo: tuple[str, ...] = (),
-    ) -> None:
-        """A revision after the head that runs *statements*; ``{s}`` stands for the schema.
+    def add_revision(self, revision: str, *statements: str, outside: tuple[str, ...] = ()) -> None:
+        """A revision after the head that runs *statements*, then *outside* in autocommit."""
+        lines = [f"op.execute({statement!r})" for statement in statements]
+        if outside:
+            lines.append("with op.get_context().autocommit_block():")
+            lines += [f"    op.execute({statement!r})" for statement in outside]
+        self.add_scripted_revision(revision, "\n".join(lines) or "pass")
 
-        *outside* then runs inside ``autocommit_block`` and *undo* is the downgrade.
-        """
+    def add_scripted_revision(self, revision: str, upgrade: str, downgrade: str = "pass") -> None:
+        """A revision after the head with these bodies; ``{s}`` stands for the schema."""
         schema = self.reviewed.database.schema
-        source = _SQL_REVISION.format(
+        source = _REVISION.format(
             revision=revision,
             down=ScriptDirectory(str(self.trees.structural)).get_current_head(),
-            statements=[s.format(s=schema) for s in statements],
-            outside=[s.format(s=schema) for s in outside],
-            undo=[s.format(s=schema) for s in undo],
+            upgrade=indent(upgrade.replace("{s}", schema), "    "),
+            downgrade=indent(downgrade.replace("{s}", schema), "    "),
         )
         self.trees.write_revision(self.trees.structural, revision, source)
 

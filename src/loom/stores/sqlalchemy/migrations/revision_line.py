@@ -278,7 +278,12 @@ class StructureLine(RevisionLine):
                 SchemaReview.read(connection, self.store).require_clean()
 
     def _commit_rule(self, session: MigrationSession) -> AbstractContextManager[None]:
-        return session.reviewed_commits()
+        """Reviewed commits, except in ``stamp --purge``, which runs no revision body.
+
+        It commits the deletion of the version rows before any revision is applied.
+        """
+        deletes_version_rows = context.get_context().purge
+        return nullcontext() if deletes_version_rows else session.reviewed_commits()
 
     def _starting_tables(self, guard: SchemaGuard, connection: Connection) -> frozenset[str]:
         """The model tables the database holds before the first revision; none if read-only."""
