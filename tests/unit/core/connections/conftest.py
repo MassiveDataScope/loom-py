@@ -7,10 +7,10 @@ from typing import Any
 
 import pytest
 
-from loom.connections.aws import AwsClients
+from loom.connections.aws import AwsClients, RdsAuthToken
 from loom.connections.aws._reader_client import ReaderClient
 from loom.core.config import ConfigContext
-from loom.core.connections import ClickHouseConnection
+from loom.core.connections import AwsClientConfig, ClickHouseConnection
 from loom.core.stores.catalog import StoreKey
 from loom.etl.storage._config import (
     StorageConfig,
@@ -20,6 +20,7 @@ from loom.etl.storage._config import (
 from loom.testing import make
 from tests.helpers.aws_island import FakeAwsIsland
 from tests.helpers.persistence import catalog_of
+from tests.helpers.rds import FakeRdsSigner, FakeWallClock
 
 SinkConnectionAt = Callable[[dict[str, Any]], ClickHouseConnection]
 StorageAt = Callable[[dict[str, Any]], StorageConfig]
@@ -77,3 +78,10 @@ def sink_connection() -> SinkConnectionAt:
         return ClickHouseSinkStore(catalog_of(ctx).specs[StoreKey("warehouse")]).connection()
 
     return resolve
+
+
+@pytest.fixture
+def rds_token(rds_signer: FakeRdsSigner, wall_clock: FakeWallClock) -> RdsAuthToken:
+    return RdsAuthToken(
+        make(AwsClientConfig), host="db.invalid", port=6543, username="app", clock=wall_clock
+    )

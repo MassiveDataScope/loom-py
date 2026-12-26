@@ -24,7 +24,7 @@ import msgspec
 
 from loom.core.config import ConfigContext, ConfigError
 from loom.core.config.loader import convert_section
-from loom.core.connections import ConnectionPool, ConnectionSettings
+from loom.core.connections import AwsClientConfig, ConnectionPool, ConnectionSettings
 from loom.core.errors import InvalidValue
 from loom.core.model.redaction import Dsn, RedactedMap, Secret
 from loom.core.model.types import NonNegativeInt, PositiveInt
@@ -47,6 +47,8 @@ _SECTION_ARGUMENTS: Final = MappingProxyType(
     {"user": _LOGIN, "password": _LOGIN, "isolation_level": _ISOLATION, "autocommit": _ISOLATION}
 )
 """Driver ``connect()`` arguments another key of the section decides, with where each is set."""
+_TLS_ARGUMENTS: Final = frozenset({"ssl", "sslmode"})
+"""What ``rds_iam`` decides, as a ``connect_args`` key or a URL query parameter."""
 
 
 class IsolationLevel(StrEnum):
@@ -201,12 +203,17 @@ class DatabaseConfig(ConnectionSettings, frozen=True, kw_only=True, forbid_unkno
         isolation_level: The transaction isolation of every connection; ``None``
             keeps the server's default. Written exactly as
             :class:`IsolationLevel` spells it, and kept by :meth:`with_url`.
+        rds_iam: When present, even empty, every connection logs in with an RDS IAM
+            token signed with these AWS client settings, and verifies the server's
+            certificate and name; needs the ``aws`` extra. Kept by :meth:`with_url`.
 
     Raises:
         InvalidValue: When the URL is empty, a timeout is set for a URL that is
             not ``postgresql+asyncpg``, ``isolation_level`` is not an
-            :class:`IsolationLevel`, or ``connect_args`` sets an argument
-            another key decides. Surfaced as ``ConfigError``, naming the
+            :class:`IsolationLevel`, ``connect_args`` sets an argument
+            another key decides, or ``rds_iam`` is set with a password, without a
+            username, with a URL that is not ``postgresql+asyncpg`` or with
+            ``ssl``/``sslmode``. Surfaced as ``ConfigError``, naming the
             section, through :func:`decode_database_config`.
     """
 
@@ -231,6 +238,7 @@ class DatabaseConfig(ConnectionSettings, frozen=True, kw_only=True, forbid_unkno
     connect_timeout: PositiveInt | None = None
     read_timeout: PositiveInt | None = None
     isolation_level: IsolationLevel | None = None
+    rds_iam: AwsClientConfig | None = None
 
     def __post_init__(self) -> None:
         self.require_text("url")
@@ -239,8 +247,28 @@ class DatabaseConfig(ConnectionSettings, frozen=True, kw_only=True, forbid_unkno
             raise InvalidValue(
                 "; ".join(f"connect_args sets {key}: {_SECTION_ARGUMENTS[key]}" for key in decided)
             )
+        self._require_rds_iam_login()
         self._require_asyncpg_timeouts()
         self._require_isolation_level()
+
+    def _require_rds_iam_login(self) -> None:
+        """With ``rds_iam``, refuse a login or a TLS setting the token does not go with."""
+        if self.rds_iam is None:
+            return
+        if self.url.scheme.lower() != _ASYNCPG:
+            raise InvalidValue(f"rds_iam applies to {_ASYNCPG} URLs only")
+        if self.password is not None or self.url.carries_secret():
+            raise InvalidValue(
+                "rds_iam signs the password: remove password from the section and the URL"
+            )
+        if self.username is None and not self.url.has_userinfo():
+            raise InvalidValue("rds_iam needs the database user: set it in the URL or in username")
+        written = _TLS_ARGUMENTS & (set(self.connect_args) | self.url.query_names())
+        if written:
+            raise InvalidValue(
+                f"rds_iam always verifies the server: remove {', '.join(sorted(written))} "
+                "from connect_args and the URL query"
+            )
 
     def _require_isolation_level(self) -> None:
         """Hold ``isolation_level`` as an :class:`IsolationLevel`, refusing any other value."""
@@ -297,7 +325,8 @@ class DatabaseConfig(ConnectionSettings, frozen=True, kw_only=True, forbid_unkno
 
         ``username`` and ``password`` are cleared, so the credentials are
         *url*'s; every other key, the driver arguments and timeouts included,
-        is kept.
+        is kept. With ``rds_iam`` the new login uses a token too, so *url* names
+        its user and holds no password.
 
         Raises:
             InvalidValue: As the constructor, for the new URL.

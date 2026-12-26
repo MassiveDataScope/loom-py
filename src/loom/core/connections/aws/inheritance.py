@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any, get_args, get_origin
 
 import msgspec
@@ -28,14 +28,21 @@ class AwsInheritance:
     """
 
     def __init__(self, aws: Mapping[str, Any]) -> None:
-        self._aws = aws
+        self._section: Callable[[], Mapping[str, Any]] = lambda: aws
 
     @classmethod
     def resolved(cls, ctx: ConfigContext) -> AwsInheritance:
-        """The inheritance from the ``aws:`` section of *ctx*, its placeholders resolved."""
+        """The inheritance from the ``aws:`` section of *ctx*, its placeholders resolved.
+
+        The section is read only when a field takes it, so data with no AWS client
+        settings does not need its placeholders to resolve.
+        """
         from loom.core.config.keys import ConfigSection
 
-        return cls(ctx.section(ConfigSection.AWS, dict) if ctx.has(ConfigSection.AWS) else {})
+        inheritance = cls({})
+        if ctx.has(ConfigSection.AWS):
+            inheritance._section = lambda: ctx.section(ConfigSection.AWS, dict)
+        return inheritance
 
     @classmethod
     def as_written(cls, ctx: ConfigContext) -> AwsInheritance:
@@ -82,7 +89,7 @@ class AwsInheritance:
         if not isinstance(written, dict):
             return written
         if issubclass(target, AwsClientConfig):
-            return target.inherit_from(self._aws, written, path)
+            return target.inherit_from(self._section(), written, path)
         fields = {field.encode_name: field.type for field in msgspec.structs.fields(target)}
         return {
             key: self.apply(fields[key], value, f"{path}.{key}") if key in fields else value

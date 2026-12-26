@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 from loom.core.config import ConfigContext, ConfigError
+from loom.core.connections import AwsClientConfig
 from loom.core.errors import InvalidValue
 from loom.core.model.redaction import Dsn, RedactedMap, Secret
 from loom.core.stores.catalog import DEFAULT_STORE
@@ -24,6 +27,7 @@ from loom.testing import make
 from tests.helpers.store_plugins import NO_PLUGIN
 
 _URL = "postgresql+asyncpg://app@db/app"
+_IAM = make(AwsClientConfig)
 
 
 class TestDatabaseConfig:
@@ -205,6 +209,76 @@ class TestDatabaseConfig:
         assert (
             str(error.value) == "stores.default.pool_size was removed; use stores.default.pool.size"
         )
+
+
+class TestRdsIam:
+    @pytest.mark.parametrize(
+        ("section", "message"),
+        [
+            pytest.param({"password": Secret("p")}, "remove password", id="password-key"),
+            pytest.param(
+                {"url": Dsn("postgresql+asyncpg://app:p@db/app")},
+                "remove password",
+                id="password-in-url",
+            ),
+            pytest.param(
+                {"url": Dsn(f"{_URL}?password=p")}, "remove password", id="password-in-query"
+            ),
+            pytest.param(
+                {"url": Dsn("postgresql+asyncpg://db/app")}, "database user", id="no-username"
+            ),
+            pytest.param({"url": Dsn("postgresql://app@db/app")}, "URLs only", id="not-asyncpg"),
+            pytest.param(
+                {"connect_args": RedactedMap({"ssl": "require"})}, "remove ssl", id="connect-args"
+            ),
+            pytest.param({"url": Dsn(f"{_URL}?sslmode=require")}, "remove sslmode", id="query"),
+        ],
+    )
+    def test_a_login_the_token_does_not_go_with_is_refused(
+        self, section: dict[str, Any], message: str
+    ) -> None:
+        with pytest.raises(InvalidValue, match=f"rds_iam .*{message}"):
+            make(DatabaseConfig, **{"url": Dsn(_URL), "rds_iam": _IAM, **section})
+
+    def test_another_login_of_the_store_uses_a_token_too(self) -> None:
+        config = make(DatabaseConfig, url=Dsn(_URL), rds_iam=_IAM)
+
+        moved = config.with_url("postgresql+asyncpg://migrator@db/app")
+
+        assert moved.rds_iam == _IAM
+
+    def test_another_login_with_a_password_is_refused(self) -> None:
+        config = make(DatabaseConfig, url=Dsn(_URL), rds_iam=_IAM)
+
+        with pytest.raises(InvalidValue, match="remove password"):
+            config.with_url("postgresql+asyncpg://migrator:m@db/app")
+
+    @pytest.mark.parametrize(
+        ("written", "region"),
+        [({}, "eu-west-1"), ({"region": "eu-south-2"}, "eu-south-2")],
+        ids=["inherited", "overridden"],
+    )
+    def test_the_keys_it_does_not_set_come_from_the_aws_section(
+        self, written: dict[str, str], region: str
+    ) -> None:
+        store = {"backend": "sqlalchemy", "url": _URL, "rds_iam": written}
+        ctx = ConfigContext.from_dict(
+            {"aws": {"region": "eu-west-1"}, "stores": {"default": store}}
+        )
+
+        assert DatabaseConfig.load(ctx, DEFAULT_STORE).rds_iam == make(
+            AwsClientConfig, region=region
+        )
+
+    def test_a_store_without_it_does_not_read_the_aws_section(self) -> None:
+        ctx = ConfigContext.from_dict(
+            {
+                "aws": {"region": "${oc.env:LOOM_TEST_UNSET_REGION}"},
+                "stores": {"default": {"backend": "sqlalchemy", "url": _URL}},
+            }
+        )
+
+        assert DatabaseConfig.load(ctx, DEFAULT_STORE).rds_iam is None
 
 
 class TestIsolationLevel:

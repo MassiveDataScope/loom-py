@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import logging
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Unpack
@@ -22,6 +23,7 @@ from loom.core.observability.observability import Observability
 from loom.core.observability.observer.log import LogLifecycleObserver
 from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.testing import make
+from tests.helpers.aws_island import FakeAwsIsland
 from tests.helpers.deploy_checks import EMPTY_SCAN, DeployReportFactory, DeployRunOverrides
 from tests.helpers.loggers import (
     APP,
@@ -34,6 +36,7 @@ from tests.helpers.loggers import (
     configured,
     logfmt_fields,
 )
+from tests.helpers.rds import FakeRdsSigner, FakeWallClock
 
 if TYPE_CHECKING:
     from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
@@ -178,3 +181,19 @@ def traced() -> Iterator[tuple[Observability, InMemorySpanExporter]]:
     tracer = provider.get_tracer("acceptance")
     yield Observability([LogLifecycleObserver()], tracer=tracer), exporter
     provider.shutdown()
+
+
+@pytest.fixture
+def rds_signer(monkeypatch: pytest.MonkeyPatch) -> FakeRdsSigner:
+    """The ``rds`` client every AWS client source of loom serves."""
+    signer = FakeRdsSigner()
+    FakeAwsIsland(client=signer).install(monkeypatch)
+    return signer
+
+
+@pytest.fixture
+def wall_clock(monkeypatch: pytest.MonkeyPatch) -> FakeWallClock:
+    """``time.time`` for whatever reads the wall clock from now on."""
+    clock = FakeWallClock()
+    monkeypatch.setattr(time, "time", clock)
+    return clock

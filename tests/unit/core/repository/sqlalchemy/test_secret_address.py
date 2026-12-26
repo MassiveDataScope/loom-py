@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from typing import cast
 
+import pytest
 from sqlalchemy.pool import QueuePool, StaticPool
 
+from loom.core.config import ConfigError
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.database import DatabaseConfig
 from loom.core.stores.profile import SERVER_PROFILE
@@ -40,6 +42,16 @@ class TestStorePluginAtSecretAddress:
             assert manager.has_session_settings is True
         finally:
             await manager.close()
+
+
+class TestRdsIamAtSecretAddress:
+    def test_the_login_is_checked_in_the_secret_s_address(
+        self, secret_store_at: SecretStoreAt
+    ) -> None:
+        ctx = secret_store_at(_POSTGRES, rds_iam={})
+
+        with pytest.raises(ConfigError, match="rds_iam signs the password"):
+            DatabaseConfig.load(ctx, DEFAULT_STORE)
 
 
 class TestSessionManagerAtSecretAddress:
