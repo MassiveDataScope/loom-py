@@ -1,0 +1,334 @@
+"""``SchemaReview`` compares the catalogue with the models, without the guard's registry."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+from alembic import command
+from alembic.config import Config
+
+from loom.core.config import ConfigError
+from loom.stores.sqlalchemy.rls.findings import Finding
+from tests.integration.rls.apps import audit_only
+from tests.integration.rls.conftest import (
+    BootstrapFactory,
+    MigratedSchema,
+    ReviewedSchema,
+    Trees,
+    application_for,
+)
+
+pytestmark = pytest.mark.integration
+
+PARTITION = "note_events_p202601"
+REVOKE_READ = "REVOKE SELECT ON {s}.notes FROM {s}_readers"
+GRANT_READ = "GRANT SELECT ON {s}.notes TO {s}_readers"
+
+
+class TestSchemaReview:
+    async def test_a_created_schema_with_partitions_is_clean(
+        self, reviewed_notes: ReviewedSchema
+    ) -> None:
+        assert await reviewed_notes.findings() == []
+
+    @pytest.mark.parametrize(
+        ("statements", "table", "check"),
+        [
+            pytest.param(
+                ["ALTER SCHEMA {s} OWNER TO CURRENT_USER"],
+                None,
+                "schema.owner",
+                id="schema owner",
+            ),
+            pytest.param(
+                ["ALTER TABLE {s}.notes OWNER TO CURRENT_USER"],
+                "notes",
+                "relation.owner",
+                id="table owner",
+            ),
+            pytest.param(
+                ["CREATE MATERIALIZED VIEW {s}.copies AS SELECT 1 AS one"],
+                "copies",
+                "materialized_view",
+                id="materialized view",
+            ),
+            pytest.param(
+                ["CREATE RULE keep AS ON DELETE TO {s}.notes DO INSTEAD NOTHING"],
+                "notes",
+                "table.rules",
+                id="rule",
+            ),
+            pytest.param(
+                ["GRANT SELECT (body) ON {s}.notes TO {s}_readers"],
+                "notes",
+                "table.column_grants",
+                id="column grant",
+            ),
+            pytest.param(
+                ["ALTER TABLE {s}.notes NO FORCE ROW LEVEL SECURITY"],
+                "notes",
+                "table.rls",
+                id="not forced",
+            ),
+            pytest.param(
+                ["ALTER TABLE {s}.notes DISABLE ROW LEVEL SECURITY"],
+                "notes",
+                "table.rls",
+                id="not enabled",
+            ),
+            pytest.param(
+                [f"ALTER TABLE {{s}}.{PARTITION} DISABLE ROW LEVEL SECURITY"],
+                PARTITION,
+                "table.rls",
+                id="partition not enabled",
+            ),
+            pytest.param(
+                [f"DROP POLICY loom_select ON {{s}}.{PARTITION}"],
+                PARTITION,
+                "table.policies",
+                id="partition without a policy",
+            ),
+            pytest.param(
+                ["DROP POLICY loom_delete ON {s}.notes"],
+                "notes",
+                "table.policies",
+                id="missing policy",
+            ),
+            pytest.param(
+                ["CREATE POLICY extra ON {s}.notes USING (true)"],
+                "notes",
+                "table.policies",
+                id="extra policy",
+            ),
+            pytest.param(
+                ["ALTER POLICY loom_select ON {s}.notes USING (true)"],
+                "notes",
+                "table.policies",
+                id="policy expression",
+            ),
+            pytest.param(
+                ["ALTER POLICY loom_insert ON {s}.notes WITH CHECK (true)"],
+                "notes",
+                "table.policies",
+                id="policy check expression",
+            ),
+            pytest.param(
+                ["ALTER POLICY loom_select ON {s}.notes TO {s}_readers"],
+                "notes",
+                "table.policies",
+                id="policy roles",
+            ),
+            pytest.param(
+                [
+                    "DROP POLICY loom_delete ON {s}.notes",
+                    "CREATE POLICY loom_delete ON {s}.notes AS RESTRICTIVE FOR DELETE USING (true)",
+                ],
+                "notes",
+                "table.policies",
+                id="restrictive policy",
+            ),
+            pytest.param(
+                ["ALTER TABLE {s}.notes RENAME COLUMN editor TO author"],
+                "notes",
+                "table.scope_column",
+                id="scope column",
+            ),
+            pytest.param(
+                ["CREATE UNIQUE INDEX bodies ON {s}.notes (body)"],
+                "notes",
+                "index.boundary",
+                id="unique index",
+            ),
+            pytest.param(
+                [
+                    "CREATE UNIQUE INDEX ids ON {s}.notes (id)",
+                    "ALTER TABLE {s}.note_items ADD CONSTRAINT loose FOREIGN KEY (note_id) "
+                    "REFERENCES {s}.notes (id)",
+                ],
+                "note_items",
+                "fk.boundary",
+                id="foreign key without the boundary",
+            ),
+            pytest.param(
+                [
+                    "ALTER TABLE {s}.note_items ADD CONSTRAINT nulled FOREIGN KEY "
+                    "(owner_id, note_id) REFERENCES {s}.notes (owner_id, id) ON DELETE SET NULL"
+                ],
+                "note_items",
+                "fk.action",
+                id="foreign key action",
+            ),
+            pytest.param(
+                [
+                    "CREATE TABLE {s}.loose (owner_id varchar(36), note_id int, "
+                    "FOREIGN KEY (owner_id, note_id) REFERENCES {s}.notes (owner_id, id))"
+                ],
+                "loose",
+                "fk.unscoped",
+                id="foreign key from an unscoped table",
+            ),
+            pytest.param(
+                [
+                    "CREATE TABLE {s}.extra (id int)",
+                    "ALTER TABLE {s}.extra ENABLE ROW LEVEL SECURITY",
+                ],
+                "extra",
+                "table.undeclared",
+                id="undeclared protection",
+            ),
+            pytest.param([REVOKE_READ], "notes", "group.privileges", id="missing group grant"),
+            pytest.param(
+                ["GRANT SELECT ON {s}.notes TO {s}_rw"],
+                "notes",
+                "grant.undeclared",
+                id="user grant",
+            ),
+            pytest.param(
+                ["GRANT SELECT ON {s}.notes TO PUBLIC"],
+                "notes",
+                "grant.undeclared",
+                id="public grant",
+            ),
+            pytest.param(
+                ["GRANT TRUNCATE ON {s}.notes TO {s}_ops"],
+                "notes",
+                "grant.undeclared",
+                id="bypass truncate",
+            ),
+        ],
+    )
+    async def test_a_change_made_by_hand_is_named(
+        self,
+        reviewed_notes: ReviewedSchema,
+        statements: list[str],
+        table: str | None,
+        check: str,
+    ) -> None:
+        await reviewed_notes.break_by_hand(*statements)
+
+        findings = await reviewed_notes.findings()
+
+        assert (table, check) in {(f.table, f.check) for f in findings}, findings
+
+    async def test_a_finding_names_the_index_and_the_missing_column(
+        self, reviewed_notes: ReviewedSchema
+    ) -> None:
+        await reviewed_notes.break_by_hand("CREATE UNIQUE INDEX bodies ON {s}.notes (body)")
+
+        findings = await reviewed_notes.findings()
+
+        assert findings == [
+            Finding("notes", "index.boundary", "bodies includes owner_id", "bodies lacks owner_id")
+        ]
+
+    async def test_verify_as_the_migrator_names_a_table_it_no_longer_owns(
+        self, reviewed_notes: ReviewedSchema
+    ) -> None:
+        await reviewed_notes.break_by_hand("ALTER TABLE {s}.notes OWNER TO CURRENT_USER")
+
+        report = await reviewed_notes.application.verify(reviewed_notes.database.migrator)
+
+        assert "relation.owner" in report.failed_checks
+
+    async def test_before_head_only_the_catalogue_rules_apply(
+        self, reviewed_notes: ReviewedSchema
+    ) -> None:
+        await reviewed_notes.break_by_hand(
+            REVOKE_READ, "ALTER TABLE {s}.notes NO FORCE ROW LEVEL SECURITY"
+        )
+
+        findings = await reviewed_notes.findings(at_head=False)
+
+        assert [f.check for f in findings] == ["table.rls"]
+
+    @pytest.mark.parametrize(
+        ("statement", "check"),
+        [
+            pytest.param(REVOKE_READ, "group.privileges", id="grant"),
+            pytest.param(
+                "ALTER TABLE {s}.notes NO FORCE ROW LEVEL SECURITY", "table.rls", id="forced"
+            ),
+        ],
+    )
+    async def test_verify_reports_a_difference_once(
+        self, reviewed_notes: ReviewedSchema, statement: str, check: str
+    ) -> None:
+        await reviewed_notes.break_by_hand(statement)
+
+        report = await reviewed_notes.application.verify(reviewed_notes.database.superuser)
+
+        assert [f.check for f in report.findings if f.check != "assertion"] == [check]
+
+
+class TestSchemaReviewInMigrations:
+    async def test_a_revision_before_head_may_differ_from_the_models(
+        self, migrated_notes: MigratedSchema
+    ) -> None:
+        migrated_notes.add_revision("r1", REVOKE_READ)
+        migrated_notes.add_revision("r2", GRANT_READ)
+
+        await asyncio.to_thread(command.upgrade, migrated_notes.config, "head")
+
+        assert await migrated_notes.applied() == "r2"
+
+    async def test_the_revision_that_reaches_head_must_match_the_models(
+        self, migrated_notes: MigratedSchema
+    ) -> None:
+        initial = await migrated_notes.applied()
+        migrated_notes.add_revision("r1", REVOKE_READ)
+
+        with pytest.raises(ConfigError, match="table notes, check group.privileges"):
+            await asyncio.to_thread(command.upgrade, migrated_notes.config, "head")
+
+        assert await migrated_notes.applied() == initial
+
+    async def test_an_upgrade_with_nothing_pending_reviews_the_schema(
+        self, migrated_notes: MigratedSchema
+    ) -> None:
+        await migrated_notes.reviewed.break_by_hand(REVOKE_READ)
+
+        with pytest.raises(ConfigError, match="table notes, check group.privileges"):
+            await asyncio.to_thread(command.upgrade, migrated_notes.config, "head")
+
+    @pytest.mark.parametrize(
+        "run",
+        [
+            pytest.param(command.check, id="check"),
+            pytest.param(
+                lambda config: command.revision(config, "next", autogenerate=True),
+                id="autogenerate",
+            ),
+        ],
+    )
+    async def test_commands_that_compare_the_models_do_not_review(
+        self, migrated_notes: MigratedSchema, run: Callable[[Config], object]
+    ) -> None:
+        await migrated_notes.reviewed.break_by_hand(REVOKE_READ)
+
+        await asyncio.to_thread(run, migrated_notes.config)
+
+    async def test_a_downgrade_applies_no_model_rule(self, migrated_notes: MigratedSchema) -> None:
+        initial = await migrated_notes.applied()
+        migrated_notes.add_revision("r1")
+        await asyncio.to_thread(command.upgrade, migrated_notes.config, "head")
+        await migrated_notes.reviewed.break_by_hand(REVOKE_READ)
+
+        await asyncio.to_thread(command.downgrade, migrated_notes.config, "-1")
+
+        assert await migrated_notes.applied() == initial
+
+    async def test_a_schema_without_scoped_tables_upgrades(
+        self, scoped_database: BootstrapFactory, tmp_path: Path
+    ) -> None:
+        database = await scoped_database(audit_only.SCHEMA)
+        application = application_for(audit_only, database, tmp_path)
+        trees = Trees(tmp_path, application)
+        config = trees.config(trees.structural, database.migrator)
+        await asyncio.to_thread(command.revision, config, "initial", autogenerate=True)
+
+        await asyncio.to_thread(command.upgrade, config, "head")
+
+        assert (await application.verify(database.superuser)).findings == ()

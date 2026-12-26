@@ -15,7 +15,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Final
 
-from sqlalchemy import text
+from sqlalchemy import Connection, text
 
 from loom.core.model.introspection import ModelDeclaration
 from loom.core.model.privilege import READ_WRITE, Privilege
@@ -163,13 +163,11 @@ class SchemaPrivileges:
         return findings
 
     @classmethod
-    async def read(
-        cls, connection: AsyncConnection, bootstrap: BootstrapConfig
-    ) -> SchemaPrivileges:
+    def read(cls, connection: Connection, bootstrap: BootstrapConfig) -> SchemaPrivileges:
         """Read the relation grants and identify sequences in the application schema."""
         acl: Acl = defaultdict(lambda: defaultdict(set))
         sequences: set[str] = set()
-        rows = await connection.execute(_RELATION_ACL, {"schema": bootstrap.schema})
+        rows = connection.execute(_RELATION_ACL, {"schema": bootstrap.schema})
         for row in rows:
             acl[str(row.relname)][str(row.grantee)].add(str(row.privilege_type))
             if row.relkind == "S":

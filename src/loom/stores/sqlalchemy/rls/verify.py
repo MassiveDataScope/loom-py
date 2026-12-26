@@ -1,12 +1,14 @@
 """Verify what the guard's assertion cannot require: presence, not only absence.
 
-The assertion forbids excess at every DDL; ``StoreSchema.verify`` additionally requires
-that every group, bypass user and global table holds exactly what the model
-and the declaration say, that memberships match each user's access and no
-undeclared role is a member of a group, that every scoped model table is
-registered and protected canonically, and that the guard installed in the
-database is one this release of loom shipped: same catalogue, owners, grants
-and settings, and the configuration the declaration describes.
+The assertion forbids excess at every DDL; ``StoreSchema.verify`` adds
+:class:`~loom.stores.sqlalchemy.rls.schema_review.SchemaReview`, which compares
+the catalogue with the models, and requires that every group, bypass user and
+global table holds exactly what the model and the declaration say, that
+memberships match each user's access and no undeclared role is a member of a
+group, that every scoped model table is registered and protected canonically,
+and that the guard installed in the database is one this release of loom
+shipped: same catalogue, owners, grants and settings, and the configuration the
+declaration describes.
 
 The audit log, when it exists, must be readable by the auditor role alone,
 its audited tables and exclusions must be the model's, this month's and the
@@ -27,11 +29,11 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from loom.stores.sqlalchemy.engine import StoreEngine
-from loom.stores.sqlalchemy.rls.audit_verify import SchemaPrivileges
 from loom.stores.sqlalchemy.rls.config import BootstrapConfig
 from loom.stores.sqlalchemy.rls.findings import Finding, diff
 from loom.stores.sqlalchemy.rls.integrity import AuditLog, GuardCatalog
 from loom.stores.sqlalchemy.rls.registry import GuardRegistry
+from loom.stores.sqlalchemy.rls.schema_review import SchemaReview
 from loom.stores.sqlalchemy.scoped_ddl import GuardSearchPath
 
 if TYPE_CHECKING:
@@ -51,6 +53,7 @@ MEMBERS: Final = (
 )
 _GUARD_CONFIG: Final = text(GUARD_CONFIG)
 _MEMBERS: Final = text(MEMBERS)
+_UNREVIEWED_PROTECTION: Final = frozenset({"table.missing", "table.owner_trigger"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,8 +114,9 @@ class _StoreVerifier:
         findings += await self._protection(catalog)
         findings += await self._assertion()
         await self.connection.run_sync(self.path.put_guard_first)
-        privileges = await SchemaPrivileges.read(self.connection, self.bootstrap)
-        findings += privileges.group_findings(self.schema.scoped)
+        review = await self.connection.run_sync(SchemaReview.read, self.schema)
+        findings += review.findings()
+        privileges = review.privileges
         findings += await privileges.sequence_findings(self.connection, self.schema.scoped)
         findings += privileges.audit_findings(audit)
         findings += privileges.bypass_findings(audit.relations)
@@ -181,7 +185,11 @@ class _StoreVerifier:
         problems = await catalog.table_problems(
             self.connection, schema=self.bootstrap.schema, scoped=self.schema.scoped
         )
-        return [Finding.from_problem(problem, table=problem.subject) for problem in problems]
+        return [
+            Finding.from_problem(problem, table=problem.subject)
+            for problem in problems
+            if problem.check in _UNREVIEWED_PROTECTION
+        ]
 
     async def _assertion(self) -> list[Finding]:
         try:
