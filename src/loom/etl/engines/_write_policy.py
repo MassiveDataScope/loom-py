@@ -754,11 +754,20 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
         """
 
     def _align(self, frame: FrameT, table: PhysicalTableT, spec: TableSpec) -> FrameT:
-        """Align *frame* with the schema the write targets, leaving it as is when there is none.
+        """Align *frame* with the schema the write targets, leaving it as is when there is none."""
+        schema = self._target_schema(frame, table, spec)
+        if schema is None:
+            return frame
+        return cast(FrameT, schema.align(frame, spec.schema_mode))
 
-        A spec with a model aligns to the model's lake schema plus the audit columns the
-        frame carries, without reading the stored table; any other spec aligns to the
-        stored *table*'s schema, and an absent table leaves *frame* as it is.
+    def _target_schema(
+        self, frame: object, table: PhysicalTableT, spec: TableSpec
+    ) -> PhysicalSchema | None:
+        """The schema a write of *frame* targets, ``None`` when there is none.
+
+        A spec with a model targets the model's lake schema plus the audit columns *frame*
+        carries, without reading the stored table; any other spec targets the stored
+        *table*'s schema, and an absent table has none.
         """
         model_table = spec.model_table
         if model_table is not None:
@@ -767,11 +776,10 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
                 for column in self._stamped_columns(frame)
                 if column.name not in model_table.column_types
             )
-            schema = self._physical_of(StructType.of_columns((*model_table.schema, *stamped)))
-            return cast(FrameT, schema.align(frame, spec.schema_mode))
+            return self._physical_of(StructType.of_columns((*model_table.schema, *stamped)))
         if not table.exists():
-            return frame
-        return cast(FrameT, table.schema().align(frame, spec.schema_mode))
+            return None
+        return table.schema()
 
     @abstractmethod
     def _physical_of(self, schema: StructType) -> PhysicalSchema:

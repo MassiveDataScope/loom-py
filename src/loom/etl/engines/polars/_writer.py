@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 import polars as pl
 import pyarrow as pa
@@ -24,7 +24,6 @@ from loom.etl.declarative.target._table import (
 )
 from loom.etl.engines._merge import SOURCE_ALIAS, TARGET_ALIAS
 from loom.etl.engines._write_policy import _PreparedWrite, _WritePolicy
-from loom.etl.engines.polars._delete_flag import DeleteFlag
 from loom.etl.engines.polars._frame_schema import PolarsFrameSchema
 from loom.etl.engines.polars._historify import PolarsHistorifyOps
 from loom.etl.engines.polars._schema import (
@@ -32,6 +31,7 @@ from loom.etl.engines.polars._schema import (
     PolarsPhysicalSchema,
     PolarsPhysicalTable,
 )
+from loom.etl.engines.polars._upsert_rows import UpsertRows
 from loom.etl.event import ETLEvent, ETLKey
 from loom.etl.lineage._records import WriteContext
 from loom.etl.schema._schema import ColumnSchema, StructType
@@ -310,31 +310,22 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
         spec: UpsertSpec,
         flag: str,
     ) -> None:
-        """Merge the frame, deleting matches whose *flag* column is true.
+        """Merge the frame, deleting matches whose delete-flag column is true.
 
-        The flag column is removed before schema alignment. Rows whose flag
-        is true are omitted when the table is created. A null flag is false.
-        The source is collected once and aligned as collected, so every flag
-        stays on its row.
+        Rows whose flag is true are omitted when the table is created. A null
+        flag is false. The source is aligned and collected in one pass, so
+        every flag stays on its row and a column STRICT drops is never computed.
         """
-        delete_flag = DeleteFlag(flag)
-        delete_flag.require_usable_in(frame, spec)
+        rows = UpsertRows(frame, spec)
         if not table.exists():
-            self._create_missing(
-                frame.filter(~pl.col(flag).fill_null(False)).drop(flag),
-                table,
-                spec=spec,
-                streaming=False,
-            )
+            self._create_missing(rows.rows_to_insert(), table, spec=spec, streaming=False)
             return
-        delete_flag.require_absent_from(table)
-        source = frame.collect()
-        aligned = self._align(source.drop(flag), table, spec)
-        PolarsFrameSchema.of(aligned).require_storable()
-        self._warn_when_empty(aligned, table.ref)
-        merge_source = aligned.with_columns(source.get_column(flag))
-        del source, aligned
-        self._merge(self._prepared_at_latest_commit(table, merge_source, spec.schema_mode), spec)
+        rows.require_flag_absent_from(table.schema())
+        schema = cast(PolarsPhysicalSchema, self._target_schema(frame, table, spec))
+        collected = rows.collect_as(schema)
+        PolarsFrameSchema.of(collected.drop(flag)).require_storable()
+        self._warn_when_empty(collected, table.ref)
+        self._merge(self._prepared_at_latest_commit(table, collected, spec.schema_mode), spec)
 
     def _merge(
         self, prepared: _PreparedWrite[pl.DataFrame, PolarsPhysicalTable], spec: MergeSpec

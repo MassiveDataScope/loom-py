@@ -17,15 +17,17 @@ from deltalake import DeltaTable
 from deltalake.exceptions import DeltaError
 from deltalake.table import TableMerger
 
+from loom.core.model import BaseModel
 from loom.core.schema import SchemaMode
 from loom.etl.declarative.expr._refs import TableRef
-from loom.etl.declarative.target import UpsertDeleteFlagError, UpsertSpec
+from loom.etl.declarative.target import IntoTable, UpsertDeleteFlagError, UpsertSpec
 from loom.etl.event import ETLEvent
 from loom.etl.schema._schema import SchemaNotFoundError
 from loom.etl.storage._config import MissingTablePolicy
 from tests.helpers.loggers import CapturedLog
 from tests.unit.etl.doubles import UPSERT
 from tests.unit.etl.engines.doubles import LakeFolder
+from tests.unit.etl.models import SubEntity
 
 _FLAG = "_deleted"
 _REF = "test.orders"
@@ -48,6 +50,12 @@ def _frame(
 
 def _sorted(frame: pl.DataFrame) -> pl.DataFrame:
     return frame.sort("id")
+
+
+class _Contact(BaseModel):
+    __tablename__ = "test.contacts"
+    contact_id: int
+    profile: SubEntity
 
 
 class TestUpsertWithoutDeleteFlag:
@@ -478,3 +486,28 @@ class TestUpsertDeleteFlagGuards:
 
         result = _sorted(lake_folder.rows(_REF))
         assert result.rows() == [(2, "b"), (3, None)]
+
+    def test_upsert_delete_flag_under_strict_never_computes_a_dropped_column(
+        self, lake_folder: LakeFolder
+    ) -> None:
+        lake_folder.seed(_REF, pl.DataFrame({"id": [1, 2], "status": ["a", "b"]}))
+        frame = _frame([1, 3], ["x", "c"], [True, False]).with_columns(
+            extra=pl.col("status").cast(pl.Int64)
+        )
+
+        lake_folder.writer().write(frame, _FLAGGED, None)
+
+        assert _sorted(lake_folder.rows(_REF)).rows() == [(2, "b"), (3, "c")]
+
+    def test_upsert_delete_flag_decodes_json_text_for_a_model_column(
+        self, lake_folder: LakeFolder
+    ) -> None:
+        profile = {"street": "Main", "zip_code": "28001"}
+        lake_folder.seed("test.contacts", pl.DataFrame({"contact_id": [1], "profile": [profile]}))
+        target = IntoTable(_Contact).upsert(keys=(_Contact.c.contact_id,), delete_flag=_FLAG)
+        batch = pl.LazyFrame({"contact_id": [1], "profile": ['{"street": "Side"}'], _FLAG: [False]})
+
+        lake_folder.writer().write(batch, target._to_spec(), None)
+
+        streets = lake_folder.rows("test.contacts")["profile"].struct.field("street")
+        assert streets.to_list() == ["Side"]

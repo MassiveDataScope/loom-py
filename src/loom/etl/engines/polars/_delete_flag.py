@@ -8,7 +8,7 @@ import polars as pl
 
 from loom.etl.declarative.target import UpsertDeleteFlagError
 from loom.etl.declarative.target._table import UpsertSpec
-from loom.etl.engines.polars._schema import PolarsPhysicalTable
+from loom.etl.engines.polars._schema import PolarsPhysicalSchema
 
 
 @dataclass(frozen=True)
@@ -46,13 +46,13 @@ class DeleteFlag:
         if dtype.base_type() != pl.Boolean:
             raise UpsertDeleteFlagError(self.name, f"must be a boolean column, got {dtype}")
 
-    def require_absent_from(self, table: PolarsPhysicalTable) -> None:
-        """Check that the stored *table* has no column named like the flag.
+    def require_absent_from(self, schema: PolarsPhysicalSchema) -> None:
+        """Check that the target *schema* has no column named like the flag.
 
         Raises:
             UpsertDeleteFlagError: The target table already has a column of that name.
         """
-        if table.schema().has_column(self.name):
+        if schema.has_column(self.name):
             raise UpsertDeleteFlagError(
                 self.name,
                 "is also a column of the target table; the flag column is never written, "
