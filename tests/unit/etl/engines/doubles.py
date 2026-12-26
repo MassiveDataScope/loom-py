@@ -55,6 +55,10 @@ class PassthroughSchema:
         """Return *frame* untouched."""
         return frame
 
+    def carried_by(self, frame: Any) -> PassthroughSchema:
+        """This schema, which names no column."""
+        return self
+
 
 @dataclass(frozen=True, slots=True)
 class PassthroughTable:

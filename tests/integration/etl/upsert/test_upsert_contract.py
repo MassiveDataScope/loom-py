@@ -7,6 +7,7 @@ from typing import Any
 import polars as pl
 import pytest
 
+from loom.core.errors import InvalidValue
 from loom.core.model import BaseModel
 from loom.etl.declarative.source import FromTable
 from loom.etl.declarative.target import IntoTable, UpsertDeleteFlagError
@@ -42,6 +43,18 @@ class TestUpsertContract:
                 pl.LazyFrame({"id": [2, 3], "status": ["done", "new"], "notes": ["b", "c"]}),
                 [(1, "old", "first"), (2, "done", "b"), (3, "new", "c")],
                 id="updates-matches-inserts-the-rest",
+            ),
+            pytest.param(
+                _UPSERT,
+                pl.LazyFrame({"id": [2, 3], "status": ["done", "new"]}),
+                [(1, "old", "first"), (2, "done", "second"), (3, "new", None)],
+                id="absent-column",
+            ),
+            pytest.param(
+                _FLAGGED,
+                pl.LazyFrame({"id": [1, 2], "status": ["x", "done"], "gone": [True, False]}),
+                [(2, "done", "second")],
+                id="absent-column-with-a-flag",
             ),
             pytest.param(
                 IntoTable("ticket").upsert(keys=("id",), never_update=("notes",)),
@@ -118,6 +131,14 @@ class TestUpsertContract:
             (1, "edited", "a"),
             (4, "created", "d"),
         ]
+
+    def test_update_only_refuses_a_column_the_frame_lacks(self, store: UpsertStore) -> None:
+        store.create(TICKET, *_SEEDED)
+        target = IntoTable("ticket").upsert(keys=("id",), update_only=("notes",))
+        batch = pl.LazyFrame({"id": [1]})
+
+        with pytest.raises(InvalidValue, match="update_only names notes"):
+            store.write(target, batch)
 
     def test_a_flag_named_like_a_target_column_is_refused(self, store: UpsertStore) -> None:
         store.create(TICKET, *_SEEDED)

@@ -130,16 +130,6 @@ class TestColumns:
 
         assert sales.query(f"SELECT * FROM {name}") == [(4, 8)]
 
-    def test_update_only_refuses_a_column_the_frame_lacks(
-        self, table: Tables, write: Writes, upsert: Upserts
-    ) -> None:
-        name = table(_TICKET)
-        target = upsert(name, update_only=("notes",))
-        batch = pl.DataFrame({"id": [1]})
-
-        with pytest.raises(InvalidValue, match="update_only names notes"):
-            write(target, batch)
-
     def test_on_update_now_stamps_only_the_rows_that_change(
         self, sales: PostgresDatabase, write: Writes
     ) -> None:

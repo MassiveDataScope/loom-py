@@ -42,6 +42,14 @@ class SparkPhysicalSchema:
             aligner=SparkModelSchemaAligner(),
         )
 
+    def carried_by(self, frame: DataFrame) -> SparkPhysicalSchema:
+        """This schema with only the columns *frame* has."""
+        carried = set(frame.columns)
+        return SparkPhysicalSchema(
+            schema=T.StructType([f for f in self.schema.fields if f.name in carried]),
+            aligner=self.aligner,
+        )
+
     def align(self, frame: DataFrame, mode: SchemaMode) -> DataFrame:
         """Align *frame* with this schema under *mode*."""
         return SchemaAlignmentPolicy(self.aligner).align(frame, self.schema, mode)

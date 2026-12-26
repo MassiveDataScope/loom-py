@@ -12,6 +12,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, ClassVar
 
+from loom.core.errors import InvalidValue
 from loom.core.expr.nodes import (
     ExprNode,
 )
@@ -303,14 +304,22 @@ class MergeSpec(TableTargetSpec):
         Match columns and the delete flag are never updated; ``update_only`` keeps
         only its own columns, ``never_update`` drops its columns from the written
         columns.
+
+        Raises:
+            InvalidValue: ``update_only`` names a column that is not written.
         """
         match_columns = self.match_columns
+        written = self.written_columns(df_columns)
         if self.update_only:
+            unwritten = [column for column in self.update_only if column not in written]
+            if unwritten:
+                raise InvalidValue(
+                    f"Table {self.table_ref.ref!r}: update_only names {', '.join(unwritten)}, "
+                    "which the frame and the table do not both carry as a writable column"
+                )
             return tuple(column for column in self.update_only if column not in match_columns)
         excluded = match_columns | frozenset(self.never_update)
-        return tuple(
-            column for column in self.written_columns(df_columns) if column not in excluded
-        )
+        return tuple(column for column in written if column not in excluded)
 
 
 @dataclass(frozen=True)

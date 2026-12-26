@@ -55,6 +55,14 @@ class PolarsPhysicalSchema:
         """Whether this schema has a column named *name*."""
         return name in self.schema
 
+    def carried_by(self, frame: pl.LazyFrame | pl.DataFrame) -> PolarsPhysicalSchema:
+        """This schema with only the columns *frame* has."""
+        carried = frame.collect_schema()
+        return PolarsPhysicalSchema(
+            schema=pl.Schema({n: t for n, t in self.schema.items() if n in carried}),
+            aligner=self.aligner,
+        )
+
     def align(self, frame: PolarsFrameT, mode: SchemaMode) -> PolarsFrameT:
         """Align *frame* with this schema under *mode*, refusing casts that lose values.
 
