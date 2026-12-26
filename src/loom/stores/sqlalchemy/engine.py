@@ -81,7 +81,11 @@ class StoreEngine:
             port=url.port,
             username=cast("str", url.username),
         )
-        return {"ssl": "verify-full", "password": partial(asyncio.to_thread, token.current)}
+        return {
+            "port": token.port,
+            "ssl": "verify-full",
+            "password": partial(asyncio.to_thread, token.current),
+        }
 
     def default_pool_class(self) -> type[Pool]:
         """The pool class SQLAlchemy's dialect picks for the store's address.

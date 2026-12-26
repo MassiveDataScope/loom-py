@@ -130,7 +130,8 @@ class TestStoreEngineRdsIam:
         received = await driver_arguments(make(StoreEngine, database=database).create())
         passwords = [await received["password"](), await received["password"]()]
 
-        assert (received["ssl"], passwords, rds_signer.requests) == (
+        assert (received["port"], received["ssl"], passwords, rds_signer.requests) == (
+            5432,
             "verify-full",
             ["token-1", "token-1"],
             [{"DBHostname": "db.invalid", "Port": 5432, "DBUsername": "ops"}],

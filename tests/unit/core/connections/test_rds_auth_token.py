@@ -15,7 +15,7 @@ _THREADS = 8
 
 class TestRdsAuthToken:
     @pytest.mark.parametrize(
-        ("minutes", "expected"), [(9, "token-1"), (11, "token-2")], ids=["reused", "renewed"]
+        ("minutes", "expected"), [(9, "token-1"), (10, "token-2")], ids=["reused", "renewed"]
     )
     def test_a_token_is_reused_while_under_ten_minutes_old(
         self, rds_token: RdsAuthToken, wall_clock: FakeWallClock, minutes: int, expected: str

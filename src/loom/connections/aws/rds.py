@@ -48,6 +48,11 @@ class RdsAuthToken:
         self._token = ""
         self._signed_at = 0.0
 
+    @property
+    def port(self) -> int:
+        """The port the token is signed for, which the driver must dial."""
+        return self._port
+
     def current(self) -> str:
         """Return the stored token while it is under 10 minutes old, else sign another.
 

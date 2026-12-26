@@ -112,6 +112,7 @@ class PostgresAccess:
                 port=url.port,
                 username=str(parameters["user"]),
             )
+            parameters["port"] = self._token.port
         self._conninfo = " ".join(
             f"{key}={self._quoted(value)}" for key, value in parameters.items() if value is not None
         )

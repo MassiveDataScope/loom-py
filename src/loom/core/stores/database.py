@@ -47,7 +47,9 @@ _SECTION_ARGUMENTS: Final = MappingProxyType(
     {"user": _LOGIN, "password": _LOGIN, "isolation_level": _ISOLATION, "autocommit": _ISOLATION}
 )
 """Driver ``connect()`` arguments another key of the section decides, with where each is set."""
-_RDS_IAM_ARGUMENTS: Final = frozenset({"host", "port", "ssl", "sslmode", "sslrootcert", "user"})
+_RDS_IAM_ARGUMENTS: Final = frozenset(
+    {"dsn", "host", "port", "service", "ssl", "sslmode", "sslrootcert", "user"}
+)
 """Refused with ``rds_iam``, as a ``connect_args`` key or a URL query parameter.
 
 The token is signed for the URL's address and user, and the server is always verified.
