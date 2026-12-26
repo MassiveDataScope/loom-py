@@ -16,7 +16,7 @@ from loom.core.stores.catalog import (
     StoreCatalog,
     StoreSpec,
 )
-from loom.core.stores.database import DatabaseConfig, decode_database_config
+from loom.core.stores.database import DatabaseConfig
 from loom.streaming.nodes._table.common import (
     SQLALCHEMY_INLINE_DATABASE_KEYS,
     ClickHouseSinkConfig,
@@ -88,7 +88,7 @@ class TableSinkConfigs:
             )
             database = spec.decode(DatabaseConfig)
         elif sink.url:
-            database = decode_database_config(
+            database = DatabaseConfig.decode(
                 _inline_database(section), path=sink_key, environment=self.ctx.environment
             )
         else:

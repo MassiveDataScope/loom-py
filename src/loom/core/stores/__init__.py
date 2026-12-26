@@ -14,7 +14,6 @@ from loom.core.stores.database import (
     IsolationLevel,
     PoolConfig,
     SchemaConfig,
-    decode_database_config,
 )
 from loom.core.stores.none import NullStorePlugin
 from loom.core.stores.plugin import StorePlugin, StoreWiring
@@ -46,5 +45,4 @@ __all__ = [
     "PoolMetricsSink",
     "RuntimeProfile",
     "SchemaConfig",
-    "decode_database_config",
 ]

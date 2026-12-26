@@ -16,7 +16,7 @@ from loom.core.connections import (
 from loom.core.connections.aws import AwsPool
 from loom.core.connections.mongo import MongoPool
 from loom.core.model.redaction import Dsn, RedactedMap, Secret
-from loom.core.stores.database import DatabaseConfig, decode_database_config
+from loom.core.stores.database import DatabaseConfig
 
 # --------------------------------------------------------------------------- AWS
 
@@ -173,7 +173,7 @@ class TestRelationalConnectOptions:
         section = {"url": "sqlite+aiosqlite:///:memory:", "connect_timeout": 3}
 
         with pytest.raises(ConfigError, match=r"'database\.main'.*connect_timeout applies"):
-            decode_database_config(section, path="database.main", environment=None)
+            DatabaseConfig.decode(section, path="database.main", environment=None)
 
 
 class TestDatabaseReprHidesSecrets:

@@ -219,7 +219,7 @@ class DatabaseConfig(ConnectionSettings, frozen=True, kw_only=True, forbid_unkno
             another key decides, or ``rds_iam`` is set with a password, without a
             username, with a URL that is not ``postgresql+asyncpg``, or with an
             address, a user or a TLS setting in ``connect_args`` or the URL query.
-            Surfaced as ``ConfigError``, naming the section, through :func:`decode_database_config`.
+            Surfaced as ``ConfigError``, naming the section, through :meth:`decode`.
     """
 
     _RETIRED_KEYS: ClassVar[Mapping[str, str]] = MappingProxyType(
@@ -355,6 +355,25 @@ class DatabaseConfig(ConnectionSettings, frozen=True, kw_only=True, forbid_unkno
         }
 
     @classmethod
+    def decode(cls, data: Mapping[str, Any], *, path: str, environment: Environment | None) -> Self:
+        """Decode a resolved relational store mapping read from *path*.
+
+        Args:
+            data: The section as plain data, interpolations already resolved.
+            path: Dotted path the section was read from; error messages name keys under it.
+            environment: The environment the configuration serves (see
+                :func:`~loom.core.config.convert.convert_config`).
+
+        Raises:
+            ConfigError: When a retired flat pool key is present (naming its
+                ``pool`` replacement), a key is unknown, a value is out of range
+                or not one of the key's choices, the URL is empty or a timeout
+                does not apply to the URL's driver.
+        """
+        cls.reject_retired(data, path)
+        return convert_section(dict(data), path, cls, environment=environment)
+
+    @classmethod
     def load(
         cls, ctx: ConfigContext, store: str, *, installed: InstalledEntryPoints | None = None
     ) -> Self:
@@ -376,7 +395,7 @@ class DatabaseConfig(ConnectionSettings, frozen=True, kw_only=True, forbid_unkno
         Raises:
             ConfigError: When the catalog does not load, the store is not
                 declared, its backend is not ``sqlalchemy``, or its section
-                fails :func:`decode_database_config`.
+                fails :meth:`decode`.
         """
         if installed is None:
             installed = InstalledEntryPoints.read()
@@ -384,30 +403,6 @@ class DatabaseConfig(ConnectionSettings, frozen=True, kw_only=True, forbid_unkno
             store, backend=SQLALCHEMY_BACKEND, purpose="a relational database"
         )
         return spec.decode(cls)
-
-
-def decode_database_config(
-    data: Mapping[str, Any], *, path: str, environment: Environment | None
-) -> DatabaseConfig:
-    """Decode a resolved relational store mapping read from *path*.
-
-    Args:
-        data: The section as plain data, interpolations already resolved.
-        path: Dotted path the section was read from; error messages name keys under it.
-        environment: The environment the configuration serves (see
-            :func:`~loom.core.config.convert.convert_config`).
-
-    Returns:
-        The validated configuration.
-
-    Raises:
-        ConfigError: When a retired flat pool key is present (naming its
-            ``pool`` replacement), a key is unknown, a value is out of range
-            or not one of the key's choices, the URL is empty or a timeout
-            does not apply to the URL's driver.
-    """
-    DatabaseConfig.reject_retired(data, path)
-    return convert_section(dict(data), path, DatabaseConfig, environment=environment)
 
 
 _T = TypeVar("_T")
@@ -437,6 +432,5 @@ __all__ = [
     "SchemaRoles",
     "SchemaUser",
     "SchemaVersionTables",
-    "decode_database_config",
     "require_schema_key",
 ]
