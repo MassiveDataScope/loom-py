@@ -67,6 +67,10 @@ class PhysicalSchema(Protocol):
         """Align *frame* with this schema under *mode*."""
         ...
 
+    def carried_by(self, frame: Any) -> Self:
+        """This schema with only the columns *frame* has."""
+        ...
+
 
 class PhysicalTable(Protocol):
     """The physical unit of one table for one write: where it lives and what storage holds.
@@ -764,6 +768,19 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
         self, frame: object, table: PhysicalTableT, spec: TableSpec
     ) -> PhysicalSchema | None:
         """The schema a write of *frame* targets, ``None`` when there is none.
+
+        A MERGE into a stored table targets only the columns *frame* carries, so the
+        others keep their stored values.
+        """
+        schema = self._table_schema(frame, table, spec)
+        if schema is not None and isinstance(spec, MergeSpec) and table.exists():
+            return schema.carried_by(frame)
+        return schema
+
+    def _table_schema(
+        self, frame: object, table: PhysicalTableT, spec: TableSpec
+    ) -> PhysicalSchema | None:
+        """Every column of the table *spec* writes, ``None`` when nothing declares them.
 
         A spec with a model targets the model's lake schema plus the audit columns *frame*
         carries, without reading the stored table; any other spec targets the stored

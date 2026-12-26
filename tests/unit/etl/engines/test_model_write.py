@@ -119,6 +119,15 @@ class TestModelAlignTarget:
         assert stored[Order.c.order_id] == "o2"
         assert "is_void" not in stored
 
+    def test_an_upsert_keeps_the_model_columns_the_frame_lacks(self, engine: ModelEngine) -> None:
+        engine.writer.write(_orders(engine, "o1"), _ORDER_UPSERT._to_spec(), None)
+        batch = engine.frame({Order.c.order_id: ["o1"], Order.c.customer_id: ["c2"]})
+
+        engine.writer.write(batch, _ORDER_UPSERT._to_spec(), None)
+
+        (stored,) = engine.stored("sales.order")
+        assert (stored[Order.c.customer_id], stored[Order.c.amount]) == ("c2", 1.5)
+
     def test_a_projection_casts_only_the_columns_it_selects(self, engine: ModelEngine) -> None:
         engine.writer.write(
             engine.frame({Order.c.order_id: ["o1"]}), IntoTable(Order).append()._to_spec(), None

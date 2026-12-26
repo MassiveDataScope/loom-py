@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cached_property
 from typing import Any, Final, cast
 
@@ -54,6 +54,13 @@ class PolarsPhysicalSchema:
     def has_column(self, name: str) -> bool:
         """Whether this schema has a column named *name*."""
         return name in self.schema
+
+    def carried_by(self, frame: pl.LazyFrame | pl.DataFrame) -> PolarsPhysicalSchema:
+        """This schema with only the columns *frame* has."""
+        carried = frame.collect_schema()
+        return replace(
+            self, schema=pl.Schema({n: t for n, t in self.schema.items() if n in carried})
+        )
 
     def align(self, frame: PolarsFrameT, mode: SchemaMode) -> PolarsFrameT:
         """Align *frame* with this schema under *mode*, refusing casts that lose values.

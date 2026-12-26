@@ -29,6 +29,7 @@ _TEXT_KEYED = _MERGED | {"k": LoomDtype.UTF8}
 _BY = IntoTable(_KEYED).replace_by("k")
 _BY_STREAMING = IntoTable(_KEYED).replace_by("k", streaming=True)
 _PARTITIONS = IntoTable(_KEYED).replace_partitions("k")
+_UPSERT = IntoTable(_KEYED).upsert(keys=("id",))
 _PARTITIONS_STREAMING = IntoTable(_KEYED).replace_partitions("k", streaming=True)
 _VALUES = IntoTable(_KEYED).replace_partitions(values={"k": p.key})
 _WHERE = IntoTable(_KEYED).replace_where(col("k") == p.key)
@@ -358,6 +359,32 @@ class TestPartitionedMerge:
         engine.writer.write(engine.frame({"id": [1], "k": [None], "v": [99]}, _MERGED), spec, None)
 
         assert engine.stored(_KEYED) == [{"id": 1, "k": None, "v": 99}]
+
+    @pytest.mark.parametrize(
+        ("target", "carried", "expected"),
+        [
+            pytest.param(_UPSERT, ("id", "k"), [(1, 7, 10), (2, 7, None)], id="upsert"),
+            pytest.param(_UPSERT, ("id",), [(1, 5, 10), (2, None, None)], id="upsert-only-keys"),
+            pytest.param(
+                IntoTable(_KEYED).update(keys=("id",)), ("id", "k"), [(1, 7, 10)], id="update"
+            ),
+        ],
+    )
+    def test_a_column_the_frame_lacks_keeps_its_stored_value(
+        self,
+        engine: ModelEngine,
+        target: IntoTable,
+        carried: tuple[str, ...],
+        expected: list[tuple[int | None, ...]],
+    ) -> None:
+        engine.seed(_KEYED, {"id": [1], "k": [5], "v": [10]}, _MERGED)
+        batch = {"id": [1, 2], "k": [7, 7]}
+        frame = engine.frame({name: batch[name] for name in carried})
+
+        engine.writer.write(frame, target._to_spec(), None)
+
+        stored = sorted(engine.stored(_KEYED), key=itemgetter("id"))
+        assert [(row["id"], row["k"], row["v"]) for row in stored] == expected
 
     def test_a_merge_without_partitions_warns_that_it_cannot_prune(
         self, polars_engine: PolarsEngine, caplog: pytest.LogCaptureFixture

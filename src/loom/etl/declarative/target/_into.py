@@ -356,6 +356,9 @@ class IntoTable:
         MERGE.  A writer that cannot apply it raises
         :class:`UnsupportedUpsertDeleteFlagError`.
 
+        A column of the table that the source lacks keeps its value on the
+        matched rows and is null, or its default in Postgres, on the inserted ones.
+
         With :attr:`~SchemaMode.EVOLVE` the MERGE does not add new source
         columns to an existing table, with or without ``delete_flag``.
 

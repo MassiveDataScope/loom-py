@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cached_property
 from typing import cast
 
@@ -40,6 +40,13 @@ class SparkPhysicalSchema:
         return cls(
             schema=cast(T.StructType, frame_type_to_spark(struct)),
             aligner=SparkModelSchemaAligner(),
+        )
+
+    def carried_by(self, frame: DataFrame) -> SparkPhysicalSchema:
+        """This schema with only the columns *frame* has."""
+        carried = set(frame.columns)
+        return replace(
+            self, schema=T.StructType([f for f in self.schema.fields if f.name in carried])
         )
 
     def align(self, frame: DataFrame, mode: SchemaMode) -> DataFrame:

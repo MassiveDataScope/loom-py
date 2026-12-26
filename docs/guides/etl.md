@@ -202,9 +202,8 @@ target = IntoTable(Order).upsert(delete_flag="cancelled")
   key may appear once in the frame. A null key matches no row, as on Delta, so
   a rerun inserts it again.
 - A column of the table that the frame lacks keeps its value on update and takes
-  its default on insert, unlike on Delta, where it becomes null. Postgres checks
-  `NOT NULL` before it looks for the match, so a `NOT NULL` column without a
-  default must be in the frame.
+  its default on insert. Postgres checks `NOT NULL` before it looks for the match,
+  so a `NOT NULL` column without a default must be in the frame.
 - A column of the frame that the table lacks is dropped, and a generated column
   is never written.
 - Only rows that change are updated, so a rerun changes none. The model's
@@ -467,6 +466,10 @@ target = IntoTable("events.orders").upsert(
 
 `partitions` is optional but strongly recommended — without it every MERGE
 forces a full table scan.
+
+A column of the table that the frame lacks keeps its value on the rows that match,
+and is null on the inserted ones. To clear it, send it as null. A column `update_only`
+names must be in the frame. `update` follows the same rule.
 
 `delete_flag` is optional. It names a boolean column of the source frame.
 Rows where the column is true delete the matched target row and are not

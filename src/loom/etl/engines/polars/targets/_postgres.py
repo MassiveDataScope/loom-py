@@ -263,12 +263,6 @@ class _StagedUpsert:
 
     def _on_match(self) -> str:
         updated = self.spec.update_columns(self.written)
-        unwritten = [name for name in updated if name not in self.written]
-        if unwritten:
-            raise InvalidValue(
-                f"Table {self.target.table!r}: update_only names {', '.join(unwritten)}, which "
-                "the frame and the table do not both carry as a writable column"
-            )
         if not updated:
             return "DO NOTHING"
         assigned = [f"{_quoted(name)} = excluded.{_quoted(name)}" for name in updated]
