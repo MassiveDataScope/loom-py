@@ -66,6 +66,7 @@ class ScopedPostgres:
         named = app.with_store_config(
             username=None,
             password=None,
+            rds_iam=None,
             connect_args={},
             schema={**app._store_config.get("schema", {}), **self._schema_section(name)},
         )

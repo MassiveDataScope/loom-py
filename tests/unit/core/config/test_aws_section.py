@@ -47,15 +47,22 @@ class _Built:
 Store = Callable[[dict[str, Any]], _Built]
 
 
-def _ssm(
-    tmp_path: Path, yaml: str, ssm: SsmParameterReader, monkeypatch: pytest.MonkeyPatch
-) -> _Built:
-    island = FakeAwsIsland(setup=_answer_with_a_parameter).install(monkeypatch)
-    path = tmp_path / "config.yaml"
-    path.write_text(yaml + _READS_TOKEN, encoding="utf-8")
-    reader = AwsSecretReader(ssm=ssm)
-    ConfigContext.from_yaml(str(path), secret_reader=reader).section("app", dict)["token"].reveal()
-    return _Built(island)
+SsmRead = Callable[[str, SsmParameterReader], _Built]
+
+
+@pytest.fixture
+def ssm_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SsmRead:
+    """What revealing a token through an SSM reader builds, under a config of the given YAML."""
+
+    def read(yaml: str, ssm: SsmParameterReader) -> _Built:
+        island = FakeAwsIsland(setup=_answer_with_a_parameter).install(monkeypatch)
+        path = tmp_path / "config.yaml"
+        path.write_text(yaml + _READS_TOKEN, encoding="utf-8")
+        ctx = ConfigContext.from_yaml(str(path), secret_reader=AwsSecretReader(ssm=ssm))
+        ctx.section("app", dict)["token"].reveal()
+        return _Built(island)
+
+    return read
 
 
 def _inherit(aws: dict[str, Any] | None) -> dict[str, Any]:
@@ -103,7 +110,9 @@ class TestDynamoDbAwsInheritance:
         ],
     )
     def test_a_field_inherits_through_the_layers_around_its_type(self, target: object) -> None:
-        inherited = AwsInheritance({"region": OTHER_REGION}).apply(target, {"read_timeout": 3}, "x")
+        inherited = AwsInheritance(lambda: {"region": OTHER_REGION}).apply(
+            target, {"read_timeout": 3}, "x"
+        )
 
         assert inherited == {"region": OTHER_REGION, "read_timeout": 3}
 
@@ -142,40 +151,30 @@ class TestDynamoDbAwsInheritance:
 
 
 class TestReadersReadAws:
-    def test_the_ssm_reader_reads_aws_as_written(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_the_ssm_reader_reads_aws_as_written(self, ssm_read: SsmRead) -> None:
         yaml = "aws:\n  region: eu-west-3\n  url: http://localhost:4566\n"
 
-        clients = _ssm(tmp_path, yaml, SsmParameterReader(), monkeypatch)
+        clients = ssm_read(yaml, SsmParameterReader())
 
         assert clients.calls == [("ssm", "eu-west-3")]
         assert clients.options[0]["endpoint_url"] == "http://localhost:4566"
 
-    def test_the_reader_region_overrides_aws(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        clients = _ssm(
-            tmp_path, "aws:\n  region: eu-west-3\n", SsmParameterReader(OTHER_REGION), monkeypatch
-        )
+    def test_the_reader_region_overrides_aws(self, ssm_read: SsmRead) -> None:
+        clients = ssm_read("aws:\n  region: eu-west-3\n", SsmParameterReader(OTHER_REGION))
 
         assert clients.calls == [("ssm", OTHER_REGION)]
 
-    def test_without_aws_the_reader_lets_boto3_pick_the_region(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        clients = _ssm(tmp_path, "", SsmParameterReader(), monkeypatch)
+    def test_without_aws_the_reader_lets_boto3_pick_the_region(self, ssm_read: SsmRead) -> None:
+        clients = ssm_read("", SsmParameterReader())
 
         assert clients.calls == [("ssm", None)]
         assert "endpoint_url" not in clients.options[0]
 
     @pytest.mark.parametrize("key", ["region", "read_timeout"], ids=str)
-    def test_the_reader_refuses_a_placeholder_in_aws(
-        self, tmp_path: Path, key: str, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_the_reader_refuses_a_placeholder_in_aws(self, ssm_read: SsmRead, key: str) -> None:
         yaml = f"aws:\n  {key}: ${{oc.env:AWS_X}}\n"
         with pytest.raises(ConfigError, match=rf"aws\.{key} is a placeholder"):
-            _ssm(tmp_path, yaml, SsmParameterReader(), monkeypatch)
+            ssm_read(yaml, SsmParameterReader())
 
     def test_a_secret_read_twice_is_fetched_once(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

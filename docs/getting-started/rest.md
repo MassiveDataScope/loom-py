@@ -502,6 +502,41 @@ It is never inferred: with `sqlalchemy` and no discovered models the
 application starts with a WARNING that names `stores.default.backend: none`, and
 still opens a connection — so the driver and the database have to be there.
 
+### Postgres on RDS with an IAM token
+
+`rds_iam` logs a `sqlalchemy` store in with an RDS IAM token instead of a
+password. It needs the `aws` extra.
+
+```yaml
+aws:
+  region: eu-west-1
+stores:
+  main:
+    backend: sqlalchemy
+    url: postgresql+asyncpg://shop_app@shop.abc.eu-west-1.rds.amazonaws.com:5432/shop
+    rds_iam: {}            # takes the keys it does not set from `aws:`; or { region: eu-west-1 }
+```
+
+- Each new connection asks for a token. A token is reused for 10 minutes (RDS
+  accepts it for 15); open connections are not affected when it expires.
+- The server's certificate and name are always verified.
+- A login by `with_url`, such as the migrator's, uses a token too.
+- Startup refuses `rds_iam` with a password (in `password` or in the URL),
+  without a username, with a URL that is not `postgresql+asyncpg`, or with
+  `dsn`, `host`, `port`, `service`, `user`, `ssl`, `sslmode` or `sslrootcert`
+  in `connect_args` or in the URL query. The URL must name the host.
+- Write `rds_iam: {}`: an empty `rds_iam:` is the same as leaving it out.
+- The row-level security guard does not support `rds_iam` yet, so a store with
+  `RowScoped` or `Audited` models keeps its passwords.
+
+The RDS certificate authority is not part of loom. Put its bundle in the image
+and name it in `PGSSLROOTCERT`, the standard Postgres variable both drivers read:
+
+```dockerfile
+ADD --chmod=644 https://truststore.pki.rds.amazonaws.com/eu-west-1/eu-west-1-bundle.pem /etc/ssl/rds.pem
+ENV PGSSLROOTCERT=/etc/ssl/rds.pem
+```
+
 ### `GET /health`
 
 Every application built by `create_app` serves `GET /health`, registered ahead

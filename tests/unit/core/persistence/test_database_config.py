@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 from loom.core.config import ConfigContext, ConfigError
+from loom.core.connections import AwsClientConfig
 from loom.core.errors import InvalidValue
 from loom.core.model.redaction import Dsn, RedactedMap, Secret
 from loom.core.stores.catalog import DEFAULT_STORE
@@ -12,7 +15,6 @@ from loom.core.stores.database import (
     DatabaseConfig,
     IsolationLevel,
     PoolConfig,
-    decode_database_config,
 )
 from loom.core.stores.profile import (
     LAMBDA_PROFILE,
@@ -24,11 +26,12 @@ from loom.testing import make
 from tests.helpers.store_plugins import NO_PLUGIN
 
 _URL = "postgresql+asyncpg://app@db/app"
+_IAM = make(AwsClientConfig)
 
 
 class TestDatabaseConfig:
     def test_the_contract_section_decodes(self) -> None:
-        config = decode_database_config(
+        config = DatabaseConfig.decode(
             {
                 "url": _URL,
                 "echo": False,
@@ -93,19 +96,19 @@ class TestDatabaseConfig:
         assert DatabaseConfig(url=Dsn(url)).backend_name == backend
 
     def test_an_absent_pool_declares_nothing(self) -> None:
-        config = decode_database_config({"url": _URL}, path="database", environment=None)
+        config = DatabaseConfig.decode({"url": _URL}, path="database", environment=None)
 
         assert config.pool == make(PoolConfig)
         assert config.connect_args == {}
 
     def test_an_unknown_pool_key_is_refused_naming_it(self) -> None:
         with pytest.raises(ConfigError, match="sise"):
-            decode_database_config(
+            DatabaseConfig.decode(
                 {"url": _URL, "pool": {"sise": 2}}, path="database", environment=None
             )
 
     def test_a_key_outside_the_contract_is_refused_naming_it(self) -> None:
-        config = decode_database_config(
+        config = DatabaseConfig.decode(
             {"url": _URL, "schema": {"mode": "external", "database_users": {}}},
             path="stores.default",
             environment=None,
@@ -113,7 +116,7 @@ class TestDatabaseConfig:
 
         assert config.schema.mode == "external"
         with pytest.raises(ConfigError, match="orders"):
-            decode_database_config(
+            DatabaseConfig.decode(
                 {"url": _URL, "orders": {}}, path="stores.default", environment=None
             )
 
@@ -130,11 +133,11 @@ class TestDatabaseConfig:
         self, pool: dict[str, int], named: str
     ) -> None:
         with pytest.raises(ConfigError, match=named):
-            decode_database_config({"url": _URL, "pool": pool}, path="database", environment=None)
+            DatabaseConfig.decode({"url": _URL, "pool": pool}, path="database", environment=None)
 
     def test_an_empty_url_is_refused(self) -> None:
         with pytest.raises(ConfigError, match=r"'database'.*url must not be empty"):
-            decode_database_config({"url": "  "}, path="database", environment=None)
+            DatabaseConfig.decode({"url": "  "}, path="database", environment=None)
 
     @pytest.mark.parametrize(
         ("retired", "replacement"),
@@ -148,11 +151,11 @@ class TestDatabaseConfig:
     )
     def test_a_retired_flat_key_names_its_replacement(self, retired: str, replacement: str) -> None:
         with pytest.raises(ConfigError, match=replacement.replace(".", r"\.")):
-            decode_database_config({"url": _URL, retired: 1}, path="database", environment=None)
+            DatabaseConfig.decode({"url": _URL, retired: 1}, path="database", environment=None)
 
     def test_the_replacement_is_named_under_the_section_it_was_read_from(self) -> None:
         with pytest.raises(ConfigError, match=r"database\.orders\.pool\.size"):
-            decode_database_config(
+            DatabaseConfig.decode(
                 {"url": _URL, "pool_size": 3}, path="database.orders", environment=None
             )
 
@@ -207,6 +210,70 @@ class TestDatabaseConfig:
         )
 
 
+class TestRdsIam:
+    @pytest.mark.parametrize(
+        ("section", "message"),
+        [
+            pytest.param({"password": Secret("p")}, "remove password", id="password-key"),
+            pytest.param(
+                {"url": Dsn("postgresql+asyncpg://app:p@db/app")},
+                "remove password",
+                id="password-in-url",
+            ),
+            pytest.param(
+                {"url": Dsn(f"{_URL}?password=p")}, "remove password", id="password-in-query"
+            ),
+            pytest.param(
+                {"url": Dsn("postgresql+asyncpg://db/app")}, "database user", id="no-username"
+            ),
+            pytest.param({"url": Dsn("postgresql://app@db/app")}, "URLs only", id="not-asyncpg"),
+            pytest.param(
+                {"connect_args": RedactedMap({"ssl": "require", "port": 6543, "dsn": "x"})},
+                "remove dsn, port, ssl",
+                id="connect-args",
+            ),
+            pytest.param(
+                {"url": Dsn(f"{_URL}?sslmode=require&sslrootcert=ca")},
+                "remove sslmode, sslrootcert",
+                id="query",
+            ),
+        ],
+    )
+    def test_a_login_the_token_does_not_go_with_is_refused(
+        self, section: dict[str, Any], message: str
+    ) -> None:
+        written = {"url": Dsn(_URL), "rds_iam": _IAM, **section}
+
+        with pytest.raises(InvalidValue, match=f"rds_iam .*{message}"):
+            make(DatabaseConfig, **written)
+
+    def test_another_login_keeps_rds_iam_and_refuses_a_password(self) -> None:
+        config = make(DatabaseConfig, url=Dsn(_URL), rds_iam=_IAM)
+
+        with pytest.raises(InvalidValue, match="remove password"):
+            config.with_url("postgresql+asyncpg://migrator:m@db/app")
+
+    def test_the_keys_it_does_not_set_come_from_the_aws_section(self) -> None:
+        store = {"backend": "sqlalchemy", "url": _URL, "rds_iam": {}}
+        ctx = ConfigContext.from_dict(
+            {"aws": {"region": "eu-west-1"}, "stores": {"default": store}}
+        )
+
+        assert DatabaseConfig.load(ctx, DEFAULT_STORE).rds_iam == make(
+            AwsClientConfig, region="eu-west-1"
+        )
+
+    def test_a_store_without_it_does_not_read_the_aws_section(self) -> None:
+        ctx = ConfigContext.from_dict(
+            {
+                "aws": {"region": "${oc.env:LOOM_TEST_UNSET_REGION}"},
+                "stores": {"default": {"backend": "sqlalchemy", "url": _URL}},
+            }
+        )
+
+        assert DatabaseConfig.load(ctx, DEFAULT_STORE).rds_iam is None
+
+
 class TestIsolationLevel:
     @pytest.mark.parametrize(
         ("written", "level"),
@@ -219,7 +286,7 @@ class TestIsolationLevel:
         ids=["serializable", "repeatable-read", "read-committed", "read-uncommitted"],
     )
     def test_an_ansi_level_decodes_to_its_member(self, written: str, level: IsolationLevel) -> None:
-        config = decode_database_config(
+        config = DatabaseConfig.decode(
             {"url": _URL, "isolation_level": written}, path="stores.default", environment=None
         )
 
@@ -237,7 +304,7 @@ class TestIsolationLevel:
     )
     def test_a_level_loom_does_not_accept_is_refused_when_decoded(self, written: str) -> None:
         with pytest.raises(ConfigError, match="isolation_level"):
-            decode_database_config(
+            DatabaseConfig.decode(
                 {"url": _URL, "isolation_level": written}, path="stores.default", environment=None
             )
 

@@ -48,10 +48,11 @@ class TestSqlAlchemySinkConfig:
 
         assert resolved.database.client_options() == {"timeout": 3, "command_timeout": 30}
 
-    def test_an_inline_url_sink_refuses_the_schema_it_does_not_read(self) -> None:
-        with pytest.raises(ValueError, match="unknown key 'schema'"):
+    @pytest.mark.parametrize("key", ["schema", "rds_iam"])
+    def test_an_inline_url_sink_refuses_a_section_it_does_not_read(self, key: str) -> None:
+        with pytest.raises(ValueError, match=f"unknown key '{key}'"):
             SqlAlchemySinkConfig.from_config(
-                {"url": "sqlite+aiosqlite:///", "schema": {}}, default_table="orders"
+                {"url": "sqlite+aiosqlite:///", key: {}}, default_table="orders"
             )
 
     def test_a_shared_database_sink_refuses_the_pool_it_does_not_read(self) -> None:

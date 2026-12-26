@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncGenerator, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from functools import partial
 from typing import Any, cast
 
 from sqlalchemy.engine import URL, make_url
@@ -12,6 +14,7 @@ from sqlalchemy.engine.default import DefaultDialect
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 from sqlalchemy.pool import NullPool, Pool
 
+from loom.connections.aws import RdsAuthToken
 from loom.core.model.redaction import reveal_for_driver
 from loom.core.stores.database import DatabaseConfig
 
@@ -32,7 +35,10 @@ class StoreEngine:
 
         The store's explicit username and password override URL credentials.
         The driver receives the store's client options. The engine receives
-        its echo, parameter visibility and isolation level settings.
+        its echo, parameter visibility and isolation level settings. With
+        ``rds_iam``, the driver also verifies the server and asks for an IAM
+        token as the password of each new connection; the engine's connections
+        share that token.
 
         Args:
             **engine_kwargs: Further ``create_async_engine`` keywords, such as
@@ -53,14 +59,32 @@ class StoreEngine:
                 "isolation_level is the store section's: set stores.<name>.isolation_level, "
                 "not an engine keyword or execution option"
             )
+        url = self._url()
+        connect_args = reveal_for_driver(config.client_options())
+        connect_args.update(self._rds_iam_arguments(url))
         return create_async_engine(
-            self._url(),
+            url,
             echo=config.echo,
             hide_parameters=config.hide_parameters,
             isolation_level=config.isolation_level,
-            connect_args=reveal_for_driver(config.client_options()),
+            connect_args=connect_args,
             **engine_kwargs,
         )
+
+    def _rds_iam_arguments(self, url: URL) -> dict[str, Any]:
+        """The asyncpg arguments of an IAM login at *url*; none without ``rds_iam``."""
+        if self.database.rds_iam is None:
+            return {}
+        token = RdsAuthToken(
+            self.database.rds_iam,
+            host=url.host,
+            port=url.port,
+            username=cast("str", url.username),
+        )
+        return {
+            "port": token.port,
+            "password": partial(asyncio.to_thread, token.current),
+        }
 
     def default_pool_class(self) -> type[Pool]:
         """The pool class SQLAlchemy's dialect picks for the store's address.

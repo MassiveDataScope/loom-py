@@ -114,6 +114,33 @@ def settings_session(sqlite_engine: Engine) -> Callable[[SessionSettings], Sessi
     return build
 
 
+DriverArguments = Callable[[AsyncEngine], Awaitable[dict[str, Any]]]
+
+
+class _Connected(Exception):
+    """Stops a connection attempt once the driver arguments are recorded."""
+
+
+@pytest.fixture
+def driver_arguments() -> DriverArguments:
+    """What *engine* hands its driver's ``connect()``; the engine is disposed."""
+
+    async def connect(engine: AsyncEngine) -> dict[str, Any]:
+        received: dict[str, Any] = {}
+
+        def stop(dialect: Any, record: Any, cargs: Any, cparams: dict[str, Any]) -> None:
+            received.update(cparams)
+            raise _Connected
+
+        event.listen(engine.sync_engine, "do_connect", stop)
+        with pytest.raises(_Connected):
+            await engine.connect()
+        await engine.dispose()
+        return received
+
+    return connect
+
+
 class MockSessionManager:
     compilation = SqlCompilation.for_metadata(get_metadata())
     store = DEFAULT_STORE

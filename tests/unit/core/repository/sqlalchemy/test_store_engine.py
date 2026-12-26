@@ -2,22 +2,24 @@
 
 from __future__ import annotations
 
+import threading
 from typing import Any
 
 import pytest
 from sqlalchemy import event
 from sqlalchemy.pool import NullPool
 
+from loom.core.connections import AwsClientConfig
 from loom.core.model.redaction import Dsn, RedactedMap, Secret
 from loom.core.stores.database import DatabaseConfig, IsolationLevel
 from loom.stores.sqlalchemy import StoreEngine
 from loom.testing import make
+from tests.helpers.rds import FakeRdsSigner
+
+from .conftest import DriverArguments
 
 _POSTGRES = "postgresql+asyncpg://app:secret@db.invalid/app"
-
-
-class _Connected(Exception):
-    """Stops a connection attempt once the driver arguments are recorded."""
+_NO_PASSWORD = "postgresql+asyncpg://app@db.invalid/app"
 
 
 class TestStoreEngineCreate:
@@ -53,21 +55,14 @@ class TestStoreEngineCreate:
         ids=["connect-args", "asyncpg-timeouts"],
     )
     async def test_the_client_options_reach_the_driver(
-        self, section: dict[str, Any], expected: dict[str, Any]
+        self,
+        driver_arguments: DriverArguments,
+        section: dict[str, Any],
+        expected: dict[str, Any],
     ) -> None:
         database = make(DatabaseConfig, url=Dsn(_POSTGRES), **section)
-        engine = make(StoreEngine, database=database).create()
 
-        received: dict[str, Any] = {}
-
-        def record(dialect: Any, record: Any, cargs: Any, cparams: dict[str, Any]) -> None:
-            received.update(cparams)
-            raise _Connected
-
-        event.listen(engine.sync_engine, "do_connect", record)
-        with pytest.raises(_Connected):
-            await engine.connect()
-        await engine.dispose()
+        received = await driver_arguments(make(StoreEngine, database=database).create())
 
         assert expected.items() <= received.items()
 
@@ -119,6 +114,38 @@ class TestStoreEngineCreate:
 
         await engine.dispose()
         assert engine.sync_engine.get_execution_options() == {}
+
+
+class TestStoreEngineRdsIam:
+    async def test_the_driver_verifies_the_server_and_asks_for_a_token_per_connection(
+        self, driver_arguments: DriverArguments, rds_signer: FakeRdsSigner
+    ) -> None:
+        database = make(
+            DatabaseConfig,
+            url=Dsn(_NO_PASSWORD),
+            username="ops",
+            rds_iam=make(AwsClientConfig),
+        )
+
+        received = await driver_arguments(make(StoreEngine, database=database).create())
+        passwords = [await received["password"](), await received["password"]()]
+
+        assert (received["port"], received["ssl"], passwords, rds_signer.requests) == (
+            5432,
+            "verify-full",
+            ["token-1", "token-1"],
+            [{"DBHostname": "db.invalid", "Port": 5432, "DBUsername": "ops"}],
+        )
+
+    async def test_signing_does_not_block_the_event_loop(
+        self, driver_arguments: DriverArguments, rds_signer: FakeRdsSigner
+    ) -> None:
+        database = make(DatabaseConfig, url=Dsn(_NO_PASSWORD), rds_iam=make(AwsClientConfig))
+        received = await driver_arguments(make(StoreEngine, database=database).create())
+
+        await received["password"]()
+
+        assert threading.get_ident() not in rds_signer.threads
 
 
 class TestStoreEngineConnect:

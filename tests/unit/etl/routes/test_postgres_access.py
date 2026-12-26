@@ -14,6 +14,7 @@ from loom.etl.declarative.expr._refs import col
 from loom.etl.declarative.source import FromTable
 from loom.etl.engines.polars._postgres_connection import PostgresAccess
 from loom.etl.engines.polars.sources._postgres import PostgresTableReader
+from tests.helpers.rds import FakeRdsSigner
 
 from .conftest import RecordingIsland
 
@@ -72,6 +73,30 @@ class TestPostgresAccess:
                 "SET LOCAL statement_timeout = 2000",
             ],
             True,
+        )
+
+    def test_with_rds_iam_each_transaction_logs_in_with_the_fresh_token(
+        self,
+        default_store: Callable[..., StoreSpec],
+        island: RecordingIsland,
+        rds_signer: FakeRdsSigner,
+        minutes_pass: Callable[[int], None],
+    ) -> None:
+        access = PostgresAccess(
+            default_store(url="postgresql+asyncpg://reader@db.example/shop", rds_iam={}), island
+        )
+        with access.read_only("order"):
+            pass
+        first = island.conninfo
+
+        minutes_pass(11)
+        with access.read_only("order"):
+            pass
+
+        libpq = "host='db.example' port='5432' user='reader' dbname='shop' sslmode='verify-full'"
+        assert (first, island.conninfo) == (
+            f"{libpq} password='token-1'",
+            f"{libpq} password='token-2'",
         )
 
     @pytest.mark.parametrize(

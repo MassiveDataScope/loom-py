@@ -30,6 +30,7 @@ from loom.core.config import ConfigContext, ConfigError, ConfigSection
 from loom.core.config._interpolations import referenced_keys
 from loom.core.config.loader import config_strings, convert_section
 from loom.core.connections import ConnectionSettings
+from loom.core.connections.aws import AwsInheritance
 from loom.core.errors import InvalidType, InvalidValue, StoreNotOpened
 from loom.core.model import BaseModel
 from loom.core.model.introspection import ModelDeclaration
@@ -317,7 +318,9 @@ class StoreSpec:
     def decode(self, target: type[T]) -> T:
         """Decode :meth:`section` into *target*, as a section of the configuration decodes.
 
-        A connection type's retired keys fail first, naming their replacement.
+        A connection type's retired keys fail first, naming their replacement. A
+        field typed ``AwsClientConfig``, at any depth, takes the keys it does not set
+        from the top-level ``aws:`` section.
 
         Raises:
             ConfigError: When the section holds a retired key, does not
@@ -325,9 +328,8 @@ class StoreSpec:
         """
         if isinstance(target, type) and issubclass(target, ConnectionSettings):
             target.reject_retired(self._resolved, self.path)
-        return convert_section(
-            self._resolved, self.path, target, environment=self.config.environment
-        )
+        written = AwsInheritance.resolved(self.config).apply(target, self._resolved, self.path)
+        return convert_section(written, self.path, target, environment=self.config.environment)
 
 
 @dataclass(frozen=True, slots=True)

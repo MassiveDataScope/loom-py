@@ -11,7 +11,7 @@ from sqlalchemy.pool import NullPool
 
 from loom.core.model.redaction import Dsn
 from loom.core.stores.catalog import DEFAULT_STORE
-from loom.core.stores.database import DatabaseConfig, PoolConfig, decode_database_config
+from loom.core.stores.database import DatabaseConfig, PoolConfig
 from loom.core.stores.profile import (
     SERVER_PROFILE,
     WORKER_PROFILE,
@@ -87,7 +87,7 @@ class TestBuildSessionManager:
     def test_hide_parameters_reaches_the_engine(
         self, section: dict[str, bool], hidden: bool
     ) -> None:
-        config = decode_database_config(
+        config = DatabaseConfig.decode(
             {"url": _POSTGRES, **section}, path="stores.db", environment=None
         )
 

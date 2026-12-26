@@ -183,6 +183,10 @@ orders = FromTable(Order).where(col("total") > params.minimum).columns("id", "to
 - The connection takes the section's `url`, `username`, `password`,
   `connect_timeout` and `read_timeout`, and the `connect_args` libpq also has
   (`ssl` as `sslmode`); any other key is refused.
+- With `rds_iam` in the section each transaction logs in with an RDS IAM token;
+  it needs the `aws` extra and the RDS certificate, as
+  [Postgres on RDS with an IAM token](../getting-started/rest.md#postgres-on-rds-with-an-iam-token)
+  describes.
 
 ### Upsert into Postgres
 

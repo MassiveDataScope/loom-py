@@ -7,6 +7,7 @@ from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, Final
 
+from loom.connections.aws import RdsAuthToken
 from loom.connections.postgres import postgres_island
 from loom.core.config import ConfigError
 from loom.core.errors import InvalidUse, InvalidValue
@@ -64,6 +65,9 @@ _PRIMARY_MESSAGE: Final = b"PG_DIAG_MESSAGE_PRIMARY"
 class PostgresAccess:
     """One connection per transaction on the Postgres store of a section, closed after it.
 
+    With ``rds_iam`` in the section, the server is verified and each transaction
+    logs in with an IAM token, reused while it is fresh.
+
     Args:
         spec: The ``stores.<name>`` section, whose backend is ``sqlalchemy``.
         island: What opens the connections; the ADBC island when omitted.
@@ -71,7 +75,8 @@ class PostgresAccess:
     Raises:
         ConfigError: When the section does not decode, its URL is not Postgres, or a
             URL query parameter or ``connect_args`` key has no libpq equivalent.
-        MissingExtraError: When the ``etl-postgres`` extra is not installed.
+        MissingExtraError: When the ``etl-postgres`` extra is not installed, or the
+            ``aws`` extra with ``rds_iam``.
     """
 
     def __init__(self, spec: StoreSpec, island: PostgresIsland | None = None) -> None:
@@ -99,6 +104,15 @@ class PostgresAccess:
             parameters["user"] = config.username
         if config.password is not None:
             parameters["password"] = config.password.reveal()
+        self._token: RdsAuthToken | None = None
+        if config.rds_iam is not None:
+            self._token = RdsAuthToken(
+                config.rds_iam,
+                host=url.host,
+                port=url.port,
+                username=str(parameters["user"]),
+            )
+            parameters["port"] = self._token.port
         self._conninfo = " ".join(
             f"{key}={self._quoted(value)}" for key, value in parameters.items() if value is not None
         )
@@ -151,7 +165,7 @@ class PostgresAccess:
         self, table: str, *mode: str
     ) -> Generator[tuple[dbapi.Connection, dbapi.Cursor]]:
         try:
-            with self._island.connect(self._conninfo) as connection, connection.cursor() as cursor:
+            with self._island.connect(self._login()) as connection, connection.cursor() as cursor:
                 for statement in (*self._isolation, *mode, *self._settings):
                     cursor.execute(statement)
                 yield connection, cursor
@@ -163,6 +177,12 @@ class PostgresAccess:
                 f"{self._path}, so it would not see every row and is refused. Use a role the "
                 "policy does not apply to."
             ) from exc
+
+    def _login(self) -> str:
+        """The connection string of one transaction, with its IAM token when it takes one."""
+        if self._token is None:
+            return self._conninfo
+        return f"{self._conninfo} password={self._quoted(self._token.current())}"
 
     @staticmethod
     def _libpq(options: Mapping[str, object], owner: str) -> dict[str, object]:
