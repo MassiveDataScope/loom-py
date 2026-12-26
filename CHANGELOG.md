@@ -1,5 +1,14 @@
 # Changelog
 
+## [12.4.0](https://github.com/MassiveDataScope/loom-py/compare/v12.3.0...v12.4.0) (2026-12-26)
+
+
+### Features
+
+* **stores:** a migration checks the schema against the models before it commits ([#985](https://github.com/MassiveDataScope/loom-py/issues/985)) ([2cbe344](https://github.com/MassiveDataScope/loom-py/commit/2cbe344f8867ecaa819bf144dc3785a653005d83))
+* **stores:** a migration refuses changes its review cannot undo ([#986](https://github.com/MassiveDataScope/loom-py/issues/986)) ([350068b](https://github.com/MassiveDataScope/loom-py/commit/350068bb0641326e668bf0c473a35a051928a3ee))
+* **stores:** a Postgres store logs in to RDS with an IAM token ([#983](https://github.com/MassiveDataScope/loom-py/issues/983)) ([450b0fd](https://github.com/MassiveDataScope/loom-py/commit/450b0fdee447656e3b8955d6c02398c47c5bf2f8))
+
 ## [12.3.0](https://github.com/MassiveDataScope/loom-py/compare/v12.2.0...v12.3.0) (2026-12-26)
 
 
