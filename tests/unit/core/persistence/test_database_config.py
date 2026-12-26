@@ -243,8 +243,10 @@ class TestRdsIam:
     def test_a_login_the_token_does_not_go_with_is_refused(
         self, section: dict[str, Any], message: str
     ) -> None:
+        written = {"url": Dsn(_URL), "rds_iam": _IAM, **section}
+
         with pytest.raises(InvalidValue, match=f"rds_iam .*{message}"):
-            make(DatabaseConfig, **{"url": Dsn(_URL), "rds_iam": _IAM, **section})
+            make(DatabaseConfig, **written)
 
     def test_another_login_keeps_rds_iam_and_refuses_a_password(self) -> None:
         config = make(DatabaseConfig, url=Dsn(_URL), rds_iam=_IAM)
