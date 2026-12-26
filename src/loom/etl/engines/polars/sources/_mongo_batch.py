@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime
+import decimal
 import json
 import logging
 import re
@@ -27,6 +28,8 @@ from loom.etl.engines.polars.sources._serialization import (
     _serialization_stats,
 )
 from loom.etl.event import ETLEvent, ETLKey, SchemaDrift
+from loom.etl.schema._json_fit import Decimal as DecimalRule
+from loom.etl.schema._json_fit import Misfit
 from loom.etl.schema._schema import ColumnSchema, LoomDtype
 
 _log = logging.getLogger(__name__)
@@ -258,6 +261,7 @@ class _CanonicalValuePlan:
     python_type: Any = None
     fields: tuple[_CanonicalFieldPlan, ...] = ()
     inner: _CanonicalValuePlan | None = None
+    decimal_rule: DecimalRule | None = None
 
     @classmethod
     def of_dtype(cls, dtype: pl.DataType | DataTypeClass) -> _CanonicalValuePlan:
@@ -271,6 +275,13 @@ class _CanonicalValuePlan:
             )
         if isinstance(dtype, (pl.List, pl.Array)):
             return cls(kind=_ValueKind.LIST, inner=cls.of_dtype(dtype.inner))
+        if isinstance(dtype, pl.Decimal):
+            return cls(
+                kind=_ValueKind.SCALAR,
+                dtype=dtype,
+                python_type=decimal.Decimal,
+                decimal_rule=DecimalRule.of(dtype.precision, dtype.scale),
+            )
         return cls(
             kind=_ValueKind.SCALAR, dtype=dtype, python_type=_SCALAR_TYPES.get(dtype.base_type())
         )
@@ -296,6 +307,11 @@ class _CanonicalValuePlan:
         return converted
 
     def _convert_scalar(self, value: Any) -> Any:
+        if self.decimal_rule is not None:
+            try:
+                return self.decimal_rule.fit(str(value))
+            except Misfit:
+                return None
         sub_microsecond = 0
         if self.python_type is datetime.datetime and isinstance(value, str):
             value, sub_microsecond = _split_sub_microsecond(value)

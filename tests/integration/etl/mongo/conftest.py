@@ -87,7 +87,7 @@ _DOCUMENTS: list[dict[str, Any]] = [
         "carName": "Alpha",
         "amount": 2,
         "paid": False,
-        "price": Decimal128("2.25"),
+        "price": "2.25",
         "day": "2024-03-01",
         "seen": {"$date": "2024-03-01T00:00:00Z"},
         "sent": _MARCH,
