@@ -1,4 +1,4 @@
-"""Doubles of an RDS IAM login: the signing client and the wall clock."""
+"""The signing client of an RDS IAM login, as a double."""
 
 from __future__ import annotations
 
@@ -25,16 +25,3 @@ class FakeRdsSigner:
         self.requests.append(request)
         self.threads.append(threading.get_ident())
         return f"token-{len(self.requests)}"
-
-
-class FakeWallClock:
-    """A wall clock that moves only when told to."""
-
-    def __init__(self) -> None:
-        self._now = 1_000_000.0
-
-    def __call__(self) -> float:
-        return self._now
-
-    def advance(self, *, minutes: int) -> None:
-        self._now += minutes * 60

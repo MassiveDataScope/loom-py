@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 
 import pytest
 
 from loom.connections.aws import RdsAuthToken
-from tests.helpers.rds import FakeRdsSigner, FakeWallClock
+from tests.helpers.rds import FakeRdsSigner
 
 _THREADS = 8
 
@@ -18,11 +19,15 @@ class TestRdsAuthToken:
         ("minutes", "expected"), [(9, "token-1"), (10, "token-2")], ids=["reused", "renewed"]
     )
     def test_a_token_is_reused_while_under_ten_minutes_old(
-        self, rds_token: RdsAuthToken, wall_clock: FakeWallClock, minutes: int, expected: str
+        self,
+        rds_token: RdsAuthToken,
+        minutes_pass: Callable[[int], None],
+        minutes: int,
+        expected: str,
     ) -> None:
         rds_token.current()
 
-        wall_clock.advance(minutes=minutes)
+        minutes_pass(minutes)
 
         assert rds_token.current() == expected
 

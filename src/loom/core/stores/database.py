@@ -260,7 +260,7 @@ class DatabaseConfig(ConnectionSettings, frozen=True, kw_only=True, forbid_unkno
         """With ``rds_iam``, refuse a login, an address or a TLS setting it does not fit."""
         if self.rds_iam is None:
             return
-        if self.url.scheme.lower() != _ASYNCPG:
+        if not self._uses_asyncpg:
             raise InvalidValue(f"rds_iam applies to {_ASYNCPG} URLs only")
         if self.password is not None or self.url.carries_secret():
             raise InvalidValue(
@@ -294,7 +294,7 @@ class DatabaseConfig(ConnectionSettings, frozen=True, kw_only=True, forbid_unkno
         timeouts = self._asyncpg_timeouts()
         if not timeouts:
             return
-        if self.url.scheme.lower() != _ASYNCPG:
+        if not self._uses_asyncpg:
             declared = ", ".join(
                 field for field in _ASYNCPG_TIMEOUTS if getattr(self, field) is not None
             )
@@ -310,14 +310,17 @@ class DatabaseConfig(ConnectionSettings, frozen=True, kw_only=True, forbid_unkno
             )
 
     def client_options(self) -> dict[str, Any]:
-        """Return the driver's ``connect()`` arguments: ``connect_args`` plus the standard timeouts.
+        """Return the driver's ``connect()`` arguments: ``connect_args`` plus the section's own.
 
         Only asyncpg takes the timeouts, as ``timeout`` and ``command_timeout``;
         any other driver keeps its own option names, set in ``connect_args``.
+        ``rds_iam`` adds ``ssl``, so the driver verifies the server.
         Entries are returned as stored. The session manager reveals them.
         """
         options = {str(key): value for key, value in self.connect_args.items()}
         options.update(self._asyncpg_timeouts())
+        if self.rds_iam is not None:
+            options["ssl"] = "verify-full"
         return options
 
     @property
@@ -337,6 +340,11 @@ class DatabaseConfig(ConnectionSettings, frozen=True, kw_only=True, forbid_unkno
             InvalidValue: As the constructor, for the new URL.
         """
         return msgspec.structs.replace(self, url=Dsn(url), username=None, password=None)
+
+    @property
+    def _uses_asyncpg(self) -> bool:
+        """Whether the URL names the asyncpg driver."""
+        return self.url.scheme.lower() == _ASYNCPG
 
     def _asyncpg_timeouts(self) -> dict[str, int]:
         """Return the declared standard timeouts under their asyncpg argument names."""

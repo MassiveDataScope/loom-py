@@ -6,7 +6,7 @@ import io
 import json
 import logging
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Unpack
 
@@ -36,7 +36,7 @@ from tests.helpers.loggers import (
     configured,
     logfmt_fields,
 )
-from tests.helpers.rds import FakeRdsSigner, FakeWallClock
+from tests.helpers.rds import FakeRdsSigner
 
 if TYPE_CHECKING:
     from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
@@ -192,8 +192,12 @@ def rds_signer(monkeypatch: pytest.MonkeyPatch) -> FakeRdsSigner:
 
 
 @pytest.fixture
-def wall_clock(monkeypatch: pytest.MonkeyPatch) -> FakeWallClock:
-    """``time.time`` for whatever reads the wall clock from now on."""
-    clock = FakeWallClock()
-    monkeypatch.setattr(time, "time", clock)
-    return clock
+def minutes_pass(monkeypatch: pytest.MonkeyPatch) -> Callable[[int], None]:
+    """Freeze ``time.time``; a call sets it that many minutes after the start."""
+    start = time.time()
+
+    def move(minutes: int) -> None:
+        monkeypatch.setattr(time, "time", lambda: start + minutes * 60)
+
+    move(0)
+    return move

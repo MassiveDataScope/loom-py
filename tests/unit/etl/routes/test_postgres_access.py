@@ -14,7 +14,7 @@ from loom.etl.declarative.expr._refs import col
 from loom.etl.declarative.source import FromTable
 from loom.etl.engines.polars._postgres_connection import PostgresAccess
 from loom.etl.engines.polars.sources._postgres import PostgresTableReader
-from tests.helpers.rds import FakeRdsSigner, FakeWallClock
+from tests.helpers.rds import FakeRdsSigner
 
 from .conftest import RecordingIsland
 
@@ -80,14 +80,14 @@ class TestPostgresAccess:
         default_store: Callable[..., StoreSpec],
         island: RecordingIsland,
         rds_signer: FakeRdsSigner,
-        wall_clock: FakeWallClock,
+        minutes_pass: Callable[[int], None],
     ) -> None:
         access = PostgresAccess(default_store(rds_iam={}), island)
         with access.read_only("order"):
             pass
         first = island.conninfo
 
-        wall_clock.advance(minutes=11)
+        minutes_pass(11)
         with access.read_only("order"):
             pass
 

@@ -106,7 +106,6 @@ class PostgresAccess:
             parameters["password"] = config.password.reveal()
         self._token: RdsAuthToken | None = None
         if config.rds_iam is not None:
-            parameters["sslmode"] = "verify-full"
             self._token = RdsAuthToken(
                 config.rds_iam,
                 host=str(parameters["host"]),

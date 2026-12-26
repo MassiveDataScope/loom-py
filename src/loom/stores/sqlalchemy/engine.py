@@ -83,7 +83,6 @@ class StoreEngine:
         )
         return {
             "port": token.port,
-            "ssl": "verify-full",
             "password": partial(asyncio.to_thread, token.current),
         }
 
