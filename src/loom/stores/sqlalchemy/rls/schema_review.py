@@ -4,20 +4,22 @@ The expected side comes from the store's models and bootstrap declaration and
 the actual side from ``pg_catalog``; nothing of the guard is read. Policy
 expressions are compared as Postgres prints them: each expected expression is
 added as a check constraint to an empty temporary table with the same scope
-columns, inside a savepoint that is always rolled back.
+columns, inside a savepoint that is always rolled back. The declaration travels
+as a transaction-local setting and Postgres quotes it.
 """
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Final
 
-from sqlalchemy import Connection, String, text
+from sqlalchemy import Connection, text
 
 from loom.core.config import ConfigError
-from loom.core.model.privilege import READ_WRITE, Privilege
-from loom.core.model.scoped import ScopeColumn, ScopedTable, ScopedTables
+from loom.core.model.privilege import Privilege
+from loom.core.model.scoped import ScopedTable, ScopedTables
 from loom.stores.sqlalchemy.rls.audit_verify import SchemaPrivileges
 from loom.stores.sqlalchemy.rls.findings import Finding, diff
 from loom.stores.sqlalchemy.rls.provider import SCOPE_PREFIX
@@ -47,8 +49,7 @@ RELATIONS: Final = (
     "WHERE n.nspname = :schema AND c.relkind IN ('r', 'p', 'v', 'm', 'S') ORDER BY c.relname"
 )
 COLUMNS: Final = (
-    "SELECT c.relname AS table_name, a.attname AS name, a.attnum AS number, "
-    "format_type(a.atttypid, NULL) AS type "
+    "SELECT c.relname AS table_name, a.attname AS name, a.attnum AS number "
     "FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid "
     "JOIN pg_namespace n ON n.oid = c.relnamespace "
     "WHERE n.nspname = :schema AND c.relkind IN ('r', 'p') "
@@ -62,6 +63,30 @@ UNIQUE_INDEXES: Final = (
     "WHERE n.nspname = :schema AND (i.indisunique OR i.indisexclusion) "
     "AND NOT EXISTS (SELECT 1 FROM pg_inherits h WHERE h.inhrelid = x.oid) ORDER BY x.relname"
 )
+FOREIGN_PARTITIONS: Final = (
+    "WITH RECURSIVE descendant AS ("
+    "SELECT i.inhrelid AS oid, i.inhparent AS parent FROM pg_inherits i "
+    "JOIN pg_class p ON p.oid = i.inhparent JOIN pg_namespace n ON n.oid = p.relnamespace "
+    "WHERE n.nspname = :schema AND p.relkind IN ('r', 'p') "
+    "UNION SELECT i.inhrelid, i.inhparent FROM descendant d "
+    "JOIN pg_inherits i ON i.inhparent = d.oid) "
+    "SELECT n.nspname AS schema, c.relname AS name, p.relname AS parent FROM descendant d "
+    "JOIN pg_class c ON c.oid = d.oid JOIN pg_namespace n ON n.oid = c.relnamespace "
+    "JOIN pg_class p ON p.oid = d.parent "
+    "WHERE n.nspname <> :schema ORDER BY n.nspname, c.relname"
+)
+MEMBERSHIPS: Final = (
+    "WITH member AS (SELECT oid, rolname, rolbypassrls FROM pg_roles WHERE NOT rolsuper "
+    "AND (NOT rolcreaterole OR rolname = ANY (CAST(:declared AS text[])))) "
+    "SELECT 'membership.owner' AS kind, m.rolname AS member, o.rolname AS role "
+    "FROM member m JOIN pg_roles o ON o.rolname = :owner "
+    "WHERE m.rolname NOT IN (:owner, :migrator) AND pg_has_role(m.oid, o.oid, 'MEMBER') "
+    "UNION ALL SELECT 'membership.bypass', m.rolname, b.rolname "
+    "FROM member m JOIN pg_roles b ON b.rolbypassrls AND pg_has_role(m.oid, b.oid, 'MEMBER') "
+    "WHERE NOT m.rolbypassrls AND EXISTS (SELECT 1 FROM pg_roles g "
+    "WHERE g.rolname IN (:readers, :writers) AND pg_has_role(m.oid, g.oid, 'MEMBER')) "
+    "ORDER BY 1, 2, 3"
+)
 SCHEMA_FOREIGN_KEYS: Final = (
     "SELECT con.conname AS name, c.relname AS child, p.relname AS parent, "
     "con.confdeltype::text AS on_delete, con.confupdtype::text AS on_update, "
@@ -73,20 +98,59 @@ SCHEMA_FOREIGN_KEYS: Final = (
     "ORDER BY con.conname"
 )
 POLICIES: Final = (
-    "SELECT p.polname AS name, CASE p.polcmd WHEN 'r' THEN 'SELECT' WHEN 'a' THEN 'INSERT' "
+    "SELECT c.relname AS table_name, p.polname AS name, "
+    "CASE p.polcmd WHEN 'r' THEN 'SELECT' WHEN 'a' THEN 'INSERT' "
     "WHEN 'w' THEN 'UPDATE' WHEN 'd' THEN 'DELETE' ELSE 'ALL' END AS command, "
     "ARRAY(SELECT coalesce(r.rolname, 'PUBLIC')::text FROM unnest(p.polroles) AS o(oid) "
     "LEFT JOIN pg_roles r ON r.oid = o.oid ORDER BY 1) AS roles, "
     "p.polpermissive AS permissive, pg_get_expr(p.polqual, p.polrelid) AS using_clause, "
     "pg_get_expr(p.polwithcheck, p.polrelid) AS check_clause "
-    "FROM pg_policy p WHERE p.polrelid = to_regclass(:relation)"
+    "FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid "
+    "JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = :schema"
 )
-_PROBE: Final = "pg_temp.loom_policy_probe"
-CREATE_PROBE: Final = "CREATE TEMP TABLE loom_policy_probe ({columns})"
-ADD_PROBE_CHECK: Final = f"ALTER TABLE {_PROBE} ADD CONSTRAINT {{name}} CHECK ({{predicate}})"
+SET_PROBE: Final = "SELECT set_config('loom.review.probe', :probe, true)"
+CREATE_PROBE: Final = """
+DO $$
+DECLARE
+  probe jsonb := current_setting('loom.review.probe')::jsonb;
+  declared text;
+  reads text;
+  writes text;
+BEGIN
+  WITH scope AS (
+    SELECT e.ordinal, e.item->>'on' AS reach, a.attname, format_type(a.atttypid, NULL) AS type,
+           (e.item->>'elevable')::boolean AS elevable,
+           (probe->>'prefix') || (e.item->>'scope') AS setting
+    FROM jsonb_array_elements(probe->'scopes') WITH ORDINALITY AS e(item, ordinal)
+    JOIN pg_attribute a ON a.attname = e.item->>'col'
+      AND a.attrelid = to_regclass(format('%I.%I', probe->>'schema', probe->>'table'))
+  ), equality AS (
+    SELECT *, format('%I = NULLIF(current_setting(%L, true), %L)::%s',
+                     attname, setting, '', type) AS equals
+    FROM scope
+  ), term AS (
+    SELECT ordinal, reach, attname, type,
+           CASE WHEN elevable
+                THEN format('(%s OR current_setting(%L, true) = %L)',
+                            equals, setting || '.any', 'on')
+                ELSE equals END AS predicate
+    FROM equality
+  )
+  SELECT string_agg(format('%I %s', attname, type), ', ' ORDER BY ordinal),
+         string_agg(predicate, ' AND ' ORDER BY ordinal) FILTER (WHERE reach <> 'write'),
+         string_agg(predicate, ' AND ' ORDER BY ordinal) FILTER (WHERE reach <> 'read')
+  INTO declared, reads, writes FROM term;
+  EXECUTE format('CREATE TEMP TABLE loom_policy_probe (%s)', declared);
+  EXECUTE format(
+    'ALTER TABLE pg_temp.loom_policy_probe ADD CONSTRAINT loom_reads CHECK (%s)', reads);
+  EXECUTE format(
+    'ALTER TABLE pg_temp.loom_policy_probe ADD CONSTRAINT loom_writes CHECK (%s)', writes);
+END $$
+"""
 PROBE_CHECKS: Final = (
     "SELECT conname AS name, pg_get_expr(conbin, conrelid) AS expression "
-    "FROM pg_constraint WHERE conrelid = to_regclass(:relation) AND contype = 'c'"
+    "FROM pg_constraint "
+    "WHERE conrelid = to_regclass('pg_temp.loom_policy_probe') AND contype = 'c'"
 )
 
 _SCHEMA_OWNER: Final = text(SCHEMA_OWNER)
@@ -94,7 +158,11 @@ _RELATIONS: Final = text(RELATIONS)
 _COLUMNS: Final = text(COLUMNS)
 _UNIQUE_INDEXES: Final = text(UNIQUE_INDEXES)
 _SCHEMA_FOREIGN_KEYS: Final = text(SCHEMA_FOREIGN_KEYS)
+_FOREIGN_PARTITIONS: Final = text(FOREIGN_PARTITIONS)
+_MEMBERSHIPS: Final = text(MEMBERSHIPS)
 _POLICIES: Final = text(POLICIES)
+_SET_PROBE: Final = text(SET_PROBE)
+_CREATE_PROBE: Final = text(CREATE_PROBE)
 _PROBE_CHECKS: Final = text(PROBE_CHECKS)
 
 _TABLE_KINDS: Final = frozenset({"r", "p"})
@@ -102,17 +170,9 @@ _READS: Final = "loom_reads"
 _WRITES: Final = "loom_writes"
 _USING_COMMANDS: Final = frozenset({"SELECT", "UPDATE", "DELETE"})
 _CHECK_COMMANDS: Final = frozenset({"INSERT", "UPDATE"})
-_KEPT_ACTIONS: Final = frozenset({"n", "d"})
+_REFUSED_ACTIONS: Final = frozenset({"n", "d"})
 
 _Policies = Mapping[str, tuple[Any, ...]]
-
-
-@dataclass(frozen=True, slots=True)
-class _Column:
-    """A column as the catalogue numbers and types it."""
-
-    number: int
-    type: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,23 +182,22 @@ class _PolicyProbe:
     connection: Connection
     schema: str
 
-    def actual(self, table: str) -> _Policies:
-        """The policies the schema's ``table`` holds, by name."""
-        rows = self.connection.execute(_POLICIES, {"relation": self._qualified(table)})
-        return {
-            str(row.name): (
+    def actual(self) -> Mapping[str, _Policies]:
+        """The policies each of the schema's tables holds, by table and policy name."""
+        policies: dict[str, dict[str, tuple[Any, ...]]] = {}
+        for row in self.connection.execute(_POLICIES, {"schema": self.schema}):
+            policies.setdefault(str(row.table_name), {})[str(row.name)] = (
                 str(row.command),
                 tuple(row.roles),
                 bool(row.permissive),
                 row.using_clause,
                 row.check_clause,
             )
-            for row in rows
-        }
+        return policies
 
-    def expected(self, table: ScopedTable, columns: Mapping[str, _Column]) -> _Policies:
+    def expected(self, table: ScopedTable) -> _Policies:
         """The policies ``table`` declares, their expressions as Postgres prints them."""
-        printed = self._printed(table, columns)
+        printed = self._printed(table)
         policies: dict[str, tuple[Any, ...]] = {}
         for name in expected_policies(GuardProtection.privilege_names(table.privileges)):
             command = name.removeprefix("loom_").upper()
@@ -152,58 +211,25 @@ class _PolicyProbe:
             )
         return policies
 
-    def _printed(self, table: ScopedTable, columns: Mapping[str, _Column]) -> Mapping[str, str]:
+    def _printed(self, table: ScopedTable) -> Mapping[str, str]:
         """The read and write predicates of ``table``, as Postgres prints them on a probe table.
 
         Everything runs in a savepoint that is rolled back, also when a statement fails.
         """
+        probe = {
+            "schema": self.schema,
+            "table": table.name,
+            "prefix": SCOPE_PREFIX,
+            "scopes": GuardProtection.from_scoped(table).scopes,
+        }
         savepoint = self.connection.begin_nested()
         try:
-            declared = ", ".join(
-                f"{self._identifier(scope.column)} {columns[scope.column].type}"
-                for scope in table.scopes
-            )
-            self.connection.exec_driver_sql(CREATE_PROBE.format(columns=declared))
-            for name, for_reads in ((_READS, True), (_WRITES, False)):
-                predicate = self._predicate(table, columns, for_reads=for_reads)
-                self.connection.exec_driver_sql(
-                    ADD_PROBE_CHECK.format(name=name, predicate=predicate)
-                )
-            rows = self.connection.execute(_PROBE_CHECKS, {"relation": _PROBE})
+            self.connection.execute(_SET_PROBE, {"probe": json.dumps(probe)})
+            self.connection.execute(_CREATE_PROBE)
+            rows = self.connection.execute(_PROBE_CHECKS)
             return {str(row.name): str(row.expression) for row in rows}
         finally:
             savepoint.rollback()
-
-    def _predicate(
-        self, table: ScopedTable, columns: Mapping[str, _Column], *, for_reads: bool
-    ) -> str:
-        skipped = "write" if for_reads else "read"
-        return " AND ".join(
-            self._term(scope, columns[scope.column].type)
-            for scope in table.scopes
-            if scope.on != skipped
-        )
-
-    def _term(self, scope: ScopeColumn, column_type: str) -> str:
-        setting = f"{SCOPE_PREFIX}{scope.scope}"
-        equality = (
-            f"{self._identifier(scope.column)} = NULLIF(current_setting("
-            f"{self._literal(setting)}, true), {self._literal('')})::{column_type}"
-        )
-        if not scope.elevable:
-            return equality
-        elevated = f"current_setting({self._literal(f'{setting}.any')}, true)"
-        return f"({equality} OR {elevated} = {self._literal('on')})"
-
-    def _qualified(self, table: str) -> str:
-        return f"{self._identifier(self.schema)}.{self._identifier(table)}"
-
-    def _identifier(self, name: str) -> str:
-        return self.connection.dialect.identifier_preparer.quote_identifier(name)
-
-    def _literal(self, value: str) -> str:
-        render = String().literal_processor(self.connection.dialect)
-        return render(value)
 
 
 @dataclass(frozen=True, slots=True)
@@ -214,7 +240,9 @@ class SchemaReview:
         bootstrap: The store's bootstrap declaration.
         schema_owner: The role that owns the schema, ``None`` when it is absent.
         relations: The schema's tables, views and sequences.
-        columns: Each table's columns, by table and column name.
+        foreign_partitions: The partitions of the schema's tables that live elsewhere.
+        memberships: The role memberships that reach around row-level security.
+        columns: Each column's number, by table and column name. Empty before head.
         scoped: The tables that must be protected, by name: the scoped model
             tables the database holds and their partitions. Empty before head.
         policies: The expected and the actual policies of each scoped table.
@@ -227,7 +255,9 @@ class SchemaReview:
     bootstrap: BootstrapConfig
     schema_owner: str | None
     relations: tuple[Any, ...]
-    columns: Mapping[str, Mapping[str, _Column]]
+    foreign_partitions: tuple[Any, ...]
+    memberships: tuple[Any, ...]
+    columns: Mapping[str, Mapping[str, int]]
     scoped: ScopedTables
     policies: Mapping[str, tuple[_Policies, _Policies]]
     indexes: tuple[Any, ...]
@@ -253,30 +283,57 @@ class SchemaReview:
         """
         bootstrap = store.require_bootstrap("schema reviews")
         schema = {"schema": bootstrap.schema}
-        relations = tuple(connection.execute(_RELATIONS, schema))
-        columns: dict[str, dict[str, _Column]] = {}
-        for row in connection.execute(_COLUMNS, schema):
-            columns.setdefault(str(row.table_name), {})[str(row.name)] = _Column(
-                int(row.number), str(row.type)
-            )
-        scoped = cls._protected(store.scoped, relations) if at_head else ScopedTables()
-        probe = _PolicyProbe(connection, bootstrap.schema)
-        policies = {
-            table.name: (probe.expected(table, columns[table.name]), probe.actual(table.name))
-            for table in scoped.values()
-            if all(scope.column in columns[table.name] for scope in table.scopes)
+        roles = {
+            "owner": bootstrap.roles.owner,
+            "migrator": bootstrap.roles.migrator,
+            "readers": bootstrap.names.readers,
+            "writers": bootstrap.names.writers,
+            "declared": list(bootstrap.role_names),
         }
-        return cls(
+        catalogue = cls(
             bootstrap=bootstrap,
             schema_owner=connection.execute(_SCHEMA_OWNER, schema).scalar(),
-            relations=relations,
+            relations=tuple(connection.execute(_RELATIONS, schema)),
+            foreign_partitions=tuple(connection.execute(_FOREIGN_PARTITIONS, schema)),
+            memberships=tuple(connection.execute(_MEMBERSHIPS, roles)),
+            columns={},
+            scoped=ScopedTables(),
+            policies={},
+            indexes=(),
+            foreign_keys=(),
+            privileges=SchemaPrivileges({}, bootstrap),
+            at_head=at_head,
+        )
+        return catalogue._with_models(connection, store.scoped) if at_head else catalogue
+
+    def _with_models(self, connection: Connection, declared: ScopedTables) -> SchemaReview:
+        """This reading with what the model rules compare."""
+        schema = {"schema": self.bootstrap.schema}
+        columns: dict[str, dict[str, int]] = {}
+        for row in connection.execute(_COLUMNS, schema):
+            columns.setdefault(str(row.table_name), {})[str(row.name)] = int(row.number)
+        declarations = self._protected(declared, self.relations)
+        probe = _PolicyProbe(connection, self.bootstrap.schema)
+        expected = {
+            table.name: probe.expected(table)
+            for table in set(declarations.values())
+            if all(scope.column in columns[table.name] for scope in table.scopes)
+        }
+        actual = probe.actual()
+        return replace(
+            self,
             columns=columns,
-            scoped=scoped,
-            policies=policies,
+            scoped=ScopedTables(
+                tuple(replace(table, name=name) for name, table in declarations.items())
+            ),
+            policies={
+                name: (expected[table.name], actual.get(name, {}))
+                for name, table in declarations.items()
+                if table.name in expected
+            },
             indexes=tuple(connection.execute(_UNIQUE_INDEXES, schema)),
             foreign_keys=tuple(connection.execute(_SCHEMA_FOREIGN_KEYS, schema)),
-            privileges=SchemaPrivileges.read(connection, bootstrap),
-            at_head=at_head,
+            privileges=SchemaPrivileges.read(connection, self.bootstrap),
         )
 
     def findings(self) -> list[Finding]:
@@ -286,6 +343,8 @@ class SchemaReview:
             + self._materialized_views()
             + self._rules_and_column_grants()
             + self._row_security()
+            + self._partitions_elsewhere()
+            + self._role_memberships()
         )
         if not self.at_head:
             return findings
@@ -297,7 +356,7 @@ class SchemaReview:
             + self._foreign_key_boundaries()
             + self._undeclared_protection()
             + self.privileges.group_findings(self.scoped)
-            + self._undeclared_grants()
+            + self.privileges.undeclared_findings(self.scoped)
         )
 
     def require_clean(self) -> None:
@@ -317,17 +376,20 @@ class SchemaReview:
         raise ConfigError(f"the schema differs from its declaration:\n{lines}")
 
     @staticmethod
-    def _protected(declared: ScopedTables, relations: tuple[Any, ...]) -> ScopedTables:
-        """The declared tables that exist, and their partitions with the same declaration."""
+    def _protected(declared: ScopedTables, relations: tuple[Any, ...]) -> Mapping[str, ScopedTable]:
+        """Each table that must be protected, by name, with the declared table it follows.
+
+        Those are the declared tables that exist and their partitions.
+        """
         parents = {str(row.name): row.parent for row in relations if row.kind in _TABLE_KINDS}
-        protected: list[ScopedTable] = []
+        protected: dict[str, ScopedTable] = {}
         for name in parents:
             ancestor: str | None = name
             while ancestor is not None and ancestor not in declared.by_name:
                 ancestor = parents.get(ancestor)
             if ancestor is not None:
-                protected.append(replace(declared.by_name[ancestor], name=name))
-        return ScopedTables(tuple(protected))
+                protected[name] = declared.by_name[ancestor]
+        return protected
 
     def _ownership(self) -> list[Finding]:
         owner = self.bootstrap.roles.owner
@@ -368,7 +430,7 @@ class SchemaReview:
         return findings
 
     def _row_security(self) -> list[Finding]:
-        """Row-level security is forced where it is enabled and where the models require it."""
+        """Forced row-level security wherever there is any of it, or the models require it."""
         return [
             Finding(
                 str(row.name),
@@ -378,9 +440,47 @@ class SchemaReview:
             )
             for row in self.relations
             if row.kind in _TABLE_KINDS
-            and (row.has_rls or str(row.name) in self.scoped.names)
+            and (
+                row.has_rls
+                or row.is_forced
+                or row.has_policies
+                or str(row.name) in self.scoped.names
+            )
             and not (row.has_rls and row.is_forced)
         ]
+
+    def _partitions_elsewhere(self) -> list[Finding]:
+        schema = self.bootstrap.schema
+        return [
+            Finding(
+                f"{row.schema}.{row.name}",
+                "partition.schema",
+                f"a partition of {row.parent} in schema {schema}",
+                f"in schema {row.schema}",
+            )
+            for row in self.foreign_partitions
+        ]
+
+    def _role_memberships(self) -> list[Finding]:
+        """No role but the migrator reaches the owner, and no group member reaches a bypass role.
+
+        A superuser, and a role with ``CREATEROLE`` the bootstrap does not
+        declare, administers the roles and is exempt.
+        """
+        roles = self.bootstrap.roles
+        owners = {str(row.member) for row in self.memberships if row.kind == "membership.owner"}
+        bypass: dict[str, set[str]] = {}
+        for row in self.memberships:
+            if row.kind == "membership.bypass":
+                bypass.setdefault(str(row.member), set()).add(str(row.role))
+        findings: list[Finding] = []
+        if owners:
+            subject = f"members of {roles.owner} besides {roles.migrator}"
+            findings.append(diff(None, "membership.owner", subject, set(), owners))
+        findings += [
+            diff(None, "membership.bypass", member, set(), held) for member, held in bypass.items()
+        ]
+        return findings
 
     def _scope_columns(self) -> list[Finding]:
         return [
@@ -465,7 +565,7 @@ class SchemaReview:
                     f"{row.name} does not",
                 )
             )
-        if _KEPT_ACTIONS & {row.on_delete, row.on_update}:
+        if _REFUSED_ACTIONS & {row.on_delete, row.on_update}:
             findings.append(
                 Finding(
                     child.name,
@@ -477,8 +577,7 @@ class SchemaReview:
         return findings
 
     def _number(self, table: ScopedTable, column: str) -> int | None:
-        held = self.columns[table.name].get(column)
-        return None if held is None else held.number
+        return self.columns[table.name].get(column)
 
     def _undeclared_protection(self) -> list[Finding]:
         return [
@@ -493,20 +592,3 @@ class SchemaReview:
             and str(row.name) not in self.scoped.names
             and (row.has_rls or row.is_forced or row.has_policies)
         ]
-
-    def _undeclared_grants(self) -> list[Finding]:
-        """On scoped tables only the groups and the bypass users hold grants.
-
-        The groups' grants are compared exactly by
-        :meth:`SchemaPrivileges.group_findings`; a bypass user holds at most
-        the row privileges.
-        """
-        groups = {self.bootstrap.names.readers, self.bootstrap.names.writers}
-        rows_only = {privilege.value for privilege in READ_WRITE}
-        findings: list[Finding] = []
-        for table in sorted(self.scoped.names):
-            for grantee, held in sorted(self.privileges.acl.get(table, {}).items()):
-                allowed = rows_only if grantee in self.bootstrap.bypass_users else set()
-                if grantee not in groups and not held <= allowed:
-                    findings.append(diff(table, "grant.undeclared", grantee, allowed, held))
-        return findings

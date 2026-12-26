@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import sys
 from dataclasses import replace
 from pathlib import Path
@@ -166,9 +167,6 @@ def downgrade() -> None:
 def _application_name_overlay(name: str) -> dict[str, Any]:
     settings = {"server_settings": {"application_name": name}}
     return {"stores": {"default": {"connect_args": settings}}}
-
-
-_REVIEW_OF_NO_TABLES = ("other",) * 6
 
 
 class TestMigrations:
@@ -445,14 +443,14 @@ class TestMigrations:
 
         await asyncio.to_thread(command.upgrade, config, "head")
 
-        assert loom_statements == [
+        log = re.sub(r"review [a-z_ ]*?(?=commit)", "review ", " ".join(loom_statements))
+        assert log.split() == [
             *("landing", "revision", "event_triggers", "lock_timeout", "lock", "guard_first"),
             *("prepare", "commit"),
             *("timeouts", "table_check", "other", "table_check", "other", "guard_first", "assert"),
-            *_REVIEW_OF_NO_TABLES,
-            "commit",
+            *("other", "review", "commit"),
             *("timeouts", "guard_first", "other", "other", "other", "assert"),
-            *("table_check", "other", *_REVIEW_OF_NO_TABLES, "commit"),
+            *("table_check", "other", "other", "review", "commit"),
             *("timeouts", "unlock", "commit"),
         ]
 

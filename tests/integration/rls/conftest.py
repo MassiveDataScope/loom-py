@@ -563,6 +563,7 @@ def rosters_upgraded(
 
 
 _LABELS = (
+    ("AS privileged_owner", "review"),
     ("SELECT current_user, current_schema()", "landing"),
     ("'functions' AS kind", "revision"),
     ("pg_event_trigger", "event_triggers"),
@@ -950,6 +951,13 @@ async def reviewed_notes(partition_install: PartitionInstall) -> ReviewedSchema:
         database.migrator, application, notes.NoteEvent, date(2026, 1, 1), date(2026, 2, 1)
     )
     return ReviewedSchema(database, application)
+
+
+@pytest.fixture
+def outsider_roles(reviewed_notes: ReviewedSchema, created_roles: set[str]) -> None:
+    """Drop, with the database, the roles a membership case creates by hand."""
+    schema = reviewed_notes.database.schema
+    created_roles.update(f"{schema}_{suffix}" for suffix in ("mid", "extra", "admin"))
 
 
 _SQL_REVISION = """revision = {revision!r}

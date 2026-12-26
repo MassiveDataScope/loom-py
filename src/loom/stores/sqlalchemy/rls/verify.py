@@ -113,7 +113,6 @@ class _StoreVerifier:
         findings += await self._registry()
         findings += await self._protection(catalog)
         findings += await self._assertion()
-        await self.connection.run_sync(self.path.put_guard_first)
         review = await self.connection.run_sync(SchemaReview.read, self.schema)
         findings += review.findings()
         privileges = review.privileges

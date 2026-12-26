@@ -189,6 +189,22 @@ class SchemaPrivileges:
                     findings.append(diff(table.name, "group.privileges", group, wanted, actual))
         return findings
 
+    def undeclared_findings(self, scoped: ScopedTables) -> list[Finding]:
+        """Report the grants on scoped tables that no declaration allows.
+
+        The groups' grants are compared exactly by :meth:`group_findings`; a
+        bypass user holds at most the row privileges, and nobody else any.
+        """
+        groups = {self.bootstrap.names.readers, self.bootstrap.names.writers}
+        rows_only = {privilege.value for privilege in READ_WRITE}
+        findings: list[Finding] = []
+        for table in sorted(scoped.names):
+            for grantee, held in sorted(self.acl.get(table, {}).items()):
+                allowed = rows_only if grantee in self.bootstrap.bypass_users else set()
+                if grantee not in groups and not held <= allowed:
+                    findings.append(diff(table, "grant.undeclared", grantee, allowed, held))
+        return findings
+
     async def sequence_findings(
         self, connection: AsyncConnection, scoped: ScopedTables
     ) -> list[Finding]:

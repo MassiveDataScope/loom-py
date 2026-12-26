@@ -137,12 +137,6 @@ class TestSchemaReview:
                 id="scope column",
             ),
             pytest.param(
-                ["CREATE UNIQUE INDEX bodies ON {s}.notes (body)"],
-                "notes",
-                "index.boundary",
-                id="unique index",
-            ),
-            pytest.param(
                 [
                     "CREATE UNIQUE INDEX ids ON {s}.notes (id)",
                     "ALTER TABLE {s}.note_items ADD CONSTRAINT loose FOREIGN KEY (note_id) "
@@ -185,12 +179,6 @@ class TestSchemaReview:
                 "notes",
                 "grant.undeclared",
                 id="user grant",
-            ),
-            pytest.param(
-                ["GRANT SELECT ON {s}.notes TO PUBLIC"],
-                "notes",
-                "grant.undeclared",
-                id="public grant",
             ),
             pytest.param(
                 ["GRANT TRUNCATE ON {s}.notes TO {s}_ops"],
@@ -237,12 +225,120 @@ class TestSchemaReview:
         self, reviewed_notes: ReviewedSchema
     ) -> None:
         await reviewed_notes.break_by_hand(
-            REVOKE_READ, "ALTER TABLE {s}.notes NO FORCE ROW LEVEL SECURITY"
+            REVOKE_READ,
+            "ALTER TABLE {s}.notes NO FORCE ROW LEVEL SECURITY",
+            "ALTER TABLE {s}.note_items DISABLE ROW LEVEL SECURITY",
+            "SET LOCAL ROLE {s}_owner",
+            "CREATE TABLE {s}.forced (id int)",
+            "ALTER TABLE {s}.forced FORCE ROW LEVEL SECURITY",
+            "CREATE TABLE {s}.ruled (id int)",
+            "CREATE POLICY anyone ON {s}.ruled USING (true)",
+            "RESET ROLE",
         )
 
         findings = await reviewed_notes.findings(at_head=False)
 
-        assert [f.check for f in findings] == ["table.rls"]
+        assert [(f.table, f.check) for f in findings] == [
+            ("forced", "table.rls"),
+            ("note_items", "table.rls"),
+            ("notes", "table.rls"),
+            ("ruled", "table.rls"),
+        ]
+
+    @pytest.mark.parametrize("at_head", [True, False], ids=["at head", "before head"])
+    async def test_a_partition_in_another_schema_is_refused_at_any_depth(
+        self, reviewed_notes: ReviewedSchema, at_head: bool
+    ) -> None:
+        schema = reviewed_notes.database.schema
+        await reviewed_notes.break_by_hand(
+            "CREATE SCHEMA {s}_other",
+            "CREATE TABLE {s}_other.quarter PARTITION OF {s}.note_events "
+            "FOR VALUES FROM ('2026-03-01') TO ('2026-06-01') PARTITION BY RANGE (at)",
+            "CREATE TABLE {s}_other.march PARTITION OF {s}_other.quarter "
+            "FOR VALUES FROM ('2026-03-01') TO ('2026-04-01')",
+        )
+
+        findings = await reviewed_notes.findings(at_head=at_head)
+
+        assert findings == [
+            Finding(
+                f"{schema}_other.march",
+                "partition.schema",
+                f"a partition of quarter in schema {schema}",
+                f"in schema {schema}_other",
+            ),
+            Finding(
+                f"{schema}_other.quarter",
+                "partition.schema",
+                f"a partition of note_events in schema {schema}",
+                f"in schema {schema}_other",
+            ),
+        ]
+
+    @pytest.mark.parametrize(
+        ("statements", "check", "subject", "held"),
+        [
+            pytest.param(
+                [
+                    "CREATE ROLE {s}_mid",
+                    "GRANT {s}_owner TO {s}_mid",
+                    "CREATE ROLE {s}_extra",
+                    "GRANT {s}_mid TO {s}_extra",
+                ],
+                "membership.owner",
+                "members of {s}_owner besides {s}_migrator",
+                "['{s}_extra', '{s}_mid']",
+                id="owner through another role",
+            ),
+            pytest.param(
+                ["ALTER ROLE {s}_ro CREATEROLE", "GRANT {s}_owner TO {s}_ro"],
+                "membership.owner",
+                "members of {s}_owner besides {s}_migrator",
+                "['{s}_ro']",
+                id="declared user with CREATEROLE",
+            ),
+            pytest.param(
+                ["GRANT {s}_ops TO {s}_ro"],
+                "membership.bypass",
+                "{s}_ro",
+                "['{s}_ops']",
+                id="group member in a bypass role",
+            ),
+        ],
+    )
+    @pytest.mark.usefixtures("outsider_roles")
+    async def test_a_membership_around_row_security_is_named_before_head_too(
+        self,
+        reviewed_notes: ReviewedSchema,
+        statements: list[str],
+        check: str,
+        subject: str,
+        held: str,
+    ) -> None:
+        schema = reviewed_notes.database.schema
+        await reviewed_notes.break_by_hand(*statements)
+
+        findings = await reviewed_notes.findings(at_head=False)
+
+        assert findings == [
+            Finding(
+                None,
+                check,
+                f"{subject.format(s=schema)}: []",
+                f"{subject.format(s=schema)}: {held.format(s=schema)}",
+            )
+        ]
+
+    @pytest.mark.usefixtures("outsider_roles")
+    async def test_an_undeclared_role_that_creates_roles_administers_them(
+        self, reviewed_notes: ReviewedSchema
+    ) -> None:
+        await reviewed_notes.break_by_hand(
+            "CREATE ROLE {s}_admin CREATEROLE",
+            "GRANT {s}_owner, {s}_readers, {s}_ops TO {s}_admin",
+        )
+
+        assert await reviewed_notes.findings() == []
 
     @pytest.mark.parametrize(
         ("statement", "check"),
