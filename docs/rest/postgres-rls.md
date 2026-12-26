@@ -1427,7 +1427,7 @@ the first group. `revision` (with or without `--autogenerate`) and `check` close
 
 | Applies | `check` of each finding |
 |---|---|
-| Always | `schema.owner` and `relation.owner` (the declared owner owns the schema and its relations), `materialized_view`, `table.rules` and `table.column_grants` on tables with row-level security, `table.rls` (a table with row-level security, forced or enabled, or with policies, has it both enabled and forced), `partition.schema` (no partition of the schema's tables lives in another schema), `membership.owner` (only the migrator is a member of the owner) and `membership.bypass` (no member of the readers or writers is a member of a role that bypasses RLS) |
+| Always | `schema.owner` and `relation.owner` (the declared owner owns the schema and its relations), `materialized_view`, `table.rules` and `table.column_grants` on tables with row-level security, `table.rls` (a table with row-level security, forced or enabled, or with policies, has it both enabled and forced), `partition.schema` (no partition of the schema's tables lives in another schema), `membership.owner` (only the migrator is a member of the owner), `membership.bypass` (no member of the readers or writers is a member of a role that bypasses RLS) and `view.published` (no view that reads a table with row-level security, directly or through other views, is granted to `PUBLIC` or to a role the bootstrap does not declare) |
 | At head | `table.rls` on every scoped model table and its partitions, and on them `table.policies` (name, command, roles, permissiveness and expression of each policy) and `table.scope_column`; `index.boundary` (unique and exclusion indexes and primary keys hold the boundary column); `fk.boundary`, `fk.action` and `fk.unscoped`; `table.undeclared` (row-level security or policies no model declares); `group.privileges` and `grant.undeclared` on scoped tables |
 
 Both membership checks follow memberships through other roles. A superuser is exempt, and so is a
@@ -1435,8 +1435,37 @@ role with `CREATEROLE` that the configuration does not declare: it is the admini
 the roles.
 
 Upgrade to head before you change a scoped declaration on a model: `upgrade head` reviews the
-database against the models, so it fails while they are ahead of the revisions. A revision that
-uses Alembic's `autocommit_block` has already committed that part when the review runs.
+database against the models, so it fails while they are ahead of the revisions.
+
+`view.published` exists because Postgres applies the policies of a table as the owner of the view
+that reads it, and whoever reads the view chooses the scope setting: the isolation of the rows would
+depend on the other application. Views granted only to the declared roles, and views over tables
+without row-level security, are allowed.
+
+#### What a structural revision may not do
+
+An upgrade revision does not remove a table the models still declare and the database held when the
+run started: it fails with `ConfigError` naming the revision and the tables. To recreate a table,
+drop and create it in one revision. A history replayed from an empty database may drop a table in
+one revision and create it in a later one, and a downgrade may remove any table.
+
+Alembic's `autocommit_block` commits what the revision did so far and then every statement on its
+own, before any review, so:
+
+- inside the block only `CREATE [UNIQUE] INDEX CONCURRENTLY`, `DROP INDEX CONCURRENTLY` and
+  `REINDEX ... CONCURRENTLY` run; loom refuses anything else before it runs;
+- the revision changes nothing before the block; loom refuses that commit and rolls the changes
+  back. Reading is allowed.
+
+When an old revision mixes other changes with `autocommit_block`, a database that already applied it
+is not affected, but a database that replays it fails. Split the revision: move the changes made
+before the block into a revision of their own, and take out of the block every statement that runs
+in a transaction. `ALTER TYPE ... ADD VALUE` does on every Postgres loom supports, although the new
+value cannot be used before that revision commits.
+
+What the block ran stays when a later step refuses the revision. A unique index without the boundary
+column, for one, is reported by the review after it exists: drop it before you run the upgrade
+again. A `CONCURRENTLY` statement that fails leaves an invalid index to drop, as in any Postgres.
 
 To compare policy expressions as Postgres prints them, the review creates a temporary table inside a
 savepoint it rolls back, so its login needs `TEMPORARY` on the database.

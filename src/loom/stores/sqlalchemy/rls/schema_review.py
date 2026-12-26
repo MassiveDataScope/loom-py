@@ -108,6 +108,28 @@ POLICIES: Final = (
     "FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid "
     "JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = :schema"
 )
+PUBLISHED_VIEWS: Final = (
+    "WITH RECURSIVE reader (oid, source) AS ("
+    "SELECT c.oid, c.oid FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+    "WHERE n.nspname = :schema AND c.relrowsecurity "
+    "UNION SELECT v.oid, r.source FROM reader r "
+    "JOIN pg_depend d ON d.refclassid = 'pg_class'::regclass AND d.refobjid = r.oid "
+    "AND d.classid = 'pg_rewrite'::regclass "
+    "JOIN pg_rewrite w ON w.oid = d.objid "
+    "JOIN pg_class v ON v.oid = w.ev_class AND v.relkind = 'v') "
+    "SELECT DISTINCT CASE WHEN n.nspname = :schema THEN v.relname "
+    "ELSE n.nspname || '.' || v.relname END AS name, "
+    "t.relname AS table_name, coalesce(g.rolname, 'PUBLIC') AS grantee "
+    "FROM reader r JOIN pg_class v ON v.oid = r.oid AND v.relkind = 'v' "
+    "JOIN pg_namespace n ON n.oid = v.relnamespace JOIN pg_class t ON t.oid = r.source "
+    "CROSS JOIN LATERAL (SELECT (aclexplode(v.relacl)).grantee "
+    "UNION ALL SELECT (aclexplode(a.attacl)).grantee FROM pg_attribute a "
+    "WHERE a.attrelid = v.oid) acl "
+    "LEFT JOIN pg_roles g ON g.oid = acl.grantee "
+    "WHERE acl.grantee <> v.relowner "
+    "AND coalesce(g.rolname, 'PUBLIC') <> ALL (CAST(:declared AS text[])) "
+    "ORDER BY 1, 3, 2"
+)
 SET_PROBE: Final = "SELECT set_config('loom.review.probe', :probe, true)"
 CREATE_PROBE: Final = """
 DO $$
@@ -161,6 +183,7 @@ _SCHEMA_FOREIGN_KEYS: Final = text(SCHEMA_FOREIGN_KEYS)
 _FOREIGN_PARTITIONS: Final = text(FOREIGN_PARTITIONS)
 _MEMBERSHIPS: Final = text(MEMBERSHIPS)
 _POLICIES: Final = text(POLICIES)
+_PUBLISHED_VIEWS: Final = text(PUBLISHED_VIEWS)
 _SET_PROBE: Final = text(SET_PROBE)
 _CREATE_PROBE: Final = text(CREATE_PROBE)
 _PROBE_CHECKS: Final = text(PROBE_CHECKS)
@@ -242,6 +265,8 @@ class SchemaReview:
         relations: The schema's tables, views and sequences.
         foreign_partitions: The partitions of the schema's tables that live elsewhere.
         memberships: The role memberships that reach around row-level security.
+        published_views: The views over tables with row-level security that a role
+            the bootstrap does not declare may use.
         columns: Each column's number, by table and column name. Empty before head.
         scoped: The tables that must be protected, by name: the scoped model
             tables the database holds and their partitions. Empty before head.
@@ -257,6 +282,7 @@ class SchemaReview:
     relations: tuple[Any, ...]
     foreign_partitions: tuple[Any, ...]
     memberships: tuple[Any, ...]
+    published_views: tuple[Any, ...]
     columns: Mapping[str, Mapping[str, int]]
     scoped: ScopedTables
     policies: Mapping[str, tuple[_Policies, _Policies]]
@@ -296,6 +322,9 @@ class SchemaReview:
             relations=tuple(connection.execute(_RELATIONS, schema)),
             foreign_partitions=tuple(connection.execute(_FOREIGN_PARTITIONS, schema)),
             memberships=tuple(connection.execute(_MEMBERSHIPS, roles)),
+            published_views=tuple(
+                connection.execute(_PUBLISHED_VIEWS, schema | {"declared": roles["declared"]})
+            ),
             columns={},
             scoped=ScopedTables(),
             policies={},
@@ -345,6 +374,7 @@ class SchemaReview:
             + self._row_security()
             + self._partitions_elsewhere()
             + self._role_memberships()
+            + self._published_view_grants()
         )
         if not self.at_head:
             return findings
@@ -481,6 +511,18 @@ class SchemaReview:
             diff(None, "membership.bypass", member, set(), held) for member, held in bypass.items()
         ]
         return findings
+
+    def _published_view_grants(self) -> list[Finding]:
+        """A view applies the policies as its owner, and its reader chooses the scope."""
+        return [
+            Finding(
+                str(row.name),
+                "view.published",
+                f"no grant to an undeclared role: it reads table {row.table_name}",
+                f"granted to {row.grantee}",
+            )
+            for row in self.published_views
+        ]
 
     def _scope_columns(self) -> list[Finding]:
         return [

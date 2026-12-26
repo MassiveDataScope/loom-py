@@ -446,7 +446,7 @@ class TestMigrations:
         log = re.sub(r"review(?: other)*", "review", " ".join(loom_statements))
         assert log.split() == [
             *("landing", "revision", "event_triggers", "lock_timeout", "lock", "guard_first"),
-            *("prepare", "commit"),
+            *("prepare", "other", "commit"),
             *("timeouts", "table_check", "other", "table_check", "other", "guard_first", "assert"),
             *("other", "review", "commit"),
             *("timeouts", "guard_first", "other", "other", "other", "assert"),

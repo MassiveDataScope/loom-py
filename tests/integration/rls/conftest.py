@@ -978,10 +978,17 @@ def upgrade() -> None:
 
     for statement in {statements!r}:
         op.execute(statement)
+    if {outside!r}:
+        with op.get_context().autocommit_block():
+            for statement in {outside!r}:
+                op.execute(statement)
 
 
 def downgrade() -> None:
-    pass
+    from alembic import op
+
+    for statement in {undo!r}:
+        op.execute(statement)
 """
 
 
@@ -996,12 +1003,24 @@ class MigratedSchema:
     def config(self) -> Config:
         return self.trees.config(self.trees.structural, self.reviewed.database.migrator)
 
-    def add_revision(self, revision: str, *statements: str) -> None:
-        """A revision after the head that runs *statements*; ``{s}`` stands for the schema."""
+    def add_revision(
+        self,
+        revision: str,
+        *statements: str,
+        outside: tuple[str, ...] = (),
+        undo: tuple[str, ...] = (),
+    ) -> None:
+        """A revision after the head that runs *statements*; ``{s}`` stands for the schema.
+
+        *outside* then runs inside ``autocommit_block`` and *undo* is the downgrade.
+        """
+        schema = self.reviewed.database.schema
         source = _SQL_REVISION.format(
             revision=revision,
             down=ScriptDirectory(str(self.trees.structural)).get_current_head(),
-            statements=[s.format(s=self.reviewed.database.schema) for s in statements],
+            statements=[s.format(s=schema) for s in statements],
+            outside=[s.format(s=schema) for s in outside],
+            undo=[s.format(s=schema) for s in undo],
         )
         self.trees.write_revision(self.trees.structural, revision, source)
 

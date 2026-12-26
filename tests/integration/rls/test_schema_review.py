@@ -26,6 +26,12 @@ pytestmark = pytest.mark.integration
 PARTITION = "note_events_p202601"
 REVOKE_READ = "REVOKE SELECT ON {s}.notes FROM {s}_readers"
 GRANT_READ = "GRANT SELECT ON {s}.notes TO {s}_readers"
+AS_OWNER = "SET LOCAL ROLE {s}_owner"
+VIEW = "CREATE VIEW {s}.published AS SELECT * FROM {s}.notes"
+PARK = "ALTER TABLE {s}.note_items RENAME TO parked"
+UNPARK = "ALTER TABLE {s}.parked RENAME TO note_items"
+INDEX = "CREATE INDEX CONCURRENTLY bodies ON {s}.notes (body)"
+SNEAKY = "CREATE TABLE {s}.sneaky (id int)"
 
 
 class TestSchemaReview:
@@ -357,6 +363,86 @@ class TestSchemaReview:
         assert await reviewed_notes.findings() == []
 
     @pytest.mark.parametrize(
+        ("statements", "view", "grantee"),
+        [
+            pytest.param(
+                [AS_OWNER, VIEW, "GRANT SELECT ON {s}.published TO {s}_extra"],
+                "published",
+                "{s}_extra",
+                id="direct",
+            ),
+            pytest.param(
+                [
+                    AS_OWNER,
+                    VIEW,
+                    "CREATE VIEW {s}.again AS SELECT * FROM {s}.published",
+                    "GRANT SELECT ON {s}.again TO {s}_extra",
+                ],
+                "again",
+                "{s}_extra",
+                id="through another view",
+            ),
+            pytest.param(
+                [AS_OWNER, VIEW, "GRANT SELECT (body) ON {s}.published TO PUBLIC"],
+                "published",
+                "PUBLIC",
+                id="a column to PUBLIC",
+            ),
+            pytest.param(
+                [
+                    "CREATE SCHEMA {s}_other",
+                    "CREATE VIEW {s}_other.published AS SELECT * FROM {s}.notes",
+                    "GRANT SELECT ON {s}_other.published TO PUBLIC",
+                ],
+                "{s}_other.published",
+                "PUBLIC",
+                id="in another schema",
+            ),
+        ],
+    )
+    @pytest.mark.usefixtures("outsider_roles")
+    async def test_a_published_view_over_a_scoped_table_is_named_before_head_too(
+        self, reviewed_notes: ReviewedSchema, statements: list[str], view: str, grantee: str
+    ) -> None:
+        schema = reviewed_notes.database.schema
+        await reviewed_notes.break_by_hand("CREATE ROLE {s}_extra", *statements, "RESET ROLE")
+
+        findings = await reviewed_notes.findings(at_head=False)
+
+        assert findings == [
+            Finding(
+                view.format(s=schema),
+                "view.published",
+                "no grant to an undeclared role: it reads table notes",
+                f"granted to {grantee.format(s=schema)}",
+            )
+        ]
+
+    @pytest.mark.parametrize(
+        "statements",
+        [
+            pytest.param(
+                [VIEW, "GRANT SELECT ON {s}.published TO {s}_readers, {s}_ro, {s}_ops"],
+                id="declared roles",
+            ),
+            pytest.param(
+                [
+                    "CREATE TABLE {s}.plain (id int)",
+                    "CREATE VIEW {s}.published AS SELECT * FROM {s}.plain",
+                    "GRANT SELECT ON {s}.published TO PUBLIC",
+                ],
+                id="a table without row security",
+            ),
+        ],
+    )
+    async def test_other_views_may_be_granted(
+        self, reviewed_notes: ReviewedSchema, statements: list[str]
+    ) -> None:
+        await reviewed_notes.break_by_hand(AS_OWNER, *statements, "RESET ROLE")
+
+        assert await reviewed_notes.findings() == []
+
+    @pytest.mark.parametrize(
         ("statement", "check"),
         [
             pytest.param(REVOKE_READ, "group.privileges", id="grant"),
@@ -457,3 +543,103 @@ class TestSchemaReviewInMigrations:
         await asyncio.to_thread(command.upgrade, config, "head")
 
         assert (await application.verify(database.superuser)).findings == ()
+
+    @pytest.mark.parametrize(
+        "statements",
+        [
+            pytest.param((PARK,), id="renamed"),
+            pytest.param(
+                (
+                    "SELECT loom_guard_{s}.open_hatch()",
+                    "SELECT loom_guard_{s}.unprotect_scoped_table('{s}.note_items')",
+                    "DROP TABLE {s}.note_items",
+                ),
+                id="dropped",
+            ),
+        ],
+    )
+    async def test_a_revision_keeps_the_model_tables_the_run_started_with(
+        self, migrated_notes: MigratedSchema, statements: tuple[str, ...]
+    ) -> None:
+        initial = await migrated_notes.applied()
+        migrated_notes.add_revision("r1", *statements)
+        migrated_notes.add_revision("r2")
+
+        with pytest.raises(ConfigError, match="revision r1 removes tables .*: note_items;"):
+            await asyncio.to_thread(command.upgrade, migrated_notes.config, "head")
+
+        assert await migrated_notes.applied() == initial
+        assert await migrated_notes.reviewed.findings() == []
+
+    async def test_a_history_may_replay_a_table_removed_and_created_later(
+        self, migrated_notes: MigratedSchema
+    ) -> None:
+        await asyncio.to_thread(command.downgrade, migrated_notes.config, "base")
+        migrated_notes.add_revision("r1", PARK)
+        migrated_notes.add_revision("r2", UNPARK)
+
+        await asyncio.to_thread(command.upgrade, migrated_notes.config, "head")
+
+        assert await migrated_notes.applied() == "r2"
+
+    async def test_a_downgrade_may_remove_a_model_table(
+        self, migrated_notes: MigratedSchema
+    ) -> None:
+        initial = await migrated_notes.applied()
+        migrated_notes.add_revision("r1", undo=(PARK,))
+        await asyncio.to_thread(command.upgrade, migrated_notes.config, "head")
+
+        await asyncio.to_thread(command.downgrade, migrated_notes.config, "-1")
+
+        assert await migrated_notes.applied() == initial
+
+    @pytest.mark.parametrize(
+        "before",
+        [
+            pytest.param((), id="nothing before"),
+            pytest.param(("SELECT count(*) FROM {s}.notes",), id="a read before"),
+        ],
+    )
+    async def test_concurrent_index_statements_run_outside_the_transaction(
+        self, migrated_notes: MigratedSchema, before: tuple[str, ...]
+    ) -> None:
+        migrated_notes.add_revision(
+            "r1",
+            *before,
+            outside=(
+                INDEX,
+                "REINDEX INDEX CONCURRENTLY {s}.bodies",
+                "DROP INDEX CONCURRENTLY {s}.bodies",
+                "CREATE UNIQUE INDEX CONCURRENTLY owned ON {s}.notes (owner_id, body)",
+            ),
+        )
+
+        await asyncio.to_thread(command.upgrade, migrated_notes.config, "head")
+
+        assert await migrated_notes.applied() == "r1"
+
+    @pytest.mark.parametrize(
+        ("before", "outside", "refusal"),
+        [
+            pytest.param((), (SNEAKY,), "move 'CREATE TABLE .* out of the block", id="inside"),
+            pytest.param((SNEAKY,), (INDEX,), "to a revision of their own", id="before"),
+        ],
+    )
+    async def test_a_change_the_review_would_not_precede_is_refused(
+        self,
+        migrated_notes: MigratedSchema,
+        before: tuple[str, ...],
+        outside: tuple[str, ...],
+        refusal: str,
+    ) -> None:
+        database = migrated_notes.reviewed.database
+        initial = await migrated_notes.applied()
+        migrated_notes.add_revision("r1", *before, outside=outside)
+
+        with pytest.raises(ConfigError, match=refusal):
+            await asyncio.to_thread(command.upgrade, migrated_notes.config, "head")
+
+        assert await migrated_notes.applied() == initial
+        assert not await database.superuser_user.scalar(
+            f"SELECT to_regclass('{database.schema}.sneaky') IS NOT NULL"
+        )
