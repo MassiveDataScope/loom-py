@@ -59,6 +59,21 @@ class TestPostgresAccess:
             True,
         )
 
+    def test_writes_in_a_transaction_it_commits(
+        self, default_store: Callable[..., StoreSpec], island: RecordingIsland
+    ) -> None:
+        with PostgresAccess(default_store(read_timeout=2), island).read_write("order"):
+            pass
+
+        assert (island.statements, island.committed) == (
+            [
+                "SET LOCAL row_security = off",
+                "SET LOCAL TIME ZONE 'UTC'",
+                "SET LOCAL statement_timeout = 2000",
+            ],
+            True,
+        )
+
     @pytest.mark.parametrize(
         ("section", "message"),
         [

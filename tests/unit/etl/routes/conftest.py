@@ -7,7 +7,7 @@ from contextlib import nullcontext
 from typing import Any, Protocol, Self
 
 import pytest
-from adbc_driver_manager.dbapi import ProgrammingError
+from adbc_driver_manager.dbapi import DataError, IntegrityError, ProgrammingError
 from sqlalchemy.engine import URL, make_url
 
 from loom.core.config import ConfigContext
@@ -85,12 +85,15 @@ def mongo_store(
 class RecordingIsland:
     """The ADBC island double, its own connection and cursor: records what it is asked."""
 
+    DataError = DataError
+    IntegrityError = IntegrityError
     ProgrammingError = ProgrammingError
 
     def __init__(self) -> None:
         self.conninfo = ""
         self.statements: list[str] = []
         self.closed = False
+        self.committed = False
 
     def parse_url(self, url: str) -> URL:
         return make_url(url)
@@ -110,6 +113,9 @@ class RecordingIsland:
 
     def execute(self, statement: str) -> None:
         self.statements.append(statement)
+
+    def commit(self) -> None:
+        self.committed = True
 
 
 @pytest.fixture

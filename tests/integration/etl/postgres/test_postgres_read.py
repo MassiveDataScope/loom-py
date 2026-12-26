@@ -35,15 +35,8 @@ from loom.etl.storage import (
 )
 from loom.testing import make
 
-from .conftest import (
-    FIRST,
-    SECOND,
-    Connected,
-    Connectors,
-    PostgresDatabase,
-    Reads,
-    Sale,
-)
+from ..conftest import PostgresDatabase
+from .conftest import FIRST, SECOND, Connected, Connectors, Reads, Sale
 
 pytestmark = pytest.mark.integration
 
@@ -187,8 +180,6 @@ class TestPostgresTypes:
     ) -> None:
         table = f"t_{secrets.token_hex(4)}"
         sales.execute(
-            "DO $$ BEGIN CREATE TYPE mood AS ENUM ('ok'); "
-            "EXCEPTION WHEN duplicate_object THEN NULL; END $$",
             f"CREATE TABLE {table} (v {sql_type})",
             f"INSERT INTO {table} VALUES ('{literal}')",
         )

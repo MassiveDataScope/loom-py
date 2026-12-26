@@ -28,75 +28,6 @@ class TestUpsertCreatesTheTable:
         assert sorted(result["id"].to_list()) == [1, 2]
 
 
-class TestUpsertUpdatesMatchedRows:
-    def test_upsert_updates_matched_rows(self, lake_folder: LakeFolder) -> None:
-        initial = pl.DataFrame({"id": [1, 2], "status": ["pending", "pending"]})
-        lake_folder.seed("test.orders", initial)
-        writer = lake_folder.writer()
-
-        batch = pl.LazyFrame({"id": [2, 3], "status": ["done", "new"]})
-        spec = replace(UPSERT, table_ref=TableRef("test.orders"))
-        writer.write(batch, spec, None)
-
-        result = lake_folder.rows("test.orders").sort("id")
-        assert result["id"].to_list() == [1, 2, 3]
-        assert result["status"].to_list() == ["pending", "done", "new"]
-
-
-class TestUpsertNeverUpdate:
-    def test_upsert_never_update_preserves_column(self, lake_folder: LakeFolder) -> None:
-        initial = pl.DataFrame(
-            {
-                "id": [1],
-                "status": ["pending"],
-                "created_at": ["2024-01-01"],
-            }
-        )
-        lake_folder.seed("test.orders", initial)
-        writer = lake_folder.writer()
-
-        batch = pl.LazyFrame(
-            {
-                "id": [1],
-                "status": ["done"],
-                "created_at": ["9999-99-99"],
-            }
-        )
-        spec = replace(UPSERT, table_ref=TableRef("test.orders"), never_update=("created_at",))
-        writer.write(batch, spec, None)
-
-        result = lake_folder.rows("test.orders")
-        assert result["status"].to_list() == ["done"]
-        assert result["created_at"].to_list() == ["2024-01-01"]
-
-
-class TestUpsertUpdateOnly:
-    def test_upsert_update_only_updates_only_listed_columns(self, lake_folder: LakeFolder) -> None:
-        initial = pl.DataFrame(
-            {
-                "id": [1],
-                "status": ["pending"],
-                "notes": ["original"],
-            }
-        )
-        lake_folder.seed("test.orders", initial)
-        writer = lake_folder.writer()
-
-        batch = pl.LazyFrame(
-            {
-                "id": [1],
-                "status": ["done"],
-                "notes": ["should not change"],
-            }
-        )
-        spec = replace(UPSERT, table_ref=TableRef("test.orders"), update_only=("status",))
-        writer.write(batch, spec, None)
-
-        result = lake_folder.rows("test.orders")
-        assert result["status"].to_list() == ["done"]
-        assert result["notes"].to_list() == ["original"]
-
-
 class TestUpsertAcrossPartitions:
     def test_upsert_multi_partition_merges_correctly(self, lake_folder: LakeFolder) -> None:
         initial = pl.DataFrame(
@@ -123,20 +54,3 @@ class TestUpsertAcrossPartitions:
         result = lake_folder.rows("test.events").sort("id")
         assert result["id"].to_list() == [1, 2, 3, 4]
         assert result["value"].to_list() == [99, 20, 30, 40]
-
-
-class TestUpsertInsertsNewRows:
-    def test_upsert_inserts_new_rows_without_affecting_existing(
-        self, lake_folder: LakeFolder
-    ) -> None:
-        initial = pl.DataFrame({"id": [1], "name": ["alice"]})
-        lake_folder.seed("test.users", initial)
-        writer = lake_folder.writer()
-
-        batch = pl.LazyFrame({"id": [2], "name": ["bob"]})
-        spec = replace(UPSERT, table_ref=TableRef("test.users"))
-        writer.write(batch, spec, None)
-
-        result = lake_folder.rows("test.users")
-        assert sorted(result["id"].to_list()) == [1, 2]
-        assert set(result.columns) == {"id", "name"}

@@ -1,11 +1,9 @@
-"""Postgres fixtures of the ETL reads: one database per module, seeded as the Delta table."""
+"""Postgres fixtures of the ETL: the ``sale`` table, seeded as the Delta table, and its stores."""
 
 from __future__ import annotations
 
-import os
 import secrets
 from collections.abc import Iterator
-from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -14,9 +12,8 @@ from typing import Any, Protocol
 import msgspec
 import polars as pl
 import pytest
-from adbc_driver_postgresql import dbapi
 from deltalake import write_deltalake
-from sqlalchemy.engine import URL, make_url
+from sqlalchemy.engine import URL
 
 from loom.core.config import ConfigContext
 from loom.core.model import BaseModel, ColumnField
@@ -24,42 +21,10 @@ from loom.core.model.types import JSON, DateTime, Numeric, Postgres, String, Tex
 from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.core.stores.catalog import DEFAULT_STORE, StoreCatalog
 from loom.etl.declarative.source import FromTable
+from loom.etl.declarative.target import IntoTable
 from loom.etl.engines.polars._postgres_connector import PostgresConnector
 
-_URI_ENV_VAR = "LOOM_PG_IT_URI"
-
-
-@dataclass(frozen=True)
-class PostgresDatabase:
-    """A scratch database, reached by the admin URL and by the URL a store declares."""
-
-    url: URL
-
-    def execute(self, *statements: str) -> None:
-        """Run *statements* as the admin, each committed."""
-        libpq = self.url.set(drivername="postgresql").render_as_string(hide_password=False)
-        with dbapi.connect(libpq, autocommit=True) as connection, connection.cursor() as cursor:
-            for statement in statements:
-                cursor.execute(statement)
-
-
-@pytest.fixture(scope="module")
-def postgres_database() -> Iterator[PostgresDatabase]:
-    """A database of the module's own, dropped after it."""
-    uri = os.environ.get(_URI_ENV_VAR)
-    if not uri:
-        pytest.skip(
-            f"{_URI_ENV_VAR} is not set; start Postgres with "
-            "`docker compose -f docker-compose.local.yaml up -d postgres` and export it"
-        )
-    admin = PostgresDatabase(make_url(uri))
-    name = f"loom_etl_{secrets.token_hex(4)}"
-    admin.execute(f'CREATE DATABASE "{name}"')
-    try:
-        yield PostgresDatabase(admin.url.set(database=name))
-    finally:
-        admin.execute(f'DROP DATABASE "{name}" WITH (FORCE)')
-
+from ..conftest import PostgresDatabase
 
 FIRST = "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"
 SECOND = "b0eebc99-9c0b-4ef8-bb6d-6bb9bd380a22"
@@ -137,6 +102,15 @@ _DDL = (
     (2, '{SECOND}', 'Alpha', 2.25, '2024-03-01', '2024-03-01', '2024-03-01+00', false,
      '\\x', ARRAY[]::text[], '{{"sku": "y", "units": 0}}', 8)""",
     "INSERT INTO sale (id) VALUES (3)",
+    "CREATE TYPE mood AS ENUM ('ok')",
+    "ALTER TABLE sale ADD small smallint, ADD ratio real, ADD score double precision, "
+    "ADD note text, ADD code char(3), ADD doc json, ADD docs jsonb, ADD addr inet, "
+    "ADD ids uuid[], ADD counts integer[], ADD at time, ADD search tsvector, ADD cost money, "
+    "ADD feeling mood",
+    f"""UPDATE sale SET small = 7, ratio = 1.5, score = 2.25, note = 'n', code = 'ab',
+    doc = '{{"a": [1]}}', docs = '[{{"a": 1}}]', addr = '10.0.0.1/24', ids = ARRAY['{FIRST}'::uuid],
+    counts = ARRAY[1, 2], at = '08:30', search = 'a b', cost = '12.50', feeling = 'ok'
+    WHERE id < 3""",
 )
 
 
@@ -220,3 +194,75 @@ def filtered_store(sales: PostgresDatabase, connect: Connectors) -> Iterator[Pos
     )
     yield connect(sales.url.set(username=role, password="pw"))
     sales.execute("DROP TABLE guarded", f"DROP ROLE {role}")
+
+
+class Writes(Protocol):
+    def __call__(
+        self,
+        target: IntoTable,
+        frame: pl.DataFrame | pl.LazyFrame,
+        *,
+        into: PostgresConnector | None = None,
+    ) -> None: ...
+
+
+@pytest.fixture(scope="module")
+def write(connector: PostgresConnector) -> Writes:
+    """Write a frame through the writer of a connector, the ``sale`` one by default."""
+
+    def build(
+        target: IntoTable,
+        frame: pl.DataFrame | pl.LazyFrame,
+        *,
+        into: PostgresConnector | None = None,
+    ) -> None:
+        (into or connector).writer.write(frame.lazy(), target._to_spec(), object())
+
+    return build
+
+
+class Tables(Protocol):
+    def __call__(self, columns: str, *rows: str) -> str: ...
+
+
+@pytest.fixture(scope="module")
+def table(sales: PostgresDatabase) -> Tables:
+    """A new table of *columns* holding *rows*, each a ``VALUES`` tuple; returns its name."""
+
+    def build(columns: str, *rows: str) -> str:
+        name = f"t_{secrets.token_hex(4)}"
+        sales.execute(f"CREATE TABLE {name} ({columns})")
+        if rows:
+            sales.execute(f"INSERT INTO {name} VALUES {', '.join(rows)}")
+        return name
+
+    return build
+
+
+class Upserts(Protocol):
+    def __call__(self, table: str, **options: Any) -> IntoTable: ...
+
+
+@pytest.fixture(scope="module")
+def upsert() -> Upserts:
+    """An upsert on ``id`` into a table named by reference."""
+
+    def build(table: str, **options: Any) -> IntoTable:
+        return IntoTable(table).upsert(keys=("id",), **options)
+
+    return build
+
+
+@pytest.fixture
+def filtered_writer(sales: PostgresDatabase, connect: Connectors) -> Iterator[PostgresConnector]:
+    """A store whose role a row-level security policy filters, on table ``walled``."""
+    role = f"writer_{secrets.token_hex(4)}"
+    sales.execute(
+        f"CREATE ROLE {role} LOGIN PASSWORD 'pw'",
+        "CREATE TABLE walled (id int PRIMARY KEY)",
+        f"GRANT SELECT, INSERT, UPDATE ON walled TO {role}",
+        "ALTER TABLE walled ENABLE ROW LEVEL SECURITY",
+        "CREATE POLICY none_visible ON walled USING (false)",
+    )
+    yield connect(sales.url.set(username=role, password="pw"))
+    sales.execute("DROP TABLE walled", f"DROP ROLE {role}")

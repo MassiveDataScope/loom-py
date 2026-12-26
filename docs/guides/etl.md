@@ -14,7 +14,7 @@ Choose one backend:
 pip install "loom-kernel[etl-polars]"
 # or
 pip install "loom-kernel[etl-spark]"
-# and, to read Postgres tables with Polars
+# and, to read and upsert Postgres tables with Polars
 pip install "loom-kernel[etl-polars,etl-postgres]"
 ```
 
@@ -165,8 +165,8 @@ storage:
 orders = FromTable(Order).where(col("total") > params.minimum).columns("id", "total")
 ```
 
-- Polars only, and read-only: a write to a routed table, a Spark run, or a
-  `RowScoped` model is refused when the pipeline is compiled, so `loom check`
+- Polars only. The one write is `upsert`; every other write mode, a Spark run,
+  or a `RowScoped` model is refused when the pipeline is compiled, so `loom check`
   reports it without opening a connection.
 - The table is the model's `__tablename__`, or the reference, resolved by the
   `search_path` of the store's login role, as the repository resolves it. A
@@ -183,6 +183,37 @@ orders = FromTable(Order).where(col("total") > params.minimum).columns("id", "to
 - The connection takes the section's `url`, `username`, `password`,
   `connect_timeout` and `read_timeout`, and the `connect_args` libpq also has
   (`ssl` as `sslmode`); any other key is refused.
+
+### Upsert into Postgres
+
+`IntoTable(...).upsert(...)` takes `keys`, `never_update`, `update_only` and
+`delete_flag` as on Delta:
+
+```python
+target = IntoTable(Order).upsert(delete_flag="cancelled")
+```
+
+- One write transaction, opened once the step's rows are computed: they are staged in a temporary table, the flagged matches
+  are deleted and the rest merged with `INSERT ... ON CONFLICT`. A failure leaves
+  the table as it was. The role needs the `TEMP` privilege on the database.
+- The ETL never creates or alters the table: a missing one fails, and
+  `schema_mode` other than `STRICT` is refused at compile time.
+- The keys must be the columns of a primary key or unique constraint, and each
+  key may appear once in the frame. A null key matches no row, as on Delta, so
+  a rerun inserts it again.
+- A column of the table that the frame lacks keeps its value on update and takes
+  its default on insert, unlike on Delta, where it becomes null. Postgres checks
+  `NOT NULL` before it looks for the match, so a `NOT NULL` column without a
+  default must be in the frame.
+- A column of the frame that the table lacks is dropped, and a generated column
+  is never written.
+- Only rows that change are updated, so a rerun changes none. The model's
+  `server_onupdate=NOW` columns are set on the rows that change.
+- `partitions` is refused at compile time: Postgres routes the rows itself.
+- JSON has no `NaN` or infinity: inside a struct or list written to a `json` or
+  `jsonb` column they become null.
+- An `Audited` model is refused at compile time, and an `interval` column in the
+  frame at run time. No ETL audit column is added.
 
 ## Tables in MongoDB
 

@@ -96,7 +96,7 @@ class ETLErrorCode(IssueCode):
         "STORE_WRITE_UNSUPPORTED",
         Template(
             "{component}: table '{table_ref}' is routed to store '{store}', which does not "
-            "accept this write; the ETL only reads it"
+            "accept {reason}"
         ),
     )
     STORE_MODEL_REFUSED = (
