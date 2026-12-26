@@ -1,5 +1,30 @@
 # Changelog
 
+## [12.3.0](https://github.com/MassiveDataScope/loom-py/compare/v12.2.0...v12.3.0) (2026-12-26)
+
+
+### Features
+
+* **core:** the error of a missing package names app.code_path ([#962](https://github.com/MassiveDataScope/loom-py/issues/962)) ([0cd1bf0](https://github.com/MassiveDataScope/loom-py/commit/0cd1bf07e1edf670f5f2784292e90b0f87c5a01f))
+* **devtools:** docs_get returns a section with those below it ([#963](https://github.com/MassiveDataScope/loom-py/issues/963)) ([582c100](https://github.com/MassiveDataScope/loom-py/commit/582c10074419eaafe1bad347f4a342a778c24d8c))
+* **dynamodb:** a model declares the partition key, sort key and expiry of its table ([#971](https://github.com/MassiveDataScope/loom-py/issues/971)) ([2ec99e5](https://github.com/MassiveDataScope/loom-py/commit/2ec99e55c662437ae88ccc7764c9f12a21d8970d))
+* **etl:** a model declares its lake partition columns ([#974](https://github.com/MassiveDataScope/loom-py/issues/974)) ([6dad509](https://github.com/MassiveDataScope/loom-py/commit/6dad5090737dbc3d23d427d973b4391ad838f8c6))
+* **etl:** FromTable reads the Mongo collections a route sends to a store ([#977](https://github.com/MassiveDataScope/loom-py/issues/977)) ([0e0d689](https://github.com/MassiveDataScope/loom-py/commit/0e0d68905cd32c8ed9abfba6e48dcd290d6953d5))
+* **etl:** FromTable reads the Postgres tables a route sends to a store ([#976](https://github.com/MassiveDataScope/loom-py/issues/976)) ([641bba1](https://github.com/MassiveDataScope/loom-py/commit/641bba146ce8cb53788b905a69a596c846b1509f))
+* **etl:** IntoTable.upsert writes Postgres tables ([#980](https://github.com/MassiveDataScope/loom-py/issues/980)) ([6cb223a](https://github.com/MassiveDataScope/loom-py/commit/6cb223a416e9b0f1fa7238391aea5d0971107909))
+* **etl:** loom check compiles the discovered pipelines ([#960](https://github.com/MassiveDataScope/loom-py/issues/960)) ([70cbd30](https://github.com/MassiveDataScope/loom-py/commit/70cbd30bfb57677544e82b6ab53faaa356a0928a))
+* **serverless:** the deploy manifest publishes the shape of a DynamoDB table ([#972](https://github.com/MassiveDataScope/loom-py/issues/972)) ([84ab7e1](https://github.com/MassiveDataScope/loom-py/commit/84ab7e182934394e11460bbba7a6f9520090d6ae))
+
+
+### Bug Fixes
+
+* **etl:** a history partition scope must be part of the keys ([#967](https://github.com/MassiveDataScope/loom-py/issues/967)) ([a395669](https://github.com/MassiveDataScope/loom-py/commit/a3956695fa58dce40bfb3fc326a8e605e0ea98d1))
+* **etl:** a history write clears the partitions it empties ([#968](https://github.com/MassiveDataScope/loom-py/issues/968)) ([c57d44e](https://github.com/MassiveDataScope/loom-py/commit/c57d44e69b53275226000c798a4d96dfc72dc8c5))
+* **etl:** a Mongo read keeps a decimal stored as text ([#982](https://github.com/MassiveDataScope/loom-py/issues/982)) ([435a6e2](https://github.com/MassiveDataScope/loom-py/commit/435a6e2d63582a53cff32ec6f0d730ce9699a5ba))
+* **etl:** generated predicates quote column names ([#973](https://github.com/MassiveDataScope/loom-py/issues/973)) ([d942c39](https://github.com/MassiveDataScope/loom-py/commit/d942c39697548840495c92c97f6d70b4e63f6d11))
+* **etl:** Spark predicates match the exact text of a value ([#970](https://github.com/MassiveDataScope/loom-py/issues/970)) ([3b19dfc](https://github.com/MassiveDataScope/loom-py/commit/3b19dfc403be3a99b8e6bf1b262d17ad66e60a39))
+* **etl:** upsert and update keep the Delta columns the frame lacks ([#981](https://github.com/MassiveDataScope/loom-py/issues/981)) ([2249342](https://github.com/MassiveDataScope/loom-py/commit/2249342c0c4f8e3f43ccbcd547fcffee6043a5d7))
+
 ## [12.2.0](https://github.com/MassiveDataScope/loom-py/compare/v12.1.0...v12.2.0) (2026-12-25)
 
 
