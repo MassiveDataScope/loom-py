@@ -8,6 +8,7 @@ else with the same rule. The data tree runs as a declared bypass user.
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING, Final
@@ -270,11 +271,15 @@ class SchemaGuard:
         self.path.put_guard_first(connection)
         self.reconcile_audited(connection, self._present(connection, declared))
 
+    def present_tables(self, connection: Connection, names: Collection[str]) -> frozenset[str]:
+        """Those of ``names`` that are tables of the schema now."""
+        if not names:
+            return frozenset()
+        parameters = {"schema": self.schema, "names": sorted(names)}
+        rows = connection.execute(_PRESENT_TABLES, parameters)
+        return frozenset(str(row.relname) for row in rows)
+
     def _present(self, connection: Connection, declared: AuditedTables) -> AuditedTables:
         """The ``declared`` tables that exist in the schema now."""
-        if not declared:
-            return {}
-        names = sorted({name for _, name in declared})
-        rows = connection.execute(_PRESENT_TABLES, {"schema": self.schema, "names": names})
-        present = {str(row.relname) for row in rows}
+        present = self.present_tables(connection, {name for _, name in declared})
         return {key: table for key, table in declared.items() if key[1] in present}

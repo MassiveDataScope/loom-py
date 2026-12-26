@@ -156,7 +156,8 @@ platform_sessions = SessionManager(DatabaseConfig(url=Dsn(PLATFORM_URL)), store=
   Postgres evaluates a view's policies as the view's owner, so a view owned by a
   `BYPASSRLS` role would hand every boundary's rows to whoever can select from it.
   Create views over protected tables `WITH (security_invoker = true)` (Postgres 15 or
-  later) and avoid `SECURITY DEFINER` functions that read them.
+  later) and avoid `SECURITY DEFINER` functions that read them. In this version the
+  [schema review](#the-schema-review) holds such a view to `view.published` too.
 - **Application.** `app` owns nothing and cannot bypass policies. It can only ever see
   the rows its transaction's settings select, and only on tables it was granted
   explicitly together with their policy.
@@ -1421,13 +1422,15 @@ The review compares the Postgres catalogue with what the models declare. It read
 guard. `verify` reports its findings, a structural revision does not commit with any, and an upgrade
 or a `stamp` that ends at head, with or without pending revisions, fails with `ConfigError` listing
 them.
+A `stamp` whose review fails records no new version; `stamp --purge` has committed the deletion of
+the version rows by then and leaves the table empty, so fix the schema and stamp again.
 
 The models describe head, so a revision that does not reach head, and a downgrade, are held only to
 the first group. `revision` (with or without `--autogenerate`) and `check` close with no review.
 
 | Applies | `check` of each finding |
 |---|---|
-| Always | `schema.owner` and `relation.owner` (the declared owner owns the schema and its relations), `materialized_view`, `table.rules` and `table.column_grants` on tables with row-level security, `table.rls` (a table with row-level security, forced or enabled, or with policies, has it both enabled and forced), `partition.schema` (no partition of the schema's tables lives in another schema), `membership.owner` (only the migrator is a member of the owner) and `membership.bypass` (no member of the readers or writers is a member of a role that bypasses RLS) |
+| Always | `schema.owner` and `relation.owner` (the declared owner owns the schema and its relations), `materialized_view`, `table.rules` and `table.column_grants` on tables with row-level security, `table.rls` (a table with row-level security, forced or enabled, or with policies, has it both enabled and forced), `partition.schema` (no partition of the schema's tables lives in another schema), `membership.owner` (only the migrator is a member of the owner), `membership.bypass` (no member of the readers or writers is a member of a role that bypasses RLS) and `view.published` (no view that reads a table with row-level security, directly or through other views, is granted to `PUBLIC` or to a role the bootstrap does not declare; and no view outside the schema reads such a table as an owner that is a superuser or has `BYPASSRLS`, unless it is `security_invoker`); a materialized view outside the schema that reads such a table is reported as `materialized_view`, whoever owns it |
 | At head | `table.rls` on every scoped model table and its partitions, and on them `table.policies` (name, command, roles, permissiveness and expression of each policy) and `table.scope_column`; `index.boundary` (unique and exclusion indexes and primary keys hold the boundary column); `fk.boundary`, `fk.action` and `fk.unscoped`; `table.undeclared` (row-level security or policies no model declares); `group.privileges` and `grant.undeclared` on scoped tables |
 
 Both membership checks follow memberships through other roles. A superuser is exempt, and so is a
@@ -1435,8 +1438,71 @@ role with `CREATEROLE` that the configuration does not declare: it is the admini
 the roles.
 
 Upgrade to head before you change a scoped declaration on a model: `upgrade head` reviews the
-database against the models, so it fails while they are ahead of the revisions. A revision that
-uses Alembic's `autocommit_block` has already committed that part when the review runs.
+database against the models, so it fails while they are ahead of the revisions.
+
+`view.published` exists because Postgres applies the policies of a table as the owner of the view
+that reads it, and whoever reads the view chooses the scope setting: the isolation of the rows would
+depend on the other application. Views granted only to the declared roles, and views over tables
+without row-level security, are allowed. A materialized view stores the rows its creator saw, where
+no policy applies, so outside the schema one that reads a protected table, directly or through
+views, is always reported as `materialized_view`, with or without grants; a view over it is held to
+`view.published`. A view whose owner is a superuser or has `BYPASSRLS` returns every row to whoever
+may read it, so outside the schema it is reported whoever that is; inside it, `relation.owner`
+already reports it.
+
+A `security_invoker` view applies the policies as its reader, so it hands rows only to a reader
+that also holds a grant on the table. The rule still reports it in this version: it does not tell the
+two kinds of view apart there, and a role the bootstrap does not declare that reads the view chooses
+the scope setting itself.
+
+#### What a structural revision may not do
+
+An upgrade revision does not remove a table the models still declare and the database held when the
+run started: it fails with `ConfigError` naming the revision and the tables. To recreate a table,
+drop and create it in one revision. A history replayed from an empty database may drop a table in
+one revision and create it in a later one, and a downgrade may remove any table.
+
+Alembic's `autocommit_block` commits what the revision did so far and then every statement on its
+own, before any review, so:
+
+- inside the block only `CREATE [UNIQUE] INDEX CONCURRENTLY`, `DROP INDEX CONCURRENTLY` and
+  `REINDEX ... CONCURRENTLY` run; loom refuses anything else before it runs;
+- the revision changes nothing before the block; loom refuses that commit and rolls the changes
+  back. Reading is allowed.
+
+For the same reason a structural revision runs no SQL `COMMIT`, `END`, `ROLLBACK` or `ABORT`, the
+old way to get out of the transaction before a concurrent index: loom refuses the statement before it
+runs. Use `autocommit_block`. A `commit()` on `op.get_bind()` of a changed database is refused too.
+`stamp --purge` runs no revision, so its deletion of the version rows commits as Alembic does it.
+
+The statements inside the block get neither `lock_timeout` nor `statement_timeout` from loom. Set
+them on the session before the block, where loom's transaction-local values do not stay:
+
+```python
+def upgrade() -> None:
+    op.execute("SET lock_timeout = '5s'")
+    with op.get_context().autocommit_block():
+        op.create_index(
+            "ix_notes_body", "notes", ["body"], schema="app", postgresql_concurrently=True
+        )
+```
+
+The value lasts until the run ends, for the statements of later blocks too; every transaction still
+starts with loom's own.
+
+A history that drops a model table in one revision and creates it again in a later one fails on a
+database that sits before the drop and holds the table: merge the two into one revision for it.
+
+When an old revision mixes other changes with `autocommit_block`, a database that already applied it
+is not affected, but a database that replays it fails. Split the revision: move the changes made
+before the block into a revision of their own, and take out of the block every statement that runs
+in a transaction. `ALTER TYPE ... ADD VALUE` does on every Postgres loom supports, although the new
+value cannot be used before that revision commits.
+
+What the block ran stays when a later step refuses the revision. A unique index without the boundary
+column, for one, is reported by the review after it exists: drop it before you run the upgrade
+again. A concurrent build or rebuild that fails can leave an invalid index, as in any Postgres:
+check `pg_index.indisvalid` before you drop anything.
 
 To compare policy expressions as Postgres prints them, the review creates a temporary table inside a
 savepoint it rolls back, so its login needs `TEMPORARY` on the database.

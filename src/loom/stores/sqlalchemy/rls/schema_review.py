@@ -108,6 +108,37 @@ POLICIES: Final = (
     "FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid "
     "JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = :schema"
 )
+PUBLISHED_VIEWS: Final = (
+    "WITH RECURSIVE reader (oid, source, via) AS ("
+    "SELECT c.oid, c.oid, c.oid FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+    "WHERE n.nspname = :schema AND c.relrowsecurity "
+    "UNION SELECT v.oid, r.source, r.oid FROM reader r "
+    "JOIN pg_depend d ON d.refclassid = 'pg_class'::regclass AND d.refobjid = r.oid "
+    "AND d.classid = 'pg_rewrite'::regclass "
+    "JOIN pg_rewrite w ON w.oid = d.objid AND w.rulename = '_RETURN' "
+    "JOIN pg_class v ON v.oid = w.ev_class AND v.relkind IN ('v', 'm')) "
+    "SELECT DISTINCT CASE WHEN n.nspname = :schema THEN v.relname "
+    "ELSE n.nspname || '.' || v.relname END AS name, "
+    "a.kind, CASE WHEN a.kind <> 'stored' THEN t.relname END AS table_name, "
+    "coalesce(g.rolname, 'PUBLIC') AS role "
+    "FROM reader r JOIN pg_class v ON v.oid = r.oid AND v.relkind IN ('v', 'm') "
+    "JOIN pg_namespace n ON n.oid = v.relnamespace JOIN pg_class t ON t.oid = r.source "
+    "JOIN pg_roles o ON o.oid = v.relowner "
+    "CROSS JOIN LATERAL ("
+    "SELECT 'granted' AS kind, (aclexplode(v.relacl)).grantee "
+    "UNION ALL SELECT 'granted', (aclexplode(c.attacl)).grantee FROM pg_attribute c "
+    "WHERE c.attrelid = v.oid "
+    "UNION ALL SELECT 'stored', v.relowner WHERE v.relkind = 'm' AND n.nspname <> :schema "
+    "UNION ALL SELECT 'bypasses', v.relowner WHERE (o.rolsuper OR o.rolbypassrls) "
+    "AND v.relkind = 'v' AND r.via = r.source AND n.nspname <> :schema "
+    "AND NOT EXISTS (SELECT 1 FROM pg_options_to_table(v.reloptions) "
+    "WHERE CASE WHEN option_name = 'security_invoker' THEN option_value::boolean END)) a "
+    "LEFT JOIN pg_roles g ON g.oid = a.grantee "
+    "WHERE a.kind <> 'granted' OR (a.grantee <> v.relowner "
+    "AND (v.relkind = 'v' OR n.nspname = :schema) "
+    "AND coalesce(g.rolname, 'PUBLIC') <> ALL (CAST(:declared AS text[]))) "
+    "ORDER BY 1, 2, 3, 4"
+)
 SET_PROBE: Final = "SELECT set_config('loom.review.probe', :probe, true)"
 CREATE_PROBE: Final = """
 DO $$
@@ -161,6 +192,7 @@ _SCHEMA_FOREIGN_KEYS: Final = text(SCHEMA_FOREIGN_KEYS)
 _FOREIGN_PARTITIONS: Final = text(FOREIGN_PARTITIONS)
 _MEMBERSHIPS: Final = text(MEMBERSHIPS)
 _POLICIES: Final = text(POLICIES)
+_PUBLISHED_VIEWS: Final = text(PUBLISHED_VIEWS)
 _SET_PROBE: Final = text(SET_PROBE)
 _CREATE_PROBE: Final = text(CREATE_PROBE)
 _PROBE_CHECKS: Final = text(PROBE_CHECKS)
@@ -242,6 +274,10 @@ class SchemaReview:
         relations: The schema's tables, views and sequences.
         foreign_partitions: The partitions of the schema's tables that live elsewhere.
         memberships: The role memberships that reach around row-level security.
+        published_views: The views over tables with row-level security that a role
+            the bootstrap does not declare may use, that read one directly from
+            outside the schema as an owner that bypasses it, or that are materialized
+            outside the schema.
         columns: Each column's number, by table and column name. Empty before head.
         scoped: The tables that must be protected, by name: the scoped model
             tables the database holds and their partitions. Empty before head.
@@ -257,6 +293,7 @@ class SchemaReview:
     relations: tuple[Any, ...]
     foreign_partitions: tuple[Any, ...]
     memberships: tuple[Any, ...]
+    published_views: tuple[Any, ...]
     columns: Mapping[str, Mapping[str, int]]
     scoped: ScopedTables
     policies: Mapping[str, tuple[_Policies, _Policies]]
@@ -296,6 +333,9 @@ class SchemaReview:
             relations=tuple(connection.execute(_RELATIONS, schema)),
             foreign_partitions=tuple(connection.execute(_FOREIGN_PARTITIONS, schema)),
             memberships=tuple(connection.execute(_MEMBERSHIPS, roles)),
+            published_views=tuple(
+                connection.execute(_PUBLISHED_VIEWS, schema | {"declared": roles["declared"]})
+            ),
             columns={},
             scoped=ScopedTables(),
             policies={},
@@ -345,6 +385,7 @@ class SchemaReview:
             + self._row_security()
             + self._partitions_elsewhere()
             + self._role_memberships()
+            + self._published_views()
         )
         if not self.at_head:
             return findings
@@ -480,6 +521,22 @@ class SchemaReview:
         findings += [
             diff(None, "membership.bypass", member, set(), held) for member, held in bypass.items()
         ]
+        return findings
+
+    def _published_views(self) -> list[Finding]:
+        """A view applies the policies as its owner, a materialized one stores the rows."""
+        findings: list[Finding] = []
+        for row in self.published_views:
+            check, rule = "view.published", "no grant to an undeclared role"
+            reason, found = f"it reads table {row.table_name}", f"granted to {row.role}"
+            if row.kind == "bypasses":
+                rule = "an owner that row-level security binds"
+                found = f"owned by {row.role}, which bypasses it"
+            elif row.kind == "stored":
+                check, rule = "materialized_view", "no copy of a protected table"
+                reason = "it stores rows outside row-level security"
+                found = f"materialized view owned by {row.role}"
+            findings.append(Finding(str(row.name), check, f"{rule}: {reason}", found))
         return findings
 
     def _scope_columns(self) -> list[Finding]:

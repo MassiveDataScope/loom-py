@@ -167,7 +167,13 @@ class RevisionLine(ABC):
                 version_table_schema=guard.schema,
                 **options,
             )
-            context.run_migrations()
+            with self._commit_rule(session):
+                context.run_migrations()
+
+    def _commit_rule(self, session: MigrationSession) -> AbstractContextManager[None]:
+        """What each commit of the revisions must satisfy: nothing, unless a line says."""
+        del session
+        return nullcontext()
 
     @abstractmethod
     def _require_login(self, guard: SchemaGuard, connection: Connection) -> None:
@@ -205,6 +211,11 @@ class StructureLine(RevisionLine):
     assertion before each revision commits, and closes an upgrade that ends at
     head. The models describe head, so before it only the catalogue's own rules
     apply.
+
+    An upgrade revision keeps every model table the run started with. A
+    revision commits no change without that review, so inside Alembic's
+    ``autocommit_block`` only ``CONCURRENTLY`` index statements run, and
+    nothing changes before it.
     """
 
     revision_marking: ClassVar[_RevisionMarking] = _RevisionMarking(
@@ -228,12 +239,13 @@ class StructureLine(RevisionLine):
         self, guard: SchemaGuard, session: MigrationSession
     ) -> Generator[Mapping[str, Any]]:
         with self.guarded_run(guard, session):
+            started = self._starting_tables(guard, session.connection)
             yield {
                 "target_metadata": self.store.metadata,
                 "compare_type": True,
                 "include_object": self.include_object,
                 "process_revision_directives": ScopeProtectionRewriter(self.store),
-                "on_version_apply": partial(self.close_revision, guard),
+                "on_version_apply": partial(self.close_revision, guard, session, started),
                 GUARD_OPTION: guard.name,
             }
 
@@ -265,12 +277,29 @@ class StructureLine(RevisionLine):
             ):
                 SchemaReview.read(connection, self.store).require_clean()
 
+    def _commit_rule(self, session: MigrationSession) -> AbstractContextManager[None]:
+        """Reviewed commits, except in ``stamp --purge``, which runs no revision body.
+
+        It commits the deletion of the version rows before any revision is applied.
+        """
+        deletes_version_rows = context.get_context().purge
+        return nullcontext() if deletes_version_rows else session.reviewed_commits()
+
+    def _starting_tables(self, guard: SchemaGuard, connection: Connection) -> frozenset[str]:
+        """The model tables the database holds before the first revision; none if read-only."""
+        if self.read_only:
+            return frozenset()
+        declared = {table.name for table in self.store.metadata.tables.values()}
+        return guard.present_tables(connection, declared)
+
     def _is_at_head(self, applied: Collection[str]) -> bool:
         return set(applied) == set(context.script.get_heads())
 
     def close_revision(
         self,
         guard: SchemaGuard,
+        session: MigrationSession,
+        started: frozenset[str],
         ctx: MigrationContext,
         step: MigrationInfo,
         heads: Collection[Any],
@@ -278,7 +307,7 @@ class StructureLine(RevisionLine):
     ) -> None:
         """Audit the tables a revision created, assert and review before the revision commits.
 
-        Alembic calls it as ``on_version_apply``, with ``guard`` bound. Each
+        Alembic calls it as ``on_version_apply``, with the first three arguments bound. Each
         structural revision commits on its own: a table it creates gets its
         audit trigger in the same transaction, so no committed state has an
         audited table without one. The run's closing reconciliation still
@@ -286,12 +315,15 @@ class StructureLine(RevisionLine):
         the models only when an upgrade reaches head with this revision.
 
         Raises:
-            ConfigError: When the schema differs from what it must hold.
+            ConfigError: When the schema differs from what it must hold, or an
+                upgrade removed a model table that existed when the run started.
         """
         del run_args
         connection = ctx.connection
         if connection is None:
             return
+        if step.is_upgrade:
+            self._require_kept(guard, connection, step, started)
         if self.store.recording_audit_tables and not self.read_only:
             guard.reconcile_present(connection)
         else:
@@ -299,6 +331,23 @@ class StructureLine(RevisionLine):
         guard.path.assert_schema(connection)
         at_head = step.is_upgrade and self._is_at_head(heads)
         SchemaReview.read(connection, self.store, at_head=at_head).require_clean()
+        session.mark_reviewed()
+
+    def _require_kept(
+        self,
+        guard: SchemaGuard,
+        connection: Connection,
+        step: MigrationInfo,
+        started: frozenset[str],
+    ) -> None:
+        """Refuse an upgrade revision that removed a model table the run started with."""
+        removed = started - guard.present_tables(connection, started)
+        if removed:
+            raise ConfigError(
+                f"revision {step.up_revision_id} removes tables the models still declare: "
+                f"{', '.join(sorted(removed))}; drop and create them in one revision, "
+                "or remove them from the models"
+            )
 
 
 @dataclass(frozen=True, slots=True)
