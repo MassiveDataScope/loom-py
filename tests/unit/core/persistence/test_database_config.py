@@ -232,6 +232,10 @@ class TestRdsIam:
                 {"connect_args": RedactedMap({"ssl": "require"})}, "remove ssl", id="connect-args"
             ),
             pytest.param({"url": Dsn(f"{_URL}?sslmode=require")}, "remove sslmode", id="query"),
+            pytest.param(
+                {"connect_args": RedactedMap({"port": 6543})}, "remove port", id="address"
+            ),
+            pytest.param({"url": Dsn(f"{_URL}?sslrootcert=ca")}, "remove sslrootcert", id="ca"),
         ],
     )
     def test_a_login_the_token_does_not_go_with_is_refused(

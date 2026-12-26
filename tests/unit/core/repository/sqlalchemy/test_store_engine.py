@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from typing import Any
 
 import pytest
@@ -134,6 +135,16 @@ class TestStoreEngineRdsIam:
             ["token-1", "token-1"],
             [{"DBHostname": "db.invalid", "Port": 5432, "DBUsername": "ops"}],
         )
+
+    async def test_signing_does_not_block_the_event_loop(
+        self, driver_arguments: DriverArguments, rds_signer: FakeRdsSigner
+    ) -> None:
+        database = make(DatabaseConfig, url=Dsn(_NO_PASSWORD), rds_iam=make(AwsClientConfig))
+        received = await driver_arguments(make(StoreEngine, database=database).create())
+
+        await received["password"]()
+
+        assert threading.get_ident() not in rds_signer.threads
 
     async def test_the_engine_url_holds_no_password(self) -> None:
         database = make(

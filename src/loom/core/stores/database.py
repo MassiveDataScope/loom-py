@@ -47,8 +47,11 @@ _SECTION_ARGUMENTS: Final = MappingProxyType(
     {"user": _LOGIN, "password": _LOGIN, "isolation_level": _ISOLATION, "autocommit": _ISOLATION}
 )
 """Driver ``connect()`` arguments another key of the section decides, with where each is set."""
-_TLS_ARGUMENTS: Final = frozenset({"ssl", "sslmode"})
-"""What ``rds_iam`` decides, as a ``connect_args`` key or a URL query parameter."""
+_RDS_IAM_ARGUMENTS: Final = frozenset({"host", "port", "ssl", "sslmode", "sslrootcert", "user"})
+"""Refused with ``rds_iam``, as a ``connect_args`` key or a URL query parameter.
+
+The token is signed for the URL's address and user, and the server is always verified.
+"""
 
 
 class IsolationLevel(StrEnum):
@@ -212,9 +215,9 @@ class DatabaseConfig(ConnectionSettings, frozen=True, kw_only=True, forbid_unkno
             not ``postgresql+asyncpg``, ``isolation_level`` is not an
             :class:`IsolationLevel`, ``connect_args`` sets an argument
             another key decides, or ``rds_iam`` is set with a password, without a
-            username, with a URL that is not ``postgresql+asyncpg`` or with
-            ``ssl``/``sslmode``. Surfaced as ``ConfigError``, naming the
-            section, through :func:`decode_database_config`.
+            username, with a URL that is not ``postgresql+asyncpg``, or with an
+            address, a user or a TLS setting in ``connect_args`` or the URL query.
+            Surfaced as ``ConfigError``, naming the section, through :func:`decode_database_config`.
     """
 
     _RETIRED_KEYS: ClassVar[Mapping[str, str]] = MappingProxyType(
@@ -252,7 +255,7 @@ class DatabaseConfig(ConnectionSettings, frozen=True, kw_only=True, forbid_unkno
         self._require_isolation_level()
 
     def _require_rds_iam_login(self) -> None:
-        """With ``rds_iam``, refuse a login or a TLS setting the token does not go with."""
+        """With ``rds_iam``, refuse a login, an address or a TLS setting it does not fit."""
         if self.rds_iam is None:
             return
         if self.url.scheme.lower() != _ASYNCPG:
@@ -263,11 +266,11 @@ class DatabaseConfig(ConnectionSettings, frozen=True, kw_only=True, forbid_unkno
             )
         if self.username is None and not self.url.has_userinfo():
             raise InvalidValue("rds_iam needs the database user: set it in the URL or in username")
-        written = _TLS_ARGUMENTS & (set(self.connect_args) | self.url.query_names())
+        written = _RDS_IAM_ARGUMENTS & (set(self.connect_args) | self.url.query_names())
         if written:
             raise InvalidValue(
-                f"rds_iam always verifies the server: remove {', '.join(sorted(written))} "
-                "from connect_args and the URL query"
+                "rds_iam signs for the URL's address and user, and always verifies the server: "
+                f"remove {', '.join(sorted(written))} from connect_args and the URL query"
             )
 
     def _require_isolation_level(self) -> None:

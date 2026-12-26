@@ -523,7 +523,8 @@ stores:
 - A login by `with_url`, such as the migrator's, uses a token too.
 - Startup refuses `rds_iam` with a password (in `password` or in the URL),
   without a username, with a URL that is not `postgresql+asyncpg`, or with
-  `ssl` or `sslmode` in `connect_args` or in the URL query.
+  `host`, `port`, `user`, `ssl`, `sslmode` or `sslrootcert` in `connect_args`
+  or in the URL query.
 
 The RDS certificate authority is not part of loom. Put its bundle in the image
 and name it in `PGSSLROOTCERT`, the standard Postgres variable both drivers read:

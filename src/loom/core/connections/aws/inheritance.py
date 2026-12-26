@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from functools import cache
 from typing import TYPE_CHECKING, Any, get_args, get_origin
 
 import msgspec
@@ -34,14 +35,14 @@ class AwsInheritance:
     def resolved(cls, ctx: ConfigContext) -> AwsInheritance:
         """The inheritance from the ``aws:`` section of *ctx*, its placeholders resolved.
 
-        The section is read only when a field takes it, so data with no AWS client
+        The section is read once, when a field first takes it, so data with no AWS client
         settings does not need its placeholders to resolve.
         """
         from loom.core.config.keys import ConfigSection
 
         inheritance = cls({})
         if ctx.has(ConfigSection.AWS):
-            inheritance._section = lambda: ctx.section(ConfigSection.AWS, dict)
+            inheritance._section = cache(lambda: ctx.section(ConfigSection.AWS, dict))
         return inheritance
 
     @classmethod
