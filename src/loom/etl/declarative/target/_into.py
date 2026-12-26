@@ -358,6 +358,8 @@ class IntoTable:
 
         A column of the table that the source lacks keeps its value on the
         matched rows and is null, or its default in Postgres, on the inserted ones.
+        In Postgres a model's ``server_onupdate=NOW`` column is still set when a row
+        changes, unless ``never_update`` names it.
 
         With :attr:`~SchemaMode.EVOLVE` the MERGE does not add new source
         columns to an existing table, with or without ``delete_flag``.

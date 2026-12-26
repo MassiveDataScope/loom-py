@@ -468,8 +468,9 @@ target = IntoTable("events.orders").upsert(
 forces a full table scan.
 
 A column of the table that the frame lacks keeps its value on the rows that match,
-and is null on the inserted ones. To clear it, send it as null. A column `update_only`
-names must be in the frame. `update` follows the same rule.
+and is null on the inserted ones. To clear it, send it as null. Once
+the table exists, a column `update_only` names must be in the frame. `update` follows
+the same rules.
 
 `delete_flag` is optional. It names a boolean column of the source frame.
 Rows where the column is true delete the matched target row and are not
