@@ -523,8 +523,9 @@ stores:
 - A login by `with_url`, such as the migrator's, uses a token too.
 - Startup refuses `rds_iam` with a password (in `password` or in the URL),
   without a username, with a URL that is not `postgresql+asyncpg`, or with
-  `host`, `port`, `user`, `ssl`, `sslmode` or `sslrootcert` in `connect_args`
-  or in the URL query.
+  `dsn`, `host`, `port`, `service`, `user`, `ssl`, `sslmode` or `sslrootcert`
+  in `connect_args` or in the URL query. The URL must name the host.
+- Write `rds_iam: {}`: an empty `rds_iam:` is the same as leaving it out.
 - The row-level security guard does not support `rds_iam` yet, so a store with
   `RowScoped` or `Audited` models keeps its passwords.
 

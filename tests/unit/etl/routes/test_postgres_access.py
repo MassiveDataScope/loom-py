@@ -82,7 +82,9 @@ class TestPostgresAccess:
         rds_signer: FakeRdsSigner,
         minutes_pass: Callable[[int], None],
     ) -> None:
-        access = PostgresAccess(default_store(rds_iam={}), island)
+        access = PostgresAccess(
+            default_store(url="postgresql+asyncpg://reader@db.example/shop", rds_iam={}), island
+        )
         with access.read_only("order"):
             pass
         first = island.conninfo
@@ -91,7 +93,7 @@ class TestPostgresAccess:
         with access.read_only("order"):
             pass
 
-        libpq = "host='db.example' port='6543' user='reader' dbname='shop' sslmode='verify-full'"
+        libpq = "host='db.example' port='5432' user='reader' dbname='shop' sslmode='verify-full'"
         assert (first, island.conninfo) == (
             f"{libpq} password='token-1'",
             f"{libpq} password='token-2'",

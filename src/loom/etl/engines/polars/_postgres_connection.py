@@ -108,7 +108,7 @@ class PostgresAccess:
         if config.rds_iam is not None:
             self._token = RdsAuthToken(
                 config.rds_iam,
-                host=str(parameters["host"]),
+                host=url.host,
                 port=url.port,
                 username=str(parameters["user"]),
             )

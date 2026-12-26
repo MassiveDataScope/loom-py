@@ -9,6 +9,9 @@ from threading import Barrier
 import pytest
 
 from loom.connections.aws import RdsAuthToken
+from loom.core.connections import AwsClientConfig
+from loom.core.errors import InvalidValue
+from loom.testing import make
 from tests.helpers.rds import FakeRdsSigner
 
 _THREADS = 8
@@ -39,6 +42,10 @@ class TestRdsAuthToken:
         assert rds_signer.requests == [
             {"DBHostname": "db.invalid", "Port": 6543, "DBUsername": "app"}
         ]
+
+    def test_a_login_without_a_host_is_refused(self) -> None:
+        with pytest.raises(InvalidValue, match="needs the database host"):
+            RdsAuthToken(make(AwsClientConfig), host=None, port=None, username="app")
 
     def test_callers_at_once_get_one_new_token(
         self, rds_token: RdsAuthToken, rds_signer: FakeRdsSigner

@@ -77,7 +77,7 @@ class StoreEngine:
             return {}
         token = RdsAuthToken(
             self.database.rds_iam,
-            host=cast("str", url.host),
+            host=url.host,
             port=url.port,
             username=cast("str", url.username),
         )
