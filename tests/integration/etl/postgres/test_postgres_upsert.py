@@ -48,8 +48,11 @@ class TestTargetTable:
     def test_a_missing_table_is_not_created(
         self, sales: PostgresDatabase, write: Writes, upsert: Upserts
     ) -> None:
+        target = upsert("absent")
+        batch = pl.DataFrame({"id": [1]})
+
         with pytest.raises(SchemaNotFoundError, match="never creates"):
-            write(upsert("absent"), pl.DataFrame({"id": [1]}))
+            write(target, batch)
 
         assert sales.query("SELECT to_regclass('absent') IS NULL") == [(True,)]
 
@@ -77,23 +80,30 @@ class TestTargetTable:
         name = table(columns)
         if index:
             sales.execute(index.format(table=name))
+        target = upsert(name)
+        batch = pl.DataFrame({"id": [1]})
 
         with pytest.raises(InvalidValue, match=rf"'{name}': the upsert keys \(id\) match no"):
-            write(upsert(name), pl.DataFrame({"id": [1]}))
+            write(target, batch)
 
     def test_an_interval_column_is_refused(
         self, table: Tables, write: Writes, upsert: Upserts
     ) -> None:
         name = table("id int PRIMARY KEY, length interval")
+        target = upsert(name)
+        batch = pl.DataFrame({"id": [1], "length": ["1 day"]})
 
         with pytest.raises(InvalidType, match="column 'length' is an interval"):
-            write(upsert(name), pl.DataFrame({"id": [1], "length": ["1 day"]}))
+            write(target, batch)
 
     def test_a_row_level_security_policy_refuses_the_write(
         self, filtered_writer: PostgresConnector, write: Writes, upsert: Upserts
     ) -> None:
+        target = upsert("walled")
+        batch = pl.DataFrame({"id": [1]})
+
         with pytest.raises(InvalidUse, match="'walled': a row-level security policy"):
-            write(upsert("walled"), pl.DataFrame({"id": [1]}), into=filtered_writer)
+            write(target, batch, into=filtered_writer)
 
 
 class TestColumns:
@@ -124,9 +134,11 @@ class TestColumns:
         self, table: Tables, write: Writes, upsert: Upserts
     ) -> None:
         name = table(_TICKET)
+        target = upsert(name, update_only=("notes",))
+        batch = pl.DataFrame({"id": [1]})
 
         with pytest.raises(InvalidValue, match="update_only names notes"):
-            write(upsert(name, update_only=("notes",)), pl.DataFrame({"id": [1]}))
+            write(target, batch)
 
     def test_on_update_now_stamps_only_the_rows_that_change(
         self, sales: PostgresDatabase, write: Writes
@@ -206,11 +218,12 @@ class TestRows:
     ) -> None:
         name = table("id int PRIMARY KEY, units int CHECK (units > 0)", "(1, 5)")
         batch = pl.DataFrame({"id": [1, 2], "units": [5, -1], "gone": [True, False]})
+        target = upsert(name, delete_flag="gone")
 
         with pytest.raises(
             InvalidValue, match=f"'{name}': .* violates check constraint"
         ) as refused:
-            write(upsert(name, delete_flag="gone"), batch)
+            write(target, batch)
 
         assert "-1" not in "".join(traceback.format_exception(refused.value))
         assert sales.query(f"SELECT * FROM {name}") == [(1, 5)]
@@ -227,9 +240,10 @@ class TestRows:
     ) -> None:
         name = table(f"id int PRIMARY KEY, code {column}")
         batch = pl.DataFrame({"id": [1], "code": ["s3cret"]})
+        target = upsert(name)
 
         with pytest.raises(InvalidValue, match=f"'{name}': {message}") as refused:
-            write(upsert(name), batch)
+            write(target, batch)
 
         assert "s3cret" not in "".join(traceback.format_exception(refused.value))
 

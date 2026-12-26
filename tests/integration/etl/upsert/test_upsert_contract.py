@@ -132,9 +132,10 @@ class TestUpsertContract:
         self, store: UpsertStore
     ) -> None:
         store.create(TICKET, *_SEEDED)
+        batch = self._batch((1, "x", None, True), (1, "y", None, False))
 
         with pytest.raises(store.repeated_key):
-            store.write(_FLAGGED, self._batch((1, "x", None, True), (1, "y", None, False)))
+            store.write(_FLAGGED, batch)
 
         assert store.rows(FromTable("ticket")).rows()[0] == (1, "old", "first")
 
