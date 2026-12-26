@@ -15,7 +15,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Final
 
-from sqlalchemy import text
+from sqlalchemy import Connection, text
 
 from loom.core.model.introspection import ModelDeclaration
 from loom.core.model.privilege import READ_WRITE, Privilege
@@ -163,13 +163,11 @@ class SchemaPrivileges:
         return findings
 
     @classmethod
-    async def read(
-        cls, connection: AsyncConnection, bootstrap: BootstrapConfig
-    ) -> SchemaPrivileges:
+    def read(cls, connection: Connection, bootstrap: BootstrapConfig) -> SchemaPrivileges:
         """Read the relation grants and identify sequences in the application schema."""
         acl: Acl = defaultdict(lambda: defaultdict(set))
         sequences: set[str] = set()
-        rows = await connection.execute(_RELATION_ACL, {"schema": bootstrap.schema})
+        rows = connection.execute(_RELATION_ACL, {"schema": bootstrap.schema})
         for row in rows:
             acl[str(row.relname)][str(row.grantee)].add(str(row.privilege_type))
             if row.relkind == "S":
@@ -189,6 +187,22 @@ class SchemaPrivileges:
                 actual = self.acl.get(table.name, {}).get(group, set())
                 if actual != wanted:
                     findings.append(diff(table.name, "group.privileges", group, wanted, actual))
+        return findings
+
+    def undeclared_findings(self, scoped: ScopedTables) -> list[Finding]:
+        """Report the grants on scoped tables that no declaration allows.
+
+        The groups' grants are compared exactly by :meth:`group_findings`; a
+        bypass user holds at most the row privileges, and nobody else any.
+        """
+        groups = {self.bootstrap.names.readers, self.bootstrap.names.writers}
+        rows_only = {privilege.value for privilege in READ_WRITE}
+        findings: list[Finding] = []
+        for table in sorted(scoped.names):
+            for grantee, held in sorted(self.acl.get(table, {}).items()):
+                allowed = rows_only if grantee in self.bootstrap.bypass_users else set()
+                if grantee not in groups and not held <= allowed:
+                    findings.append(diff(table, "grant.undeclared", grantee, allowed, held))
         return findings
 
     async def sequence_findings(

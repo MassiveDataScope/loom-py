@@ -29,6 +29,7 @@ from loom.stores.sqlalchemy.migrations.hook import ScopeProtectionRewriter
 from loom.stores.sqlalchemy.migrations.operations import GUARD_OPTION
 from loom.stores.sqlalchemy.migrations.session import MigrationSession
 from loom.stores.sqlalchemy.rls.schema_guard import GuardPurpose, SchemaGuard
+from loom.stores.sqlalchemy.rls.schema_review import SchemaReview
 from loom.stores.sqlalchemy.scoped_ddl import DEFAULT_LOCK_TIMEOUT, DEFAULT_STATEMENT_TIMEOUT
 
 if TYPE_CHECKING:
@@ -199,6 +200,11 @@ class StructureLine(RevisionLine):
     assertion and, after the last one, reconciles the audited tables. A
     read-only run prepares nothing, reconciles nothing and still asserts every
     revision.
+
+    A :class:`~loom.stores.sqlalchemy.rls.schema_review.SchemaReview` follows the
+    assertion before each revision commits, and closes an upgrade that ends at
+    head. The models describe head, so before it only the catalogue's own rules
+    apply.
     """
 
     revision_marking: ClassVar[_RevisionMarking] = _RevisionMarking(
@@ -237,7 +243,12 @@ class StructureLine(RevisionLine):
 
         The closing reconciliation, closed by the guard's assertion, runs in a
         transaction of its own, and only when the block raised nothing. A
-        read-only run does neither.
+        read-only run does neither. That transaction also reviews the schema
+        when the command moves the database and leaves it at head: not for
+        ``revision``, whose models may be ahead of the database.
+
+        Raises:
+            ConfigError: When the schema differs from what the models declare.
         """
         if self.read_only:
             yield
@@ -249,6 +260,13 @@ class StructureLine(RevisionLine):
         with session.own_transaction():
             guard.reconcile_present(connection)
             guard.path.assert_schema(connection)
+            if "destination_rev" in context.get_context().opts and self._is_at_head(
+                context.get_context().get_current_heads()
+            ):
+                SchemaReview.read(connection, self.store).require_clean()
+
+    def _is_at_head(self, applied: Collection[str]) -> bool:
+        return set(applied) == set(context.script.get_heads())
 
     def close_revision(
         self,
@@ -258,15 +276,19 @@ class StructureLine(RevisionLine):
         heads: Collection[Any],
         run_args: Mapping[str, Any],
     ) -> None:
-        """Audit the tables a revision created, then assert, before the revision commits.
+        """Audit the tables a revision created, assert and review before the revision commits.
 
         Alembic calls it as ``on_version_apply``, with ``guard`` bound. Each
         structural revision commits on its own: a table it creates gets its
         audit trigger in the same transaction, so no committed state has an
         audited table without one. The run's closing reconciliation still
-        handles markers added or removed with no revision.
+        handles markers added or removed with no revision. The review applies
+        the models only when an upgrade reaches head with this revision.
+
+        Raises:
+            ConfigError: When the schema differs from what it must hold.
         """
-        del step, heads, run_args
+        del run_args
         connection = ctx.connection
         if connection is None:
             return
@@ -275,6 +297,8 @@ class StructureLine(RevisionLine):
         else:
             guard.path.put_guard_first(connection)
         guard.path.assert_schema(connection)
+        at_head = step.is_upgrade and self._is_at_head(heads)
+        SchemaReview.read(connection, self.store, at_head=at_head).require_clean()
 
 
 @dataclass(frozen=True, slots=True)

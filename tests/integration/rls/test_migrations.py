@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import sys
 from dataclasses import replace
 from pathlib import Path
@@ -442,12 +443,14 @@ class TestMigrations:
 
         await asyncio.to_thread(command.upgrade, config, "head")
 
-        assert loom_statements == [
+        log = re.sub(r"review(?: other)*", "review", " ".join(loom_statements))
+        assert log.split() == [
             *("landing", "revision", "event_triggers", "lock_timeout", "lock", "guard_first"),
             *("prepare", "commit"),
             *("timeouts", "table_check", "other", "table_check", "other", "guard_first", "assert"),
-            "commit",
-            *("timeouts", "guard_first", "other", "other", "other", "assert", "commit"),
+            *("other", "review", "commit"),
+            *("timeouts", "guard_first", "other", "other", "other", "assert"),
+            *("table_check", "other", "other", "review", "commit"),
             *("timeouts", "unlock", "commit"),
         ]
 

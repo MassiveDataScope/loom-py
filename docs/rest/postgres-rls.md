@@ -964,7 +964,8 @@ command.upgrade(config, "head")
   bypass user with exactly `SELECT` on the structural one, before the first revision;
 - runs each revision in its own transaction, which starts by setting `lock_timeout`
   (`5s`) and `statement_timeout` (`60s`) with transaction-local `set_config`, and runs
-  the guard's assertion before it commits;
+  the guard's assertion and then the schema review ([below](#the-schema-review)) before it
+  commits;
 - rejects a revision that sets `data_migration = True`.
 
 The migration runner installs the revision hook automatically, together with the
@@ -1400,12 +1401,12 @@ compile them and fails on any other.
 | Question | do the models, the migrations and the registry agree? | does the database hold what the declaration says? |
 | Compares | tables and columns (Alembic autogenerate), registered tables against the model | the installed guard against the released one (`guard.*`: the six catalogue digests, owners against the recorded installer, grants, function settings, the two event triggers, the configuration row including the installer), the registry and each scoped table's protection, the assertion, then what the assertion cannot require: presence of group and bypass privileges, exactly `SELECT` for bypass users on the structural version table, sequence `USAGE`, `__privileges__` on global tables, C9 actions and group privileges, memberships against `access`, undeclared members of the groups (`membership.undeclared`), the migrator's no-inherit membership, owner and migrator outside bypass roles |
 | Credential | migrator | migrator |
-| Writes | none; no lock, no version table | none |
+| Writes | none; no lock, no version table | nothing that stays: a temporary table it rolls back, so the login needs `TEMPORARY` on the database |
 | Result | `ConfigError` naming the first drift | {class}`~loom.stores.sqlalchemy.rls.Report` with `ok` and `findings` |
 | Where | the pull request gate | after each deployment, and on demand |
 
-The assertion forbids excess at every DDL; `StoreSchema.verify` also requires presence. Policy and
-`__privileges__` drift belong to `StoreSchema.verify`. `check` runs its own event loop, so call it
+The assertion forbids excess at every DDL; `StoreSchema.verify` also requires presence and runs the
+[schema review](#the-schema-review). Policy and `__privileges__` drift belong to `StoreSchema.verify`. `check` runs its own event loop, so call it
 from a thread without a running loop.
 
 ```python
@@ -1413,6 +1414,32 @@ report = await schema.verify(MIGRATOR_URL)
 for finding in report.findings:
     print(finding.table, finding.check, finding.expected, finding.actual)
 ```
+
+### The schema review
+
+The review compares the Postgres catalogue with what the models declare. It reads nothing of the
+guard. `verify` reports its findings, a structural revision does not commit with any, and an upgrade
+or a `stamp` that ends at head, with or without pending revisions, fails with `ConfigError` listing
+them.
+
+The models describe head, so a revision that does not reach head, and a downgrade, are held only to
+the first group. `revision` (with or without `--autogenerate`) and `check` close with no review.
+
+| Applies | `check` of each finding |
+|---|---|
+| Always | `schema.owner` and `relation.owner` (the declared owner owns the schema and its relations), `materialized_view`, `table.rules` and `table.column_grants` on tables with row-level security, `table.rls` (a table with row-level security, forced or enabled, or with policies, has it both enabled and forced), `partition.schema` (no partition of the schema's tables lives in another schema), `membership.owner` (only the migrator is a member of the owner) and `membership.bypass` (no member of the readers or writers is a member of a role that bypasses RLS) |
+| At head | `table.rls` on every scoped model table and its partitions, and on them `table.policies` (name, command, roles, permissiveness and expression of each policy) and `table.scope_column`; `index.boundary` (unique and exclusion indexes and primary keys hold the boundary column); `fk.boundary`, `fk.action` and `fk.unscoped`; `table.undeclared` (row-level security or policies no model declares); `group.privileges` and `grant.undeclared` on scoped tables |
+
+Both membership checks follow memberships through other roles. A superuser is exempt, and so is a
+role with `CREATEROLE` that the configuration does not declare: it is the administrator that creates
+the roles.
+
+Upgrade to head before you change a scoped declaration on a model: `upgrade head` reviews the
+database against the models, so it fails while they are ahead of the revisions. A revision that
+uses Alembic's `autocommit_block` has already committed that part when the review runs.
+
+To compare policy expressions as Postgres prints them, the review creates a temporary table inside a
+savepoint it rolls back, so its login needs `TEMPORARY` on the database.
 
 ### Errors
 

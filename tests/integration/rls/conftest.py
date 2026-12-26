@@ -19,6 +19,7 @@ import secrets
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Iterator, Mapping
 from contextlib import AbstractContextManager, asynccontextmanager, contextmanager
 from dataclasses import dataclass, field, replace
+from datetime import date
 from pathlib import Path
 from types import ModuleType
 from typing import TYPE_CHECKING, Any, Protocol, cast
@@ -27,6 +28,7 @@ import pytest
 import yaml
 from alembic import command
 from alembic.config import Config
+from alembic.script import ScriptDirectory
 from sqlalchemy import Connection, Engine, event, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
@@ -44,8 +46,15 @@ from loom.core.stores.database import DatabaseConfig
 from loom.core.use_case.invoker import AppInvoker
 from loom.stores.sqlalchemy.alembic import AlembicAttribute, StoreSchema
 from loom.stores.sqlalchemy.migrations import ENV_TEMPLATE_PATH, alembic_config
-from loom.stores.sqlalchemy.rls import DatabaseRoles, DeferredScopedSettings, register_scope_source
+from loom.stores.sqlalchemy.rls import (
+    DatabaseRoles,
+    DeferredScopedSettings,
+    PartitionRun,
+    register_scope_source,
+)
+from loom.stores.sqlalchemy.rls.findings import Finding
 from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS, GuardRevisions
+from loom.stores.sqlalchemy.rls.schema_review import SchemaReview
 from loom.stores.sqlalchemy.rls.sources import clear_scope_sources
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWork
@@ -53,7 +62,7 @@ from loom.testing import make
 from tests.helpers.elevation import sink_for
 from tests.helpers.installed import LoadedEntryPoint
 from tests.helpers.persistence import open_session_manager_at
-from tests.integration.agnosticism import notes, rosters
+from tests.integration.agnosticism import devices, notes, rosters
 
 if TYPE_CHECKING:
     from tests.integration.rls.test_two_stores_composed import TwoStores
@@ -554,6 +563,7 @@ def rosters_upgraded(
 
 
 _LABELS = (
+    ("AS privileged_owner", "review"),
     ("SELECT current_user, current_schema()", "landing"),
     ("'functions' AS kind", "revision"),
     ("pg_event_trigger", "event_triggers"),
@@ -898,3 +908,115 @@ async def two_store_app(
     application = two_stores.compose(notes_installed)
     async with application.running():
         yield application
+
+
+@dataclass(frozen=True, slots=True)
+class ReviewedSchema:
+    """An installed schema a test changes by hand and reviews."""
+
+    database: ScopedDatabase
+    application: StoreSchema
+
+    async def break_by_hand(self, *statements: str) -> None:
+        """Run *statements* as the superuser with the guard's event triggers off.
+
+        ``{s}`` stands for the schema's name.
+        """
+        schema = self.database.schema
+        triggers = tuple(f"loom_guard_{schema}_{event}" for event in ("ddl", "drop"))
+        await self.database.superuser_user.execute(
+            *(f"ALTER EVENT TRIGGER {trigger} DISABLE" for trigger in triggers),
+            *(statement.format(s=schema) for statement in statements),
+            *(f"ALTER EVENT TRIGGER {trigger} ENABLE ALWAYS" for trigger in triggers),
+        )
+
+    async def findings(self, *, at_head: bool = True) -> list[Finding]:
+        """What :class:`SchemaReview` reports to the superuser."""
+        engine = create_async_engine(self.database.superuser, poolclass=NullPool)
+        try:
+            async with engine.connect() as connection:
+                review = await connection.run_sync(
+                    SchemaReview.read, self.application, at_head=at_head
+                )
+        finally:
+            await engine.dispose()
+        return review.findings()
+
+
+@pytest.fixture
+async def reviewed_notes(partition_install: PartitionInstall) -> ReviewedSchema:
+    """A created ``notes`` schema whose partitioned table holds one month."""
+    _, database, application = await partition_install()
+    await PartitionRun.ensure_range_partitions(
+        database.migrator, application, notes.NoteEvent, date(2026, 1, 1), date(2026, 2, 1)
+    )
+    return make(ReviewedSchema, database=database, application=application)
+
+
+@pytest.fixture
+async def reviewed_devices(scoped_database: BootstrapFactory, tmp_path: Path) -> ReviewedSchema:
+    """A created ``devices`` schema, whose ``gateways`` hold two scopes that apply to reads."""
+    database = await scoped_database(devices.SCHEMA)
+    application = application_for(devices, database, tmp_path)
+    await application.create_tables(database.migrator)
+    return make(ReviewedSchema, database=database, application=application)
+
+
+@pytest.fixture
+def outsider_roles(reviewed_notes: ReviewedSchema, created_roles: set[str]) -> None:
+    """Drop, with the database, the roles a membership case creates by hand."""
+    schema = reviewed_notes.database.schema
+    created_roles.update(f"{schema}_{suffix}" for suffix in ("mid", "extra", "admin"))
+
+
+_SQL_REVISION = """revision = {revision!r}
+down_revision = {down!r}
+
+
+def upgrade() -> None:
+    from alembic import op
+
+    for statement in {statements!r}:
+        op.execute(statement)
+
+
+def downgrade() -> None:
+    pass
+"""
+
+
+@dataclass(frozen=True, slots=True)
+class MigratedSchema:
+    """``notes`` upgraded to head through Alembic, taking further revisions."""
+
+    reviewed: ReviewedSchema
+    trees: Trees
+
+    @property
+    def config(self) -> Config:
+        return self.trees.config(self.trees.structural, self.reviewed.database.migrator)
+
+    def add_revision(self, revision: str, *statements: str) -> None:
+        """A revision after the head that runs *statements*; ``{s}`` stands for the schema."""
+        source = _SQL_REVISION.format(
+            revision=revision,
+            down=ScriptDirectory(str(self.trees.structural)).get_current_head(),
+            statements=[s.format(s=self.reviewed.database.schema) for s in statements],
+        )
+        self.trees.write_revision(self.trees.structural, revision, source)
+
+    async def applied(self) -> str:
+        """The structure revision the database records."""
+        schema = self.reviewed.database.schema
+        return await self.reviewed.database.superuser_user.scalar(
+            f"SELECT version_num FROM {schema}.alembic_version"
+        )
+
+
+@pytest.fixture
+async def migrated_notes(scoped_database: BootstrapFactory, tmp_path: Path) -> MigratedSchema:
+    schema = f"mn{secrets.token_hex(3)}"
+    database = await scoped_database(schema)
+    trees = await upgraded_trees(database, notes, tmp_path, schema=schema)
+    reviewed = make(ReviewedSchema, database=database, application=trees.application)
+    return make(MigratedSchema, reviewed=reviewed, trees=trees)
