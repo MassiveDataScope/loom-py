@@ -29,6 +29,22 @@ GRANT_READ = "GRANT SELECT ON {s}.notes TO {s}_readers"
 
 
 class TestSchemaReview:
+    async def test_scopes_declared_in_another_order_than_the_columns_are_clean(
+        self, reviewed_devices: ReviewedSchema
+    ) -> None:
+        await reviewed_devices.break_by_hand(
+            "SELECT loom_guard_{s}.open_hatch()",
+            "SET LOCAL search_path = loom_guard_{s}, pg_catalog",
+            "CREATE TEMP TABLE kept ON COMMIT DROP AS SELECT scopes, privileges "
+            "FROM scoped_table WHERE rel = '{s}.gateways'::regclass",
+            "SELECT unprotect_scoped_table('{s}.gateways')",
+            "ALTER TABLE {s}.gateways DROP COLUMN zone",
+            "ALTER TABLE {s}.gateways ADD COLUMN zone varchar(36) NOT NULL",
+            "SELECT protect_scoped_table('{s}.gateways', scopes, privileges) FROM kept",
+        )
+
+        assert await reviewed_devices.findings() == []
+
     async def test_a_created_schema_with_partitions_is_clean(
         self, reviewed_notes: ReviewedSchema
     ) -> None:
@@ -298,7 +314,7 @@ class TestSchemaReview:
                 id="declared user with CREATEROLE",
             ),
             pytest.param(
-                ["GRANT {s}_ops TO {s}_ro"],
+                ["CREATE ROLE {s}_mid", "GRANT {s}_ops TO {s}_mid", "GRANT {s}_mid TO {s}_ro"],
                 "membership.bypass",
                 "{s}_ro",
                 "['{s}_ops']",
@@ -381,13 +397,26 @@ class TestSchemaReviewInMigrations:
 
         assert await migrated_notes.applied() == initial
 
-    async def test_an_upgrade_with_nothing_pending_reviews_the_schema(
-        self, migrated_notes: MigratedSchema
+    @pytest.mark.parametrize(
+        "run",
+        [pytest.param(command.upgrade, id="upgrade"), pytest.param(command.stamp, id="stamp")],
+    )
+    async def test_a_command_with_nothing_pending_reviews_the_schema(
+        self, migrated_notes: MigratedSchema, run: Callable[[Config, str], None]
     ) -> None:
         await migrated_notes.reviewed.break_by_hand(REVOKE_READ)
 
         with pytest.raises(ConfigError, match="table notes, check group.privileges"):
-            await asyncio.to_thread(command.upgrade, migrated_notes.config, "head")
+            await asyncio.to_thread(run, migrated_notes.config, "head")
+
+    async def test_a_stamp_to_head_of_a_matching_schema_passes(
+        self, migrated_notes: MigratedSchema
+    ) -> None:
+        migrated_notes.add_revision("r1")
+
+        await asyncio.to_thread(command.stamp, migrated_notes.config, "head")
+
+        assert await migrated_notes.applied() == "r1"
 
     @pytest.mark.parametrize(
         "run",

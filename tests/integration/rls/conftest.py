@@ -62,7 +62,7 @@ from loom.testing import make
 from tests.helpers.elevation import sink_for
 from tests.helpers.installed import LoadedEntryPoint
 from tests.helpers.persistence import open_session_manager_at
-from tests.integration.agnosticism import notes, rosters
+from tests.integration.agnosticism import devices, notes, rosters
 
 if TYPE_CHECKING:
     from tests.integration.rls.test_two_stores_composed import TwoStores
@@ -950,7 +950,16 @@ async def reviewed_notes(partition_install: PartitionInstall) -> ReviewedSchema:
     await PartitionRun.ensure_range_partitions(
         database.migrator, application, notes.NoteEvent, date(2026, 1, 1), date(2026, 2, 1)
     )
-    return ReviewedSchema(database, application)
+    return make(ReviewedSchema, database=database, application=application)
+
+
+@pytest.fixture
+async def reviewed_devices(scoped_database: BootstrapFactory, tmp_path: Path) -> ReviewedSchema:
+    """A created ``devices`` schema, whose ``gateways`` hold two scopes that apply to reads."""
+    database = await scoped_database(devices.SCHEMA)
+    application = application_for(devices, database, tmp_path)
+    await application.create_tables(database.migrator)
+    return make(ReviewedSchema, database=database, application=application)
 
 
 @pytest.fixture
@@ -1009,4 +1018,5 @@ async def migrated_notes(scoped_database: BootstrapFactory, tmp_path: Path) -> M
     schema = f"mn{secrets.token_hex(3)}"
     database = await scoped_database(schema)
     trees = await upgraded_trees(database, notes, tmp_path, schema=schema)
-    return MigratedSchema(ReviewedSchema(database, trees.application), trees)
+    reviewed = make(ReviewedSchema, database=database, application=trees.application)
+    return make(MigratedSchema, reviewed=reviewed, trees=trees)

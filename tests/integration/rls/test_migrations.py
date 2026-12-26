@@ -443,7 +443,7 @@ class TestMigrations:
 
         await asyncio.to_thread(command.upgrade, config, "head")
 
-        log = re.sub(r"review [a-z_ ]*?(?=commit)", "review ", " ".join(loom_statements))
+        log = re.sub(r"review(?: other)*", "review", " ".join(loom_statements))
         assert log.split() == [
             *("landing", "revision", "event_triggers", "lock_timeout", "lock", "guard_first"),
             *("prepare", "commit"),
