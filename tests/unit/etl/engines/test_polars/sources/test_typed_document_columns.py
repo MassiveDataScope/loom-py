@@ -45,6 +45,7 @@ _NOON_Z = "2026-01-02T12:00:00Z"
 _NOON_NAIVE = "2026-01-02T12:00:00"
 _ZONED = make(DatetimeType, time_unit="us", time_zone="UTC")
 _NAIVE = make(DatetimeType, time_unit="us", time_zone=None)
+_PRICE = make(DecimalType, precision=4, scale=2)
 
 
 class TestTypedDocumentColumns:
@@ -67,6 +68,14 @@ class TestTypedDocumentColumns:
                 [1.5, 2.5, 2.0, None, None, float("nan")],
                 2,
                 id="float",
+            ),
+            pytest.param(
+                _PRICE,
+                pl.Decimal(4, 2),
+                ["12.50", 12.5, 3, "1.005", "abc", "100.00"],
+                [Decimal("12.50"), Decimal("12.50"), Decimal(3), Decimal("1.01"), None, None],
+                2,
+                id="decimal",
             ),
             pytest.param(
                 LoomDtype.BOOLEAN,
@@ -332,7 +341,6 @@ class TestTypedDocumentColumns:
         self, document_read: DocumentRead, caplog: pytest.LogCaptureFixture
     ) -> None:
         schema = {
-            "decimal": make(DecimalType, precision=8, scale=2),
             "duration": make(DurationType, time_unit="us"),
             "binary": LoomDtype.BINARY,
             "categorical": make(CategoricalType),
