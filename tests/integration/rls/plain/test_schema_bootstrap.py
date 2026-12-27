@@ -470,7 +470,8 @@ class TestSchemaBootstrap:
         config = replace(application.require_bootstrap("bootstraps"), revoke_public=True)
         superuser = make(DatabaseConfig, url=Dsn(product.database.superuser))
 
-        await make(SchemaBootstrap, config=config).apply(superuser, {})
+        passwords = dict.fromkeys(config.login_roles, product.password)
+        await make(SchemaBootstrap, config=config).apply(superuser, passwords)
 
         assert not await product.database.superuser_user.scalar(
             "SELECT has_schema_privilege(:role, 'public', 'USAGE')",

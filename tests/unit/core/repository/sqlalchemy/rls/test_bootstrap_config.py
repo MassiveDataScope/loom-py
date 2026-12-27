@@ -193,10 +193,15 @@ class TestBootstrapConfig:
         ("guard", "rds_iam", "passwords", "refusal"),
         [
             ("loom_guard_s1", None, {}, "declares schema.guard"),
-            (None, None, {"postgres": "pw"}, "passwords name no login of schema 's1': postgres"),
+            (
+                None,
+                None,
+                {"r_migrator": "pw", "u_read": "pw", "postgres": "pw"},
+                "missing or unknown: postgres, u_bypass, u_write$",
+            ),
             (None, AwsClientConfig(), {"u_read": "pw"}, "rds_iam: its logins have no password"),
         ],
-        ids=["guarded", "not-a-login", "password-with-rds-iam"],
+        ids=["guarded", "mismatched-logins", "password-with-rds-iam"],
     )
     async def test_the_schema_bootstrap_refuses_before_connecting(
         self,

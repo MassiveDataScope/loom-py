@@ -173,16 +173,16 @@ class SchemaBootstrap:
         Args:
             administrator: The store section at an administrator's URL; its
                 ``rds_iam`` is also how the logins it creates log in.
-            passwords: The password of each login to set, by role name; none with
+            passwords: The password of every login, by role name; none with
                 ``rds_iam``.
 
         Raises:
             ConfigError: When the schema declares a guard, a name or the lock
-                timeout is invalid, a password names no declared login or comes
-                with ``rds_iam``, the server has no ``rds_iam`` role to grant, an
-                existing role has other attributes, the schema has another
-                owner, a membership it must remove stays, or the caller may not
-                do this.
+                timeout is invalid, a login's password is missing, a password
+                names no declared login or comes with ``rds_iam``, the server has
+                no ``rds_iam`` role to grant, an existing role has other
+                attributes, the schema has another owner, a membership it must
+                remove stays, or the caller may not do this.
         """
         administration = SchemaAdministration(self.config, lock_timeout=self.lock_timeout)
         is_iam = administrator.rds_iam is not None
@@ -220,10 +220,11 @@ class SchemaBootstrap:
                 f"{DEFAULT_STORE_PATH} declares rds_iam: its logins have no password, "
                 "so none is taken"
             )
-        unknown = sorted(set(passwords) - set(self.config.login_roles))
-        if unknown:
+        mismatched = sorted(set(passwords) ^ set(self.config.login_roles))
+        if mismatched and not is_iam:
             raise ConfigError(
-                f"passwords name no login of schema {self.config.schema!r}: {', '.join(unknown)}"
+                f"schema {self.config.schema!r} takes one password for each login and no other; "
+                f"missing or unknown: {', '.join(mismatched)}"
             )
 
     async def _require_iam_role(self, connection: AsyncConnection) -> None:

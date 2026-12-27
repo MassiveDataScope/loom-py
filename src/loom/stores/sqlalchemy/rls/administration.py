@@ -16,7 +16,7 @@ import base64
 import hashlib
 import hmac
 import os
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncGenerator, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import KW_ONLY, dataclass
 from typing import Final
@@ -104,7 +104,7 @@ class SchemaAdministration:
     @asynccontextmanager
     async def transaction(
         self, administrator: DatabaseConfig, *, is_quiet: bool = True, is_isolated: bool = False
-    ) -> AsyncIterator[AsyncConnection]:
+    ) -> AsyncGenerator[AsyncConnection]:
         """One transaction holding the schema's lock.
 
         Args:

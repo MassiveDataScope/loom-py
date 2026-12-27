@@ -59,5 +59,5 @@ with `tenant: identity.tenant`.
 
 **To go further**: scopes that only limit writes
 ([marking a model](../rest/postgres-rls.md#marking-a-model)), the
-[bootstrap](../rest/postgres-rls.md#the-bootstrap) and
+[bootstrap](../rest/postgres-rls.md#the-guards-bootstrap) and
 [migrations](../rest/postgres-rls.md#ci-and-production-with-alembic).

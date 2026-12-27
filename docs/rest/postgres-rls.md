@@ -233,7 +233,7 @@ The administrator is a superuser, or a role with:
 |---|---|
 | `CREATEROLE` | always |
 | `CREATE` on the database | always |
-| `ADMIN OPTION` on `rds_iam` | with `rds_iam` |
+| `ADMIN OPTION` on `rds_iam` | with `rds_iam`, or to take the logins out of it when the store changes to passwords |
 | `BYPASSRLS` | a `read_all` or `write_all` user is declared, from PostgreSQL 16; before 16 only a superuser creates such a user |
 | `SET` on `log_statement`, `log_min_duration_statement` and `log_parameter_max_length` | passwords are sent, from PostgreSQL 15; before 15 only a superuser can send them |
 
