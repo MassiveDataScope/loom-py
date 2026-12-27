@@ -155,7 +155,7 @@ class MongoTableReader(SourceReader):
             )
         columns = tuple(declared[name] for name in requested)
         layout = MongoCollection()
-        names = {name: (name,) for name in requested}
+        names: dict[str, tuple[str, ...]] = {name: (name,) for name in requested}
         if spec.model is not None:
             layout = MongoCollection.declared_by(spec.model)
             stored_names = layout.stored_names(spec.model)

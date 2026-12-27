@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import os
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
 from datetime import timedelta
 from functools import partial
-from typing import Any, cast
+from typing import Any, Protocol, cast
 from uuid import uuid4
 
 import pytest
@@ -34,9 +35,11 @@ from loom.stores.sqlalchemy.schema import compile_all, get_metadata, reset_regis
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWork
 from loom.testing import make
+from tests.helpers.composition import Serving, composition_project, store_context
 from tests.helpers.persistence import open_session_manager_at
 from tests.unit.core.cache._doubles import CountingCacheStore
 from tests.unit.core.repository.contract._doubles import AcmeContractOrder, BackendCase
+from tests.unit.core.repository.sqlalchemy._doubles import RaisedChain
 
 from ._doubles import (
     _NOTE_TEARDOWN_STATEMENTS,
@@ -44,6 +47,8 @@ from ._doubles import (
     _RLS_STATEMENTS,
     _ROLE,
     _START,
+    FIRST_IBAN,
+    SECOND_IBAN,
     AcmeAsset,
     AcmeBulkSku,
     AcmeBulkTag,
@@ -59,6 +64,9 @@ from ._doubles import (
     SessionProbe,
     TracedResolver,
     TransactionTrace,
+    Vault,
+    VaultCustomer,
+    VaultInvoice,
     _note_scope_settings,
     _reading_scope_settings,
 )
@@ -650,3 +658,92 @@ def transaction_trace(
     yield service
     event.remove(engine, "commit", service.committed)
     event.remove(engine, "rollback", service.rolled_back)
+
+
+_FIELD_KEYS = {
+    "k1": base64.b64encode(bytes(range(32))).decode(),
+    "k2": base64.b64encode(bytes(range(32, 64))).decode(),
+}
+_VAULT_ROLE = "loom_it_vault"
+_DROP_VAULT = (
+    "DROP TABLE IF EXISTS loom_it_vault_invoices",
+    "DROP TABLE IF EXISTS loom_it_vault_customers",
+    f"DROP ROLE IF EXISTS {_VAULT_ROLE}",
+)
+_VAULT_SETUP = (
+    f"CREATE ROLE {_VAULT_ROLE} LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD '{_VAULT_ROLE}'",
+    f"GRANT USAGE, CREATE ON SCHEMA public TO {_VAULT_ROLE}",
+)
+_VAULT_TEARDOWN = (f"DROP OWNED BY {_VAULT_ROLE}", *_DROP_VAULT)
+
+
+class OpenVault(Protocol):
+    def __call__(
+        self, current_key_id: str = "k1", key_ids: tuple[str, ...] = ("k1",)
+    ) -> AbstractAsyncContextManager[Vault]: ...
+
+
+@pytest.fixture
+async def open_vault(pg_admin_uri: str) -> AsyncIterator[OpenVault]:
+    """Start an application on the vault tables, holding the keys *key_ids*.
+
+    It connects as a role that row-level security binds, as a Postgres store requires.
+    The tables outlive each application, so a second one reads what the first stored.
+    """
+
+    url = _as_role(pg_admin_uri, _VAULT_ROLE, _VAULT_ROLE)
+
+    @asynccontextmanager
+    async def opened(
+        current_key_id: str = "k1", key_ids: tuple[str, ...] = ("k1",)
+    ) -> AsyncIterator[Vault]:
+        keys = {key_id: f"${{secrets:field_{key_id}}}" for key_id in key_ids}
+        context = store_context(
+            stores={
+                "default": {"backend": "sqlalchemy", "url": url},
+                "settings": {
+                    "cursors": {"signing": "ephemeral"},
+                    "encryption": {"current_key_id": current_key_id, "keys": keys},
+                },
+            },
+            secrets={f"field_{key_id}": {"value": _FIELD_KEYS[key_id]} for key_id in key_ids},
+            services={"api": {"secrets": [f"field_{key_id}" for key_id in key_ids]}},
+        ).serving("api")
+        application = composition_project(context).compose(Serving(VaultCustomer, VaultInvoice))
+        async with application.running() as running:
+            yield make(
+                Vault,
+                invoices=running.repositories[VaultInvoice],
+                customers=running.repositories[VaultCustomer],
+                manager=running.kernel.container.resolve(SessionManager),
+            )
+
+    await _run(pg_admin_uri, (*_DROP_VAULT, *_VAULT_SETUP))
+    try:
+        yield opened
+    finally:
+        await _run(pg_admin_uri, _VAULT_TEARDOWN)
+
+
+@pytest.fixture
+async def vault(open_vault: OpenVault) -> AsyncIterator[Vault]:
+    async with open_vault() as opened:
+        yield opened
+
+
+@pytest.fixture
+async def duplicate_number(vault: Vault) -> RaisedChain:
+    """What a second invoice with a taken number raises."""
+    await vault.invoices.create({"number": "F-1", "iban": FIRST_IBAN})
+    with pytest.raises(Exception) as raised:
+        await vault.invoices.create({"number": "F-1", "iban": SECOND_IBAN})
+    return RaisedChain(raised.value)
+
+
+@pytest.fixture
+async def rotated_vault(open_vault: OpenVault) -> AsyncIterator[Vault]:
+    """An invoice sealed under ``k1``, then the application restarted sealing under ``k2``."""
+    async with open_vault() as before:
+        await before.created()
+    async with open_vault(current_key_id="k2", key_ids=("k1", "k2")) as after:
+        yield after

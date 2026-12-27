@@ -25,7 +25,7 @@ from loom.core.cache.decorators import declares_cache_policy
 from loom.core.cache.dependency import GenerationalDependencyResolver
 from loom.core.cache.event import CacheEvent, CacheKey
 from loom.core.cache.gateway import CacheGateway
-from loom.core.cache.repository import CachedRepository
+from loom.core.cache.repository import CachedRepository, _WrappedRepository
 from loom.core.config import ConfigContext, ConfigSection
 from loom.core.di.container import LoomContainer
 from loom.core.di.errors import describe_key
@@ -155,8 +155,12 @@ def _announce_uncached(repository: Any) -> Any:
 
     Once per model follows from the registration module, which runs the
     decorator a single time per model per container.
+
+    Raises:
+        ConfigError: If a ``@cached`` repository reaches an encrypted column.
     """
     if declares_cache_policy(type(repository)):
+        _WrappedRepository(repository).require_no_encrypted_reach()
         logging.getLogger(__name__).warning(
             CacheEvent.REPOSITORY_NOT_CONFIGURED,
             extra={CacheKey.REPOSITORY: type(repository).__qualname__},

@@ -68,6 +68,9 @@ mongo = [
 jwt = [
     "pyjwt[crypto]>=2.8,<3",
 ]
+encryption = [
+    "cryptography>=44,<51",
+]
 config = [
     "omegaconf>=2.3,<2.5",
     "fsspec>=2024.2.0",
@@ -512,6 +515,7 @@ module = [
     "findspark",
     "fsspec.*",
     "chispa.*",
+    "adbc_driver_postgresql.*",
 ]
 ignore_missing_imports = true
 

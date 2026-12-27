@@ -27,6 +27,7 @@ from loom.core.model.redaction import RedactedMap
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.repository import (
     CursorCodec,
+    RepositoryDecorator,
     RepositoryRegistrationModule,
 )
 from loom.stores.sqlalchemy.session_manager import SessionManager
@@ -364,3 +365,21 @@ def restore_global_random() -> Iterator[None]:
         yield
     finally:
         random.setstate(state)
+
+
+@pytest.fixture(params=["enabled", "disabled"])
+def repository_decorator(
+    request: pytest.FixtureRequest, single_alias: CacheConfig
+) -> RepositoryDecorator:
+    """What the cache module binds, section enabled or not; ``by-hand`` builds the wrapper."""
+    if request.param == "by-hand":
+        backend = CountingCacheStore()
+        return lambda repository: CachedRepository(
+            repository,
+            config=single_alias,
+            cache=backend,
+            dependency_resolver=GenerationalDependencyResolver(backend),
+        )
+    container = LoomContainer()
+    CacheRegistration(single_alias if request.param == "enabled" else None)(container)
+    return container.resolve(RepositoryDecorator)

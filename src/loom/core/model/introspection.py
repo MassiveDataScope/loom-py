@@ -7,7 +7,17 @@ from dataclasses import field as dataclass_field
 from datetime import date, datetime, time
 from enum import StrEnum
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, ClassVar, Final, cast, get_type_hints
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    ClassVar,
+    Final,
+    TypeAliasType,
+    cast,
+    get_args,
+    get_origin,
+    get_type_hints,
+)
 
 import msgspec
 
@@ -16,6 +26,7 @@ from loom.core.model.class_store import stored_on_class
 from loom.core.model.enums import Cardinality, StoreFill
 from loom.core.model.field import Field
 from loom.core.model.inference import (
+    UNRESOLVED_ANNOTATION_ERRORS,
     AnnotatedClass,
     Annotation,
     FieldDeclaration,
@@ -166,7 +177,13 @@ class ColumnFieldInfo:
 
 _JSON_KINDS: frozenset[ColumnKind] = frozenset(kind for kind in ColumnKind if kind.is_json)
 _NON_SCALAR_KINDS: frozenset[ColumnKind | None] = frozenset(
-    {None, ColumnKind.POSTGRES_TSVECTOR, ColumnKind.POSTGRES_ARRAY, *_JSON_KINDS}
+    {
+        None,
+        ColumnKind.ENCRYPTED_TEXT,
+        ColumnKind.POSTGRES_TSVECTOR,
+        ColumnKind.POSTGRES_ARRAY,
+        *_JSON_KINDS,
+    }
 )
 
 
@@ -405,7 +422,122 @@ class ModelDeclaration:
                     f"{prefix} field {name!r} is {info.python_type.__name__}, "
                     "which has no canonical form"
                 )
+        self._require_plaintext("__business_key__", key.fields)
         return key
+
+    @property
+    def encrypted_columns(self) -> frozenset[str]:
+        """The columns the store holds encrypted."""
+        return self._encrypted_columns(self.model)
+
+    @staticmethod
+    @stored_on_class("__loom_encrypted_columns__")
+    def _encrypted_columns(model: type) -> frozenset[str]:
+        return frozenset(
+            name
+            for name, info in ModelDeclaration._column_fields(model).items()
+            if info.kind is ColumnKind.ENCRYPTED_TEXT
+        )
+
+    @property
+    def encrypted_projections(self) -> dict[str, tuple[type, str]]:
+        """The projections that carry an encrypted column, each with its model and column.
+
+        Only a :class:`~loom.core.projection.loaders.JoinFieldsLoader` copies
+        columns. A lazy model reference is resolved by this call.
+        """
+        from loom.core.projection.loaders import JoinFieldsLoader, resolve_model_reference
+
+        carried: dict[str, tuple[type, str]] = {}
+        for name, projection in self.projections.items():
+            loader = projection.loader
+            if not isinstance(loader, JoinFieldsLoader):
+                continue
+            target = resolve_model_reference(loader.model)
+            if target is None:
+                continue
+            encrypted = self._encrypted_columns(target).intersection(loader.value_columns)
+            if encrypted:
+                carried[name] = (target, min(encrypted))
+        return carried
+
+    @staticmethod
+    def encrypted_reach(annotation: Any) -> tuple[type, str] | None:
+        """The first encrypted column a value annotated *annotation* can hold.
+
+        Every type argument, every ``type`` alias and every field of a record
+        is followed, so the record *annotation* names counts too, and so does
+        every projection of a model met. What is annotated as ``Any`` or a plain
+        container is not seen, nor is a record whose annotations cannot be
+        resolved.
+
+        Returns:
+            The model and the column name, or ``None`` when none is reached.
+        """
+        pending = [annotation]
+        seen: set[object] = set()
+        while pending:
+            held = Annotation(pending.pop()).column_base.annotation
+            pending.extend(get_args(held))
+            held = get_origin(held) or held
+            if not isinstance(held, type | TypeAliasType) or held in seen:
+                continue
+            seen.add(held)
+            try:
+                if isinstance(held, TypeAliasType):
+                    pending.append(held.__value__)
+                    continue
+                fields = AnnotatedClass(held).fields
+            except UNRESOLVED_ANNOTATION_ERRORS:
+                continue
+            pending.extend(source.annotation for source in fields)
+            if not hasattr(held, "__loom_columns__"):
+                continue
+            declaration = ModelDeclaration(held)
+            if encrypted := sorted(declaration.encrypted_columns):
+                return held, encrypted[0]
+            if projected := declaration.encrypted_projections:
+                return projected[min(projected)]
+        return None
+
+    def require_no_encrypted_columns(self, *, backend: str) -> None:
+        """Refuse the model on a backend that would hold encrypted columns in plain text.
+
+        Its own encrypted columns are refused, and so is a field whose type
+        reaches one, as :meth:`encrypted_reach` follows it. Relations and
+        projections are not stored, so they are not followed.
+
+        Raises:
+            ConfigError: Naming the class, the columns and *backend*.
+        """
+        from loom.core.config.errors import ConfigError
+
+        name = self.model.__qualname__
+        if encrypted := sorted(self.encrypted_columns):
+            raise ConfigError(
+                f"{name} declares encrypted columns ({', '.join(encrypted)}), "
+                f"which {backend} would store in plain text"
+            )
+        skipped = self.relations.keys() | self.projections.keys()
+        for source in AnnotatedClass(self.model).fields:
+            if source.name in skipped:
+                continue
+            if reached := self.encrypted_reach(source.annotation):
+                held, column = reached
+                raise ConfigError(
+                    f"{name}.{source.name} holds the encrypted column "
+                    f"{held.__qualname__}.{column}, which {backend} would store in plain text"
+                )
+
+    def _require_plaintext(self, declaration: str, columns: Iterable[str]) -> None:
+        """Refuse a class-level *declaration* that names an encrypted column."""
+        encrypted = self.encrypted_columns
+        named = next((column for column in columns if column in encrypted), None)
+        if named is not None:
+            raise InvalidValue(
+                f"{self.model.__name__}: {declaration} names encrypted column {named!r}; "
+                "an encrypted column cannot be indexed, unique, or part of a key"
+            )
 
     @property
     def column_fields(self) -> dict[str, ColumnFieldInfo]:
@@ -778,6 +910,7 @@ class ModelConstraints:
         for column in columns:
             if column not in known:
                 raise InvalidValue(f"{prefix} names unknown column {column!r}")
+        ModelDeclaration(self.model)._require_plaintext(kind, columns)
         return PartialIndex(rule=name, columns=columns, where=where, kind=kind)
 
     def partition_columns(self) -> tuple[str, ...]:
@@ -898,6 +1031,7 @@ class ModelConstraints:
                     raise InvalidValue(
                         f"{self.model.__name__}: {attr} names unknown column {column!r}"
                     )
+            ModelDeclaration(self.model)._require_plaintext(attr, entry)
         return declared
 
 

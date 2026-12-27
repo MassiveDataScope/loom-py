@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import ClassVar, Self
 
 from loom.core.errors import InvalidValue
+from loom.core.model.introspection import ModelDeclaration
 from loom.core.model.redaction import is_secret_name
 
 
@@ -15,10 +16,11 @@ class Audited:
 
     Every insert, delete and value-changing update of the table is recorded
     in the store's audit log by a trigger the guard installs. Columns named
-    in ``__audit_exclude__``, and every column whose name is a credential
-    (:func:`~loom.core.model.redaction.is_secret_name`), are never written
-    to the log: a change to one is recorded as redacted. The table needs a
-    primary key, and no excluded or secret column may be part of it.
+    in ``__audit_exclude__``, every column whose name is a credential
+    (:func:`~loom.core.model.redaction.is_secret_name`), and every encrypted
+    column, are never written to the log: a change to one is recorded as
+    redacted. The table needs a primary key, and no excluded, secret or
+    encrypted column may be part of it.
     """
 
     __audited__: ClassVar[bool] = True
@@ -44,7 +46,7 @@ class AuditedTable:
         columns: Iterable[str],
         key_columns: Iterable[str],
     ) -> Self:
-        """Compile *model*'s audit declaration.
+        """Compile *model*'s audit declaration, excluding its secret and encrypted columns.
 
         Raises:
             InvalidValue: When the table has no primary key, an excluded column does
@@ -59,7 +61,11 @@ class AuditedTable:
         unknown = sorted(declared - set(names))
         if unknown:
             raise InvalidValue("an audited table excludes unknown columns")
-        excluded = declared | {column for column in names if is_secret_name(column)}
+        excluded = (
+            declared
+            | {column for column in names if is_secret_name(column)}
+            | ModelDeclaration(model).encrypted_columns
+        )
         in_key = sorted(excluded & set(keys))
         if in_key:
             raise InvalidValue("an audited table cannot exclude a primary-key column from the log")

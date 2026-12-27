@@ -18,6 +18,7 @@ from loom.stores.dynamodb.table import DynamoDBTable
 from tests.helpers.aws import OTHER_REGION, REGION
 from tests.helpers.aws_island import FakeAwsIsland
 from tests.helpers.dynamodb import MotoTable
+from tests.helpers.encrypted_models import AcmeSealedAccount, AcmeSealedArchive
 from tests.helpers.persistence import build_backend
 
 from .doubles import ModelFactory, Product, RequestRow, WiringFactory
@@ -142,6 +143,33 @@ class TestDynamoDBModelPreparation:
 
         with pytest.raises(ConfigError, match="AcmeDynamoSlot declares a business key"):
             wiring.prepare_models((AcmeDynamoSlot,))
+
+    @pytest.mark.parametrize(
+        ("model", "refusal"),
+        [
+            pytest.param(
+                AcmeSealedAccount,
+                r"AcmeSealedAccount declares encrypted columns \(iban\).*DynamoDB",
+                id="own",
+            ),
+            pytest.param(
+                AcmeSealedArchive,
+                r"AcmeSealedArchive\.accounts holds .*AcmeSealedAccount\.iban.*DynamoDB",
+                id="nested",
+            ),
+        ],
+    )
+    def test_an_encrypted_column_is_refused_naming_the_model(
+        self,
+        products_table: MotoTable,
+        wiring_of: WiringFactory,
+        model: type[BaseModel],
+        refusal: str,
+    ) -> None:
+        wiring = wiring_of()
+
+        with pytest.raises(ConfigError, match=refusal):
+            wiring.prepare_models((model,))
 
 
 class TestDynamoDBClientsPerStore:

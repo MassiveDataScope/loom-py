@@ -22,6 +22,7 @@ from loom.core.model import (
     ColumnField,
     ColumnType,
     DateTime,
+    EncryptedField,
     LoomStruct,
     ServerDefault,
     String,
@@ -34,6 +35,7 @@ from loom.core.stores.elevation import ScopedElevationSink
 from loom.core.stores.repository import CursorCodec
 from loom.core.stores.uow.coordinator import ROLLBACK_TIMEOUT_S, OrderedCommits
 from loom.core.stores.uow.scope import Frame, InvocationScope
+from loom.rest.model import RestInterface
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository, with_session_scope
 from loom.stores.sqlalchemy.schema import compile_all, get_compiled
 from loom.stores.sqlalchemy.session_manager import SessionManager
@@ -373,3 +375,68 @@ class TypedRepositoryFor(Protocol):
     def __call__(
         self, model: type[RepositoryModel], /
     ) -> SQLAlchemyRepository[RepositoryModel, int]: ...
+
+
+class _Payee(BaseModel):
+    __tablename__ = "enc_payees"
+
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    tax_id: str | None = EncryptedField(default=None)
+
+
+class _Invoice(BaseModel):
+    __tablename__ = "enc_invoices"
+
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    payee_id: int | None = ColumnField(foreign_key="enc_payees.id", default=None)
+    iban: str = EncryptedField()
+    notes: str | None = EncryptedField(default=None)
+    payee: _Payee | None = RelationField(
+        foreign_key="enc_payees.id", cardinality=Cardinality.MANY_TO_ONE
+    )
+
+
+class _Receipt(BaseModel):
+    __tablename__ = "enc_receipts"
+
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    number: str = ColumnField(length=20)
+
+
+class _InvoiceApi(RestInterface[_Invoice]):
+    prefix = "/invoices"
+    auto = True
+    include = ("get",)
+
+
+class _InvoiceSnapshot(BaseModel):
+    __tablename__ = "enc_snapshots"
+
+    id: int = ColumnField(primary_key=True)
+    body: _Invoice | None = ColumnField(JSON, default=None)
+
+
+class RaisedChain:
+    """An exception and everything reachable through ``__cause__`` and ``__context__``."""
+
+    def __init__(self, raised: BaseException) -> None:
+        self.raised = raised
+
+    @property
+    def errors(self) -> list[BaseException]:
+        found: list[BaseException] = []
+        pending: list[BaseException | None] = [self.raised]
+        while pending:
+            error = pending.pop()
+            if error is None or error in found:
+                continue
+            found.append(error)
+            pending.extend((error.__cause__, error.__context__))
+        return found
+
+    @property
+    def shown(self) -> str:
+        """Every ``str``, ``repr`` and ``params`` along the chain."""
+        return " ".join(
+            f"{error} {error!r} {getattr(error, 'params', None)!r}" for error in self.errors
+        )

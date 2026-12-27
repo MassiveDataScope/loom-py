@@ -19,6 +19,7 @@ from loom.core.model.enums import (
 from loom.core.model.field import (
     ColumnField,
     CreatedAtField,
+    EncryptedField,
     Field,
     ScopedField,
     UpdatedAtField,
@@ -72,6 +73,7 @@ __all__ = [
     "BaseModel",
     "BusinessKey",
     "CreatedAtField",
+    "EncryptedField",
     "UpdatedAtField",
     "DerivedField",
     "DerivedKey",

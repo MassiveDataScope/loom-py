@@ -15,6 +15,7 @@ import msgspec
 from loom.core.config import ConfigContext, ConfigError
 from loom.core.config.keys import ConfigSection
 from loom.core.errors import InvalidType
+from loom.core.model.introspection import ModelDeclaration
 from loom.core.stores.catalog import StoreCatalog
 from loom.streaming.compiler._errors import CompilationIssue, StreamingErrorCode
 from loom.streaming.core._typing import StreamPayload
@@ -52,6 +53,8 @@ def validate_storage_sinks(
     """Validate that every named IntoSink node has a config section at streaming.sinks.<name>.
 
     A sink naming a store takes it from *catalog*, the one the compilation loaded.
+    A sink whose payload declares or reaches encrypted columns is an issue: a
+    sink writes to a store without encrypting them.
     """
     errors: list[CompilationIssue] = []
     for node in _iter_unique_storage_sinks(flow.process.nodes, errors):
@@ -278,11 +281,18 @@ def _iter_unique_storage_sinks(
     nodes: Iterable[object],
     errors: list[CompilationIssue],
 ) -> Iterable[IntoSink[Any]]:
-    """Yield named storage sinks once while recording missing-name errors."""
+    """Yield named storage sinks once while recording missing-name and encrypted-payload errors."""
     seen: set[str] = set()
     for node in _walk_all_process_nodes(nodes):
         if not isinstance(node, IntoSink):
             continue
+        if reached := ModelDeclaration.encrypted_reach(node.payload):
+            held, column = reached
+            fault = f"payload {node.payload.__qualname__} holds encrypted {held.__name__}.{column}"
+            component = node.name or type(node).__name__
+            errors.append(
+                StreamingErrorCode.SINK_CONFIG_INVALID.issue(component=component, exc=fault)
+            )
         if not node.name:
             errors.append(StreamingErrorCode.SINK_MISSING_NAME.issue(component=type(node).__name__))
             continue

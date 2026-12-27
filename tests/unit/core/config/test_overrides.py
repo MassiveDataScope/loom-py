@@ -371,6 +371,7 @@ class TestConfigOverridableAllowlist:
             "stores.settings.*.signing",
             "stores.*.cursors.signing",
             "stores.settings.cursors.keys.*.env",
+            "stores.settings.encryption.current_key_id",
             "aws.url",
             "aws.*",
             "sqs.queues.default",

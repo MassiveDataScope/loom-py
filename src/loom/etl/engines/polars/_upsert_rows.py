@@ -59,5 +59,6 @@ class UpsertRows:
         """
         flag = self.spec.delete_flag
         if flag is not None:
-            schema = replace(schema, schema=pl.Schema({**schema.schema, flag: pl.Boolean}))
+            dtypes: dict[str, pl.DataType] = {**schema.schema, flag: pl.Boolean()}
+            schema = replace(schema, schema=pl.Schema(dtypes))
         return schema.align(self.frame, self.spec.schema_mode).collect()

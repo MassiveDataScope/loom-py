@@ -15,6 +15,7 @@ from loom.core.environment import Environment
 from loom.core.stores.database import DatabaseConfig
 from loom.streaming import (
     FromTopic,
+    IntoSink,
     IntoTable,
     IntoTopic,
     Process,
@@ -29,7 +30,8 @@ from loom.streaming.nodes._table.config import TableSinkConfigs
 from tests.helpers.persistence import catalog_of, record_catalogs
 from tests.helpers.store_plugins import NO_PLUGIN
 
-from .cases import Order
+from .cases import VAULT_SINKS, Order
+from .conftest import FlowWriting, OrderSinkOf
 
 _CLICKHOUSE_STORE = {"backend": "clickhouse", "url": "clickhouse://ch:8123/analytics"}
 _SQLITE_STORE = {"backend": "sqlalchemy", "url": "sqlite+aiosqlite:///:memory:"}
@@ -222,3 +224,33 @@ class TestStoreSinkCompilation:
         (issue,) = caught.value.issues
         assert issue.code is StreamingErrorCode.SINK_CONFIG_INVALID
         assert re.search(message, issue.message)
+
+
+class TestEncryptedPayload:
+    @pytest.mark.parametrize(
+        "sink", VAULT_SINKS, ids=[*(str(engine) for engine in TableEngine), "other-sink"]
+    )
+    def test_a_payload_with_encrypted_columns_is_refused(
+        self,
+        flow_writing: FlowWriting,
+        streaming_kafka_config_dict: dict[str, object],
+        sink: IntoSink[Any],
+    ) -> None:
+        flow = flow_writing(sink)
+
+        with pytest.raises(
+            CompilationError,
+            match=r"sink 's': payload \w+ holds encrypted AcmeSealedAccount\.iban",
+        ):
+            compile_flow(flow, config=streaming_kafka_config_dict)
+
+    def test_a_sink_sharing_its_name_with_a_plain_one_is_refused(
+        self,
+        flow_writing: FlowWriting,
+        order_sink_of: OrderSinkOf,
+        streaming_kafka_config_dict: dict[str, object],
+    ) -> None:
+        flow = flow_writing(order_sink_of(TableEngine.SQLALCHEMY), VAULT_SINKS[0])
+
+        with pytest.raises(CompilationError, match="holds encrypted AcmeSealedAccount"):
+            compile_flow(flow, config=streaming_kafka_config_dict)
