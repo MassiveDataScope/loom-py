@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Generator, Iterable, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING, Any, ClassVar, Final
 
@@ -11,6 +12,7 @@ from sqlalchemy import Connection, text
 
 from loom.core.config import ConfigError
 from loom.core.model.audited import AuditedTable
+from loom.core.model.partition import PartitionRange
 from loom.core.model.scoped import ScopedTables
 from loom.core.stores.database import SchemaUser
 from loom.stores.sqlalchemy.engine import StoreEngine
@@ -194,7 +196,6 @@ class OwnerProtection(SchemaProtection):
         Raises:
             ConfigError: Naming everything found that needs ``schema.guard``.
         """
-        partitioned = sorted(t.name for t in scoped.values() if t.partition_by is not None)
         bypass = sorted(
             name for name, user in (database_users or {}).items() if user.access == "bypass"
         )
@@ -202,7 +203,6 @@ class OwnerProtection(SchemaProtection):
             f"{what} ({', '.join(names)})"
             for what, names in (
                 ("audited models", sorted(table.name for table in audited)),
-                ("range-partitioned models", partitioned),
                 ("elevable=True scopes", sorted(scoped.elevable_scopes)),
             )
             if names
@@ -388,6 +388,59 @@ class OwnerProtection(SchemaProtection):
         """Remove the protection of ``table`` and every grant on it but the owner's."""
         DeclaredTable(self.schema, table).unprotect(connection)
         self._revision.release(connection, self.schema, table)
+
+    @contextmanager
+    def partition_change(
+        self, connection: Connection, lock_timeout: str, *, is_own_transaction: bool
+    ) -> Generator[None]:
+        """Admit the migrator under the schema lock, then set the all-rows users' grants.
+
+        Raises:
+            ConfigError: As :meth:`require_migrator`.
+        """
+        del is_own_transaction
+        self._take_schema_lock(connection, lock_timeout)
+        self.require_migrator(connection)
+        yield
+        self._grant_all_rows(connection)
+
+    def create_partitions(
+        self, connection: SyncExecutor, table: str, partitions: Iterable[PartitionRange]
+    ) -> tuple[str, ...]:
+        """Create each partition of ``table`` closed; the names of those created."""
+        parent = DeclaredTable(self.schema, table)
+        present = parent.partition_names(connection)
+        created: list[str] = []
+        for partition in partitions:
+            parent.create_partition(
+                connection,
+                partition,
+                readers=self.bootstrap.names.readers,
+                writers=self.bootstrap.names.writers,
+            )
+            if partition.name not in present:
+                self._revision.expect(connection, self.schema, partition.name)
+                created.append(partition.name)
+        return tuple(created)
+
+    def detach_partitions(
+        self, connection: SyncExecutor, table: str, names: Iterable[str], *, drop: bool
+    ) -> tuple[str, ...]:
+        """Detach, and with ``drop`` drop, partitions of ``table``; the names of those detached."""
+        parent = DeclaredTable(self.schema, table)
+        present = parent.partition_names(connection)
+        detached: list[str] = []
+        for name in names:
+            parent.detach_partition(connection, name, drop=drop)
+            if name in present:
+                self._revision.release(connection, self.schema, name)
+                detached.append(name)
+        return tuple(detached)
+
+    def drop_partitions(self, connection: SyncExecutor, table: str) -> None:
+        """Detach and drop every partition ``table`` has now."""
+        names = DeclaredTable(self.schema, table).partition_names(connection)
+        self.detach_partitions(connection, table, names, drop=True)
 
     def grant(
         self,

@@ -302,7 +302,8 @@ children in levels the caller cannot see. It never leaves the company, because t
 the boundary. Without the cascade, Postgres refuses to delete a parent that still has children.
 
 Not available without a guard, and refused with an error that names it: audited models,
-range-partitioned models, `elevable=True` scopes and users with `access: bypass`.
+`elevable=True` scopes and users with `access: bypass`. Range-partitioned models work; see
+[Partitions without a guard](#partitions-without-a-guard).
 
 #### Users that reach every row
 
@@ -1441,7 +1442,7 @@ row-scoped, and startup refuses scoped models in that mode. On another dialect, 
 creates a plain table that takes inserts without partitions.
 
 The parent holds no rows: an insert needs a partition that covers it, so partitions are
-created ahead of time, by the migrator, through the guard. Each partition is named after
+created ahead of time, by the migrator. Each partition is named after
 the table and the period it holds, `<table>_p<YYYYMM>` for a month (`<table>_p<YYYY>`
 for a year, `<table>_p<YYYYMMDD>` for a day); a name longer than 63 bytes raises
 `ValueError` before anything runs. Bounds are midnight UTC; a `DateTime(tz=False)` column reads them
@@ -1475,6 +1476,9 @@ created = await PartitionRun.ensure_range_partitions(
 )
 # ("note_events_p202601", ..., "note_events_p202606"); () when they all exist
 ```
+
+The rest of this section describes a store with a guard; what differs without one is in
+[Partitions without a guard](#partitions-without-a-guard).
 
 Both call the guard's `create_range_partition(parent, name, lower, upper)` once per
 period, with the name and the bounds as bound parameters. It opens the hatch, creates the
@@ -1520,6 +1524,36 @@ of its parent, and `verify` reports `partition.registration` when a partition is
 registered with other scopes or privileges than its parent. Dropping the partitioned
 table in a revision, including the downgrade of the revision that created it, drops its
 partitions first with `op.drop_partitions("note_events")`, which the hook emits.
+
+#### Partitions without a guard
+
+The model, the revision operations and `PartitionRun` are the same. An insert needs a
+partition that covers its row, so create the months ahead of time, from a revision or a
+scheduled job:
+
+```python
+from loom.stores.sqlalchemy.rls import PartitionRun
+
+await PartitionRun.ensure_range_partitions(
+    MIGRATOR_URL, schema, NoteEvent, date(2026, 1, 1), date(2027, 1, 1)
+)
+```
+
+Postgres copies neither row-level security nor grants from a table to its partitions, so loom
+creates each partition closed: forced row-level security with no policy, no grant to the
+readers, the writers or `PUBLIC`, and the `TRUNCATE` trigger.
+
+- The application reads and writes only through the parent, which its policies filter,
+  also when a row moves from one partition to another. A statement on a partition is
+  refused.
+- Changing a scope re-protects the parent only.
+- `read_all` and `write_all` users get their grants on each partition too.
+- A partition made by hand must be closed the same way: otherwise the revision does not
+  commit, and `check` and `loom schema verify` report it.
+- Detaching lifts the partition's protection first, so a table that is kept is a plain table
+  no group can read.
+- Dropping the partitioned table drops its partitions; the generated revision carries no
+  `op.drop_partitions`.
 
 ### What the guard enforces
 

@@ -57,7 +57,7 @@ class TestRemovedEntryPoints:
     def test_the_removed_name_is_gone(self, module: str, name: str) -> None:
         assert not hasattr(importlib.import_module(module), name)
 
-    def test_a_partition_run_reaches_its_store_through_its_guard(self) -> None:
+    def test_a_partition_run_reaches_its_store_through_its_protection(self) -> None:
         fields = [field.name for field in dataclasses.fields(PartitionRun)]
 
-        assert fields == ["guard", "table", "lock_timeout"]
+        assert fields == ["protection", "table", "lock_timeout"]

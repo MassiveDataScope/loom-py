@@ -1,4 +1,4 @@
-"""The SQL that protects a table without a guard, and the one text of its policies.
+"""The SQL that protects a table and its partitions without a guard, and its policies' text.
 
 Each statement is a constant ``DO`` block reading the table's declaration from
 a transaction-local setting; Postgres quotes every name. :data:`PREDICATES`
@@ -6,6 +6,11 @@ computes a scoped table's read and write predicates, and both the statement
 that creates the policies and the probe
 :class:`~loom.stores.sqlalchemy.rls.schema_review.SchemaReview` compares them
 with are built from it.
+
+Postgres copies neither row-level security nor grants to a partition, so a
+partition is closed: forced row-level security, no policy, no grant to the
+groups or ``PUBLIC`` and the ``TRUNCATE`` trigger. Rows are reached through
+the parent.
 """
 
 from __future__ import annotations
@@ -17,10 +22,11 @@ from typing import Any, Final
 
 from sqlalchemy import text
 
+from loom.core.model.partition import PartitionRange
 from loom.core.model.privilege import Privilege
 from loom.core.schema_names import schema_identifier, sql_identifier
 from loom.stores.sqlalchemy.rls.provider import elevation_setting, scope_setting
-from loom.stores.sqlalchemy.scoped_ddl import GuardProtection, SyncExecutor
+from loom.stores.sqlalchemy.scoped_ddl import PARTITIONS, GuardProtection, SyncExecutor
 
 SET_DECLARATION: Final = "SELECT set_config('loom.table.declaration', :declaration, true)"
 _DECLARE: Final = """
@@ -30,6 +36,7 @@ DECLARE
   app text := declaration->>'schema';
   target text := quote_ident(app) || '.' || quote_ident(declaration->>'table');
   rel regclass := to_regclass(target);
+  parent_table text := quote_ident(app) || '.' || quote_ident(declaration->>'parent');
   declared text;
   reads text;
   writes text;
@@ -218,6 +225,64 @@ _VERSION_TABLE: Final = """
     'CONSTRAINT %I PRIMARY KEY (version_num))', target, (declaration->>'table') || '_pkc');
 """
 CREATE_VERSION_TABLE: Final = _DECLARE + _VERSION_TABLE + _END
+_PARTITION_REFUSALS: Final = """
+  IF NOT EXISTS (SELECT 1 FROM pg_partitioned_table
+                 WHERE partrelid = to_regclass(parent_table) AND partstrat = 'r') THEN
+    RAISE EXCEPTION 'loom: % is not partitioned by range', parent_table;
+  END IF;
+  IF NOT (SELECT relrowsecurity AND relforcerowsecurity
+          FROM pg_class WHERE oid = to_regclass(parent_table)) THEN
+    RAISE EXCEPTION 'loom: % is not a protected scoped table', parent_table;
+  END IF;
+  IF rel IS NOT NULL THEN
+    IF NOT EXISTS (
+      SELECT 1 FROM pg_class c JOIN pg_inherits i ON i.inhrelid = c.oid
+      WHERE c.oid = rel AND i.inhparent = to_regclass(parent_table)
+        AND c.relrowsecurity AND c.relforcerowsecurity
+        AND NOT EXISTS (SELECT 1 FROM pg_policy p WHERE p.polrelid = c.oid)
+        AND EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = c.oid
+                    AND t.tgname = 'loom_refuse_truncate')
+        AND NOT EXISTS (SELECT 1 FROM aclexplode(c.relacl) a
+                        LEFT JOIN pg_roles r ON r.oid = a.grantee
+                        WHERE a.grantee = 0 OR r.rolname IN
+                          (declaration->>'readers', declaration->>'writers'))
+    ) THEN
+      RAISE EXCEPTION 'loom: % exists and is not a protected partition of %', target, parent_table;
+    END IF;
+    RETURN;
+  END IF;
+"""
+_CLOSED_PARTITION: Final = """
+  EXECUTE format('CREATE TABLE %s PARTITION OF %s FOR VALUES FROM (%L) TO (%L)',
+                 target, parent_table, declaration->>'lower', declaration->>'upper');
+  EXECUTE format('ALTER TABLE %s ENABLE ROW LEVEL SECURITY', target);
+  EXECUTE format('ALTER TABLE %s FORCE ROW LEVEL SECURITY', target);
+  EXECUTE format('REVOKE ALL ON %s FROM PUBLIC, %I, %I',
+                 target, declaration->>'readers', declaration->>'writers');
+"""
+CREATE_PARTITION: Final = (
+    _DECLARE + _PARTITION_REFUSALS + _CLOSED_PARTITION + _TRUNCATE_TRIGGER + _END
+)
+_ATTACHED_ONLY: Final = """
+  IF rel IS NULL THEN
+    RETURN;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_inherits
+                 WHERE inhrelid = rel AND inhparent = to_regclass(parent_table)) THEN
+    IF (declaration->>'drop')::boolean THEN
+      RAISE EXCEPTION 'loom: % is not a partition of %; a detached table is dropped by hand',
+        target, parent_table;
+    END IF;
+    RETURN;
+  END IF;
+"""
+_DETACH: Final = """
+  EXECUTE format('ALTER TABLE %s DETACH PARTITION %s', parent_table, target);
+  IF (declaration->>'drop')::boolean THEN
+    EXECUTE format('DROP TABLE %s', target);
+  END IF;
+"""
+DETACH_PARTITION: Final = _DECLARE + _ATTACHED_ONLY + _UNPROTECT + _DETACH + _END
 
 
 SET_DECLARATION_CLAUSE: Final = text(SET_DECLARATION)
@@ -226,6 +291,9 @@ _PROTECT_TABLE: Final = text(PROTECT_TABLE)
 _UNPROTECT_TABLE: Final = text(UNPROTECT_TABLE)
 _GRANT_UNSCOPED_TABLE: Final = text(GRANT_UNSCOPED_TABLE)
 _CREATE_VERSION_TABLE: Final = text(CREATE_VERSION_TABLE)
+_CREATE_PARTITION: Final = text(CREATE_PARTITION)
+_DETACH_PARTITION: Final = text(DETACH_PARTITION)
+_PARTITIONS: Final = text(PARTITIONS)
 
 
 @dataclass(frozen=True, slots=True)
@@ -299,6 +367,43 @@ class DeclaredTable:
             writers_privileges=list(writers_privileges),
         )
         connection.execute(_GRANT_UNSCOPED_TABLE)
+
+    def partition_names(self, connection: SyncExecutor) -> tuple[str, ...]:
+        """The table's current partitions, by name."""
+        parameters = {"schema": self.schema, "table": self.name}
+        return tuple(str(row[0]) for row in connection.execute(_PARTITIONS, parameters))
+
+    def create_partition(
+        self,
+        connection: SyncExecutor,
+        partition: PartitionRange,
+        *,
+        readers: str,
+        writers: str,
+    ) -> None:
+        """Create ``partition`` of this table, closed; a closed one that exists is left alone.
+
+        The database refuses another relation of that name, and a table that is
+        not range-partitioned or lacks forced row-level security.
+        """
+        DeclaredTable(self.schema, partition.name)._declare(
+            connection,
+            parent=self.name,
+            lower=partition.lower,
+            upper=partition.upper,
+            readers=readers,
+            writers=writers,
+        )
+        connection.execute(_CREATE_PARTITION)
+
+    def detach_partition(self, connection: SyncExecutor, name: str, *, drop: bool) -> None:
+        """Unprotect and detach the partition ``name`` of this table, and with ``drop`` drop it.
+
+        A missing one is skipped. A table that is not a partition of this one is
+        skipped too, and refused by the database with ``drop``.
+        """
+        DeclaredTable(self.schema, name)._declare(connection, parent=self.name, drop=drop)
+        connection.execute(_DETACH_PARTITION)
 
     def create_version_table(self, connection: SyncExecutor) -> None:
         """Create the table as one of Alembic's version tables, when it is absent."""

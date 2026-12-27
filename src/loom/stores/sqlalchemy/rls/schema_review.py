@@ -6,7 +6,8 @@ expressions are compared as Postgres prints them: each expected expression is
 added as a check constraint to an empty temporary table with the same scope
 columns, inside a savepoint that is always rolled back. The expressions come
 from :mod:`loom.stores.sqlalchemy.rls.table_protection`. On a schema without a
-guard each scoped table also needs the trigger that refuses ``TRUNCATE``.
+guard each scoped table also needs the trigger that refuses ``TRUNCATE``, and
+each partition of one is closed: no policy and no group grant.
 """
 
 from __future__ import annotations
@@ -350,6 +351,7 @@ class SchemaReview:
         for row in connection.execute(_COLUMNS, schema):
             columns.setdefault(str(row.table_name), {})[str(row.name)] = int(row.number)
         declarations = self._protected(store.scoped, self.relations)
+        closed = self._closed_partitions(declarations)
         probe = _PolicyProbe(connection, self.bootstrap.schema, self.bootstrap.is_guarded)
         expected = {
             table.name: probe.expected(table)
@@ -361,10 +363,17 @@ class SchemaReview:
             self,
             columns=columns,
             scoped=ScopedTables(
-                tuple(replace(table, name=name) for name, table in declarations.items())
+                tuple(
+                    replace(
+                        table,
+                        name=name,
+                        privileges=frozenset() if name in closed else table.privileges,
+                    )
+                    for name, table in declarations.items()
+                )
             ),
             policies={
-                name: (expected[table.name], actual.get(name, {}))
+                name: ({} if name in closed else expected[table.name], actual.get(name, {}))
                 for name, table in declarations.items()
                 if table.name in expected
             },
@@ -374,6 +383,12 @@ class SchemaReview:
             global_models=self._global_models(store.models),
             truncatable=self._truncatable(connection, declarations),
         )
+
+    def _closed_partitions(self, declarations: Mapping[str, ScopedTable]) -> frozenset[str]:
+        """The partitions that hold no policy and no group grant: those without a guard."""
+        if self.bootstrap.is_guarded:
+            return frozenset()
+        return frozenset(name for name, table in declarations.items() if name != table.name)
 
     def _global_models(self, models: tuple[type, ...]) -> tuple[type, ...]:
         if self.bootstrap.is_guarded:
@@ -519,7 +534,7 @@ class SchemaReview:
 
     def _row_security(self) -> list[Finding]:
         """Forced row-level security wherever there is any of it, or the models require it."""
-        required = self.protected_tables | self.scoped.names
+        required = self.protected_tables | self.scoped.names | self._protected_partitions()
         return [
             Finding(
                 str(row.name),
@@ -532,6 +547,13 @@ class SchemaReview:
             and str(row.name) in required
             and not (row.has_rls and row.is_forced)
         ]
+
+    def _protected_partitions(self) -> frozenset[str]:
+        """Without a guard, the partitions of protected tables, which the catalogue decides."""
+        if self.bootstrap.is_guarded:
+            return frozenset()
+        protected = self.protected_tables
+        return frozenset(str(row.name) for row in self.relations if row.parent in protected)
 
     def _partitions_elsewhere(self) -> list[Finding]:
         schema = self.bootstrap.schema

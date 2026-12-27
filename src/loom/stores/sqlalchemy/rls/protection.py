@@ -10,14 +10,16 @@ picks one once.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Iterable, Mapping
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar, Final, Self
 
 from sqlalchemy import Connection, text
 
 from loom.core.config import ConfigError
-from loom.stores.sqlalchemy.scoped_ddl import LANDING, LOCK_TIMEOUT, SCHEMA_LOCK
+from loom.core.model.partition import PartitionRange
+from loom.stores.sqlalchemy.scoped_ddl import LANDING, LOCK_TIMEOUT, SCHEMA_LOCK, SyncExecutor
 
 if TYPE_CHECKING:
     from loom.core.stores.database import DatabaseConfig
@@ -138,6 +140,39 @@ class SchemaProtection(ABC):
     @abstractmethod
     def operation_options(self) -> Mapping[str, Any]:
         """The options ``context.configure`` adds for loom's operations."""
+
+    @abstractmethod
+    def partition_change(
+        self, connection: Connection, lock_timeout: str, *, is_own_transaction: bool
+    ) -> AbstractContextManager[None]:
+        """Run one partition command as the migrator, under the schema lock.
+
+        ``is_own_transaction`` says the command opened the transaction, rather
+        than joining the caller's.
+
+        Raises:
+            ConfigError: As :meth:`require_migrator`.
+        """
+
+    @abstractmethod
+    def create_partitions(
+        self, connection: SyncExecutor, table: str, partitions: Iterable[PartitionRange]
+    ) -> tuple[str, ...]:
+        """Create the missing partitions of ``table``, inside :meth:`partition_change`.
+
+        Returns:
+            The names of the partitions created, in order.
+        """
+
+    @abstractmethod
+    def detach_partitions(
+        self, connection: SyncExecutor, table: str, names: Iterable[str], *, drop: bool
+    ) -> tuple[str, ...]:
+        """Detach, and with ``drop`` drop, partitions of ``table``, inside :meth:`partition_change`.
+
+        Returns:
+            The names of the partitions detached, in order.
+        """
 
     @abstractmethod
     def create_tables(self, connection: Connection, lock_timeout: str) -> None:

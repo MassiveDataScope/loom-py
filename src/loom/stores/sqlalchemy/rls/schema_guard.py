@@ -8,7 +8,8 @@ else with the same rule. The data tree runs as a declared bypass user.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Generator, Iterable, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Final
@@ -17,6 +18,7 @@ from sqlalchemy import Connection, text
 
 from loom.core.config import ConfigError
 from loom.core.model.audited import AuditedTables
+from loom.core.model.partition import PartitionRange
 from loom.core.model.scoped import ScopedTables
 from loom.core.schema_names import schema_identifier, sql_identifier
 from loom.stores.sqlalchemy.engine import StoreEngine
@@ -35,6 +37,7 @@ from loom.stores.sqlalchemy.scoped_ddl import (
     MISSING_EVENT_TRIGGERS,
     MISSING_EVENT_TRIGGERS_STATE,
     GuardSearchPath,
+    SyncExecutor,
 )
 
 if TYPE_CHECKING:
@@ -157,6 +160,40 @@ class SchemaGuard(SchemaProtection):
                 f"the guard of schema {self.schema!r} has {MISSING_EVENT_TRIGGERS_STATE} "
                 f"event triggers {missing}: run apply_bootstrap again"
             )
+
+    @contextmanager
+    def partition_change(
+        self, connection: Connection, lock_timeout: str, *, is_own_transaction: bool
+    ) -> Generator[None]:
+        """Admit the migrator on a guard that manages partitions and put the guard first.
+
+        A transaction of the command's own closes with the guard's assertion; in
+        the caller's, the application-first path is restored.
+
+        Raises:
+            ConfigError: As :meth:`require_migrator`.
+        """
+        self.admit(connection, lock_timeout, minimum=GUARD_REVISIONS.partition_revision)
+        path = self.path
+        if not is_own_transaction:
+            with path.guard_first(connection):
+                yield
+            return
+        path.put_guard_first(connection)
+        yield
+        path.assert_schema(connection)
+
+    def create_partitions(
+        self, connection: SyncExecutor, table: str, partitions: Iterable[PartitionRange]
+    ) -> tuple[str, ...]:
+        """Let the guard create, register and protect each missing partition of ``table``."""
+        return self.path.table(table).create_partitions(connection, partitions)
+
+    def detach_partitions(
+        self, connection: SyncExecutor, table: str, names: Iterable[str], *, drop: bool
+    ) -> tuple[str, ...]:
+        """Let the guard unprotect and detach partitions of ``table``."""
+        return self.path.table(table).detach_partitions(connection, names, drop=drop)
 
     def create_tables(self, connection: Connection, lock_timeout: str) -> None:
         """Create the store's tables as the migrator, each protected in the caller's transaction.
