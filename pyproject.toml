@@ -512,6 +512,7 @@ module = [
     "findspark",
     "fsspec.*",
     "chispa.*",
+    "adbc_driver_postgresql.*",
 ]
 ignore_missing_imports = true
 

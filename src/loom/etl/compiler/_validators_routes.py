@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from functools import partial
 
@@ -52,7 +52,7 @@ class RoutedTables:
             return None
         store = self.routing.store_of(table)
         if store is None:
-            self._check_model(step, spec, StoreConnector, "of the lake")
+            self._check_model(step, spec, StoreConnector.check_model, "of the lake")
             return None
         connector = self.connectors.get(store.backend)
         if connector is None:
@@ -70,17 +70,17 @@ class RoutedTables:
                     component=step.step_type, table_ref=table, store=store.key
                 )
             )
-        self._check_model(step, spec, connector, f"of store '{store.key}'")
+        self._check_model(step, spec, connector.check_model, f"of store '{store.key}'")
         return connector
 
     @staticmethod
     def _check_model(
-        step: StepPlan, spec: ModelBoundSpec, connector: type[StoreConnector], place: str
+        step: StepPlan, spec: ModelBoundSpec, check: Callable[[type], None], place: str
     ) -> None:
         if spec.model is None:
             return
         try:
-            connector.check_model(spec.model)
+            check(spec.model)
         except ConfigError as exc:
             raise ETLCompilationError.from_issue(
                 ETLErrorCode.STORE_MODEL_REFUSED.issue(

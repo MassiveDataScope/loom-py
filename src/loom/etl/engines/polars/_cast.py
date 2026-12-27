@@ -7,6 +7,8 @@ from typing import Any, Final
 import polars as pl
 from polars.datatypes import DataTypeClass
 
+from loom.etl.schema import TimeUnit
+
 _ISO_DATE: Final = "%Y-%m-%d"
 _ISO_DATETIME: Final = "%Y-%m-%dT%H:%M:%S%.f"
 _UTC_OFFSET: Final = r" *(?:[Zz]|[+-]\d{2}(?::?\d{2})?)"
@@ -77,7 +79,7 @@ def _cast_struct(expr: pl.Expr, source: pl.Struct, target: pl.Struct, *, strict:
 
 def _parse_datetime(expr: pl.Expr, target: Any, *, strict: bool) -> pl.Expr:
     text = expr.str.replace(_WITHOUT_SECONDS, "${1}:00${2}")
-    unit = getattr(target, "time_unit", None) or "us"
+    unit: TimeUnit = getattr(target, "time_unit", None) or "us"
     zone = getattr(target, "time_zone", None)
     if zone is None:
         local = text.str.replace(f"{_UTC_OFFSET}$", "")
