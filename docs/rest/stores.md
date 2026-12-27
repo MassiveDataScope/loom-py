@@ -54,7 +54,7 @@ without persistence (`none`).
 ## Shared settings
 
 `stores.settings` is no store: it holds the settings every store shares, and a
-store cannot take that name. It has two keys, each global:
+store cannot take that name. It has three keys, each global:
 
 ```yaml
 stores:
@@ -70,6 +70,7 @@ stores:
 |---|---|---|
 | `rollback_timeout` | `30` | Seconds the rollbacks of one invocation may take together, across every store it enlisted. A finite number above zero. |
 | `cursors` | absent | Turns cursor paging on and sets its signing; see [Cursor tokens](#cursor-tokens). |
+| `encryption` | absent | Keys of the encrypted fields; required by a model that has one. See [Encrypted fields](encrypted-fields.md). |
 
 A store takes no `settings` of its own: a `stores.<name>.settings` key fails
 startup with a `ConfigError` pointing to `stores.settings`. `LOOM__STORES__SETTINGS__*`

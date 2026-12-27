@@ -115,3 +115,47 @@ class TestKeyChangeOnPostgres:
         assert str(raised.value) == (
             "cannot open loom_it_vault_invoices.iban: its key is not configured (key id 'k1')"
         )
+
+
+class TestResealOnPostgres:
+    async def test_no_value_remains_under_the_former_key(self, resealed_vault: Vault) -> None:
+        key_ids = await resealed_vault.rows(
+            "SELECT convert_from(substring(iban from 3 for get_byte(iban, 1)), 'UTF8')"
+            " FROM loom_it_vault_invoices"
+            " UNION SELECT convert_from(substring(notes from 3 for get_byte(notes, 1)), 'UTF8')"
+            " FROM loom_it_vault_invoices WHERE notes IS NOT NULL"
+        )
+
+        assert key_ids == [("k2",)]
+
+    async def test_the_batches_before_a_failed_one_stay_committed(
+        self, rekeyed_vault: Vault
+    ) -> None:
+        await rekeyed_vault.made_unopenable(3)
+
+        with pytest.raises(InternalError):
+            await rekeyed_vault.resealer().reseal(batch_size=2)
+
+        key_ids = await rekeyed_vault.rows(
+            "SELECT id, convert_from(substring(iban from 3 for get_byte(iban, 1)), 'UTF8')"
+            " FROM loom_it_vault_invoices ORDER BY id"
+        )
+
+        assert key_ids == [(1, "k2"), (2, "k2"), (3, "k1")]
+
+    async def test_the_current_key_alone_reads_every_text(self, resealed_vault: Vault) -> None:
+        page = await resealed_vault.invoices.list_with_query(QuerySpec())
+
+        assert sorted((row.id, row.iban, row.notes) for row in page.items) == [
+            (1, "ES9121000418450200051332", None),
+            (2, "DE89370400440532013000", "paid"),
+            (3, "ES9121000418450200051332", None),
+        ]
+
+    async def test_a_concurrent_change_is_not_overwritten(self, rotated_vault: Vault) -> None:
+        await rotated_vault.resealed_while_changed(1, "DE89370400440532013000")
+
+        stored = await rotated_vault.invoices.get_by_id(1)
+
+        assert stored is not None
+        assert stored.iban == "DE89370400440532013000"

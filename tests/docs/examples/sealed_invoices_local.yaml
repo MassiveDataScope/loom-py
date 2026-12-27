@@ -1,0 +1,5 @@
+# Throwaway keys for a local run: 32 bytes each, as standard base64.
+secrets:
+  db_url:      {value: "sqlite+aiosqlite:///local.db"}
+  fields_2027: {value: "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="}
+  fields_2026: {value: "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI="}

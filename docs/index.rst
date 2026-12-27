@@ -93,6 +93,7 @@ Companion demo application:
    rest/sql
    rest/stores
    rest/secrets
+   rest/encrypted-fields
    rest/cache
    rest/examples
    rest/testing
