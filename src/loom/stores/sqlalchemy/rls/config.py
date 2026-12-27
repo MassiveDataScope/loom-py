@@ -8,15 +8,38 @@ from typing import Final, Literal, get_args
 
 from loom.core.config import ConfigError
 from loom.core.errors import InvalidValue
+from loom.core.model.privilege import Privilege
 from loom.core.schema_names import SchemaNames, schema_identifier, sql_identifier
 from loom.core.stores.database import SchemaConfig, SchemaUser, require_schema_key
 
 Access = Literal["read", "write", "bypass", "read_all", "write_all"]
 
-BYPASS_VERSION_PRIVILEGES: Final = frozenset({"SELECT"})
+VERSION_TABLE_PRIVILEGES: Final = ("SELECT",)
 MAX_GUARD_LENGTH: Final = 58
 MAX_VERSION_TABLE_LENGTH: Final = 59
 POSTGRES_SCRAM_ITERATIONS: Final = 4096
+
+
+@dataclass(frozen=True, slots=True)
+class AccessGrants:
+    """The privileges one access holds on each kind of relation of the schema.
+
+    ``version_table`` is what it holds on the structure version table and
+    ``tables`` what it holds on every other table.
+    """
+
+    tables: tuple[str, ...]
+    sequences: tuple[str, ...]
+    version_table: tuple[str, ...] = VERSION_TABLE_PRIVILEGES
+
+
+ALL_ROWS_GRANTS: Final[Mapping[Access, AccessGrants]] = {
+    "read_all": AccessGrants(tables=(Privilege.SELECT.value,), sequences=()),
+    "write_all": AccessGrants(
+        tables=tuple(privilege.value for privilege in Privilege),
+        sequences=("USAGE", "UPDATE"),
+    ),
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,7 +60,7 @@ class DatabaseUser:
     @property
     def reaches_all_rows(self) -> bool:
         """Whether the user reads every row without a guard: ``read_all`` or ``write_all``."""
-        return self.access in ("read_all", "write_all")
+        return self.access in ALL_ROWS_GRANTS
 
     @classmethod
     def from_section(cls, user: str, section: SchemaUser, path: str) -> DatabaseUser:
@@ -181,7 +204,8 @@ class BootstrapConfig:
         if self.is_guarded and users:
             raise InvalidValue(
                 f"database_users {', '.join(users)} declare access read_all or write_all, "
-                'which only a store without schema.guard takes: write access: "bypass"'
+                "which only a store without schema.guard takes; with a guard declare "
+                'access: "bypass"'
             )
 
     def _check_names(self) -> None:

@@ -220,7 +220,7 @@ _VERSION_TABLE: Final = """
 CREATE_VERSION_TABLE: Final = _DECLARE + _VERSION_TABLE + _END
 
 
-_SET_DECLARATION: Final = text(SET_DECLARATION)
+SET_DECLARATION_CLAUSE: Final = text(SET_DECLARATION)
 _CREATE_PROBE: Final = text(CREATE_PROBE)
 _PROTECT_TABLE: Final = text(PROTECT_TABLE)
 _UNPROTECT_TABLE: Final = text(UNPROTECT_TABLE)
@@ -319,7 +319,7 @@ class DeclaredTable:
 
     def _declare(self, connection: SyncExecutor, **entries: Any) -> None:
         declaration = {"schema": self.schema, "table": self.name, **entries}
-        connection.execute(_SET_DECLARATION, {"declaration": json.dumps(declaration)})
+        connection.execute(SET_DECLARATION_CLAUSE, {"declaration": json.dumps(declaration)})
 
     @staticmethod
     def _owned_scope(document: Mapping[str, Any]) -> dict[str, Any]:

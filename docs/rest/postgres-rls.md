@@ -255,18 +255,20 @@ ALTER ROLE accounting_nightly SET search_path = accounting;
 ```
 
 `upgrade`, `downgrade` and `create_tables` refuse, before they change anything, a declared role
-that does not exist or lacks `BYPASSRLS`. They set its grants: whatever the role holds on the
-schema's tables and sequences is revoked, then it gets:
+that does not exist, lacks `BYPASSRLS` or has no `USAGE` on the schema. They set its grants:
+whatever the role holds on the schema's tables and sequences is revoked, then it gets:
 
 | Access | Tables | Sequences | Structure version table |
 |---|---|---|---|
 | `read_all` | `SELECT` | none | `SELECT` |
-| `write_all` | `SELECT`, `INSERT`, `UPDATE`, `DELETE` | `USAGE` | `SELECT` |
+| `write_all` | `SELECT`, `INSERT`, `UPDATE`, `DELETE` | `USAGE`, `UPDATE` | `SELECT` |
 
 This happens in the transaction of each revision, and also when `upgrade` has no revision to
 run, so a user added to the YAML needs only `upgrade head`. `check` changes nothing. The schema
-review and `loom schema verify` report a grant that is missing or extra, and a `read` or `write`
-user that has `BYPASSRLS`. The application refuses to start with the URL of either user.
+review and `loom schema verify` report a grant that is missing or extra, a `read` or `write`
+user that has `BYPASSRLS`, and a `read_all` or `write_all` user that is a member, directly or
+not, of a schema role or of another database user. The application refuses to start with the
+URL of either user.
 
 A user you remove from the YAML, or move to `read` or `write`, keeps the grants it holds. The
 review reports them on the scoped tables and `upgrade` does not finish until you revoke them by
@@ -1225,9 +1227,9 @@ The data line never switches
 role. It requires `rolbypassrls` for `current_user` and that user declared with
 `access="bypass"` (`access="write_all"` without a guard), takes the same advisory lock,
 requires the structural tree at head while it holds the lock, and runs one transaction per
-revision. It rejects a revision without
-`data_migration = True`. That user has no `CREATE` on the schema, so a data
-revision cannot change the schema.
+revision. It rejects a revision without `data_migration = True`. Without a guard it also refuses
+a user whose `search_path` does not land in the schema. That user has no `CREATE` on the schema,
+so a data revision cannot change the schema.
 
 ### Adding users and upgrading loom
 

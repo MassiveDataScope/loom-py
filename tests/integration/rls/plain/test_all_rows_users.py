@@ -5,8 +5,8 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Mapping
 from dataclasses import replace
+from functools import partial
 from operator import attrgetter
-from pathlib import Path
 
 import pytest
 import yaml
@@ -17,7 +17,7 @@ from loom.core.config import ConfigContext, ConfigError
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.stores.sqlalchemy.alembic import StoreSchema
 from tests.integration.rls.apps import accounting
-from tests.integration.rls.conftest import MigratedSchema, ScopedDatabase
+from tests.integration.rls.conftest import MigratedSchema
 from tests.integration.rls.plain.conftest import (
     APP,
     DRAFTS,
@@ -60,16 +60,7 @@ def declared() -> dict[str, str]:
 def accounting_config(
     accounting_config: AccountingConfig, declared: Mapping[str, str]
 ) -> AccountingConfig:
-    def written(
-        database: ScopedDatabase,
-        *packages: str,
-        pool_size: int = 2,
-        users: Mapping[str, str] | None = None,
-    ) -> Path:
-        chosen = declared if users is None else users
-        return accounting_config(database, *packages, pool_size=pool_size, users=chosen)
-
-    return written
+    return partial(accounting_config, users=declared)
 
 
 class TestGrants:
@@ -94,7 +85,10 @@ class TestGrants:
         setup = books.reviewed.database.write_all_user
 
         await setup.execute(
-            _INVOICE, "UPDATE invoices SET status = 'paid'", "DELETE FROM invoices WHERE id = 101"
+            "SELECT setval('invoices_id_seq', 500)",
+            _INVOICE,
+            "UPDATE invoices SET status = 'paid'",
+            "DELETE FROM invoices WHERE id = 101",
         )
 
         assert await setup.scalars(
@@ -175,8 +169,10 @@ class TestReview:
             f"ALTER ROLE {s}_rw BYPASSRLS",
         )
 
+        config = books.config
+
         with pytest.raises(ConfigError, match="check all_rows.privileges"):
-            await asyncio.to_thread(books.reviewed.application.check, books.config)
+            await asyncio.to_thread(books.reviewed.application.check, config)
         report = await books.reviewed.application.verify(database.superuser)
 
         assert {(f.table, f.check) for f in report.findings} == {
@@ -185,11 +181,57 @@ class TestReview:
             (None, "user.bypassrls"),
         }
 
+    @pytest.mark.parametrize(
+        ("grants", "reached"),
+        [
+            (("GRANT {s}_writers TO {s}_nightly",), "writers"),
+            (("GRANT {s}_setup TO {s}_nightly",), "setup"),
+            (
+                (
+                    "CREATE ROLE {s}_mid",
+                    "GRANT {s}_setup TO {s}_mid",
+                    "GRANT {s}_mid TO {s}_nightly",
+                ),
+                "setup",
+            ),
+        ],
+        ids=["group", "another-user", "through-a-role"],
+    )
+    async def test_an_all_rows_user_that_reaches_another_role_is_reported_once(
+        self,
+        books: MigratedSchema,
+        config_of: ConfigOf,
+        created_roles: set[str],
+        grants: tuple[str, ...],
+        reached: str,
+    ) -> None:
+        database = books.reviewed.database
+        s = database.schema
+        created_roles.add(f"{s}_mid")
+        await database.superuser_user.execute(*(grant.format(s=s) for grant in grants))
+        config = config_of(books, APP)
+        checked = books.config
+
+        with pytest.raises(ConfigError, match="check membership.all_rows"):
+            await asyncio.to_thread(command.upgrade, config, "head")
+        with pytest.raises(ConfigError, match="check membership.all_rows"):
+            await asyncio.to_thread(books.reviewed.application.check, checked)
+        report = await books.reviewed.application.verify(database.superuser)
+
+        assert [(f.check, f.actual) for f in report.findings] == [
+            ("membership.all_rows", f"{s}_nightly: ['{s}_{reached}']")
+        ]
+
 
 class TestRefusals:
     @pytest.mark.parametrize(
-        ("user", "refusal"),
-        [("ro", "lacks BYPASSRLS"), ("ghost", "does not exist")],
+        ("user", "statement", "refusal"),
+        [
+            ("ro", "SELECT 1", "lacks BYPASSRLS"),
+            ("ghost", "SELECT 1", "does not exist"),
+            ("nightly", "REVOKE USAGE ON SCHEMA {s} FROM {s}_nightly", "lacks USAGE on the schema"),
+        ],
+        ids=["no-bypassrls", "no-role", "no-usage"],
     )
     async def test_a_role_that_cannot_reach_every_row_stops_the_upgrade(
         self,
@@ -197,14 +239,18 @@ class TestRefusals:
         config_of: ConfigOf,
         declared: dict[str, str],
         user: str,
+        statement: str,
         refusal: str,
     ) -> None:
+        database = books.reviewed.database
+        await database.superuser_user.execute(statement.format(s=database.schema))
         before = await books.applied()
         books.add_revision("r1")
         declared[user] = "read_all"
+        config = config_of(books, APP)
 
         with pytest.raises(ConfigError, match=f"_{user} \\({refusal}\\)"):
-            await asyncio.to_thread(command.upgrade, config_of(books, APP), "head")
+            await asyncio.to_thread(command.upgrade, config, "head")
 
         assert await books.applied() == before
 
@@ -227,6 +273,17 @@ class TestRefusals:
         config = books.trees.config(books.trees.data, attrgetter(login)(books.reviewed.database))
 
         with pytest.raises(ConfigError, match='access="write_all"'):
+            await asyncio.to_thread(command.upgrade, config, "head")
+
+    async def test_a_data_revision_runs_only_inside_the_schema(self, books: MigratedSchema) -> None:
+        database = books.reviewed.database
+        await database.superuser_user.execute(
+            f"ALTER ROLE {database.schema}_setup SET search_path = public"
+        )
+        books.trees.write_revision(books.trees.data, "d1", _DATA_REVISION)
+        config = books.trees.config(books.trees.data, database.write_all)
+
+        with pytest.raises(ConfigError, match=f"'{database.schema}'.*'public'.*search_path"):
             await asyncio.to_thread(command.upgrade, config, "head")
 
     @pytest.mark.parametrize("login", ["read_all", "write_all"])

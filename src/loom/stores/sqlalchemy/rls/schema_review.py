@@ -86,6 +86,10 @@ MEMBERSHIPS: Final = (
     "FROM member m JOIN pg_roles b ON b.rolbypassrls AND pg_has_role(m.oid, b.oid, 'MEMBER') "
     "WHERE NOT m.rolbypassrls AND EXISTS (SELECT 1 FROM pg_roles g "
     "WHERE g.rolname IN (:readers, :writers) AND pg_has_role(m.oid, g.oid, 'MEMBER')) "
+    "UNION ALL SELECT 'membership.all_rows', m.rolname, o.rolname "
+    "FROM member m JOIN pg_roles o ON o.rolname = ANY (CAST(:declared AS text[])) "
+    "WHERE m.rolname = ANY (CAST(:all_rows AS text[])) AND o.oid <> m.oid "
+    "AND o.rolname <> :owner AND pg_has_role(m.oid, o.oid, 'MEMBER') "
     "ORDER BY 1, 2, 3"
 )
 SCHEMA_FOREIGN_KEYS: Final = (
@@ -153,12 +157,12 @@ PROBE_CHECKS: Final = (
     "WHERE conrelid = to_regclass('pg_temp.loom_policy_probe') AND contype = 'c'"
 )
 
-ROLE_BYPASS: Final = (
+ROLE_BYPASSRLS: Final = (
     "SELECT rolname, rolbypassrls FROM pg_roles WHERE rolname = ANY(CAST(:names AS text[]))"
 )
 
 _SCHEMA_OWNER: Final = text(SCHEMA_OWNER)
-_ROLE_BYPASS: Final = text(ROLE_BYPASS)
+_ROLE_BYPASSRLS: Final = text(ROLE_BYPASSRLS)
 _RELATIONS: Final = text(RELATIONS)
 _COLUMNS: Final = text(COLUMNS)
 _UNIQUE_INDEXES: Final = text(UNIQUE_INDEXES)
@@ -260,7 +264,7 @@ class SchemaReview:
             their ``TRUNCATE`` trigger. Empty before head and on a guard's.
         global_models: The unscoped models whose table the database holds. Empty
             before head and on a guard's.
-        user_bypass: Whether each declared database user's role has ``BYPASSRLS``;
+        user_bypassrls: Whether each declared database user's role has ``BYPASSRLS``;
             a role that does not exist is left out. Empty on a guard's.
         at_head: Whether the database holds every revision, so the models apply.
     """
@@ -280,12 +284,12 @@ class SchemaReview:
     at_head: bool
     truncatable: frozenset[str] = frozenset()
     global_models: tuple[type, ...] = ()
-    user_bypass: Mapping[str, bool] = field(default_factory=dict)
+    user_bypassrls: Mapping[str, bool] = field(default_factory=dict)
 
     @staticmethod
-    def read_bypass(connection: Connection, roles: Collection[str]) -> Mapping[str, bool]:
+    def read_bypassrls(connection: Connection, roles: Collection[str]) -> Mapping[str, bool]:
         """Whether each of ``roles`` that exists has ``BYPASSRLS``."""
-        rows = connection.execute(_ROLE_BYPASS, {"names": list(roles)})
+        rows = connection.execute(_ROLE_BYPASSRLS, {"names": list(roles)})
         return {str(row.rolname): bool(row.rolbypassrls) for row in rows}
 
     @classmethod
@@ -312,6 +316,7 @@ class SchemaReview:
             "readers": bootstrap.names.readers,
             "writers": bootstrap.names.writers,
             "declared": list(bootstrap.role_names),
+            "all_rows": list(bootstrap.all_rows_users),
         }
         catalogue = cls(
             bootstrap=bootstrap,
@@ -329,10 +334,10 @@ class SchemaReview:
             foreign_keys=(),
             privileges=SchemaPrivileges({}, bootstrap),
             at_head=at_head,
-            user_bypass=(
+            user_bypassrls=(
                 {}
                 if bootstrap.is_guarded
-                else cls.read_bypass(connection, bootstrap.database_users)
+                else cls.read_bypassrls(connection, bootstrap.database_users)
             ),
         )
         return catalogue._with_models(connection, store) if at_head else catalogue
@@ -540,23 +545,25 @@ class SchemaReview:
         ]
 
     def _role_memberships(self) -> list[Finding]:
-        """No role but the migrator reaches the owner, and no group member reaches a bypass role.
+        """No role reaches around row-level security through another.
 
-        A superuser, and a role with ``CREATEROLE`` the bootstrap does not
+        No role but the migrator reaches the owner, no group member reaches a
+        bypass role and no all-rows user reaches another declared role. A
+        superuser, and a role with ``CREATEROLE`` the bootstrap does not
         declare, administers the roles and is exempt.
         """
         roles = self.bootstrap.roles
         owners = {str(row.member) for row in self.memberships if row.kind == "membership.owner"}
-        bypass: dict[str, set[str]] = {}
+        reached: dict[tuple[str, str], set[str]] = {}
         for row in self.memberships:
-            if row.kind == "membership.bypass":
-                bypass.setdefault(str(row.member), set()).add(str(row.role))
+            if row.kind != "membership.owner":
+                reached.setdefault((str(row.kind), str(row.member)), set()).add(str(row.role))
         findings: list[Finding] = []
         if owners:
             subject = f"members of {roles.owner} besides {roles.migrator}"
             findings.append(diff(None, "membership.owner", subject, set(), owners))
         findings += [
-            diff(None, "membership.bypass", member, set(), held) for member, held in bypass.items()
+            diff(None, kind, member, set(), held) for (kind, member), held in reached.items()
         ]
         return findings
 
@@ -582,7 +589,7 @@ class SchemaReview:
             return []
         findings: list[Finding] = []
         for user, spec in self.bootstrap.database_users.items():
-            held = self.user_bypass.get(user)
+            held = self.user_bypassrls.get(user)
             if bool(held) == spec.reaches_all_rows:
                 continue
             wanted = "BYPASSRLS" if spec.reaches_all_rows else "NOBYPASSRLS"

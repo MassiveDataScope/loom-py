@@ -29,9 +29,11 @@ PRESENT_TABLES: Final = (
     "WHERE n.nspname = :schema AND c.relkind IN ('r', 'p') "
     "AND c.relname = ANY(CAST(:names AS text[]))"
 )
-BYPASS_SELF: Final = "SELECT current_user, rolbypassrls FROM pg_roles WHERE rolname = current_user"
+BYPASSRLS_SELF: Final = (
+    "SELECT current_user, rolbypassrls FROM pg_roles WHERE rolname = current_user"
+)
 _PRESENT_TABLES: Final = text(PRESENT_TABLES)
-_BYPASS_SELF: Final = text(BYPASS_SELF)
+_BYPASSRLS_SELF: Final = text(BYPASSRLS_SELF)
 _LANDING: Final = text(LANDING)
 _LOCK_TIMEOUT: Final = text(LOCK_TIMEOUT)
 _SCHEMA_LOCK: Final = text(SCHEMA_LOCK)
@@ -93,10 +95,10 @@ class SchemaProtection(ABC):
         user, landed = connection.execute(_LANDING).one()
         return user, landed
 
-    def _login_bypass(self, connection: Connection) -> tuple[str, bool]:
+    def _login_bypassrls(self, connection: Connection) -> tuple[str, bool]:
         """The connection's current user and whether it has ``BYPASSRLS``."""
-        user, bypass = connection.execute(_BYPASS_SELF).one()
-        return str(user), bool(bypass)
+        user, bypassrls = connection.execute(_BYPASSRLS_SELF).one()
+        return str(user), bool(bypassrls)
 
     @abstractmethod
     def require_migrator(self, connection: Connection) -> None:

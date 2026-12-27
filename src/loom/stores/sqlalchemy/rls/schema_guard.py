@@ -211,9 +211,8 @@ class SchemaGuard(SchemaProtection):
         Raises:
             ConfigError: Naming the user and the declaration it needs.
         """
-        user, bypass = self._login_bypass(connection)
-        declared = self.bootstrap.database_users.get(user)
-        if not bypass or declared is None or declared.access != "bypass":
+        user, bypassrls = self._login_bypassrls(connection)
+        if not bypassrls or user not in self.bootstrap.bypass_users:
             raise ConfigError(
                 f"data migrations run as a declared bypass user; {user!r} is not one: "
                 'connect with the URL of a database user declared with access="bypass"'
