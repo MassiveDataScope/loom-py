@@ -325,7 +325,7 @@ class SchemaReview:
         expected = {
             table.name: probe.expected(table)
             for table in set(declarations.values())
-            if all(scope.column in columns[table.name] for scope in table.scopes)
+            if table.scope_columns <= columns[table.name].keys()
         }
         actual = probe.actual()
         return replace(
@@ -351,6 +351,30 @@ class SchemaReview:
         rows = connection.execute(_TRUNCATE_GUARDED, {"schema": self.bootstrap.schema})
         return frozenset(scoped) - {str(row.relname) for row in rows}
 
+    @property
+    def protected_tables(self) -> frozenset[str]:
+        """The schema's tables that hold row-level security or policies."""
+        return frozenset(
+            str(row.name)
+            for row in self.relations
+            if row.kind in _TABLE_KINDS and (row.has_rls or row.is_forced or row.has_policies)
+        )
+
+    def drifted_tables(self) -> frozenset[str]:
+        """The tables whose protection differs from what their models declare; only at head."""
+        findings = self._row_security() + self._protection_findings()
+        return frozenset(finding.table for finding in findings if finding.table is not None)
+
+    def _protection_findings(self) -> list[Finding]:
+        """What the tables' protection lacks or exceeds, beyond row-level security itself."""
+        return (
+            self._scope_columns()
+            + self._policy_drift()
+            + self._truncate_triggers()
+            + self._undeclared_protection()
+            + self.privileges.group_findings(self.scoped)
+        )
+
     def findings(self) -> list[Finding]:
         """Every difference found; the model rules only at head."""
         findings = (
@@ -366,13 +390,9 @@ class SchemaReview:
             return findings
         return (
             findings
-            + self._scope_columns()
-            + self._policy_drift()
-            + self._truncate_triggers()
+            + self._protection_findings()
             + self._boundary_indexes()
             + self._foreign_key_boundaries()
-            + self._undeclared_protection()
-            + self.privileges.group_findings(self.scoped)
             + self.privileges.undeclared_findings(self.scoped)
         )
 
@@ -448,6 +468,7 @@ class SchemaReview:
 
     def _row_security(self) -> list[Finding]:
         """Forced row-level security wherever there is any of it, or the models require it."""
+        required = self.protected_tables | self.scoped.names
         return [
             Finding(
                 str(row.name),
@@ -457,12 +478,7 @@ class SchemaReview:
             )
             for row in self.relations
             if row.kind in _TABLE_KINDS
-            and (
-                row.has_rls
-                or row.is_forced
-                or row.has_policies
-                or str(row.name) in self.scoped.names
-            )
+            and str(row.name) in required
             and not (row.has_rls and row.is_forced)
         ]
 
@@ -624,6 +640,7 @@ class SchemaReview:
         return self.columns[table.name].get(column)
 
     def _undeclared_protection(self) -> list[Finding]:
+        undeclared = self.protected_tables - self.scoped.names
         return [
             Finding(
                 str(row.name),
@@ -632,7 +649,5 @@ class SchemaReview:
                 "row-level security or policies",
             )
             for row in self.relations
-            if row.kind in _TABLE_KINDS
-            and str(row.name) not in self.scoped.names
-            and (row.has_rls or row.is_forced or row.has_policies)
+            if str(row.name) in undeclared
         ]

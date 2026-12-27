@@ -252,7 +252,7 @@ class StructureLine(RevisionLine):
                 "target_metadata": self.store.metadata,
                 "compare_type": True,
                 "include_object": self.include_object,
-                "process_revision_directives": ScopeProtectionRewriter(self.store),
+                "process_revision_directives": self._revision_rewriter(),
                 "on_version_apply": partial(self.close_revision, protection, session, started),
                 **protection.operation_options(),
             }
@@ -292,6 +292,15 @@ class StructureLine(RevisionLine):
         """
         deletes_version_rows = context.get_context().purge
         return nullcontext() if deletes_version_rows else session.reviewed_commits()
+
+    def _revision_rewriter(self) -> ScopeProtectionRewriter | None:
+        """What protects a generated revision; none when ``check`` reviews an owner's schema.
+
+        Its operations would replace the review's findings, which say what differs.
+        """
+        if self.read_only and self.store.is_protected_by_owner:
+            return None
+        return ScopeProtectionRewriter(self.store)
 
     def _starting_tables(
         self, protection: SchemaProtection, connection: Connection

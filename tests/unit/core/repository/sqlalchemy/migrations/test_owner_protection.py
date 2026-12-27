@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import replace
 
 import pytest
@@ -23,15 +23,12 @@ from loom.stores.sqlalchemy.migrations.operations import (
     ProtectScopedTableOp,
     UnprotectScopedTableOp,
 )
+from loom.stores.sqlalchemy.migrations.owner_revision import OwnerRevision
 from loom.stores.sqlalchemy.rls.owner_protection import OwnerProtection
 from loom.stores.sqlalchemy.rls.schema_guard import GuardPurpose, SchemaGuard
 from loom.stores.sqlalchemy.schema import compile_all, scoped_tables
 from loom.stores.sqlalchemy.scoped_ddl import OWNER_OPTION
 from loom.testing import make
-
-Rewrite = Callable[
-    [Sequence[ops.MigrateOperation], Sequence[ops.MigrateOperation]], ops.MigrationScript
-]
 
 
 class Ledger(BaseModel, RowScoped):
@@ -69,39 +66,55 @@ class _Operations:
         return None
 
 
-@pytest.mark.parametrize("rewrite", ["owner_hook_store"], indirect=True)
+@pytest.fixture
+def revision(owner_hook_store: StoreSchema) -> OwnerRevision:
+    """A revision over a database that protects ``notes`` as its model declares."""
+    return OwnerRevision(owner_hook_store, protected=frozenset({"notes"}), drifted=frozenset())
+
+
 class TestRevisionsWithoutAGuard:
     def test_a_scoped_table_is_protected_without_a_hatch_and_dropped_as_it_is(
-        self, owner_hook_store: StoreSchema, rewrite: Rewrite
+        self, revision: OwnerRevision
     ) -> None:
-        table = owner_hook_store.metadata.tables["notes"]
+        table = revision.store.metadata.tables["notes"]
+        drop = ops.DropTableOp.from_table(table)
 
-        script = rewrite([ops.CreateTableOp.from_table(table)], [ops.DropTableOp.from_table(table)])
+        created, protect = revision.upgrade([ops.CreateTableOp.from_table(table)])
 
-        assert [type(op) for op in script.upgrade_ops.ops] == [
-            ops.CreateTableOp,
-            ProtectScopedTableOp,
-        ]
-        assert [type(op) for op in script.downgrade_ops.ops] == [ops.DropTableOp]
-        protect = script.upgrade_ops.ops[-1]
+        assert isinstance(created, ops.CreateTableOp)
         assert isinstance(protect, ProtectScopedTableOp)
         assert protect.scopes == [
             {"col": "key", "scope": "holder", "on": "both", "boundary": True},
             {"col": "editor", "scope": "editor", "on": "write", "boundary": False},
         ]
+        assert revision.downgrade([drop]) == [drop]
 
-    def test_a_scope_column_change_reprotects_without_a_hatch(self, rewrite: Rewrite) -> None:
-        change = ops.ModifyTableOps("notes", [ops.DropColumnOp("notes", "editor")])
+    @pytest.mark.parametrize(
+        "change",
+        [
+            ops.DropColumnOp("notes", "editor"),
+            ops.AddColumnOp("notes", Column("editor", Integer())),
+            ops.CreateForeignKeyOp("fk_kind", "notes", "kinds", ["id"], ["id"]),
+            ops.CreateForeignKeyOp("fk_note", "kinds", "notes", ["id"], ["id"]),
+        ],
+        ids=["scope-dropped", "scope-added", "key-from-it", "key-to-it"],
+    )
+    def test_a_change_the_protection_blocks_runs_without_it(
+        self, revision: OwnerRevision, change: ops.MigrateOperation
+    ) -> None:
+        modified = ops.ModifyTableOps("notes", [change])
 
-        added = ops.AddColumnOp("notes", Column("editor", Integer()))
+        lifted, kept, protect = revision.upgrade([modified])
 
-        script = rewrite([change], [ops.ModifyTableOps("notes", [added])])
+        assert isinstance(lifted, UnprotectScopedTableOp)
+        assert kept is modified
+        assert isinstance(protect, ProtectScopedTableOp)
 
-        assert [type(op) for op in script.upgrade_ops.ops] == [
-            UnprotectScopedTableOp,
-            ops.ModifyTableOps,
-            ProtectScopedTableOp,
-        ]
+    def test_dropping_a_foreign_key_keeps_the_protection(self, revision: OwnerRevision) -> None:
+        drop = ops.DropConstraintOp("fk_kind", "notes", type_="foreignkey")
+        modified = ops.ModifyTableOps("notes", [drop])
+
+        assert revision.downgrade([modified]) == [modified]
 
 
 class TestRefusals:

@@ -7,7 +7,6 @@ from collections.abc import Awaitable, Callable, Mapping
 
 import pytest
 from alembic import command
-from alembic.config import Config
 from sqlalchemy.exc import DBAPIError
 
 from loom.core.config import ConfigError
@@ -21,6 +20,8 @@ from tests.integration.rls.plain.conftest import (
     TICKETS_TEAM,
     AccountingConfig,
     AsAgent,
+    ConfigOf,
+    Generated,
     Migrate,
     Provision,
     Serve,
@@ -73,20 +74,6 @@ def select_policy(books: MigratedSchema) -> Callable[[], Awaitable[object]]:
         )
 
     return read
-
-
-@pytest.fixture
-def config_of(accounting_config: AccountingConfig) -> Callable[[MigratedSchema, str], Config]:
-    """The Alembic config of a migrated schema as the application reads it with other models."""
-
-    def configured(books: MigratedSchema, package: str) -> Config:
-        database = books.reviewed.database
-        config = books.trees.config(books.trees.structural, database.migrator)
-        application = StoreSchema.from_config(str(accounting_config(database, package)))
-        config.attributes["loom.store_schema"] = application
-        return config
-
-    return configured
 
 
 class TestScopes:
@@ -329,17 +316,23 @@ class TestProtectionAcrossRevisions:
 
 
 class TestModelChanges:
-    async def test_check_reports_a_column_that_became_a_scope(
-        self, migrate: Migrate, config_of: Callable[[MigratedSchema, str], Config]
+    async def test_check_reports_a_column_that_became_a_scope_and_autogenerate_protects_it(
+        self, migrate: Migrate, config_of: ConfigOf
     ) -> None:
         books = await migrate(TICKETS_PLAIN)
         config = config_of(books, TICKETS_TEAM)
 
         with pytest.raises(ConfigError, match="table tickets, check table.policies"):
             await asyncio.to_thread(config.attributes["loom.store_schema"].check, config)
+        revision = await Generated(books, config).generate_next()
+
+        assert revision.operations("upgrade") == [
+            "unprotect_scoped_table",
+            "protect_scoped_table",
+        ]
 
     async def test_a_dropped_scope_column_is_migrated_by_the_generated_revision(
-        self, migrate: Migrate, config_of: Callable[[MigratedSchema, str], Config]
+        self, migrate: Migrate, config_of: ConfigOf
     ) -> None:
         books = await migrate(TICKETS_TEAM)
         config = config_of(books, TICKETS_COMPANY)
