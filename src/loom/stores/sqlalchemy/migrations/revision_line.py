@@ -263,11 +263,12 @@ class StructureLine(RevisionLine):
     ) -> Generator[None]:
         """Prepare the version tables, run the block, then close the run.
 
-        The protection's closing work (the guard's reconciliation and assertion)
-        runs in a transaction of its own, and only when the block raised nothing. A
-        read-only run does neither. That transaction also reviews the schema
-        when the command moves the database and leaves it at head: not for
-        ``revision``, whose models may be ahead of the database.
+        The protection's closing work (the guard's reconciliation and assertion, or
+        the owner's grants to the all-rows users) runs in a transaction of its own,
+        and only when the block raised nothing. A read-only run does neither. That
+        transaction also reviews the schema when the command moves the database and
+        leaves it at head: not for ``revision``, whose models may be ahead of the
+        database.
 
         Raises:
             ConfigError: When the schema differs from what the models declare.
@@ -279,10 +280,9 @@ class StructureLine(RevisionLine):
         protection.prepare_run(connection)
         yield
         with session.own_transaction():
-            protection.close_run(connection)
-            if "destination_rev" in context.get_context().opts and self._is_at_head(
-                context.get_context().get_current_heads()
-            ):
+            is_moving = "destination_rev" in context.get_context().opts
+            protection.close_run(connection, is_moving=is_moving)
+            if is_moving and self._is_at_head(context.get_context().get_current_heads()):
                 SchemaReview.read(connection, self.store).require_clean()
 
     def _commit_rule(self, session: MigrationSession) -> AbstractContextManager[None]:
@@ -370,9 +370,9 @@ class StructureLine(RevisionLine):
 
 @dataclass(frozen=True, slots=True)
 class DataLine(RevisionLine):
-    """Row changes, run as a declared bypass user once the structure line is at head.
+    """Row changes, run as a declared user that reaches every row, once structure is at head.
 
-    A store without a guard has no bypass user, so it takes no data revisions.
+    That is a ``bypass`` user with a guard, and a ``write_all`` user without one.
     """
 
     revision_marking: ClassVar[_RevisionMarking] = _RevisionMarking(
@@ -386,7 +386,7 @@ class DataLine(RevisionLine):
         return self._names.data_version_table
 
     def _require_login(self, protection: SchemaProtection, connection: Connection) -> None:
-        protection.require_bypass(connection)
+        protection.require_data_user(connection)
 
     @contextmanager
     def _configure_options(

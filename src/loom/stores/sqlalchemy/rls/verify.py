@@ -274,7 +274,13 @@ class _RoleMemberships:
 
     def _access_memberships(self) -> list[Finding]:
         readers, writers = self.bootstrap.names.readers, self.bootstrap.names.writers
-        by_access = {"read": {readers}, "write": {readers, writers}, "bypass": set()}
+        by_access = {
+            "read": {readers},
+            "write": {readers, writers},
+            "bypass": set(),
+            "read_all": set(),
+            "write_all": set(),
+        }
         findings: list[Finding] = []
         for user, spec in self.bootstrap.database_users.items():
             wanted = by_access[spec.access]
@@ -286,7 +292,9 @@ class _RoleMemberships:
     def _undeclared_members(self) -> list[Finding]:
         groups = {self.bootstrap.names.readers, self.bootstrap.names.writers}
         declared = {
-            user for user, spec in self.bootstrap.database_users.items() if spec.access != "bypass"
+            user
+            for user, spec in self.bootstrap.database_users.items()
+            if spec.access in ("read", "write")
         }
         undeclared = {
             f"{row.member} in {row.role}"

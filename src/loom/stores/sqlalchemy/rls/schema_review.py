@@ -12,7 +12,7 @@ guard each scoped table also needs the trigger that refuses ``TRUNCATE``.
 from __future__ import annotations
 
 from collections.abc import Collection, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Final
 
 from sqlalchemy import Connection, text
@@ -153,7 +153,12 @@ PROBE_CHECKS: Final = (
     "WHERE conrelid = to_regclass('pg_temp.loom_policy_probe') AND contype = 'c'"
 )
 
+ROLE_BYPASS: Final = (
+    "SELECT rolname, rolbypassrls FROM pg_roles WHERE rolname = ANY(CAST(:names AS text[]))"
+)
+
 _SCHEMA_OWNER: Final = text(SCHEMA_OWNER)
+_ROLE_BYPASS: Final = text(ROLE_BYPASS)
 _RELATIONS: Final = text(RELATIONS)
 _COLUMNS: Final = text(COLUMNS)
 _UNIQUE_INDEXES: Final = text(UNIQUE_INDEXES)
@@ -255,6 +260,8 @@ class SchemaReview:
             their ``TRUNCATE`` trigger. Empty before head and on a guard's.
         global_models: The unscoped models whose table the database holds. Empty
             before head and on a guard's.
+        user_bypass: Whether each declared database user's role has ``BYPASSRLS``;
+            a role that does not exist is left out. Empty on a guard's.
         at_head: Whether the database holds every revision, so the models apply.
     """
 
@@ -273,6 +280,13 @@ class SchemaReview:
     at_head: bool
     truncatable: frozenset[str] = frozenset()
     global_models: tuple[type, ...] = ()
+    user_bypass: Mapping[str, bool] = field(default_factory=dict)
+
+    @staticmethod
+    def read_bypass(connection: Connection, roles: Collection[str]) -> Mapping[str, bool]:
+        """Whether each of ``roles`` that exists has ``BYPASSRLS``."""
+        rows = connection.execute(_ROLE_BYPASS, {"names": list(roles)})
+        return {str(row.rolname): bool(row.rolbypassrls) for row in rows}
 
     @classmethod
     def read(
@@ -315,6 +329,11 @@ class SchemaReview:
             foreign_keys=(),
             privileges=SchemaPrivileges({}, bootstrap),
             at_head=at_head,
+            user_bypass=(
+                {}
+                if bootstrap.is_guarded
+                else cls.read_bypass(connection, bootstrap.database_users)
+            ),
         )
         return catalogue._with_models(connection, store) if at_head else catalogue
 
@@ -407,6 +426,7 @@ class SchemaReview:
             + self._partitions_elsewhere()
             + self._role_memberships()
             + self._published_views()
+            + self._user_attributes()
         )
         if not self.at_head:
             return findings
@@ -416,6 +436,9 @@ class SchemaReview:
             + self._boundary_indexes()
             + self._foreign_key_boundaries()
             + self.privileges.undeclared_findings(self.scoped)
+            + self.privileges.all_rows_findings(
+                {str(row.name): str(row.kind) for row in self.relations}
+            )
         )
 
     def require_clean(self) -> None:
@@ -551,6 +574,22 @@ class SchemaReview:
                 reason = "it stores rows outside row-level security"
                 found = f"materialized view owned by {row.role}"
             findings.append(Finding(str(row.name), check, f"{rule}: {reason}", found))
+        return findings
+
+    def _user_attributes(self) -> list[Finding]:
+        """Without a guard, the all-rows users have ``BYPASSRLS`` and no other declared user."""
+        if self.bootstrap.is_guarded:
+            return []
+        findings: list[Finding] = []
+        for user, spec in self.bootstrap.database_users.items():
+            held = self.user_bypass.get(user)
+            if bool(held) == spec.reaches_all_rows:
+                continue
+            wanted = "BYPASSRLS" if spec.reaches_all_rows else "NOBYPASSRLS"
+            found = {True: "BYPASSRLS", False: "NOBYPASSRLS", None: "no such role"}[held]
+            findings.append(
+                Finding(None, "user.bypassrls", f"{user}: {wanted}", f"{user}: {found}")
+            )
         return findings
 
     def _scope_columns(self) -> list[Finding]:

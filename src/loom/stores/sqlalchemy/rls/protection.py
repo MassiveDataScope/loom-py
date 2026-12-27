@@ -29,7 +29,9 @@ PRESENT_TABLES: Final = (
     "WHERE n.nspname = :schema AND c.relkind IN ('r', 'p') "
     "AND c.relname = ANY(CAST(:names AS text[]))"
 )
+BYPASS_SELF: Final = "SELECT current_user, rolbypassrls FROM pg_roles WHERE rolname = current_user"
 _PRESENT_TABLES: Final = text(PRESENT_TABLES)
+_BYPASS_SELF: Final = text(BYPASS_SELF)
 _LANDING: Final = text(LANDING)
 _LOCK_TIMEOUT: Final = text(LOCK_TIMEOUT)
 _SCHEMA_LOCK: Final = text(SCHEMA_LOCK)
@@ -91,6 +93,11 @@ class SchemaProtection(ABC):
         user, landed = connection.execute(_LANDING).one()
         return user, landed
 
+    def _login_bypass(self, connection: Connection) -> tuple[str, bool]:
+        """The connection's current user and whether it has ``BYPASSRLS``."""
+        user, bypass = connection.execute(_BYPASS_SELF).one()
+        return str(user), bool(bypass)
+
     @abstractmethod
     def require_migrator(self, connection: Connection) -> None:
         """Refuse a connection that does not act as the owner inside the schema.
@@ -100,7 +107,7 @@ class SchemaProtection(ABC):
         """
 
     @abstractmethod
-    def require_bypass(self, connection: Connection) -> None:
+    def require_data_user(self, connection: Connection) -> None:
         """Refuse a data run whose user may not read and write across boundaries.
 
         Raises:
@@ -119,8 +126,12 @@ class SchemaProtection(ABC):
         """
 
     @abstractmethod
-    def close_run(self, connection: Connection) -> None:
-        """Do the protection's work after the last revision of a structural run."""
+    def close_run(self, connection: Connection, *, is_moving: bool) -> None:
+        """Do the protection's work after the last revision of a structural run.
+
+        ``is_moving`` says the command moves the database, as ``upgrade`` does and
+        ``revision`` does not.
+        """
 
     @abstractmethod
     def operation_options(self) -> Mapping[str, Any]:
