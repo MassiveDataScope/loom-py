@@ -232,6 +232,70 @@ Not available without a guard, and refused with an error that names it: audited 
 range-partitioned models, `elevable=True` scopes, users with `access: bypass`, data
 migrations, and `loom schema bootstrap`.
 
+#### Protect a table that already holds data
+
+Change the model and run `alembic revision --autogenerate`. On a store without a guard loom
+reads the database and compares its protection with your models. The revision it writes then has
+this shape:
+
+1. `op.unprotect_scoped_table` for each affected table that is protected now.
+2. Alembic's own operations, in Alembic's order.
+3. `op.protect_scoped_table` for each affected or created table the models declare scoped.
+4. `op.grant_table` for each affected table the models now declare unscoped.
+
+A table is affected when its protection differs from its model, when a scope column changes, or
+when a new foreign key points from or to it and it is protected. A column that already exists and
+becomes a scope needs no edit.
+
+loom does not know which company each old row belongs to. You write that in the revision, in this
+order: add the column as nullable, `UPDATE` the rows, set `NOT NULL`, put the company in the
+primary key and in every unique index, then create foreign keys. loom's protect stays last.
+Alembic does not detect a primary key change, so you write it too. `protect_scoped_table` refuses
+a unique index without the boundary column.
+
+Here a global `tickets` table becomes scoped by `company`. The lines between the comments are
+yours. The generated `add_column` had `nullable=False`:
+
+```python
+def upgrade() -> None:
+    op.add_column('tickets', sa.Column('company', sa.Text(), autoincrement=False, nullable=True))
+    # written by hand
+    op.execute("UPDATE tickets SET company = CASE WHEN id < 3 THEN 'acme' ELSE 'globex' END")
+    op.alter_column('tickets', 'company', nullable=False)
+    op.drop_constraint('tickets_pkey', 'tickets', type_='primary')
+    op.create_primary_key('tickets_pkey', 'tickets', ['company', 'id'])
+    # end of the hand-written lines
+    op.protect_scoped_table('tickets', [{'col': 'company', 'scope': 'company', 'on': 'both', 'boundary': True}], ['SELECT', 'INSERT', 'UPDATE', 'DELETE'])
+```
+
+If you forget the `UPDATE`, `SET NOT NULL` fails and the table stays as it was. If the table was
+already protected, the revision starts with `op.unprotect_scoped_table`, so the `UPDATE` works
+there too.
+
+**A new foreign key.** Postgres checks the existing rows with a query, and a migration refuses a
+query that row-level security would filter. So loom lifts the protection of both ends around the
+key. The generated revision needs no edit:
+
+```python
+def upgrade() -> None:
+    op.unprotect_scoped_table('drafts')
+    op.unprotect_scoped_table('invoices')
+    op.create_foreign_key(None, 'drafts', 'invoices', ['company', 'id'], ['company', 'id'])
+    op.protect_scoped_table('drafts', [{'col': 'company', 'scope': 'company', 'on': 'both', 'boundary': True}], ['SELECT', 'INSERT', 'UPDATE', 'DELETE'])
+    op.protect_scoped_table('invoices', [{'col': 'company', 'scope': 'company', 'on': 'both', 'boundary': True}], ['SELECT', 'INSERT', 'UPDATE', 'DELETE'])
+```
+
+A row that breaks the key still makes the upgrade fail.
+
+**A model that stops being scoped.** The revision unprotects the table and grants it as an
+unscoped one, so every user of the application then sees every row: read it before you run it. If
+it also drops the company column, Postgres drops the primary key that includes it. Write the new
+key in the revision.
+
+A downgrade unprotects and then stops on a `NotImplementedError`. Replace it with the protect, or
+the grant, of the revision you go back to. loom never lifts the protection of a table that no
+model declares. `check` reports it.
+
 ### Marking a model
 
 Mix {class}`~loom.core.model.RowScoped` into the model and name a scope on each scoping

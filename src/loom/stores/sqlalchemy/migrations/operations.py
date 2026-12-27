@@ -345,16 +345,26 @@ class DropPartitionsOp(GuardOperation):
 
 
 class HandWrittenProtectOp(MigrateOperation):
-    """Stop a downgrade where only the developer knows the scopes of the target revision."""
+    """Stop a downgrade where only the developer knows the scopes of the target revision.
 
-    def __init__(self, table: str):
+    With ``or_grant`` the target revision may also have held the table unscoped.
+    """
+
+    def __init__(self, table: str, *, or_grant: bool = False):
         self.table = table
+        self.or_grant = or_grant
 
     def message(self) -> str:
-        return (
+        message = (
             f"the downgrade of {self.table!r} must re-protect it with the scopes of the target "
             f"revision: replace this line with op.protect_scoped_table({self.table!r}, "
             "<scopes>, <privileges>) written by hand"
+        )
+        if not self.or_grant:
+            return message
+        return (
+            f"{message}, or with op.grant_table({self.table!r}, <readers>, <writers>) "
+            "when that revision held it unscoped"
         )
 
     def to_diff_tuple(self) -> tuple[str, str]:

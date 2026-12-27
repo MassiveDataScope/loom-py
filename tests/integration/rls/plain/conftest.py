@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import secrets
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
@@ -12,6 +13,8 @@ from typing import Any, Protocol
 import pytest
 import yaml
 from alembic import command
+from alembic.config import Config
+from alembic.script import ScriptDirectory
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -25,7 +28,9 @@ from loom.testing import make
 from tests.integration.rls.apps import (
     accounting,
     accounting_drafts,
+    linked_drafts,
     tickets_company,
+    tickets_open,
     tickets_plain,
     tickets_team,
 )
@@ -40,6 +45,8 @@ from tests.integration.rls.test_two_stores import BACKEND_PID, Store, _active
 
 APP = accounting.__name__
 DRAFTS = accounting_drafts.__name__
+LINKED_DRAFTS = linked_drafts.__name__
+TICKETS_OPEN = tickets_open.__name__
 TICKETS_PLAIN = tickets_plain.__name__
 TICKETS_TEAM = tickets_team.__name__
 TICKETS_COMPANY = tickets_company.__name__
@@ -168,26 +175,109 @@ async def books(migrate: Migrate) -> MigratedSchema:
     return await migrate()
 
 
-AsAgent = Callable[[str, Mapping[str, str]], Awaitable[set[Any]]]
-"""Run one statement as the write user under ``loom.scope.*`` settings; its first column."""
+class ConfigOf(Protocol):
+    """The Alembic config of a migrated schema as the application reads it with other models."""
+
+    def __call__(self, books: MigratedSchema, *packages: str) -> Config: ...
 
 
 @pytest.fixture
-def as_agent(books: MigratedSchema) -> AsAgent:
-    async def run(statement: str, scopes: Mapping[str, str]) -> set[Any]:
-        engine = create_async_engine(books.reviewed.database.write, poolclass=NullPool)
-        try:
-            async with engine.begin() as connection:
-                for name, value in scopes.items():
-                    await connection.execute(
-                        text("SELECT set_config(:name, :value, true)"),
-                        {"name": f"loom.scope.{name}", "value": value},
-                    )
-                return set((await connection.execute(text(statement))).scalars())
-        finally:
-            await engine.dispose()
+def config_of(accounting_config: AccountingConfig) -> ConfigOf:
+    def configured(books: MigratedSchema, *packages: str) -> Config:
+        database = books.reviewed.database
+        config = books.trees.config(books.trees.structural, database.migrator)
+        application = StoreSchema.from_config(str(accounting_config(database, *packages)))
+        config.attributes["loom.store_schema"] = application
+        return config
 
-    return run
+    return configured
+
+
+@dataclass(frozen=True)
+class Generated:
+    """The revision autogenerate wrote over a migrated schema for other models."""
+
+    books: MigratedSchema
+    config: Config
+
+    @property
+    def path(self) -> Path:
+        """The file of the head revision."""
+        scripts = ScriptDirectory(str(self.books.trees.structural))
+        return Path(scripts.get_revision("head").path)
+
+    def body(self, function: str) -> list[str]:
+        """The statements of the revision's ``upgrade`` or ``downgrade``, one string each."""
+        module = ast.parse(self.path.read_text())
+        (found,) = (
+            node
+            for node in module.body
+            if isinstance(node, ast.FunctionDef) and node.name == function
+        )
+        return [ast.unparse(statement) for statement in found.body]
+
+    def edit(self, generated: str, written: str) -> None:
+        """Replace the ``generated`` line with what a developer writes."""
+        source = self.path.read_text()
+        assert generated in source
+        self.path.write_text(source.replace(generated, written))
+
+    async def upgrade(self) -> None:
+        await asyncio.to_thread(command.upgrade, self.config, "head")
+
+    async def check(self) -> None:
+        await asyncio.to_thread(self.config.attributes["loom.store_schema"].check, self.config)
+
+    async def again(self) -> Generated:
+        """Autogenerate one more revision for the same models."""
+        await asyncio.to_thread(command.revision, self.config, "next", autogenerate=True)
+        return self
+
+
+class Autogenerate(Protocol):
+    """Autogenerate the revision that takes ``books`` to the models of ``packages``."""
+
+    async def __call__(self, books: MigratedSchema, *packages: str) -> Generated: ...
+
+
+@pytest.fixture
+def autogenerate(config_of: ConfigOf) -> Autogenerate:
+    async def generated(books: MigratedSchema, *packages: str) -> Generated:
+        return await Generated(books, config_of(books, *packages)).again()
+
+    return generated
+
+
+AsAgent = Callable[[str, Mapping[str, str]], Awaitable[set[Any]]]
+"""Run one statement as the write user under ``loom.scope.*`` settings; its first column."""
+
+AgentOf = Callable[[MigratedSchema], AsAgent]
+
+
+@pytest.fixture
+def agent_of() -> AgentOf:
+    def of(books: MigratedSchema) -> AsAgent:
+        async def run(statement: str, scopes: Mapping[str, str]) -> set[Any]:
+            engine = create_async_engine(books.reviewed.database.write, poolclass=NullPool)
+            try:
+                async with engine.begin() as connection:
+                    for name, value in scopes.items():
+                        await connection.execute(
+                            text("SELECT set_config(:name, :value, true)"),
+                            {"name": f"loom.scope.{name}", "value": value},
+                        )
+                    return set((await connection.execute(text(statement))).scalars())
+            finally:
+                await engine.dispose()
+
+        return run
+
+    return of
+
+
+@pytest.fixture
+def as_agent(books: MigratedSchema, agent_of: AgentOf) -> AsAgent:
+    return agent_of(books)
 
 
 @dataclass(frozen=True)

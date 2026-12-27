@@ -64,6 +64,11 @@ class ScopedTable:
     def boundary(self) -> ScopeColumn:
         return next(scope for scope in self.scopes if scope.is_boundary)
 
+    @property
+    def scope_columns(self) -> frozenset[str]:
+        """The names of the columns that carry a scope."""
+        return frozenset(scope.column for scope in self.scopes)
+
 
 @dataclass(frozen=True, slots=True, eq=False)
 class ScopedTables(Mapping[tuple[str | None, str], ScopedTable]):

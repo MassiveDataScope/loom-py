@@ -19,6 +19,7 @@ from loom.stores.sqlalchemy.alembic import StoreSchema
 from loom.stores.sqlalchemy.migrations.operations import (
     DropPartitionsOp,
     GuardOperation,
+    HandWrittenProtectOp,
     OpenHatchOp,
     ProtectScopedTableOp,
     UnprotectScopedTableOp,
@@ -97,11 +98,39 @@ class TestRevisionsWithoutAGuard:
 
         script = rewrite([change], [ops.ModifyTableOps("notes", [added])])
 
+        assert script.upgrade_ops is not None and script.downgrade_ops is not None
         assert [type(op) for op in script.upgrade_ops.ops] == [
             UnprotectScopedTableOp,
             ops.ModifyTableOps,
             ProtectScopedTableOp,
         ]
+        assert [type(op) for op in script.downgrade_ops.ops] == [
+            UnprotectScopedTableOp,
+            ops.ModifyTableOps,
+            HandWrittenProtectOp,
+        ]
+        stop = script.downgrade_ops.ops[-1]
+        assert isinstance(stop, HandWrittenProtectOp)
+        assert "or with op.grant_table('notes', <readers>, <writers>)" in stop.message()
+
+    def test_a_new_foreign_key_lifts_the_protection_only_where_it_is_validated(
+        self, rewrite: Rewrite
+    ) -> None:
+        added = ops.CreateForeignKeyOp("fk_kind", "notes", "kinds", ["id"], ["id"])
+        create = ops.ModifyTableOps("notes", [added])
+        drop = ops.ModifyTableOps(
+            "notes", [ops.DropConstraintOp("fk_kind", "notes", type_="foreignkey")]
+        )
+
+        script = rewrite([create], [drop])
+
+        assert script.upgrade_ops is not None and script.downgrade_ops is not None
+        assert [type(op) for op in script.upgrade_ops.ops] == [
+            UnprotectScopedTableOp,
+            ops.ModifyTableOps,
+            ProtectScopedTableOp,
+        ]
+        assert script.downgrade_ops.ops == [drop]
 
 
 class TestRefusals:
