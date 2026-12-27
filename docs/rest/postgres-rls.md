@@ -218,6 +218,10 @@ administrator's URL in `LOOM_SUPERUSER_URL`:
 | without `rds_iam` | log in with a password | `LOOM_DB_PASSWORD_<USER>` for the migrator and each user with a login; loom generates and stores none |
 | with `rds_iam` | are members of the `rds_iam` role, which the server must have | none: nothing to set, and no password in the URL either |
 
+Changing the method and running it again converts the declared logins: with `rds_iam` their
+passwords are cleared; without it they are taken out of `rds_iam`. If a membership in `rds_iam`
+cannot be removed, the command refuses and changes nothing.
+
 ```bash
 export LOOM_SUPERUSER_URL=postgresql+asyncpg://postgres@localhost/app   # and the passwords, if any
 loom schema bootstrap
@@ -868,7 +872,7 @@ schema followed by the guard, and that of every login user to the application sc
 It refuses a role name with a `pg_` or `rds_` prefix.
 
 
-### The bootstrap
+### The guard's bootstrap
 
 {meth}`~loom.stores.sqlalchemy.rls.GuardBootstrap.apply` prepares one application
 schema in one transaction, with a superuser URL: the guard, the users and groups, the
@@ -960,7 +964,10 @@ What it guarantees:
   another digest, raises `ConfigError`: upgrade loom first.
 - Revoking `PUBLIC`'s privileges on schema `public` is opt-in, because that schema
   belongs to the whole database: `revoke_public` defaults to `False`, and with `True`
-  the bootstrap revokes `ALL` on schema `public` from `PUBLIC`.
+  the bootstrap revokes `ALL` on schema `public` from `PUBLIC`. Without a guard, whoever runs
+  it needs to own `public` or act as its owner; otherwise Postgres may revoke nothing.
+- With the store's `hide_parameters: false`, password verifiers, never passwords, can appear in
+  the client's logs and error messages.
 - `scram_iterations` is the PBKDF2 iteration count of every verifier. It defaults to
   `4096`, Postgres' own default, and a lower value raises `ConfigError`.
 - When the structural version table already exists, each bypass user is left with
@@ -1992,7 +1999,7 @@ unmarked table pays nothing.
   password that SASLprep would change may not authenticate. Use ASCII passwords, which
   SASLprep leaves unchanged, or leave the user out of `passwords` and set a verifier you
   computed yourself. The iteration count is `scram_iterations` (see
-  [The bootstrap](#the-bootstrap)).
+  [The guard's bootstrap](#the-guards-bootstrap)).
 - **Removed users.** Removing a user from `database_users` revokes what it held but
   leaves its role in place; see
   [Adding users and upgrading loom](#adding-users-and-upgrading-loom).

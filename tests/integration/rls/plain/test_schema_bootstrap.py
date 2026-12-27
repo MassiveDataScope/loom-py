@@ -24,7 +24,7 @@ from loom.core.stores.database import DatabaseConfig
 from loom.stores.sqlalchemy.alembic import StoreSchema
 from loom.stores.sqlalchemy.engine import StoreEngine
 from loom.stores.sqlalchemy.rls import SchemaBootstrap
-from loom.stores.sqlalchemy.rls.administration import QUIET_LOGS
+from loom.stores.sqlalchemy.rls.administration import ISOLATED_PATH, QUIET_LOGS
 from loom.testing import make
 from tests.integration.rls.conftest import MigratedSchema, ScopedDatabase, UserConnection
 from tests.integration.rls.plain.conftest import AccountingConfig, Provision, Serve
@@ -55,6 +55,10 @@ _CAN_ACT_AS = (
 )
 
 
+_WITHOUT_PASSWORD = (
+    "SELECT rolname::text FROM pg_authid WHERE starts_with(rolname, :schema) "
+    "AND rolcanlogin AND rolpassword IS NULL ORDER BY 1"
+)
 _SERVER_VERSION = "SELECT current_setting('server_version_num')::int"
 
 
@@ -146,8 +150,8 @@ async def server(pg_admin_uri: str) -> AsyncIterator[UserConnection]:
 
 
 @pytest.fixture
-def token_login(product: Product, database_uri: str, monkeypatch: pytest.MonkeyPatch) -> Product:
-    """The product declaring ``rds_iam``; the server's password stands for the signed token."""
+def token_signer(database_uri: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The server's password stands for the signed token, without TLS."""
     token = make_url(database_uri).password
     monkeypatch.setattr(
         StoreEngine,
@@ -156,6 +160,13 @@ def token_login(product: Product, database_uri: str, monkeypatch: pytest.MonkeyP
             {} if engine.database.rds_iam is None else {"password": token, "ssl": False}
         ),
     )
+
+
+@pytest.fixture
+def token_login(
+    product: Product, token_signer: None, database_uri: str, monkeypatch: pytest.MonkeyPatch
+) -> Product:
+    """The product declaring ``rds_iam``."""
     monkeypatch.setenv("LOOM_SUPERUSER_URL", _without_password(database_uri))
     for suffix in _SUFFIXES:
         monkeypatch.delenv(f"LOOM_DB_PASSWORD_{product.database.schema}_{suffix}".upper())
@@ -178,6 +189,9 @@ async def administrator(
         f'GRANT CREATE ON DATABASE "{url.database}" TO {admin}',
         f"GRANT rds_iam TO {admin} WITH ADMIN OPTION",
     )
+    superuser = make(UserConnection, url=database_uri)
+    if await superuser.scalar(_SERVER_VERSION) >= 160000:
+        await superuser.execute(f"ALTER ROLE {admin} SET createrole_self_grant = 'set, inherit'")
     login = url.set(username=admin).render_as_string(hide_password=False)
     monkeypatch.setenv("LOOM_SUPERUSER_URL", _without_password(login))
     return admin
@@ -210,8 +224,13 @@ class TestSchemaBootstrap:
         await product.database.superuser_user.execute(
             f"CREATE ROLE {s}_warden",
             f"GRANT {s}_writers TO {s}_warden WITH ADMIN OPTION",
+            f"REVOKE {s}_writers FROM {s}_rw",
             f"GRANT {s}_writers TO {s}_rw GRANTED BY {s}_warden",
         )
+        kept = (f"{s}_warden in {s}_writers",)
+        if await product.database.superuser_user.scalar(_SERVER_VERSION) < 160000:
+            await product.database.superuser_user.execute(f"DROP ROLE {s}_warden")
+            kept = ()
 
         users = {"ro": "read", "rw": "read", "new": "write", "nightly": "read_all"}
         assert (await product.run("bootstrap", users))[0] == 0
@@ -223,7 +242,7 @@ class TestSchemaBootstrap:
             f"{s}_new in {s}_writers",
             f"{s}_ro in {s}_readers",
             f"{s}_rw in {s}_readers",
-            f"{s}_warden in {s}_writers",
+            *kept,
         )
         assert await product.login("new").scalar("SELECT current_schema()") == s
         assert await product.login("nightly").scalar(
@@ -252,7 +271,7 @@ class TestSchemaBootstrap:
                 "CREATE ROLE {s}_plain LOGIN PASSWORD '{password}'",
                 None,
                 "plain",
-                "permission denied",
+                "permission denied.+ADMIN OPTION on rds_iam",
             ),
             (
                 "CREATE ROLE {s}_plain LOGIN CREATEROLE PASSWORD '{password}'",
@@ -260,8 +279,9 @@ class TestSchemaBootstrap:
                 "plain",
                 'permission denied to set parameter "log_statement"',
             ),
+            ("SELECT 1", {"rw": "bypass"}, None, 'access: "bypass".+need a guard'),
         ],
-        ids=["attributes", "access-change", "schema-owner", "caller", "no-quiet-logs"],
+        ids=["attributes", "access-change", "schema-owner", "caller", "no-quiet-logs", "bypass"],
     )
     async def test_a_refusal_changes_nothing(
         self,
@@ -296,11 +316,7 @@ class TestSchemaBootstrap:
         assert await token_login.run("bootstrap", users) == (0, "the schema is bootstrapped\n")
 
         superuser = token_login.database.superuser_user
-        without_password = await superuser.scalars(
-            "SELECT rolname::text FROM pg_authid WHERE starts_with(rolname, :schema) "
-            "AND rolcanlogin AND rolpassword IS NULL ORDER BY 1",
-            schema=s,
-        )
+        without_password = await superuser.scalars(_WITHOUT_PASSWORD, schema=s)
         logins = tuple(f"{s}_{suffix}" for suffix in ("migrator", "nightly", "ro", "rw"))
         assert without_password == logins
         memberships = await superuser.scalars(_MEMBERSHIPS, schema=s)
@@ -358,21 +374,67 @@ class TestSchemaBootstrap:
             assert code == 1
             assert "must be superuser to create bypassrls users" in output
 
-    async def test_the_review_accepts_the_membership_in_rds_iam(
-        self, server: UserConnection, product: Product, accounting_config: AccountingConfig
+    async def test_the_logins_follow_the_store_login_method_both_ways(
+        self,
+        server: UserConnection,
+        token_signer: None,
+        product: Product,
+        accounting_config: AccountingConfig,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        s = product.database.schema
         users = {"ro": "read", "rw": "write", "nightly": "read_all"}
+        done = (0, "the schema is bootstrapped\n")
+        superuser = product.database.superuser_user
+        s = product.database.schema
+        logins = tuple(f"{s}_{suffix}" for suffix in ("migrator", "nightly", "ro", "rw"))
+        iam = {f"{login} in rds_iam" for login in logins}
         await server.execute("CREATE ROLE rds_iam")
-        assert (await product.run("bootstrap", users))[0] == 0
-        await product.database.superuser_user.execute(
-            f"GRANT rds_iam TO {s}_migrator, {s}_ro, {s}_rw, {s}_nightly"
-        )
+        assert await product.run("bootstrap", users) == done
         application = StoreSchema.from_config(str(accounting_config(product.database, users=users)))
-
         await application.create_tables(product.database.migrator)
 
+        with monkeypatch.context() as token:
+            token.setenv("LOOM_SUPERUSER_URL", _without_password(product.database.superuser))
+            with_token = replace(product, is_iam=True)
+            assert await with_token.run("bootstrap", users) == done
+            assert await superuser.scalars(_WITHOUT_PASSWORD, schema=s) == logins
+            assert iam <= set(await superuser.scalars(_MEMBERSHIPS, schema=s))
+            assert await with_token.run("verify", users) == (0, "")
+
+        assert await product.run("bootstrap", users) == done
+        assert await superuser.scalars(_WITHOUT_PASSWORD, schema=s) == ()
+        assert not iam & set(await superuser.scalars(_MEMBERSHIPS, schema=s))
+        assert await product.login("nightly").scalar("SELECT 1") == 1
         assert await product.run("verify", users) == (0, "")
+
+    async def test_a_membership_in_rds_iam_it_cannot_remove_changes_nothing(
+        self, server: UserConnection, product: Product
+    ) -> None:
+        s = product.database.schema
+        await server.execute("CREATE ROLE rds_iam")
+        assert (await product.run("bootstrap"))[0] == 0
+        await product.database.superuser_user.execute(f"GRANT rds_iam TO {s}_readers")
+        before = await product.state()
+
+        code, output = await product.run("bootstrap")
+
+        assert code == 1
+        assert "remains a member of rds_iam" in output
+        assert await product.state() == before
+
+    async def test_functions_in_public_are_not_called(self, product: Product) -> None:
+        await product.database.superuser_user.execute(
+            *(
+                f"CREATE FUNCTION public.{signature} RETURNS {result} LANGUAGE plpgsql "
+                "AS $$ BEGIN RAISE EXCEPTION 'shadowed'; END $$"
+                for signature, result in (
+                    ("format(text, text)", "text"),
+                    ("hashtextextended(text, integer)", "bigint"),
+                )
+            )
+        )
+
+        assert await product.run("bootstrap") == (0, "the schema is bootstrapped\n")
 
     async def test_rds_iam_without_its_role_changes_nothing(
         self, server: UserConnection, token_login: Product
@@ -397,7 +459,7 @@ class TestSchemaBootstrap:
         finally:
             event.remove(Engine, "before_cursor_execute", record)
 
-        assert sent[0][0] == QUIET_LOGS
+        assert [statement for statement, _ in sent[:2]] == [ISOLATED_PATH, QUIET_LOGS]
         assert any("SCRAM-SHA-256$" in parameters for _, parameters in sent)
         assert product.password not in repr(sent)
 

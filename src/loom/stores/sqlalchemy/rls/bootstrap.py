@@ -97,7 +97,8 @@ class GuardBootstrap:
         try:
             await driver.execute(CREATE_GUARD, self.config.require_guard(), MIN_SERVER_VERSION_NUM)
         except Exception as exc:
-            if _is_event_trigger_privilege_error(exc):
+            is_privilege = getattr(exc, "sqlstate", "") == "42501"
+            if is_privilege and "event trigger" in str(exc).lower():
                 raise ConfigError(
                     f"bootstrap of {self.config.schema} needs superuser or rds_superuser: {exc}"
                 ) from exc
@@ -123,7 +124,3 @@ class GuardBootstrap:
         if problems:
             details = "; ".join(f"{p.check} {p.subject}: {p.actual}" for p in problems)
             raise ConfigError(f"the guard {guard} differs from the released one: {details}")
-
-
-def _is_event_trigger_privilege_error(exc: Exception) -> bool:
-    return "event trigger" in str(exc).lower() and getattr(exc, "sqlstate", "") == "42501"

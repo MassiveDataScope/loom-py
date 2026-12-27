@@ -3,16 +3,15 @@
 It prepares a Postgres for ``upgrade head``; the migration creates the tables and
 grants on them. The logins follow the store's login method: with ``rds_iam`` they
 are members of the ``rds_iam`` role and have no password, else they take the
-given passwords. No SQL is built from the product's declaration:
-every name reaches Postgres inside a bound JSON document that ``format('%I')``
+given passwords and are not members of it. No SQL is built from the product's
+declaration: every name reaches Postgres inside a bound JSON document that ``format('%I')``
 quotes.
 """
 
 from __future__ import annotations
 
 import json
-import os
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import KW_ONLY, asdict, dataclass
 from typing import Any, Final
 
@@ -30,20 +29,17 @@ from loom.stores.sqlalchemy.scoped_ddl import DEFAULT_LOCK_TIMEOUT
 
 _INSUFFICIENT_PRIVILEGE: Final = "42501"
 _IAM_ROLE: Final = "rds_iam"
-_ROLE_EXISTS_SQL: Final = "SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :role)"
-_ROLE_EXISTS: Final = text(_ROLE_EXISTS_SQL)
-_EXISTING_ROLES_SQL: Final = (
+_ROLE_EXISTS: Final = "SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :role)"
+_EXISTING_ROLES: Final = (
     "SELECT rolname, rolcanlogin, rolbypassrls, rolinherit, rolsuper, rolcreaterole, "
     "rolcreatedb, rolreplication FROM pg_roles "
     "WHERE rolname = ANY(CAST(:names AS text[])) ORDER BY rolname"
 )
-_EXISTING_ROLES: Final = text(_EXISTING_ROLES_SQL)
-_SCHEMA_OWNER_SQL: Final = (
+_SCHEMA_OWNER: Final = (
     "SELECT r.rolname FROM pg_namespace n JOIN pg_roles r ON r.oid = n.nspowner "
     "WHERE n.nspname = :schema"
 )
-_SCHEMA_OWNER: Final = text(_SCHEMA_OWNER_SQL)
-_BOOTSTRAP_SQL: Final = """
+_BOOTSTRAP: Final = """
 DO $$
 DECLARE
   declaration jsonb := current_setting('loom.table.declaration')::jsonb;
@@ -52,7 +48,11 @@ DECLARE
   item record;
   held record;
   is_borrowed boolean;
+  is_16 boolean := current_setting('server_version_num')::int >= 160000;
 BEGIN
+  IF is_16 THEN
+    PERFORM set_config('createrole_self_grant', '', true);
+  END IF;
   FOR item IN SELECT * FROM jsonb_to_recordset(declaration->'roles')
       AS r(name text, login boolean, bypassrls boolean, inherit boolean) LOOP
     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = item.name) THEN
@@ -68,16 +68,27 @@ BEGIN
       EXECUTE format('GRANT %I TO %I', item.role, item.member);
       CONTINUE;
     END IF;
-    FOR held IN SELECT g.rolname AS grantor FROM pg_auth_members am
+    CONTINUE WHEN NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = item.role);
+    IF is_16 THEN
+      FOR held IN SELECT g.rolname AS grantor FROM pg_auth_members am
+          JOIN pg_roles r ON r.oid = am.roleid
+          JOIN pg_roles m ON m.oid = am.member
+          JOIN pg_roles g ON g.oid = am.grantor
+          WHERE r.rolname = item.role AND m.rolname = item.member LOOP
+        EXECUTE format('REVOKE %I FROM %I GRANTED BY %I', item.role, item.member, held.grantor);
+      END LOOP;
+    ELSIF EXISTS (SELECT 1 FROM pg_auth_members am
         JOIN pg_roles r ON r.oid = am.roleid
         JOIN pg_roles m ON m.oid = am.member
-        JOIN pg_roles g ON g.oid = am.grantor
-        WHERE r.rolname = item.role AND m.rolname = item.member LOOP
-      EXECUTE format('REVOKE %I FROM %I GRANTED BY %I', item.role, item.member, held.grantor);
-    END LOOP;
+        WHERE r.rolname = item.role AND m.rolname = item.member) THEN
+      EXECUTE format('REVOKE %I FROM %I', item.role, item.member);
+    END IF;
+    IF pg_has_role(item.member, item.role, 'MEMBER') THEN
+      RAISE EXCEPTION '% remains a member of %', item.member, item.role
+        USING ERRCODE = 'insufficient_privilege';
+    END IF;
   END LOOP;
-  is_borrowed := NOT CASE WHEN current_setting('server_version_num')::int >= 160000
-    THEN pg_has_role(owner, 'SET') ELSE pg_has_role(owner, 'MEMBER') END;
+  is_borrowed := NOT pg_has_role(owner, CASE WHEN is_16 THEN 'SET' ELSE 'MEMBER' END);
   IF is_borrowed THEN
     EXECUTE format('GRANT %I TO %I', owner, current_user);
   END IF;
@@ -105,7 +116,6 @@ BEGIN
   END LOOP;
 END $$
 """
-_BOOTSTRAP: Final = text(_BOOTSTRAP_SQL)
 
 
 @dataclass(frozen=True, slots=True)
@@ -142,17 +152,13 @@ class SchemaBootstrap:
     Attributes:
         config: The schema's declaration, without a guard.
         lock_timeout: How long to wait for the schema's lock.
-        path: The dotted store section named in validation errors.
-        salt_factory: Supplies a fresh salt for each password verifier.
     """
 
     config: BootstrapConfig
     _: KW_ONLY
     lock_timeout: str = DEFAULT_LOCK_TIMEOUT
-    path: str = DEFAULT_STORE_PATH
-    salt_factory: Callable[[], bytes] = lambda: os.urandom(16)
 
-    async def apply(self, superuser: DatabaseConfig, passwords: Mapping[str, str]) -> None:
+    async def apply(self, administrator: DatabaseConfig, passwords: Mapping[str, str]) -> None:
         """Create what is missing and converge the rest in one transaction.
 
         An administrator that is not a superuser acts as the owner for the schema
@@ -160,11 +166,12 @@ class SchemaBootstrap:
         commit. It creates the owner, migrator, groups, users and schema that do
         not exist, sets the declared users' memberships and the logins'
         ``search_path``. With ``rds_iam`` it makes each login a member of
-        ``rds_iam``; else it sets the given passwords. A user removed from the
+        ``rds_iam`` and clears its password; else it takes each login out of
+        ``rds_iam`` and sets the given passwords. A user removed from the
         declaration is left as it is, and no table is created or granted.
 
         Args:
-            superuser: The store section at an administrator's URL; its
+            administrator: The store section at an administrator's URL; its
                 ``rds_iam`` is also how the logins it creates log in.
             passwords: The password of each login to set, by role name; none with
                 ``rds_iam``.
@@ -174,35 +181,33 @@ class SchemaBootstrap:
                 timeout is invalid, a password names no declared login or comes
                 with ``rds_iam``, the server has no ``rds_iam`` role to grant, an
                 existing role has other attributes, the schema has another
-                owner, or the caller may not do this.
+                owner, a membership it must remove stays, or the caller may not
+                do this.
         """
-        administration = SchemaAdministration(
-            self.config,
-            lock_timeout=self.lock_timeout,
-            path=self.path,
-            salt_factory=self.salt_factory,
-        )
-        is_iam = superuser.rds_iam is not None
+        administration = SchemaAdministration(self.config, lock_timeout=self.lock_timeout)
+        is_iam = administrator.rds_iam is not None
         self._require_applicable(passwords, is_iam=is_iam)
         administration.require_valid()
         declaration = self._declaration(administration.verifiers(passwords), is_iam=is_iam)
         try:
             async with administration.transaction(
-                superuser, is_quiet=bool(passwords)
+                administrator, is_quiet=bool(passwords), is_isolated=True
             ) as connection:
                 if is_iam:
                     await self._require_iam_role(connection)
                 await self._require_adoptable(connection)
                 await connection.execute(SET_DECLARATION_CLAUSE, {"declaration": declaration})
-                await connection.execute(_BOOTSTRAP)
+                await connection.execute(text(_BOOTSTRAP))
         except DBAPIError as exc:
             if getattr(exc.orig, "sqlstate", None) != _INSUFFICIENT_PRIVILEGE:
                 raise
             raise ConfigError(
                 f"bootstrap of {self.config.schema} was refused: {exc.orig}. It takes a superuser, "
                 "or an administrator with CREATEROLE and CREATE on the database, SET on the "
-                "logging parameters when it sends passwords, and BYPASSRLS for read_all or "
-                "write_all users (before PostgreSQL 16 only a superuser creates those)"
+                "logging parameters when it sends passwords, BYPASSRLS for read_all or "
+                "write_all users (before PostgreSQL 16 only a superuser creates those), "
+                "ADMIN OPTION on rds_iam with rds_iam and, from PostgreSQL 16, ADMIN OPTION "
+                "on the roles that already exist"
             ) from exc.orig
 
     def _require_applicable(self, passwords: Mapping[str, str], *, is_iam: bool) -> None:
@@ -212,7 +217,8 @@ class SchemaBootstrap:
             )
         if is_iam and passwords:
             raise ConfigError(
-                f"{self.path} declares rds_iam: its logins have no password, so none is taken"
+                f"{DEFAULT_STORE_PATH} declares rds_iam: its logins have no password, "
+                "so none is taken"
             )
         unknown = sorted(set(passwords) - set(self.config.login_roles))
         if unknown:
@@ -221,23 +227,23 @@ class SchemaBootstrap:
             )
 
     async def _require_iam_role(self, connection: AsyncConnection) -> None:
-        if not (await connection.execute(_ROLE_EXISTS, {"role": _IAM_ROLE})).scalar():
+        if not (await connection.execute(text(_ROLE_EXISTS), {"role": _IAM_ROLE})).scalar():
             raise ConfigError(
-                f"{self.path} declares rds_iam, but the server has no role {_IAM_ROLE} to "
+                f"{DEFAULT_STORE_PATH} declares rds_iam, but the server has no role {_IAM_ROLE} to "
                 "grant to the logins: RDS creates it on an instance with IAM authentication"
             )
 
     async def _require_adoptable(self, connection: AsyncConnection) -> None:
         """Refuse an existing role or schema that is not what the declaration would create."""
         wanted = {role.name: role for role in self._roles()}
-        rows = await connection.execute(_EXISTING_ROLES, {"names": list(wanted)})
+        rows = await connection.execute(text(_EXISTING_ROLES), {"names": list(wanted)})
         refused = [
             f"role {row.rolname} exists with {', '.join(differences)}"
             for row in rows
             if (differences := wanted[row.rolname].differences(row))
         ]
         schema = self.config.schema
-        owner = (await connection.execute(_SCHEMA_OWNER, {"schema": schema})).scalar()
+        owner = (await connection.execute(text(_SCHEMA_OWNER), {"schema": schema})).scalar()
         if owner not in (None, self.config.roles.owner):
             refused.append(f"schema {schema} is owned by {owner}, not {self.config.roles.owner}")
         if refused:
@@ -265,15 +271,15 @@ class SchemaBootstrap:
         readers, writers = config.names.readers, config.names.writers
         memberships = [{"role": owner, "member": migrator, "wanted": True}]
         for name, user in config.database_users.items():
-            is_grouped = user.access in ("read", "write")
+            groups = config.groups_of(user.access)
             memberships += [
-                {"role": readers, "member": name, "wanted": is_grouped},
-                {"role": writers, "member": name, "wanted": user.access == "write"},
+                {"role": group, "member": name, "wanted": group in groups}
+                for group in (readers, writers)
             ]
-        if is_iam:
-            memberships += [
-                {"role": _IAM_ROLE, "member": login, "wanted": True} for login in config.login_roles
-            ]
+        memberships += [
+            {"role": _IAM_ROLE, "member": login, "wanted": is_iam} for login in config.login_roles
+        ]
+        cleared = dict.fromkeys(config.login_roles) if is_iam else {}
         return json.dumps(
             {
                 "schema": config.schema,
@@ -284,6 +290,6 @@ class SchemaBootstrap:
                 "usage": [readers, writers, *config.all_rows_users],
                 "logins": config.login_roles,
                 "revoke_public": config.revoke_public,
-                "passwords": dict(verifiers),
+                "passwords": cleared | dict(verifiers),
             }
         )

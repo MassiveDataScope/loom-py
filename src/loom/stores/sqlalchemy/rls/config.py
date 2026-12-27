@@ -105,7 +105,7 @@ class BootstrapConfig:
 
     @classmethod
     def from_schema_config(cls, schema: SchemaConfig, path: str) -> BootstrapConfig:
-        """The guard declaration ``schema`` names, validated.
+        """The declaration of ``schema``, with or without a guard, validated.
 
         Raises:
             ConfigError: When a required key is missing or a declared name is invalid.
@@ -171,6 +171,15 @@ class BootstrapConfig:
             self.auditor_role,
             *self.database_users,
         )
+
+    def groups_of(self, access: Access) -> tuple[str, ...]:
+        """The schema groups a user of ``access`` is a member of; none for the other accesses."""
+        readers, writers = self.names.readers, self.names.writers
+        by_access: Mapping[Access, tuple[str, ...]] = {
+            "read": (readers,),
+            "write": (readers, writers),
+        }
+        return by_access.get(access, ())
 
     @property
     def login_roles(self) -> tuple[str, ...]:

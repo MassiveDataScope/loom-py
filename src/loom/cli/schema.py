@@ -160,13 +160,14 @@ class _SchemaConfigFile:
 
 @schema_app.command("bootstrap")
 def bootstrap(config: _ConfigOption = None) -> None:
-    """Prepare the database as the superuser; idempotent.
+    """Prepare the database as an administrator; idempotent.
 
     With ``schema.guard`` it installs or upgrades the guard and configures its
-    roles. Without one it creates the roles and the empty schema. The superuser
-    URL comes from ``LOOM_SUPERUSER_URL`` and the password of the migrator and
-    of each database user with a login from ``LOOM_DB_PASSWORD_<USER>``; a store
-    without a guard that declares ``rds_iam`` takes no password.
+    roles, as a superuser. Without one it creates the roles and the empty
+    schema. The administrator's URL comes from ``LOOM_SUPERUSER_URL`` and the
+    password of the migrator and of each database user with a login from
+    ``LOOM_DB_PASSWORD_<USER>``; a store without a guard that declares
+    ``rds_iam`` takes no password.
     """
     from loom.stores.sqlalchemy.rls import GuardBootstrap, SchemaBootstrap
 
@@ -178,9 +179,9 @@ def bootstrap(config: _ConfigOption = None) -> None:
             name: command.required_env(DB_PASSWORD_PREFIX + name.upper())
             for name in (() if is_iam else settings.login_roles)
         }
-        superuser = command.login(SUPERUSER_URL_VARIABLE)
+        administrator = command.login(SUPERUSER_URL_VARIABLE)
         bootstrapper = GuardBootstrap if settings.is_guarded else SchemaBootstrap
-        asyncio.run(bootstrapper(settings).apply(superuser, passwords))
+        asyncio.run(bootstrapper(settings).apply(administrator, passwords))
     except ConfigError as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(1) from exc

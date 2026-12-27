@@ -166,5 +166,10 @@ class TestRefusals:
     def test_a_guard_call_needs_a_guard(self, owner_hook_store: StoreSchema, method: str) -> None:
         refused = getattr(owner_hook_store.bootstrap, method)
 
-        with pytest.raises(ConfigError, match="which this operation needs: declare schema.guard"):
+        with pytest.raises(ConfigError) as refusal:
             refused()
+
+        assert str(refusal.value) == (
+            f"schema {owner_hook_store.require_bootstrap('migrations').schema!r} declares no "
+            "schema.guard, which this operation needs: declare schema.guard"
+        )
