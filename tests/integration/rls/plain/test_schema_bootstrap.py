@@ -334,11 +334,11 @@ class TestSchemaBootstrap:
         await application.create_tables(product.database.migrator)
         monkeypatch.setenv("LOOM_VERIFY_URL", product.database.migrator)
         assert await product.run("verify", users) == (0, "")
-        await superuser.execute(f"GRANT {s}_readers TO {administrator}")
+        option = " WITH SET TRUE" if await superuser.scalar(_SERVER_VERSION) >= 160000 else ""
+        await superuser.execute(f"GRANT {s}_readers TO {administrator}{option}")
         code, output = await product.run("verify", users)
         assert (code, output.count(f"{administrator} in {s}_readers")) == (1, 1)
 
-        option = " WITH SET TRUE" if await superuser.scalar(_SERVER_VERSION) >= 160000 else ""
         await superuser.execute(f"GRANT {s}_owner TO {administrator}{option}")
         assert await token_login.run("bootstrap", users) == done
         assert await superuser.scalar(_CAN_ACT_AS, **borrowed)
