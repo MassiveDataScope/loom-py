@@ -213,7 +213,7 @@ class UnprotectScopedTableOp(GuardOperation):
         path.table(self.table).unprotect(connection)
 
     def run_as_owner(self, connection: SyncExecutor, owner: OwnerProtection) -> None:
-        """Unprotect the table."""
+        """Unprotect the table and revoke every grant on it but the owner's."""
         owner.unprotect(connection, self.table)
 
 
@@ -247,7 +247,7 @@ class GrantTableOp(GuardOperation):
         path.table(self.table).grant(connection, self.readers, self.writers)
 
     def run_as_owner(self, connection: SyncExecutor, owner: OwnerProtection) -> None:
-        """Grant the readers' and the writers' privileges."""
+        """Set the readers' and the writers' grants to exactly these privileges."""
         owner.grant(connection, self.table, self.readers, self.writers)
 
 

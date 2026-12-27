@@ -214,7 +214,11 @@ class _OwnerVerifier:
         findings = self._missing_tables(review) + review.findings()
         privileges = review.privileges
         findings += await privileges.sequence_findings(self.connection, self.schema.scoped)
-        findings += privileges.global_findings(self.schema.models)
+        findings += [
+            finding
+            for finding in privileges.global_findings(self.schema.models)
+            if finding not in findings
+        ]
         findings += await privileges.global_parent_findings(self.connection, self.schema.scoped)
         memberships = await _RoleMemberships.read(self.connection, self.bootstrap)
         findings += memberships.findings()
