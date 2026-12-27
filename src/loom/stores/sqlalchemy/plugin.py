@@ -190,7 +190,8 @@ class _Store:
         Raises:
             ConfigError: When ``create_all`` would run with the application's session
                 settings, when scoped tables exist on a non-Postgres dialect without
-                the opt-out, or when ``create_all`` meets scoped tables on Postgres.
+                the opt-out, or when ``create_all`` meets scoped tables, or a store with
+                ``schema.roles`` and no guard, on Postgres.
         """
         allow = self.schema.allow_unprotected_dialect
         if self.schema.mode == EXTERNAL:
@@ -198,11 +199,12 @@ class _Store:
         if self.session_manager.has_session_settings:
             raise ConfigError(
                 "the schema is never created with the application's session settings; "
-                f"use {self.path}.schema.mode: external and create_schema(migrator_url, schema)"
+                f"use {self.path}.schema.mode: external and StoreSchema.create_tables(migrator_url)"
             )
         unprotected = check_dialect(dialect, scoped.names, allow_unprotected=allow, path=self.path)
         if dialect == POSTGRES_DIALECT:
             self._refuse_unprotected(scoped.names)
+            self._refuse_owner_store()
         return unprotected
 
     def _refuse_unprotected(self, names: Iterable[str]) -> None:
@@ -216,7 +218,21 @@ class _Store:
             return
         raise ConfigError(
             f"create_all cannot protect scoped tables {', '.join(ordered)}; run "
-            f"create_schema(migrator_url, schema) and set {self.path}.schema.mode: external"
+            f"StoreSchema.create_tables(migrator_url) and set {self.path}.schema.mode: external"
+        )
+
+    def _refuse_owner_store(self) -> None:
+        """Refuse ``create_all`` for a store with ``schema.roles`` and no guard.
+
+        Raises:
+            ConfigError: Naming the setting that leaves the tables to their owner.
+        """
+        if self.schema.roles is None or self.schema.guard is not None:
+            return
+        raise ConfigError(
+            "create_all cannot create tables as the application user for a store with "
+            "schema.roles and no schema.guard; run StoreSchema.create_tables(migrator_url) and "
+            f"set {self.path}.schema.mode: external"
         )
 
     async def run_startup_checks(self) -> None:

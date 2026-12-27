@@ -22,11 +22,12 @@ from loom.core.model import BaseModel, ColumnField, ColumnType, RowScoped, Scope
 from loom.core.model.scoped import ScopedTables
 from loom.core.model.types import Integer, Text
 from loom.core.resources import Resource
-from loom.core.stores.database import DatabaseConfig, SchemaConfig
+from loom.core.stores.database import DatabaseConfig, SchemaConfig, SchemaRoles
 from loom.stores.sqlalchemy.event import SqlalchemyEvent, SqlalchemyKey
 from loom.stores.sqlalchemy.plugin import check_time_zone_columns
 from loom.stores.sqlalchemy.rls import SQLAlchemyStoreElevation
 from loom.stores.sqlalchemy.schema import compile_all, scoped_tables
+from loom.testing import make
 from tests.helpers.composition import SQLITE_STORE
 from tests.helpers.elevation import sink_for
 from tests.helpers.persistence import (
@@ -124,7 +125,7 @@ class TestSchemaMode:
         store = check_store()
         scoped = self._scoped()
 
-        with pytest.raises(ConfigError, match=r"create_schema\(migrator_url"):
+        with pytest.raises(ConfigError, match=r"create_tables\(migrator_url"):
             store.startup_checks("postgresql", scoped)
 
     def test_startup_refuses_scoped_models_on_another_dialect_unless_allowed(
@@ -141,6 +142,29 @@ class TestSchemaMode:
         assert check_store(schema=allowed).startup_checks("sqlite", scoped_models) == (
             "scoped_items",
         )
+
+    def test_startup_refuses_create_all_for_an_owner_store_on_postgres(
+        self, check_store: CheckStoreAt
+    ) -> None:
+        store = check_store(schema=SchemaConfig(roles=make(SchemaRoles)))
+        tables = ScopedTables()
+
+        with pytest.raises(
+            ConfigError, match=r"create_tables\(.*stores\.default\.schema\.mode: external"
+        ):
+            store.startup_checks("postgresql", tables)
+
+    @pytest.mark.parametrize(
+        ("guard", "dialect"),
+        [("loom_guard", "postgresql"), (None, "sqlite")],
+        ids=["guarded", "not-postgres"],
+    )
+    def test_startup_keeps_create_all_for_another_store_with_roles(
+        self, check_store: CheckStoreAt, guard: str | None, dialect: str
+    ) -> None:
+        store = check_store(schema=SchemaConfig(roles=make(SchemaRoles), guard=guard))
+
+        assert store.startup_checks(dialect, ScopedTables()) == ()
 
     def test_startup_never_creates_the_schema_with_the_application_session(
         self, check_store: CheckStoreAt

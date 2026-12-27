@@ -192,16 +192,18 @@ class StoreSchema:
             OwnerProtection.require_supported(
                 scoped, audited.values(), schema.database_users, path=path
             )
-        bootstrap = BootstrapConfig.from_schema_config(schema, path) if is_migrated else None
-        if (
-            bootstrap is not None
-            and not bootstrap.is_guarded
-            and (undeclared := ModelDeclaration.tables_without_privileges(models))
-        ):
-            raise ConfigError(
-                f"{path}: tables without __privileges__: {', '.join(undeclared)}; declare "
-                "__privileges__ on the model or its base class, {} for none"
+            declarations = map(ModelDeclaration, models)
+            undeclared = sorted(
+                declared.table_name
+                for declared in declarations
+                if not declared.is_row_scoped and not declared.declares_privileges
             )
+            if schema.roles is not None and undeclared:
+                raise ConfigError(
+                    f"{path}: tables without __privileges__: {', '.join(undeclared)}; declare "
+                    "__privileges__ on the model or its base class, {} for none"
+                )
+        bootstrap = BootstrapConfig.from_schema_config(schema, path) if is_migrated else None
         return cls(
             models=tuple(models),
             metadata=metadata,
@@ -299,7 +301,11 @@ class StoreSchema:
 
     @property
     def is_protected_by_owner(self) -> bool:
-        """Whether the schema's owner runs the store's tables: it declares no ``schema.guard``."""
+        """Whether the schema's owner runs the store's tables, with plain SQL.
+
+        False for a store with a ``schema.guard``, and for one without
+        ``schema.roles`` that declares no scoped or audited table.
+        """
         return self.bootstrap is not None and not self.bootstrap.is_guarded
 
     def protection(self, *, purpose: GuardPurpose) -> SchemaProtection:
@@ -408,8 +414,8 @@ class StoreSchema:
         and reconciles the audited ones, in one transaction. Without a guard,
         :meth:`OwnerProtection.create_tables
         <loom.stores.sqlalchemy.rls.owner_protection.OwnerProtection.create_tables>`
-        protects the tables this call creates and reviews the schema. A dialect other
-        than Postgres only creates them.
+        protects the tables this call creates and reviews the schema; on a dialect
+        other than Postgres it only creates them.
 
         Raises:
             ConfigError: When *migrator_url* does not fit the store section, scoped tables
@@ -429,7 +435,8 @@ class StoreSchema:
             path=self.path,
         )
         async with StoreEngine(database).connect() as connection, connection.begin():
-            if self.bootstrap is None or database.backend_name != POSTGRES_DIALECT:
+            is_plain = self.is_protected_by_owner and database.backend_name != POSTGRES_DIALECT
+            if self.bootstrap is None or is_plain:
                 await connection.run_sync(self.metadata.create_all)
             else:
                 protection = self.protection(purpose=GuardPurpose.CREATE_SCHEMA)

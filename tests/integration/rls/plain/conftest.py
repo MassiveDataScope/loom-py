@@ -63,6 +63,7 @@ TICKETS_PLAIN = tickets_plain.__name__
 TICKETS_TEAM = tickets_team.__name__
 TICKETS_COMPANY = tickets_company.__name__
 SHELVING = shelving.__name__
+LIBRARY_USERS = {"nightly": "read_all", "setup": "write_all"}
 PAYMENT_SEED = (
     "INSERT INTO {s}.payments (company, paid_on, id, department) VALUES "
     "('acme', '2026-01-10', 1, 'sales'), ('acme', '2026-02-10', 2, 'support'), "
@@ -224,7 +225,16 @@ async def books(migrate: Migrate) -> MigratedSchema:
 @pytest.fixture
 async def library(migrate: Migrate) -> MigratedSchema:
     """The store without row-level security, with its all-rows users, migrated to head."""
-    return await migrate(SHELVING, users={"nightly": "read_all", "setup": "write_all"})
+    return await migrate(SHELVING, users=LIBRARY_USERS)
+
+
+@pytest.fixture
+def unprovisioned_library(accounting_config: AccountingConfig) -> StoreSchema:
+    """The schema of the store of :func:`library`, over no server."""
+    url = "postgresql+asyncpg://app@db.invalid/library"
+    database = make(ScopedDatabase, schema="library", write=url)
+    path = accounting_config(database, SHELVING, users=LIBRARY_USERS)
+    return StoreSchema.from_config(str(path))
 
 
 class ConfigOf(Protocol):

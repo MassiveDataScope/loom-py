@@ -585,7 +585,8 @@ explicit `session=` raises `TypeError` before any session or cache access.
 
 A Postgres store needs no `RowScoped` model for loom to prepare and migrate its schema.
 Declare `schema.roles` and no `schema.guard`: the schema's owner creates the tables with
-Alembic and grants the two groups what each model declares.
+Alembic and grants the two groups what each model declares. On Postgres such a store starts
+only with `schema.mode: external`.
 
 ```yaml
 app:
@@ -644,6 +645,9 @@ class PayrollEntry(LibraryModel):
     id: int = ColumnField(Integer, primary_key=True)
 ```
 
+A store that also has `RowScoped` models should not put open privileges on a base class
+they share with the unscoped ones, since a model that forgets `RowScoped` would inherit them.
+
 A model without `__privileges__`, declared or inherited, is refused by name: by
 `loom check --deploy` (`loom.schema.E001`, which also stops a deployed application at
 startup) and before a bootstrap, a migration, `create_tables` or `verify` connects.
@@ -652,11 +656,20 @@ Before the commands below, set `LOOM_SUPERUSER_URL` to an administrator's URL an
 `LOOM_DB_PASSWORD_<USER>` for `library_migrator`, `library_api` and `library_report`, the
 user's name in capitals.
 
+Alembic connects to the URL in `sqlalchemy.url` of its configuration, such as `alembic.ini`:
+set it to `library_migrator`'s URL. `upgrade head` assumes a generated revision, so after the
+bootstrap create the first one with
+`alembic -x config=config/base.yaml revision --autogenerate -m initial`.
+
 ```bash
 loom schema bootstrap                              # the roles and the empty schema
 alembic -x config=config/base.yaml upgrade head    # the tables and grants, as the migrator
 loom schema verify                                 # the database matches the models
 ```
+
+On a table without row-level security `verify` compares what the two groups and the
+`read_all` and `write_all` users hold. It does not report a grant given by hand on it to
+another role or to `PUBLIC`.
 
 The Alembic layout, its `env.py` and `autogenerate` are the same as for a store with
 row-level security: see [CI and production with Alembic](postgres-rls.md#ci-and-production-with-alembic).

@@ -21,6 +21,7 @@ from typer.core import TyperCommand
 from loom.cli.plugins import InstalledCommands
 from loom.core.environment_variables import CONFIG_DIR_VARIABLE, ENVIRONMENT_VARIABLE
 from loom.core.plugins.entrypoints import InstalledEntryPoints
+from loom.stores.sqlalchemy.schema import reset_registry
 from tests.helpers.aws_island import FakeAwsIsland
 from tests.helpers.lambda_services import lambda_service
 
@@ -586,3 +587,129 @@ def installed_plugins(tmp_path: Path) -> Path:
         "[loom.cli.commands]\ngreet = greet_plugin:app\nbroken = greet_plugin:missing\n"
     )
     return tmp_path
+
+
+SCHEMA_URL = "postgresql+asyncpg://app@db.invalid/notes"
+"""A store URL that resolves to no server."""
+
+_SCOPED_MODELS = """
+from loom.core.model import BaseModel, ColumnField, RowScoped, ScopedField
+from loom.core.model.types import Integer, String
+
+
+class Note(BaseModel, RowScoped):
+    __tablename__ = "notes"
+    owner_id: str = ScopedField(String(36), primary_key=True, scope="owner")
+    id: int = ColumnField(Integer, primary_key=True)
+"""
+
+_UNDECLARED_MODELS = """
+from loom.core.model import BaseModel, ColumnField
+from loom.core.model.types import Integer
+
+
+class Shelf(BaseModel):
+    __tablename__ = "shelves"
+    id: int = ColumnField(Integer, primary_key=True)
+"""
+
+
+class SchemaConfigFile(Protocol):
+    """Write ``base.yaml`` with one ``sqlalchemy`` store over *packages*."""
+
+    def __call__(self, *packages: str, omitted: tuple[str, ...] = ()) -> Path: ...
+
+
+@pytest.fixture
+def schema_config(tmp_path: Path) -> SchemaConfigFile:
+    def written(*packages: str, omitted: tuple[str, ...] = ()) -> Path:
+        schema = {
+            "mode": "external",
+            "name": "notes",
+            "roles": {"owner": "notes_owner", "migrator": "notes_migrator"},
+            "database_users": {"notes_rw": {"login": True, "access": "write"}},
+            "scopes": {"owner": "identity.tenant"},
+            "guard": "loom_guard_notes",
+            "groups": {"readers": "notes_readers", "writers": "notes_writers"},
+            "version_tables": {"structure": "alembic_version", "data": "alembic_version_data"},
+        }
+        store = {
+            "backend": "sqlalchemy",
+            "url": SCHEMA_URL,
+            "connect_timeout": 3,
+            "schema": {key: value for key, value in schema.items() if key not in omitted},
+        }
+        app = {"name": "notes", "code_path": str(tmp_path), "packages": list(packages)}
+        path = tmp_path / "base.yaml"
+        path.write_text(yaml.safe_dump({"app": app, "stores": {"default": store}}))
+        return path
+
+    return written
+
+
+@pytest.fixture
+def notes_package(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
+    """The package ``schema_cli_notes``, holding one row-scoped model."""
+    package = tmp_path / "schema_cli_notes"
+    package.mkdir()
+    (package / "__init__.py").write_text("")
+    (package / "models.py").write_text(_SCOPED_MODELS)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    yield package.name
+    reset_registry()
+
+
+@pytest.fixture
+def shelves_package(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
+    """The package ``schema_cli_shelves``, one unscoped model that declares no privilege."""
+    package = tmp_path / "schema_cli_shelves"
+    package.mkdir()
+    (package / "__init__.py").write_text("")
+    (package / "models.py").write_text(_UNDECLARED_MODELS)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    yield package.name
+    reset_registry()
+
+
+@pytest.fixture
+def guarded_config(schema_config: SchemaConfigFile, notes_package: str) -> Path:
+    """A configuration declaring a row-scoped model, so the commands need a guard."""
+    return schema_config(notes_package)
+
+
+@pytest.fixture
+def plain_config(schema_config: SchemaConfigFile) -> Path:
+    """A configuration declaring no row-scoped model."""
+    return schema_config()
+
+
+@pytest.fixture
+def unguarded_config(schema_config: SchemaConfigFile, shelves_package: str) -> Path:
+    """A store without a guard over one unscoped model that declares no privilege."""
+    return schema_config(shelves_package, omitted=("guard", "scopes"))
+
+
+@pytest.fixture
+def roleless_config(schema_config: SchemaConfigFile) -> Path:
+    """A store declaring neither a guard nor roles, over no model."""
+    return schema_config(omitted=("guard", "roles"))
+
+
+@pytest.fixture
+def store_overlay(guarded_config: Path) -> Path:
+    """An overlay declaring the store; *guarded_config* becomes a base that declares none."""
+    document = yaml.safe_load(guarded_config.read_text())
+    overlay = guarded_config.with_name("deploy.yaml")
+    overlay.write_text(yaml.safe_dump({"stores": document["stores"]}))
+    document["stores"] = {"default": {"backend": "none"}}
+    guarded_config.write_text(yaml.safe_dump(document))
+    return overlay
+
+
+@pytest.fixture
+def schema_logins(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No login URL or config directory set, and the declared users' passwords."""
+    for name in ("LOOM_SUPERUSER_URL", "LOOM_VERIFY_URL", "LOOM_MIGRATOR_URL", CONFIG_DIR_VARIABLE):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("LOOM_DB_PASSWORD_NOTES_MIGRATOR", "m1grator")
+    monkeypatch.setenv("LOOM_DB_PASSWORD_NOTES_RW", "s3cret")

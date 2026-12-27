@@ -200,8 +200,8 @@ scoped, by which scopes and how far each scope reaches. From that marker loom de
 local schema, the generated migrations, the database guard and the verification. You
 write no policy, no `GRANT` and no role DDL.
 
-An application without marked models and without `schema.roles` changes nothing:
-`create_all` at startup, SQLite or Postgres, no bootstrap. To migrate a store without
+An application without marked models, and without `schema.roles` or with `schema.guard`,
+changes nothing: `create_all` at startup, SQLite or Postgres, no bootstrap. To migrate a store without
 row-level security, see
 [migrations without row-level security](stores.md#sqlalchemy-migrations-without-row-level-security).
 

@@ -8,125 +8,18 @@ from __future__ import annotations
 import secrets
 import subprocess
 import sys
-from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-import yaml
 from typer.testing import CliRunner
 
 from loom.cli.app import app
-from loom.stores.sqlalchemy.schema import reset_registry
+from tests.unit.cli.conftest import SCHEMA_URL, SchemaConfigFile
 
 runner = CliRunner()
 
-_URL = "postgresql+asyncpg://app@db.invalid/notes"
-_MODELS = """
-from loom.core.model import BaseModel, ColumnField, RowScoped, ScopedField
-from loom.core.model.types import Integer, String
 
-
-class Note(BaseModel, RowScoped):
-    __tablename__ = "notes"
-    owner_id: str = ScopedField(String(36), primary_key=True, scope="owner")
-    id: int = ColumnField(Integer, primary_key=True)
-"""
-
-
-_UNGUARDED_MODELS = """
-from loom.core.model import BaseModel, ColumnField
-from loom.core.model.types import Integer
-
-
-class Shelf(BaseModel):
-    __tablename__ = "shelves"
-    id: int = ColumnField(Integer, primary_key=True)
-"""
-
-
-def _write_config(directory: Path, packages: list[str], *, omitted: tuple[str, ...] = ()) -> Path:
-    section = {
-        "backend": "sqlalchemy",
-        "url": _URL,
-        "connect_timeout": 3,
-        "schema": {
-            "mode": "external",
-            "name": "notes",
-            "roles": {"owner": "notes_owner", "migrator": "notes_migrator"},
-            "database_users": {"notes_rw": {"login": True, "access": "write"}},
-            "scopes": {"owner": "identity.tenant"},
-            "guard": "loom_guard_notes",
-            "groups": {"readers": "notes_readers", "writers": "notes_writers"},
-            "version_tables": {"structure": "alembic_version", "data": "alembic_version_data"},
-        },
-    }
-    section["schema"] = {
-        key: value for key, value in section["schema"].items() if key not in omitted
-    }
-    document = {
-        "app": {"name": "notes", "code_path": str(directory), "packages": packages},
-        "stores": {"default": section},
-    }
-    path = directory / "base.yaml"
-    path.write_text(yaml.safe_dump(document))
-    return path
-
-
-@pytest.fixture
-def guarded_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
-    """A configuration declaring a row-scoped model, so the commands need a guard."""
-    package = tmp_path / "schema_cli_notes"
-    package.mkdir()
-    (package / "__init__.py").write_text("")
-    (package / "models.py").write_text(_MODELS)
-    monkeypatch.setattr(sys, "path", list(sys.path))
-    yield _write_config(tmp_path, ["schema_cli_notes"])
-    reset_registry()
-
-
-@pytest.fixture
-def plain_config(tmp_path: Path) -> Path:
-    """A configuration declaring no row-scoped model."""
-    return _write_config(tmp_path, [])
-
-
-@pytest.fixture
-def unguarded_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
-    """A store without a guard over one unscoped model that declares no privilege."""
-    package = tmp_path / "schema_cli_shelves"
-    package.mkdir()
-    (package / "__init__.py").write_text("")
-    (package / "models.py").write_text(_UNGUARDED_MODELS)
-    monkeypatch.setattr(sys, "path", list(sys.path))
-    yield _write_config(tmp_path, ["schema_cli_shelves"], omitted=("guard", "scopes"))
-    reset_registry()
-
-
-@pytest.fixture
-def roleless_config(tmp_path: Path) -> Path:
-    """A store declaring neither a guard nor roles, over no model."""
-    return _write_config(tmp_path, [], omitted=("guard", "roles"))
-
-
-@pytest.fixture
-def store_overlay(guarded_config: Path) -> Path:
-    """An overlay declaring the store; *guarded_config* becomes a base that declares none."""
-    document = yaml.safe_load(guarded_config.read_text())
-    overlay = guarded_config.with_name("deploy.yaml")
-    overlay.write_text(yaml.safe_dump({"stores": document["stores"]}))
-    document["stores"] = {"default": {"backend": "none"}}
-    guarded_config.write_text(yaml.safe_dump(document))
-    return overlay
-
-
-@pytest.fixture(autouse=True)
-def _login_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in ("LOOM_SUPERUSER_URL", "LOOM_VERIFY_URL", "LOOM_MIGRATOR_URL", "LOOM_CONFIG_DIR"):
-        monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("LOOM_DB_PASSWORD_NOTES_MIGRATOR", "m1grator")
-    monkeypatch.setenv("LOOM_DB_PASSWORD_NOTES_RW", "s3cret")
-
-
+@pytest.mark.usefixtures("schema_logins")
 class TestSchemaCommands:
     def test_a_failing_bootstrap_process_prints_no_password(
         self, guarded_config: Path, monkeypatch: pytest.MonkeyPatch
@@ -150,7 +43,7 @@ class TestSchemaCommands:
     def test_bootstrap_names_the_missing_password_variable(
         self, guarded_config: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setenv("LOOM_SUPERUSER_URL", _URL)
+        monkeypatch.setenv("LOOM_SUPERUSER_URL", SCHEMA_URL)
         monkeypatch.delenv("LOOM_DB_PASSWORD_NOTES_RW")
 
         result = runner.invoke(app, ["schema", "bootstrap", "--config", str(guarded_config)])
@@ -191,13 +84,13 @@ class TestSchemaCommands:
             "on the model or its base class, {} for none\n",
         )
 
-    @pytest.mark.usefixtures("unguarded_config")
+    @pytest.mark.usefixtures("notes_package", "shelves_package")
     def test_a_guarded_store_asks_no_table_for_privileges(
-        self, guarded_config: Path, tmp_path: Path
+        self, schema_config: SchemaConfigFile
     ) -> None:
-        _write_config(tmp_path, ["schema_cli_notes", "schema_cli_shelves"])
+        path = schema_config("schema_cli_notes", "schema_cli_shelves")
 
-        result = runner.invoke(app, ["schema", "bootstrap", "--config", str(guarded_config)])
+        result = runner.invoke(app, ["schema", "bootstrap", "--config", str(path)])
 
         assert (result.exit_code, result.output) == (1, "set LOOM_SUPERUSER_URL\n")
 
@@ -248,7 +141,7 @@ class TestSchemaCommands:
     def test_verify_without_a_row_scoped_model_exits_zero(
         self, plain_config: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setenv("LOOM_SUPERUSER_URL", _URL)
+        monkeypatch.setenv("LOOM_SUPERUSER_URL", SCHEMA_URL)
 
         result = runner.invoke(app, ["schema", "verify", "--config", str(plain_config)])
 
@@ -268,7 +161,7 @@ class TestSchemaCommands:
     def test_repeated_config_files_merge_left_to_right(
         self, guarded_config: Path, store_overlay: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setenv("LOOM_SUPERUSER_URL", _URL)
+        monkeypatch.setenv("LOOM_SUPERUSER_URL", SCHEMA_URL)
         monkeypatch.delenv("LOOM_DB_PASSWORD_NOTES_RW")
         files = ["--config", str(guarded_config), "--config", str(store_overlay)]
 

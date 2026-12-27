@@ -240,10 +240,22 @@ class SchemaPrivileges:
         return findings
 
     async def sequence_findings(
-        self, connection: AsyncConnection, scoped: ScopedTables
+        self, connection: AsyncConnection, scoped: ScopedTables, models: tuple[type, ...] = ()
     ) -> list[Finding]:
-        """Check that scoped writers can use sequences owned by tables they insert into."""
-        inserting = scoped.names_granting(Privilege.INSERT)
+        """Check that writers can use the sequences owned by tables they insert into.
+
+        Args:
+            connection: The connection that reads the catalogue.
+            scoped: The scoped tables, judged by their declaration.
+            models: The models whose unscoped tables are judged too.
+        """
+        declarations = map(ModelDeclaration, models)
+        inserting = scoped.names_granting(Privilege.INSERT) | {
+            declared.table_name
+            for declared in declarations
+            if not declared.is_row_scoped
+            and Privilege.INSERT in declared.privileges.get("writers", frozenset())
+        }
         writers = self.bootstrap.names.writers
         findings: list[Finding] = []
         for row in await connection.execute(_SERIALS, {"schema": self.bootstrap.schema}):

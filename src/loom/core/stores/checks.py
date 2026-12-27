@@ -6,8 +6,8 @@ no row until the switch is back on. The check reads the switch as written, so it
 runs in CI without the models; the compiled models already refuse an excluded
 or secret column in a primary key at startup and in ``StoreSchema.create_tables``.
 
-``loom.schema.E001``: a store with ``schema.roles`` and no ``schema.guard``
-serves an unscoped model that neither declares nor inherits ``__privileges__``,
+``loom.schema.E001``: a ``sqlalchemy`` store with ``schema.roles`` and no
+``schema.guard`` serves an unscoped model that neither declares nor inherits ``__privileges__``,
 so the groups would hold nothing on its table. ``{}`` declares that on purpose.
 The keys are read as written and the models are those of the run's scan; a
 process that scans no package is not judged.
@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any, Final
 from loom.core.checks import CheckSet, Finding
 from loom.core.config.keys import ConfigSection
 from loom.core.model.introspection import ModelDeclaration
-from loom.core.stores.catalog import SETTINGS_KEY
+from loom.core.stores.catalog import BACKEND_KEY, SETTINGS_KEY, SQLALCHEMY_BACKEND
 
 if TYPE_CHECKING:
     from loom.core.checks import CheckRun
@@ -50,17 +50,26 @@ def _audit_disabled(config: ConfigContext) -> Finding | None:
 
 @CHECKS.register_run_check(UNDECLARED_PRIVILEGES_CHECK)
 def _undeclared_privileges(run: CheckRun) -> Finding | None:
-    unguarded = _stores_whose_schema(run.config.raw(_STORES, {}), _is_unguarded)
+    stores = run.config.raw(_STORES, {})
+    unguarded = [
+        name
+        for name in _stores_whose_schema(stores, _is_unguarded)
+        if stores[name].get(BACKEND_KEY) == SQLALCHEMY_BACKEND
+    ]
     if not unguarded or run.scan is None:
         return None
-    models = run.discovered.models
+    declarations = [ModelDeclaration(model) for model in run.discovered.models]
     found = [
         f"{_STORES}.{name} declares no schema.guard and these tables have no "
         f"__privileges__: {', '.join(tables)}."
         for name in unguarded
         if (
-            tables := ModelDeclaration.tables_without_privileges(
-                model for model in models if ModelDeclaration(model).store == name
+            tables := sorted(
+                declared.table_name
+                for declared in declarations
+                if declared.store == name
+                and not declared.is_row_scoped
+                and not declared.declares_privileges
             )
         )
     ]

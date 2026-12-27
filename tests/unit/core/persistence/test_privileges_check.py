@@ -40,7 +40,8 @@ class Scoped(BaseModel, RowScoped):
     id: int = ColumnField(Integer, primary_key=True)
 
 
-_UNGUARDED = {"default": {"backend": "sqlalchemy", "schema": {"roles": {"owner": "o"}}}}
+_SQLALCHEMY = {"backend": "sqlalchemy"}
+_UNGUARDED = {"default": _SQLALCHEMY | {"schema": {"roles": {"owner": "o"}}}}
 
 
 class TestPrivilegesCheck:
@@ -77,13 +78,22 @@ class TestPrivilegesCheck:
             (_UNGUARDED, Inherited),
             (_UNGUARDED, Scoped),
             (
-                {"default": {"schema": {"roles": {"owner": "o"}, "guard": "g"}}},
+                {"default": _SQLALCHEMY | {"schema": {"roles": {"owner": "o"}, "guard": "g"}}},
                 Undeclared,
             ),
-            ({"default": {"schema": {"mode": "external"}}}, Undeclared),
+            ({"default": _SQLALCHEMY | {"schema": {"mode": "external"}}}, Undeclared),
             ({"other": _UNGUARDED["default"]}, Undeclared),
+            ({"default": _UNGUARDED["default"] | {"backend": "mongo"}}, Undeclared),
         ],
-        ids=["empty", "inherited", "scoped", "guarded", "no-roles", "another-store"],
+        ids=[
+            "empty",
+            "inherited",
+            "scoped",
+            "guarded",
+            "no-roles",
+            "another-store",
+            "another-backend",
+        ],
     )
     def test_nothing_is_reported(self, stores: dict[str, object], model: type[BaseModel]) -> None:
         assert self._run(stores, model) is None

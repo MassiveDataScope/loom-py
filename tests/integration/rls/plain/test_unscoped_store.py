@@ -11,6 +11,7 @@ from sqlalchemy import create_engine, inspect
 from sqlalchemy.exc import DBAPIError
 
 from loom.core.config import ConfigError
+from loom.stores.sqlalchemy.alembic import StoreSchema
 from tests.integration.rls.conftest import MigratedSchema
 
 pytestmark = pytest.mark.integration
@@ -59,18 +60,14 @@ class TestUnscopedStore:
                 await user.scalar(_LEDGERS)
         assert await database.read_all_user.scalar(_LEDGERS) == 0
 
-    async def test_a_second_upgrade_changes_no_grant_and_check_and_verify_are_clean(
-        self, library: MigratedSchema
-    ) -> None:
+    async def test_a_second_upgrade_changes_no_grant(self, library: MigratedSchema) -> None:
         database = library.reviewed.database
         superuser = database.superuser_user
         granted = await superuser.scalars(_GRANTS, schema=database.schema)
 
         await asyncio.to_thread(command.upgrade, library.config, "head")
-        await asyncio.to_thread(library.reviewed.application.check, library.config)
 
         assert await superuser.scalars(_GRANTS, schema=database.schema) == granted
-        assert (await library.reviewed.application.verify(database.superuser)).findings == ()
 
     async def test_a_grant_added_by_hand_is_refused_by_the_next_upgrade(
         self, library: MigratedSchema
@@ -82,6 +79,28 @@ class TestUnscopedStore:
 
         with pytest.raises(ConfigError, match="table ledgers, check"):
             await asyncio.to_thread(command.upgrade, config, "head")
+
+    @pytest.mark.parametrize(
+        ("tampered", "finding"),
+        [
+            ("DROP TABLE {s}.volumes", ("volumes", "table.missing")),
+            ("DROP TABLE {s}.ledgers", ("ledgers", "table.missing")),
+            (
+                "REVOKE USAGE ON SEQUENCE {s}.shelves_id_seq FROM {s}_writers",
+                ("shelves", "sequence.usage"),
+            ),
+        ],
+        ids=["missing-granted-table", "missing-closed-table", "unusable-sequence"],
+    )
+    async def test_verify_reports_what_the_schema_owner_did_not_leave(
+        self, library: MigratedSchema, tampered: str, finding: tuple[str, str]
+    ) -> None:
+        database = library.reviewed.database
+        await database.superuser_user.execute(tampered.format(s=database.schema))
+
+        report = await library.reviewed.application.verify(database.superuser)
+
+        assert [(found.table, found.check) for found in report.findings] == [finding]
 
     async def test_a_data_migration_runs_as_the_write_all_user(
         self, library: MigratedSchema
@@ -97,11 +116,11 @@ class TestUnscopedStore:
         assert await database.read_user.scalars("SELECT name FROM shelves") == ("poetry",)
 
     async def test_create_tables_on_sqlite_only_creates_them(
-        self, library: MigratedSchema, tmp_path: Path
+        self, unprovisioned_library: StoreSchema, tmp_path: Path
     ) -> None:
         path = tmp_path / "library.db"
 
-        await library.reviewed.application.create_tables(f"sqlite+aiosqlite:///{path}")
+        await unprovisioned_library.create_tables(f"sqlite+aiosqlite:///{path}")
 
         tables = inspect(create_engine(f"sqlite:///{path}")).get_table_names()
         assert tables == ["ledgers", "shelves", "volumes"]
