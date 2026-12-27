@@ -230,10 +230,11 @@ class _OwnerVerifier:
 
     def _absent_models(self, review: SchemaReview) -> tuple[type, ...]:
         """The models whose table the database lacks, whose grants the review does not judge."""
+        present = review.table_names
         return tuple(
             model
             for model in self.schema.models
-            if ModelDeclaration(model).table_name not in review.table_names
+            if ModelDeclaration(model).table_name not in present
         )
 
 

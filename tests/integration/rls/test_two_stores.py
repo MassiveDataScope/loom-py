@@ -218,6 +218,60 @@ class Store:
             raise TypeError(f"store {self.key!r} has no queued pool")
         return pool.checkedout()
 
+    async def visible(self) -> tuple[int, tuple[str, ...]]:
+        """The rows the caller sees in one unit of work: the count, then the bodies."""
+        async with self.unit_of_work():
+            return await self.notes.count(), await _bodies(self.session)
+
+    async def seen_across(self, other: Store) -> tuple[str, str]:
+        """The scope setting of this store's unit of work, and of *other*'s connection meanwhile."""
+        async with self.unit_of_work():
+            own = (await self.session.execute(OWNER)).scalar_one()
+            async with other.manager.engine.connect() as raw:
+                there = (await raw.execute(OWNER)).scalar_one()
+        return own, there
+
+    async def fails(self) -> None:
+        async with self.unit_of_work():
+            await self.session.execute(OWNER)
+            await self.session.execute(text("SELECT 1 / 0"))
+
+    async def gets_cancelled(self) -> bool:
+        """Cancel a unit of work in the current task, so its context variables are this task's."""
+        try:
+            async with asyncio.timeout(0.05), self.unit_of_work():
+                await self.session.execute(OWNER)
+                await asyncio.sleep(10)
+        except TimeoutError:
+            return True
+        return False
+
+    async def residue(self) -> str:
+        async with self.manager.engine.connect() as raw:
+            return str((await raw.execute(OWNER)).scalar_one())
+
+    async def write_both(self, inner: Store) -> None:
+        """Write through this store, then through *inner*, in this store's unit of work."""
+        async with self.unit_of_work():
+            await self.notes.create(notes.Note(owner_id=U1, editor="ana", body="lost"))
+            await inner.notes.create(notes.Note(owner_id=U1, editor="ana", body="lost"))
+
+    async def leave_session_setting(self) -> tuple[int, str]:
+        """Leave a session-level setting on the unit of work's connection; its pid and the value."""
+        await self.manager.engine.dispose()
+        async with self.unit_of_work():
+            session = self.session
+            await session.execute(text("SET loom.probe = 'left'"))
+            pid = (await session.execute(BACKEND_PID)).scalar_one()
+            value = (await session.execute(PROBE)).scalar_one()
+        return pid, value
+
+    async def next_pooled(self) -> tuple[int, str]:
+        """The pid and the probe setting of the connection the pool hands out next."""
+        async with self.manager.engine.connect() as raw:
+            pid = (await raw.execute(BACKEND_PID)).scalar_one()
+            return pid, str((await raw.execute(PROBE)).scalar_one())
+
 
 @asynccontextmanager
 async def _wired(ctx: ConfigContext) -> AsyncIterator[dict[StoreKey, Store]]:
@@ -252,50 +306,6 @@ async def _bodies(session: AsyncSession) -> tuple[str, ...]:
     return tuple((await session.execute(BODIES)).scalars())
 
 
-async def _visible(store: Store) -> tuple[int, tuple[str, ...]]:
-    """The rows the caller sees in one unit of work: the repository's count, the session's rows."""
-    async with store.unit_of_work():
-        return await store.notes.count(), await _bodies(store.session)
-
-
-async def _seen_across(opened: Store, other: Store) -> tuple[str, str]:
-    """The scope setting of *opened*'s unit of work, and of *other*'s connection meanwhile."""
-    async with opened.unit_of_work():
-        own = (await opened.session.execute(OWNER)).scalar_one()
-        async with other.manager.engine.connect() as raw:
-            there = (await raw.execute(OWNER)).scalar_one()
-    return own, there
-
-
-async def _failing(store: Store) -> None:
-    async with store.unit_of_work():
-        await store.session.execute(OWNER)
-        await store.session.execute(text("SELECT 1 / 0"))
-
-
-async def _cancelled(store: Store) -> bool:
-    """Cancel a unit of work in the current task, so its context variables are this task's."""
-    try:
-        async with asyncio.timeout(0.05), store.unit_of_work():
-            await store.session.execute(OWNER)
-            await asyncio.sleep(10)
-    except TimeoutError:
-        return True
-    return False
-
-
-async def _residue(store: Store) -> str:
-    async with store.manager.engine.connect() as raw:
-        return str((await raw.execute(OWNER)).scalar_one())
-
-
-async def _write_both(outer: Store, inner: Store) -> None:
-    """Write through *outer*'s repository, then *inner*'s, inside *outer*'s unit of work."""
-    async with outer.unit_of_work():
-        await outer.notes.create(notes.Note(owner_id=U1, editor="ana", body="lost"))
-        await inner.notes.create(notes.Note(owner_id=U1, editor="ana", body="lost"))
-
-
 async def _force_row_security(database: ScopedDatabase, *, force: bool) -> None:
     """Force or unforce row-level security on the notes table, past the guard's event trigger."""
     schema = database.schema
@@ -317,32 +327,14 @@ def _both(stores: Mapping[StoreKey, Store]) -> OrderedCommits:
     return OrderedCommits({key: f for key, f in factories.items() if f is not None})
 
 
-async def _session_setting_left_behind(store: Store) -> tuple[int, str]:
-    """Leave a session-level setting on the unit of work's connection; its pid and the value."""
-    await store.manager.engine.dispose()
-    async with store.unit_of_work():
-        session = store.session
-        await session.execute(text("SET loom.probe = 'left'"))
-        pid = (await session.execute(BACKEND_PID)).scalar_one()
-        value = (await session.execute(PROBE)).scalar_one()
-    return pid, value
-
-
-async def _back_from_the_pool(store: Store) -> tuple[int, str]:
-    """The pid and the probe setting of the connection the pool hands out next."""
-    async with store.manager.engine.connect() as raw:
-        pid = (await raw.execute(BACKEND_PID)).scalar_one()
-        return pid, str((await raw.execute(PROBE)).scalar_one())
-
-
 @pytest.fixture
 async def pool_round_trip(two_servers: TwoServers) -> dict[StoreKey, tuple[tuple[int, str], ...]]:
     """Per store: the unit of work's (pid, probe), then the next pooled connection's."""
     async with _started(two_servers.context()) as stores:
         trips: dict[StoreKey, tuple[tuple[int, str], ...]] = {}
         for key, store in stores.items():
-            left = await _as(U1, lambda store=store: _session_setting_left_behind(store))
-            trips[key] = (left, await _back_from_the_pool(store))
+            left = await _as(U1, store.leave_session_setting)
+            trips[key] = (left, await store.next_pooled())
     return trips
 
 
@@ -353,7 +345,7 @@ class TestTwoStores:
     ) -> None:
         async with _started(two_servers.context()) as stores:
             seen = {
-                (key, subject): await _as(subject, lambda store=store: _visible(store))
+                (key, subject): await _as(subject, store.visible)
                 for key, store in stores.items()
                 for subject in (U1, U2, None)
             }
@@ -370,7 +362,7 @@ class TestTwoStores:
         ctx = two_servers.context(urls={privileged: two_servers.databases[privileged].bypass})
         async with _wired(ctx) as stores:
             await stores[healthy].wiring.startup_checks()
-            seen = await _as(U1, lambda: _visible(stores[healthy]))
+            seen = await _as(U1, stores[healthy].visible)
             with pytest.raises(
                 ConfigError, match=rf"stores\.{privileged}\.url connects as a superuser"
             ):
@@ -434,21 +426,16 @@ class TestTwoStores:
                 for key in STORES
             }
             across = {
-                key: await _as(
-                    U1, lambda store=store: _seen_across(store, stores[OTHER[store.key]])
-                )
+                key: await _as(U1, lambda store=store: store.seen_across(stores[OTHER[store.key]]))
                 for key, store in stores.items()
             }
             for store in stores.values():
-                await _as(U2, lambda store=store: _visible(store))
+                await _as(U2, store.visible)
                 with pytest.raises(DBAPIError, match="division by zero"):
-                    await _as(U2, lambda store=store: _failing(store))
-            cancelled = {
-                key: await _as(U1, lambda store=store: _cancelled(store))
-                for key, store in stores.items()
-            }
+                    await _as(U2, store.fails)
+            cancelled = {key: await _as(U1, store.gets_cancelled) for key, store in stores.items()}
             checked_out = {key: store.checked_out() for key, store in stores.items()}
-            residue = {key: await _residue(store) for key, store in stores.items()}
+            residue = {key: await store.residue() for key, store in stores.items()}
             context = (InvocationScope.find_current(), IdentityContext.current().effective)
 
         assert names[DEFAULT_STORE] != names[AUDIT]
@@ -511,7 +498,7 @@ class TestTwoStores:
                 UndeclaredStoreWrite,
                 match=rf"a write to store '{inner}' .* declares only store '{outer}'; ",
             ):
-                await _as(U1, lambda: _write_both(stores[outer], stores[inner]))
+                await _as(U1, lambda: stores[outer].write_both(stores[inner]))
 
         assert await two_servers.row_counts() == before
         assert before == {key: sum(map(len, SEEDS[key].values())) for key in STORES}
@@ -571,7 +558,7 @@ class TestTwoStores:
             flags = await _as(
                 U1, lambda: self._flags_after_elevating(stores, elevated, notes_editor_scope)
             )
-            residue = {key: await _residue(store) for key, store in stores.items()}
+            residue = {key: await store.residue() for key, store in stores.items()}
 
         assert flags == {elevated: "on", OTHER[elevated]: ""}
         assert residue == {DEFAULT_STORE: "", AUDIT: ""}
