@@ -32,6 +32,7 @@ from loom.stores.sqlalchemy.migrations.operations import (
     UnprotectScopedTableOp,
 )
 from loom.stores.sqlalchemy.migrations.owner_revision import OwnerRevision, changes_any_column
+from loom.stores.sqlalchemy.rls._groups import GROUP_TABLES_OPTION
 from loom.stores.sqlalchemy.scoped_ddl import GuardProtection
 
 if TYPE_CHECKING:
@@ -60,7 +61,8 @@ class ScopeProtectionRewriter:
         upgrade: _Rewrite = self.rewrite
         downgrade: _Rewrite = partial(self.rewrite, downgrade=True)
         if self._schema.is_protected_by_owner:
-            revision = OwnerRevision.read(context.connection, self._schema)
+            tables = context.opts.get(GROUP_TABLES_OPTION)
+            revision = OwnerRevision.read(context.connection, self._schema, tables)
             upgrade, downgrade = revision.upgrade, revision.downgrade
         for script in directives:
             if script.upgrade_ops is not None:

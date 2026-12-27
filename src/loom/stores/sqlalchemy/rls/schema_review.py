@@ -267,6 +267,8 @@ class SchemaReview:
         user_bypassrls: Whether each declared database user's role has ``BYPASSRLS``;
             a role that does not exist is left out. Empty on a guard's.
         at_head: Whether the database holds every revision, so the models apply.
+        pending: The tables of migration groups that are not at head, which no model
+            rule judges; their partitions are added when the models are read.
     """
 
     bootstrap: BootstrapConfig
@@ -285,6 +287,7 @@ class SchemaReview:
     truncatable: frozenset[str] = frozenset()
     global_models: tuple[type, ...] = ()
     user_bypassrls: Mapping[str, bool] = field(default_factory=dict)
+    pending: frozenset[str] = frozenset()
 
     @staticmethod
     def read_bypassrls(connection: Connection, roles: Collection[str]) -> Mapping[str, bool]:
@@ -294,7 +297,12 @@ class SchemaReview:
 
     @classmethod
     def read(
-        cls, connection: Connection, store: StoreSchema, *, at_head: bool = True
+        cls,
+        connection: Connection,
+        store: StoreSchema,
+        *,
+        at_head: bool = True,
+        pending: frozenset[str] = frozenset(),
     ) -> SchemaReview:
         """Read the store's schema from the catalogue, of a store with or without a guard.
 
@@ -304,6 +312,7 @@ class SchemaReview:
             at_head: Whether the database holds every revision. Before head the
                 models describe a later schema, so only the rules the catalogue
                 decides alone apply.
+            pending: The tables whose migration group is not at head.
 
         Raises:
             ConfigError: As :meth:`StoreSchema.require_bootstrap
@@ -335,6 +344,7 @@ class SchemaReview:
             foreign_keys=(),
             privileges=SchemaPrivileges({}, bootstrap),
             at_head=at_head,
+            pending=pending,
             user_bypassrls=(
                 {}
                 if bootstrap.is_guarded
@@ -383,6 +393,8 @@ class SchemaReview:
             privileges=SchemaPrivileges.read(connection, self.bootstrap),
             global_models=self._global_models(store.models),
             truncatable=self._truncatable(connection, declarations),
+            pending=self.pending
+            | {name for name, table in declarations.items() if table.name in self.pending},
         )
 
     def _with_partitions(self, connection: Connection) -> SchemaReview:
@@ -452,7 +464,7 @@ class SchemaReview:
         )
 
     def findings(self) -> list[Finding]:
-        """Every difference found; the model rules only at head."""
+        """Every difference found; the model rules only at head, and never on a pending table."""
         findings = (
             self._ownership()
             + self._materialized_views()
@@ -465,19 +477,24 @@ class SchemaReview:
         )
         if not self.at_head:
             return findings + self._open_partitions()
-        return (
-            findings
-            + self._protection_findings()
+        modeled = (
+            self._protection_findings()
             + self._boundary_indexes()
             + self._foreign_key_boundaries()
             + self.privileges.undeclared_findings(self.scoped)
+        )
+        left_open = self.pending & self._partitions_of_protected_tables()
+        return (
+            findings
+            + [finding for finding in modeled if finding.table not in self.pending]
+            + [finding for finding in self._open_partitions() if finding.table in left_open]
             + self.privileges.all_rows_findings(
                 {str(row.name): str(row.kind) for row in self.relations}
             )
         )
 
     def _open_partitions(self) -> list[Finding]:
-        """What leaves a partition open before head, where no model rule applies."""
+        """What leaves a partition open where no model rule applies."""
         return (
             self._policy_drift()
             + self._truncate_triggers()
@@ -557,7 +574,7 @@ class SchemaReview:
     def _row_security(self) -> list[Finding]:
         """Forced row-level security wherever there is any of it, or the models require it."""
         partitions = self._partitions_of_protected_tables()
-        required = self.protected_tables | self.scoped.names | partitions
+        required = self.protected_tables | (self.scoped.names - self.pending) | partitions
         return [
             Finding(
                 str(row.name),

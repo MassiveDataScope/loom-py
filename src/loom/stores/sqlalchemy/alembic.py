@@ -171,7 +171,8 @@ class StoreSchema:
         """Compile *models*, all of *store*, with its *database* section, read from *path*.
 
         Raises:
-            ConfigError: When the section lacks a key its models need, naming it, or,
+            ConfigError: When the section lacks a key its models need, naming it,
+                when ``schema.migrations`` does not hold each table in one group, or,
                 with ``schema.roles`` and no guard, an unscoped model declares no
                 ``__privileges__``, naming every such table.
         """
@@ -181,6 +182,19 @@ class StoreSchema:
         )
         if (name := schema.validated_name(path)) is not None and schema.guard is not None:
             metadata.info[SCHEMA_KEY] = name
+        if schema.migrations is not None:
+            packages = {entry.name: entry.models for entry in schema.migrations}
+            ungrouped = sorted(
+                declared.table_name
+                for declared in map(ModelDeclaration, models)
+                if declared.group_among(packages) is None
+            )
+            if ungrouped:
+                raise ConfigError(
+                    f"{path}.schema.migrations holds these tables in no group or in two: "
+                    f"{', '.join(ungrouped)}; write in each group's models the packages of its "
+                    "models"
+                )
         compilation = SqlCompilation.for_metadata(metadata)
         compilation.compile_all(*models, store=store)
         scoped = compilation.scoped

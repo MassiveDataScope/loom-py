@@ -92,8 +92,17 @@ class SchemaGroups(msgspec.Struct, kw_only=True, frozen=True, forbid_unknown_fie
 class SchemaVersionTables(msgspec.Struct, kw_only=True, frozen=True, forbid_unknown_fields=True):
     """``stores.<name>.schema.version_tables``: where structure and data migrations are recorded."""
 
-    structure: str
+    structure: str | None = None
     data: str
+
+
+class _SchemaMigration(msgspec.Struct, kw_only=True, frozen=True, forbid_unknown_fields=True):
+    """One entry of ``stores.<name>.schema.migrations``: an Alembic tree and its models."""
+
+    name: str
+    script_location: str
+    version_table: str
+    models: tuple[str, ...]
 
 
 class AuditSchemaConfig(msgspec.Struct, kw_only=True, frozen=True, forbid_unknown_fields=True):
@@ -118,6 +127,10 @@ class SchemaConfig(msgspec.Struct, kw_only=True, frozen=True, forbid_unknown_fie
     absent until the product writes it (``loom schema init``). An unknown key
     fails, naming it.
 
+    ``migrations`` splits the structure migrations of a store without ``guard``
+    into several Alembic trees, in the order written; ``version_tables`` then
+    holds ``data`` alone.
+
     ``naming_convention`` is handed to the application's ``MetaData`` as
     SQLAlchemy's ``naming_convention``, keyed by ``pk``, ``fk``, ``uq``, ``ck``
     and ``ix``; absent, SQLAlchemy's default applies.
@@ -134,6 +147,32 @@ class SchemaConfig(msgspec.Struct, kw_only=True, frozen=True, forbid_unknown_fie
     version_tables: SchemaVersionTables | None = None
     naming_convention: dict[str, str] | None = None
     audit: AuditSchemaConfig = msgspec.field(default_factory=AuditSchemaConfig)
+    migrations: tuple[_SchemaMigration, ...] | None = None
+
+    def __post_init__(self) -> None:
+        if self.migrations is not None:
+            self._require_distinct_migrations(self.migrations)
+
+    def _require_distinct_migrations(self, migrations: tuple[_SchemaMigration, ...]) -> None:
+        """Refuse groups that are none, share a name or a history, or sit next to a guard."""
+        if not migrations:
+            raise InvalidValue("migrations is empty: declare a group or remove the key")
+        if self.guard is not None:
+            raise InvalidValue("migrations applies to a store without guard")
+        tables = self.version_tables
+        if tables is not None and tables.structure is not None:
+            raise InvalidValue(
+                "migrations and version_tables.structure both declare the structure history: "
+                "remove version_tables.structure"
+            )
+        names = [entry.name for entry in migrations]
+        histories = [entry.version_table for entry in migrations]
+        if tables is not None:
+            histories.append(tables.data)
+        for what, values in (("name", names), ("version table", histories)):
+            repeated = sorted({value for value in values if values.count(value) > 1})
+            if repeated:
+                raise InvalidValue(f"migrations repeats a {what}: {', '.join(repeated)}")
 
     def validated_name(self, path: str) -> str | None:
         """The declared schema name, once Postgres would accept it; ``None`` when absent.

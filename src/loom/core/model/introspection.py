@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from datetime import date, datetime, time
@@ -359,6 +359,19 @@ class ModelDeclaration:
             )
         declared = getattr(model, self.STORE_ATTRIBUTE, DEFAULT_STORE)
         return store_key(declared, owner=f"{model.__name__}.{self.STORE_ATTRIBUTE}")
+
+    def group_among(self, packages_by_group: Mapping[str, Collection[str]]) -> str | None:
+        """The one group whose packages hold the model's module; ``None`` for none or two.
+
+        A package holds itself and its submodules.
+        """
+        module = self.model.__module__
+        holders = [
+            group
+            for group, packages in packages_by_group.items()
+            if any(module == package or module.startswith(f"{package}.") for package in packages)
+        ]
+        return holders[0] if len(holders) == 1 else None
 
     def _inherited_metadata(self, attr: str) -> dict[str, Any]:
         """Merge dict metadata from the full MRO (base -> subclass)."""

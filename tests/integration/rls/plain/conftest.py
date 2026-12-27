@@ -32,6 +32,8 @@ from loom.testing import make
 from tests.integration.rls.apps import (
     accounting,
     accounting_drafts,
+    crawl_engine,
+    crawl_shop,
     linked_drafts,
     payments,
     payments_by_department,
@@ -63,6 +65,12 @@ TICKETS_PLAIN = tickets_plain.__name__
 TICKETS_TEAM = tickets_team.__name__
 TICKETS_COMPANY = tickets_company.__name__
 SHELVING = shelving.__name__
+ENGINE = crawl_engine.__name__
+SHOP = crawl_shop.__name__
+_GROUP_ENV = """from loom.stores.sqlalchemy.migrations import RevisionKind, RevisionLine
+
+RevisionLine.run_alembic_env(kind=RevisionKind.STRUCTURE, group="{group}")
+"""
 LIBRARY_USERS = {"nightly": "read_all", "setup": "write_all"}
 PAYMENT_SEED = (
     "INSERT INTO {s}.payments (company, paid_on, id, department) VALUES "
@@ -485,3 +493,82 @@ async def migrator_connection(ledger: MigratedSchema) -> AsyncIterator[AsyncConn
     async with engine.connect() as connection:
         yield connection
     await engine.dispose()
+
+
+@dataclass(frozen=True)
+class GroupedStore:
+    """A store whose engine and shop tables are migrated by one Alembic tree each."""
+
+    groups: Mapping[str, MigratedSchema]
+
+    @property
+    def database(self) -> ScopedDatabase:
+        return self.groups["engine"].reviewed.database
+
+    @property
+    def application(self) -> StoreSchema:
+        return self.groups["engine"].reviewed.application
+
+    def generated(self, group: str) -> Generated:
+        return Generated(self.groups[group], self.groups[group].config)
+
+    async def migrates(self, group: str) -> Generated:
+        """Autogenerate the next revision of ``group`` and upgrade it."""
+        generated = await self.generated(group).generate_next()
+        await generated.upgrade()
+        return generated
+
+    async def upgrades(self, group: str, revision: str = "head") -> None:
+        await asyncio.to_thread(command.upgrade, self.groups[group].config, revision)
+
+    async def break_by_hand(self, *statements: str) -> None:
+        """Run *statements* as the superuser; ``{s}`` stands for the schema."""
+        await self.database.superuser_user.execute(
+            *(statement.format(s=self.database.schema) for statement in statements)
+        )
+
+
+@pytest.fixture
+async def grouped(
+    provision: Provision,
+    accounting_config: AccountingConfig,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> GroupedStore:
+    """The empty schema of an engine and a shop, the engine's tree inside a package."""
+    database = await provision()
+    package = f"engine_{database.schema}"
+    roots = {"engine": tmp_path / package, "shop": tmp_path / "shop"}
+    locations = {"engine": f"{package}:alembic", "shop": str(roots["shop"] / "alembic")}
+    path = accounting_config(database, ENGINE, SHOP, users=LIBRARY_USERS)
+    document = yaml.safe_load(path.read_text())
+    schema = document["stores"]["default"]["schema"]
+    schema["version_tables"] = {"data": "alembic_version_data"}
+    schema["migrations"] = [
+        {
+            "name": group,
+            "script_location": locations[group],
+            "version_table": f"alembic_version_{group}",
+            "models": [models],
+        }
+        for group, models in (("engine", ENGINE), ("shop", SHOP))
+    ]
+    path.write_text(yaml.safe_dump(document))
+    application = StoreSchema.from_config(str(path))
+    reviewed = make(ReviewedSchema, database=database, application=application)
+    groups: dict[str, MigratedSchema] = {}
+    for group, root in roots.items():
+        trees = Trees(root, application)
+        (trees.structural / "env.py").write_text(_GROUP_ENV.format(group=group))
+        groups[group] = make(MigratedSchema, reviewed=reviewed, trees=trees)
+    (roots["engine"] / "__init__.py").write_text("")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    return GroupedStore(groups)
+
+
+@pytest.fixture
+async def migrated_groups(grouped: GroupedStore) -> GroupedStore:
+    """Both groups upgraded to their first revision, the engine first."""
+    for group in ("engine", "shop"):
+        await grouped.migrates(group)
+    return grouped
