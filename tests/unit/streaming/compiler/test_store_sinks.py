@@ -236,11 +236,13 @@ class TestEncryptedPayload:
         streaming_kafka_config_dict: dict[str, object],
         sink: IntoSink[Any],
     ) -> None:
+        flow = flow_writing(sink)
+
         with pytest.raises(
             CompilationError,
             match=r"sink 's': payload \w+ holds encrypted AcmeSealedAccount\.iban",
         ):
-            compile_flow(flow_writing(sink), config=streaming_kafka_config_dict)
+            compile_flow(flow, config=streaming_kafka_config_dict)
 
     def test_a_sink_sharing_its_name_with_a_plain_one_is_refused(
         self,

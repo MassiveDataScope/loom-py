@@ -63,7 +63,8 @@ class TestEncryptedColumnsOnPostgres:
 
         loaded = await vault.invoices.get_by_id(created.id)
 
-        assert loaded is not None and loaded.customer is not None
+        assert loaded is not None
+        assert loaded.customer is not None
         assert loaded.customer.tax_id == "B12345678"
 
     async def test_a_join_fields_projection_returns_the_text(self, vault: Vault) -> None:

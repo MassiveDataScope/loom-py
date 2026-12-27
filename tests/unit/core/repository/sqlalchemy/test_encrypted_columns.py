@@ -97,18 +97,20 @@ class TestEncryptedStoreStart:
     async def test_refuses_to_start_without_the_encryption_section(
         self, encrypted_store_at: EncryptedStoreAt
     ) -> None:
-        context = encrypted_store_at("sqlite+aiosqlite:///", encryption=False)
+        project = composition_project(encrypted_store_at("sqlite+aiosqlite:///", encryption=False))
+        serving = Serving(_Payee)
 
         with pytest.raises(ConfigError, match=r"_Payee.*stores\.settings\.encryption"):
-            composition_project(context).compose(Serving(_Payee))
+            project.compose(serving)
 
     async def test_refuses_to_start_when_the_service_does_not_open_the_key(
         self, encrypted_store_at: EncryptedStoreAt
     ) -> None:
-        context = encrypted_store_at("sqlite+aiosqlite:///", granted=False)
+        project = composition_project(encrypted_store_at("sqlite+aiosqlite:///", granted=False))
+        serving = Serving(_Payee)
 
         with pytest.raises(SecretNotGranted, match=r"encryption\.keys\.k1"):
-            composition_project(context).compose(Serving(_Payee))
+            project.compose(serving)
 
     async def test_a_store_without_encrypted_models_reads_no_key(
         self, encrypted_store_at: EncryptedStoreAt
