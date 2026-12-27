@@ -163,8 +163,8 @@ class TestRefusals:
             SchemaGuard.require_expressible(scoped, path="stores.default")
 
     @pytest.mark.parametrize("method", ["require_guard", "document"])
-    def test_bootstrap_needs_a_guard(self, owner_hook_store: StoreSchema, method: str) -> None:
+    def test_a_guard_call_needs_a_guard(self, owner_hook_store: StoreSchema, method: str) -> None:
         refused = getattr(owner_hook_store.bootstrap, method)
 
-        with pytest.raises(ConfigError, match="roles and the empty schema must already exist"):
+        with pytest.raises(ConfigError, match="which this operation needs: declare schema.guard"):
             refused()

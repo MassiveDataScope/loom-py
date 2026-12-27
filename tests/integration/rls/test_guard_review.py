@@ -26,7 +26,7 @@ from loom.stores.sqlalchemy.rls import (
     DatabaseUser,
     GuardBootstrap,
 )
-from loom.stores.sqlalchemy.rls.bootstrap import QUIET_LOGS
+from loom.stores.sqlalchemy.rls.administration import QUIET_LOGS
 from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS, GuardRevisions
 from loom.stores.sqlalchemy.scoped_ddl import SESSION_LOCK, SESSION_UNLOCK
 from loom.testing import make

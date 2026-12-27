@@ -315,6 +315,19 @@ class Api:
     def invoices(self) -> Any:
         return self.store.notes
 
+    async def creates_invoice(self, company: str) -> None:
+        """A unit of work that creates one north sales invoice of ``company``."""
+        invoice = accounting.Invoice(
+            company=company,
+            subsidiary="north",
+            department="sales",
+            status="open",
+            total=1,
+            iban="ES9",
+        )
+        async with self.store.unit_of_work():
+            await self.invoices.create(invoice)
+
     async def completes(self) -> None:
         """A unit of work that reads and commits."""
         async with self.store.unit_of_work():

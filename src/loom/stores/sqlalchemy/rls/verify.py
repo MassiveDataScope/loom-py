@@ -49,7 +49,9 @@ GUARD_CONFIG: Final = (
 )
 MEMBERS: Final = (
     "SELECT m.rolname AS member, r.rolname AS role, r.rolbypassrls, m.rolsuper, "
-    "COALESCE((to_jsonb(am) ->> 'inherit_option')::boolean, m.rolinherit) AS inherits "
+    "COALESCE((to_jsonb(am) ->> 'inherit_option')::boolean, m.rolinherit) AS inherits, "
+    "COALESCE(m.rolcreaterole AND NOT (to_jsonb(am) ->> 'inherit_option')::boolean "
+    "AND NOT (to_jsonb(am) ->> 'set_option')::boolean, false) AS only_administers "
     "FROM pg_auth_members am JOIN pg_roles m ON m.oid = am.member "
     "JOIN pg_roles r ON r.oid = am.roleid"
 )
@@ -297,6 +299,11 @@ class _RoleMemberships:
         return findings
 
     def _undeclared_members(self) -> list[Finding]:
+        """Nobody undeclared is in a group.
+
+        From Postgres 16 whoever creates a role is recorded as a member that
+        administers it without its privileges, which is not reported.
+        """
         groups = {self.bootstrap.names.readers, self.bootstrap.names.writers}
         declared = {
             user
@@ -306,7 +313,9 @@ class _RoleMemberships:
         undeclared = {
             f"{row.member} in {row.role}"
             for row in self.rows
-            if str(row.role) in groups and str(row.member) not in declared and not row.rolsuper
+            if str(row.role) in groups
+            and str(row.member) not in declared
+            and not (row.rolsuper or row.only_administers)
         }
         if undeclared:
             return [diff(None, "membership.undeclared", "group members", set(), undeclared)]

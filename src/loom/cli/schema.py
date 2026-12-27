@@ -160,29 +160,31 @@ class _SchemaConfigFile:
 
 @schema_app.command("bootstrap")
 def bootstrap(config: _ConfigOption = None) -> None:
-    """Install or upgrade the guard and configure roles, as the superuser; idempotent.
+    """Prepare the database as the superuser; idempotent.
 
-    The superuser URL comes from ``LOOM_SUPERUSER_URL`` and the password of the
-    migrator and of each database user with a login from ``LOOM_DB_PASSWORD_<USER>``.
+    With ``schema.guard`` it installs or upgrades the guard and configures its
+    roles. Without one it creates the roles and the empty schema. The superuser
+    URL comes from ``LOOM_SUPERUSER_URL`` and the password of the migrator and
+    of each database user with a login from ``LOOM_DB_PASSWORD_<USER>``; a store
+    without a guard that declares ``rds_iam`` takes no password.
     """
-    from loom.stores.sqlalchemy.rls import GuardBootstrap
+    from loom.stores.sqlalchemy.rls import GuardBootstrap, SchemaBootstrap
 
     try:
         command = _SchemaCommand.from_config(config)
         settings = command.schema.require_bootstrap("bootstraps")
-        settings.require_guard()
-        logins = [settings.roles.migrator] + [
-            name for name, user in settings.database_users.items() if user.login
-        ]
+        is_iam = not settings.is_guarded and command.schema.database.rds_iam is not None
         passwords = {
-            name: command.required_env(DB_PASSWORD_PREFIX + name.upper()) for name in logins
+            name: command.required_env(DB_PASSWORD_PREFIX + name.upper())
+            for name in (() if is_iam else settings.login_roles)
         }
         superuser = command.login(SUPERUSER_URL_VARIABLE)
-        asyncio.run(GuardBootstrap(settings).apply(superuser, passwords))
+        bootstrapper = GuardBootstrap if settings.is_guarded else SchemaBootstrap
+        asyncio.run(bootstrapper(settings).apply(superuser, passwords))
     except ConfigError as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(1) from exc
-    typer.echo("guard is installed and configured")
+    typer.echo("the schema is bootstrapped")
 
 
 @schema_app.command("verify")
