@@ -35,6 +35,7 @@ CURRENT_CHECK_IDS = [
     "loom.rest.W003",
     "loom.rest.W004",
     "loom.rest.W005",
+    "loom.schema.E001",
     "loom.secrets.E002",
     "loom.secrets.E003",
     "loom.secrets.E004",

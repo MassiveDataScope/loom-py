@@ -424,7 +424,7 @@ class StoreSchema:
         try:
             validate_timeout(lock_timeout)
         except ValueError as exc:
-            raise ConfigError(f"create_schema: {exc}") from exc
+            raise ConfigError(f"create_tables: {exc}") from exc
         database = self.database_at(migrator_url, source="migrator_url")
         check_dialect(
             database.backend_name,

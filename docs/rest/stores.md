@@ -585,8 +585,8 @@ explicit `session=` raises `TypeError` before any session or cache access.
 
 A Postgres store needs no `RowScoped` model for loom to prepare and migrate its schema.
 Declare `schema.roles` and no `schema.guard`: the schema's owner creates the tables with
-Alembic and grants the two groups what each model declares. On Postgres such a store starts
-only with `schema.mode: external`.
+Alembic and grants the two groups what each model declares. On Postgres an application
+that serves its models starts only with `schema.mode: external`.
 
 ```yaml
 app:
@@ -657,15 +657,18 @@ Before the commands below, set `LOOM_SUPERUSER_URL` to an administrator's URL an
 user's name in capitals.
 
 Alembic connects to the URL in `sqlalchemy.url` of its configuration, such as `alembic.ini`:
-set it to `library_migrator`'s URL. `upgrade head` assumes a generated revision, so after the
-bootstrap create the first one with
-`alembic -x config=config/base.yaml revision --autogenerate -m initial`.
+set it to `library_migrator`'s URL.
 
 ```bash
 loom schema bootstrap                              # the roles and the empty schema
+alembic -x config=config/base.yaml revision --autogenerate -m initial    # once per change
 alembic -x config=config/base.yaml upgrade head    # the tables and grants, as the migrator
 loom schema verify                                 # the database matches the models
 ```
+
+Tables the application created itself with `create_all` belong to its login, which can still
+alter them after the switch to `external`. Give them to the schema's owner with `ALTER TABLE
+... OWNER TO` and start the application only once `loom schema verify` is clean.
 
 On a table without row-level security `verify` compares what the two groups and the
 `read_all` and `write_all` users hold. It does not report a grant given by hand on it to
