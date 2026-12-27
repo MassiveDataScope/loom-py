@@ -190,19 +190,21 @@ class TestRevisions:
         with pytest.raises(ConfigError, match="r1 .*table.policies payments_p202605"):
             await asyncio.to_thread(command.upgrade, ledger.config, "head")
 
-    @pytest.mark.parametrize(("statements", "check"), _UNPROTECTED)
     async def test_verify_reports_a_partition_not_closed_outside_a_revision(
-        self, ledger: MigratedSchema, statements: tuple[str, ...], check: str
+        self, ledger: MigratedSchema
     ) -> None:
         database = ledger.reviewed.database
         await database.superuser_user.execute(
             f"SET ROLE {database.schema}_owner",
-            *(statement.format(s=database.schema) for statement in statements),
+            *(statement.format(s=database.schema) for statement in _CLOSED_BY_HAND),
+            f"GRANT SELECT ON {database.schema}.payments_p202605 TO {database.schema}_readers",
         )
 
         report = await ledger.reviewed.application.verify(database.superuser)
 
-        assert ("payments_p202605", check) in {(f.table, f.check) for f in report.findings}
+        assert ("payments_p202605", "group.privileges") in {
+            (f.table, f.check) for f in report.findings
+        }
 
     async def test_a_partition_that_drifted_adds_no_operation(
         self, ledger: MigratedSchema, autogenerate: Autogenerate

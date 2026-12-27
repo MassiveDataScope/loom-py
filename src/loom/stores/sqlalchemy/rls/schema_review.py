@@ -257,8 +257,8 @@ class SchemaReview:
             head, of each partition of a protected table on a schema without a guard.
         indexes: The unique and exclusion indexes, primary keys included.
         foreign_keys: The foreign keys between tables of the schema.
-        privileges: The grants on the schema's tables and sequences. Empty before
-            head on a guard's.
+        privileges: The grants on the schema's tables and sequences. Before
+            head, empty unless a protected table has partitions without a guard.
         truncatable: The scoped tables of a schema without a guard that lack
             their ``TRUNCATE`` trigger; before head, the partitions of protected
             tables that lack it. Empty on a guard's.
@@ -386,9 +386,9 @@ class SchemaReview:
 
     def _with_partitions(self, connection: Connection) -> SchemaReview:
         """This reading with what each partition of a protected table holds, without a guard."""
-        if self.bootstrap.is_guarded:
-            return self
         partitions = self._partitions_of_protected_tables()
+        if not partitions:
+            return self
         actual = _PolicyProbe(connection, self.bootstrap.schema, is_guarded=False).actual()
         return replace(
             self,

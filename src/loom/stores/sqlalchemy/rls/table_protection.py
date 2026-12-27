@@ -126,12 +126,14 @@ _REFUSALS: Final = """
     RAISE EXCEPTION 'loom: unique index % of % lacks the boundary column', bad, target;
   END IF;
 """
-_POLICIES: Final = """
+_CLOSE: Final = """
   EXECUTE format('ALTER TABLE %s ENABLE ROW LEVEL SECURITY', target);
   EXECUTE format('ALTER TABLE %s FORCE ROW LEVEL SECURITY', target);
-  EXECUTE format('CREATE POLICY loom_select ON %s FOR SELECT TO PUBLIC USING (%s)', target, reads);
   EXECUTE format('REVOKE ALL ON %s FROM PUBLIC, %I, %I',
                  target, declaration->>'readers', declaration->>'writers');
+"""
+_POLICIES: Final = """
+  EXECUTE format('CREATE POLICY loom_select ON %s FOR SELECT TO PUBLIC USING (%s)', target, reads);
   FOR command IN
     SELECT c.privilege, c.uses_using, c.uses_check
     FROM (VALUES ('INSERT', false, true), ('UPDATE', true, true), ('DELETE', true, false))
@@ -194,7 +196,7 @@ _TRUNCATE_TRIGGER: Final = """
   EXECUTE format('ALTER TABLE %s ENABLE ALWAYS TRIGGER loom_refuse_truncate', target);
 """
 PROTECT_TABLE: Final = (
-    _DECLARE + _REFUSALS + PREDICATES + _POLICIES + _GRANTS + _TRUNCATE_TRIGGER + _END
+    _DECLARE + _REFUSALS + PREDICATES + _CLOSE + _POLICIES + _GRANTS + _TRUNCATE_TRIGGER + _END
 )
 GRANT_UNSCOPED_TABLE: Final = _DECLARE + _REVOKE_GROUPS + _GRANTS + _END
 _UNPROTECT: Final = """
@@ -263,16 +265,12 @@ _PARTITION_REFUSALS_FROM_TRIGGER: Final = """ AND gc.oid = c.oid)
 _PARTITION_REFUSALS: Final = (
     _PARTITION_REFUSALS_TO_TRIGGER + _GUARDED + _PARTITION_REFUSALS_FROM_TRIGGER
 )
-_CLOSED_PARTITION: Final = """
+_ATTACH: Final = """
   EXECUTE format('CREATE TABLE %s PARTITION OF %s FOR VALUES FROM (%L) TO (%L)',
                  target, parent_table, declaration->>'lower', declaration->>'upper');
-  EXECUTE format('ALTER TABLE %s ENABLE ROW LEVEL SECURITY', target);
-  EXECUTE format('ALTER TABLE %s FORCE ROW LEVEL SECURITY', target);
-  EXECUTE format('REVOKE ALL ON %s FROM PUBLIC, %I, %I',
-                 target, declaration->>'readers', declaration->>'writers');
 """
 CREATE_PARTITION: Final = (
-    _DECLARE + _PARTITION_REFUSALS + _CLOSED_PARTITION + _TRUNCATE_TRIGGER + _END
+    _DECLARE + _PARTITION_REFUSALS + _ATTACH + _CLOSE + _TRUNCATE_TRIGGER + _END
 )
 _ATTACHED_ONLY: Final = """
   IF rel IS NULL THEN
