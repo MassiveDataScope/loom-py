@@ -21,6 +21,7 @@ from tests.integration.rls.plain.conftest import (
     AccountingConfig,
     AsAgent,
     ConfigOf,
+    Generated,
     Migrate,
     Provision,
     Serve,
@@ -315,7 +316,7 @@ class TestProtectionAcrossRevisions:
 
 
 class TestModelChanges:
-    async def test_check_reports_a_column_that_became_a_scope(
+    async def test_check_reports_a_column_that_became_a_scope_and_autogenerate_protects_it(
         self, migrate: Migrate, config_of: ConfigOf
     ) -> None:
         books = await migrate(TICKETS_PLAIN)
@@ -323,6 +324,12 @@ class TestModelChanges:
 
         with pytest.raises(ConfigError, match="table tickets, check table.policies"):
             await asyncio.to_thread(config.attributes["loom.store_schema"].check, config)
+        revision = await Generated(books, config).again()
+
+        assert revision.operations("upgrade") == [
+            "unprotect_scoped_table",
+            "protect_scoped_table",
+        ]
 
     async def test_a_dropped_scope_column_is_migrated_by_the_generated_revision(
         self, migrate: Migrate, config_of: ConfigOf

@@ -244,8 +244,8 @@ this shape:
 4. `op.grant_table` for each affected or created table the models declare unscoped.
 
 A table is affected when its protection differs from its model, when a scope column changes, or
-when a new foreign key points from or to it and it is, or will be, protected. A column that already exists and
-becomes a scope needs no edit.
+when a new foreign key points from or to it and it is, or will be, protected. A column that
+already exists and becomes a scope needs no edit.
 
 loom does not know which company each old row belongs to. You write that in the revision, in this
 order: add the column as nullable, `UPDATE` the rows, set `NOT NULL`, put the company in the
