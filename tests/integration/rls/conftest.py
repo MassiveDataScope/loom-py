@@ -218,6 +218,16 @@ class ScopedDatabase:
     read: str
     write: str
     bypass: str
+    read_all: str = ""
+    write_all: str = ""
+
+    @property
+    def read_all_user(self) -> UserConnection:
+        return make(UserConnection, url=self.read_all)
+
+    @property
+    def write_all_user(self) -> UserConnection:
+        return make(UserConnection, url=self.write_all)
 
     @property
     def read_user(self) -> UserConnection:

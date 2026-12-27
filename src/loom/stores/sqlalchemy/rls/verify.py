@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
@@ -30,7 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from loom.core.model.introspection import ModelDeclaration
 from loom.stores.sqlalchemy.engine import StoreEngine
-from loom.stores.sqlalchemy.rls.config import BootstrapConfig
+from loom.stores.sqlalchemy.rls.config import Access, BootstrapConfig
 from loom.stores.sqlalchemy.rls.findings import Finding, diff
 from loom.stores.sqlalchemy.rls.integrity import AuditLog, GuardCatalog
 from loom.stores.sqlalchemy.rls.registry import GuardRegistry
@@ -145,13 +146,17 @@ class _StoreVerifier:
             names.writers,
             names.version_table,
             names.data_version_table,
-            _users(self.bootstrap.document()["users"]),
+            self._users(self.bootstrap.document()["users"]),
         )
-        actual = None if row is None else (*row[:7], _users(json.loads(row.users)))
+        actual = None if row is None else (*row[:7], self._users(json.loads(row.users)))
         findings: list[Finding] = []
         if actual != expected:
             findings.append(Finding(None, "guard.config", str(expected), str(actual)))
         return findings + self._audit_config_findings(row)
+
+    @staticmethod
+    def _users(users: Any) -> list[tuple[str, bool, str]]:
+        return sorted((str(u["name"]), bool(u["login"]), str(u["access"])) for u in users)
 
     def _audit_config_findings(self, row: Any) -> list[Finding]:
         """The guard's auditor role and retention are the declared ones; nothing without a row."""
@@ -245,7 +250,7 @@ class _RoleMemberships:
     rows: list[Any]
     roles_by_member: dict[str, set[str]]
     inheritance: dict[tuple[str, str], bool]
-    bypass_roles: set[str]
+    bypassrls_roles: set[str]
     bootstrap: BootstrapConfig
 
     @classmethod
@@ -259,8 +264,8 @@ class _RoleMemberships:
             member, role = str(row.member), str(row.role)
             roles_by_member[member].add(role)
             inheritance[member, role] = bool(row.inherits)
-        bypass_roles = {str(row.role) for row in rows if row.rolbypassrls}
-        return cls(rows, roles_by_member, inheritance, bypass_roles, bootstrap)
+        bypassrls_roles = {str(row.role) for row in rows if row.rolbypassrls}
+        return cls(rows, roles_by_member, inheritance, bypassrls_roles, bootstrap)
 
     def findings(self) -> list[Finding]:
         """Report access, undeclared roles, inheritance, bypass and auditor drift in order."""
@@ -268,17 +273,25 @@ class _RoleMemberships:
             self._access_memberships()
             + self._undeclared_members()
             + self._migrator_inherits()
-            + self._privileged_bypass()
+            + self._privileged_bypassrls()
             + self._auditor_members()
         )
 
-    def _access_memberships(self) -> list[Finding]:
+    def _groups_of(self, access: Access) -> set[str]:
+        """The schema groups a user of ``access`` is a member of."""
         readers, writers = self.bootstrap.names.readers, self.bootstrap.names.writers
-        by_access = {"read": {readers}, "write": {readers, writers}, "bypass": set()}
+        by_access: Mapping[Access, set[str]] = {"read": {readers}, "write": {readers, writers}}
+        return by_access.get(access, set())
+
+    def _access_memberships(self) -> list[Finding]:
+        """Each user is in its groups; the schema review judges the all-rows users."""
+        groups = {self.bootstrap.names.readers, self.bootstrap.names.writers}
         findings: list[Finding] = []
         for user, spec in self.bootstrap.database_users.items():
-            wanted = by_access[spec.access]
-            actual = self.roles_by_member[user] & {readers, writers}
+            if spec.reaches_all_rows:
+                continue
+            wanted = self._groups_of(spec.access)
+            actual = self.roles_by_member[user] & groups
             if actual != wanted:
                 findings.append(diff(None, "membership.access", user, wanted, actual))
         return findings
@@ -286,7 +299,9 @@ class _RoleMemberships:
     def _undeclared_members(self) -> list[Finding]:
         groups = {self.bootstrap.names.readers, self.bootstrap.names.writers}
         declared = {
-            user for user, spec in self.bootstrap.database_users.items() if spec.access != "bypass"
+            user
+            for user, spec in self.bootstrap.database_users.items()
+            if spec.reaches_all_rows or self._groups_of(spec.access)
         }
         undeclared = {
             f"{row.member} in {row.role}"
@@ -308,12 +323,12 @@ class _RoleMemberships:
             )
         ]
 
-    def _privileged_bypass(self) -> list[Finding]:
+    def _privileged_bypassrls(self) -> list[Finding]:
         """Neither the schema's owner nor the migrator belongs to a role that bypasses RLS."""
         return [
             diff(None, "bypass.membership", role, set(), held)
             for role in (self.bootstrap.roles.owner, self.bootstrap.roles.migrator)
-            if (held := self.roles_by_member[role] & self.bypass_roles)
+            if (held := self.roles_by_member[role] & self.bypassrls_roles)
         ]
 
     def _auditor_members(self) -> list[Finding]:
@@ -330,7 +345,3 @@ class _RoleMemberships:
         if not members:
             return []
         return [diff(None, "auditor.membership", auditor, set(), members)]
-
-
-def _users(users: Any) -> list[tuple[str, bool, str]]:
-    return sorted((str(u["name"]), bool(u["login"]), str(u["access"])) for u in users)

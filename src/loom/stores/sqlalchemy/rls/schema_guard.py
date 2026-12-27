@@ -54,7 +54,6 @@ REGISTERED_AUDITED: Final = (
     "WHERE n.nspname = :schema"
 )
 AUDIT_LOG_EXISTS: Final = "SELECT to_regclass(quote_ident(:schema) || '.audit_log') IS NOT NULL"
-_BYPASS_SELF: Final = "SELECT current_user, rolbypassrls FROM pg_roles WHERE rolname = current_user"
 _MISSING_EVENT_TRIGGERS: Final = text(MISSING_EVENT_TRIGGERS)
 _PREPARE_AUDIT_LOG: Final = text(PREPARE_AUDIT_LOG)
 _PROTECT_AUDITED: Final = text(PROTECT_AUDITED)
@@ -196,8 +195,9 @@ class SchemaGuard(SchemaProtection):
             self.path.put_guard_first(connection)
         self.path.assert_schema(connection)
 
-    def close_run(self, connection: Connection) -> None:
+    def close_run(self, connection: Connection, *, is_moving: bool) -> None:
         """Reconcile the audited tables, then run the guard's assertion."""
+        del is_moving
         self.reconcile_present(connection)
         self.path.assert_schema(connection)
 
@@ -205,15 +205,14 @@ class SchemaGuard(SchemaProtection):
         """The guard's schema, which the guard operations call."""
         return {GUARD_OPTION: self.name}
 
-    def require_bypass(self, connection: Connection) -> None:
+    def require_data_user(self, connection: Connection) -> None:
         """Refuse a data run whose user is not a declared bypass user.
 
         Raises:
             ConfigError: Naming the user and the declaration it needs.
         """
-        user, bypass = connection.execute(text(_BYPASS_SELF)).one()
-        declared = self.bootstrap.database_users.get(str(user))
-        if not bypass or declared is None or declared.access != "bypass":
+        user, bypassrls = self._login_bypassrls(connection)
+        if not bypassrls or user not in self.bootstrap.bypass_users:
             raise ConfigError(
                 f"data migrations run as a declared bypass user; {user!r} is not one: "
                 'connect with the URL of a database user declared with access="bypass"'

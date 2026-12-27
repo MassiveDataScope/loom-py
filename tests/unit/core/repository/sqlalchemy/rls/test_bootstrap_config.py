@@ -6,6 +6,7 @@ import dataclasses
 import pytest
 
 from loom.core.config import ConfigError
+from loom.core.errors import InvalidValue
 from loom.core.model.redaction import Dsn
 from loom.core.stores.database import DatabaseConfig
 from loom.stores.sqlalchemy.rls import (
@@ -21,6 +22,7 @@ from loom.stores.sqlalchemy.rls.bootstrap import (
     SET_PASSWORD,
     scram_sha256_verifier,
 )
+from loom.stores.sqlalchemy.rls.config import Access
 from loom.testing import make
 
 SALT = b"0123456789abcdef"
@@ -49,6 +51,13 @@ class TestBootstrapConfig:
         config = _config()
 
         assert config.validated() is config
+
+    @pytest.mark.parametrize("access", ["read_all", "write_all"])
+    def test_a_guard_refuses_an_all_rows_access(self, access: Access) -> None:
+        config = _config(database_users={"u_ops": DatabaseUser(login=True, access=access)})
+
+        with pytest.raises(InvalidValue, match=r'database_users u_ops .*access: "bypass"'):
+            config.validated()
 
     def test_bypass_users_keep_declaration_order(self) -> None:
         config = _config(

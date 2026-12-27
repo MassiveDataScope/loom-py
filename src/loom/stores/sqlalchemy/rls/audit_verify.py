@@ -19,7 +19,7 @@ from sqlalchemy import Connection, text
 
 from loom.core.model.introspection import ModelDeclaration
 from loom.core.model.privilege import READ_WRITE, Privilege
-from loom.stores.sqlalchemy.rls.config import BYPASS_VERSION_PRIVILEGES
+from loom.stores.sqlalchemy.rls.config import ALL_ROWS_GRANTS, VERSION_TABLE_PRIVILEGES
 from loom.stores.sqlalchemy.rls.findings import Acl, Finding, diff
 from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS
 from loom.stores.sqlalchemy.rls.integrity import AUDIT_HORIZON_WARNING_MONTHS, AUDIT_LOG
@@ -29,7 +29,7 @@ if TYPE_CHECKING:
 
     from loom.core.model.audited import AuditedTables
     from loom.core.model.scoped import ScopedTables
-    from loom.stores.sqlalchemy.rls.config import BootstrapConfig
+    from loom.stores.sqlalchemy.rls.config import Access, BootstrapConfig
 
 
 WRITES: Final = frozenset({Privilege.INSERT, Privilege.UPDATE, Privilege.DELETE})
@@ -208,16 +208,18 @@ class SchemaPrivileges:
     def undeclared_findings(self, scoped: ScopedTables) -> list[Finding]:
         """Report the grants on scoped tables that no declaration allows.
 
-        The groups' grants are compared exactly by :meth:`group_findings`; a
-        bypass user holds at most the row privileges, and nobody else any.
+        The groups' grants are compared exactly by :meth:`group_findings` and the
+        all-rows users' by :meth:`all_rows_findings`; a bypass user holds at most
+        the row privileges, and nobody else any.
         """
-        groups = {self.bootstrap.names.readers, self.bootstrap.names.writers}
+        names = self.bootstrap.names
+        judged = {names.readers, names.writers, *self.bootstrap.all_rows_users}
         rows_only = {privilege.value for privilege in READ_WRITE}
         findings: list[Finding] = []
         for table in sorted(scoped.names):
             for grantee, held in sorted(self.acl.get(table, {}).items()):
                 allowed = rows_only if grantee in self.bootstrap.bypass_users else set()
-                if grantee not in groups and not held <= allowed:
+                if grantee not in judged and not held <= allowed:
                     findings.append(diff(table, "grant.undeclared", grantee, allowed, held))
         return findings
 
@@ -259,10 +261,37 @@ class SchemaPrivileges:
         relation want at least theirs.
         """
         if relname == self.bootstrap.names.version_table:
-            return "bypass.version_table", set(BYPASS_VERSION_PRIVILEGES), operator.eq
+            return "bypass.version_table", set(VERSION_TABLE_PRIVILEGES), operator.eq
         if relname in self.sequences:
             return "bypass.sequence_usage", set(USAGE), operator.le
         return "bypass.privileges", {p.value for p in READ_WRITE}, operator.le
+
+    def all_rows_findings(self, relations: Mapping[str, str]) -> list[Finding]:
+        """Each all-rows user holds exactly its privileges on each table and sequence.
+
+        Args:
+            relations: The kind of each of the schema's relations, by name, as
+                ``pg_class.relkind`` writes it.
+        """
+        checked = sorted(name for name, kind in relations.items() if kind in ("r", "p", "S"))
+        findings: list[Finding] = []
+        for user, access in self.bootstrap.all_rows_users.items():
+            for relname in checked:
+                wanted = self._all_rows_privileges(access, relname, relations[relname])
+                held = self.acl.get(relname, {}).get(user, set()) | self.column_acl.get(
+                    relname, {}
+                ).get(user, set())
+                if held != wanted:
+                    findings.append(diff(relname, "all_rows.privileges", user, wanted, held))
+        return findings
+
+    def _all_rows_privileges(self, access: Access, relname: str, kind: str) -> set[str]:
+        grants = ALL_ROWS_GRANTS[access]
+        if kind == "S":
+            return set(grants.sequences)
+        if relname == self.bootstrap.names.version_table:
+            return set(grants.version_table)
+        return set(grants.tables)
 
     def global_findings(self, models: tuple[type, ...]) -> list[Finding]:
         """Compare reader and writer grants on global tables with the model.

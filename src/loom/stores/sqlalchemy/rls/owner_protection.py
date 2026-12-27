@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING, Any, ClassVar, Final
 
 from sqlalchemy import Connection, text
@@ -13,9 +14,10 @@ from loom.core.model.audited import AuditedTable
 from loom.core.model.scoped import ScopedTables
 from loom.core.stores.database import SchemaUser
 from loom.stores.sqlalchemy.engine import StoreEngine
+from loom.stores.sqlalchemy.rls.config import ALL_ROWS_GRANTS
 from loom.stores.sqlalchemy.rls.protection import SchemaProtection
 from loom.stores.sqlalchemy.rls.schema_review import SchemaReview
-from loom.stores.sqlalchemy.rls.table_protection import DeclaredTable
+from loom.stores.sqlalchemy.rls.table_protection import SET_DECLARATION_CLAUSE, DeclaredTable
 from loom.stores.sqlalchemy.scoped_ddl import OWNER_OPTION, GuardProtection, SyncExecutor
 
 if TYPE_CHECKING:
@@ -36,6 +38,46 @@ _TABLE_PROTECTION_SQL: Final = (
     "WHERE n.nspname = :schema AND c.relkind IN ('r', 'p') ORDER BY c.relname"
 )
 _TABLE_PROTECTION: Final = text(_TABLE_PROTECTION_SQL)
+_ALL_ROWS_ROLES_SQL: Final = (
+    "SELECT r.rolname, r.rolbypassrls, has_schema_privilege(r.oid, n.oid, 'USAGE') AS has_usage "
+    "FROM pg_roles r JOIN pg_namespace n ON n.nspname = :schema "
+    "WHERE r.rolname = ANY(CAST(:names AS text[]))"
+)
+_ALL_ROWS_ROLES: Final = text(_ALL_ROWS_ROLES_SQL)
+_GRANT_ALL_ROWS_SQL: Final = """
+DO $$
+DECLARE
+  declaration jsonb := current_setting('loom.table.declaration')::jsonb;
+  app text := declaration->>'schema';
+  holder record;
+  relation record;
+  target text;
+  privileges text;
+BEGIN
+  FOR holder IN SELECT key AS name, value AS grants
+    FROM jsonb_each(declaration->'users') ORDER BY key
+  LOOP
+    FOR relation IN
+      SELECT c.relname AS name,
+             CASE WHEN c.relkind = 'S' THEN 'sequences'
+                  WHEN c.relname = declaration->>'version_table' THEN 'version_table'
+                  ELSE 'tables' END AS kind
+      FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname = app AND c.relkind IN ('r', 'p', 'S') ORDER BY c.relname
+    LOOP
+      target := format('%s %I.%I',
+        CASE relation.kind WHEN 'sequences' THEN 'SEQUENCE' ELSE 'TABLE' END, app, relation.name);
+      EXECUTE format('REVOKE ALL ON %s FROM %I CASCADE', target, holder.name);
+      SELECT string_agg(value, ', ') INTO privileges
+      FROM jsonb_array_elements_text(holder.grants->relation.kind);
+      IF privileges IS NOT NULL THEN
+        EXECUTE format('GRANT %s ON %s TO %I', privileges, target, holder.name);
+      END IF;
+    END LOOP;
+  END LOOP;
+END $$
+"""
+_GRANT_ALL_ROWS: Final = text(_GRANT_ALL_ROWS_SQL)
 _PROTECTION_CHECKS: Final = (
     ("table.rls", "row_security"),
     ("table.policies", "policies"),
@@ -124,7 +166,8 @@ class OwnerProtection(SchemaProtection):
 
     Every migration transaction runs with ``row_security = off``, so the owner's
     rows-changing statement on a protected table fails instead of changing
-    nothing.
+    nothing. The owner also sets the grants of the ``read_all`` and
+    ``write_all`` users, whose roles an administrator creates with ``BYPASSRLS``.
     """
 
     refuses_filtered_rows: ClassVar[bool] = True
@@ -161,18 +204,26 @@ class OwnerProtection(SchemaProtection):
                 ("audited models", sorted(table.name for table in audited)),
                 ("range-partitioned models", partitioned),
                 ("elevable=True scopes", sorted(scoped.elevable_scopes)),
-                ('users with access: "bypass"', bypass),
             )
             if names
         ]
+        if not found and not bypass:
+            return
+        message = f"{path} declares no schema.guard"
         if found:
-            raise ConfigError(
-                f"{path} declares no schema.guard, which these need: {'; '.join(found)}; "
-                "declare schema.guard"
+            message += f", which these need: {'; '.join(found)}; declare schema.guard"
+        if bypass:
+            message += (
+                f'. Users with access: "bypass" ({", ".join(bypass)}) need a guard: without '
+                'one, write access: "read_all" or "write_all"'
             )
+        raise ConfigError(message)
 
     def require_migrator(self, connection: Connection) -> None:
         """Refuse a connection that does not act as the owner inside the schema.
+
+        It also refuses, before any revision, a ``read_all`` or ``write_all`` user
+        whose role does not exist, lacks ``BYPASSRLS`` or has no ``USAGE`` on the schema.
 
         Raises:
             ConfigError: Naming what the migrator found.
@@ -185,18 +236,55 @@ class OwnerProtection(SchemaProtection):
                 f"found {user!r} in {landed!r}: make its login a member of {owner!r}, with "
                 f"role = {owner!r} and search_path = {self.schema!r} set for it"
             )
+        self._require_all_rows_roles(connection)
 
-    def require_bypass(self, connection: Connection) -> None:
-        """Refuse every data run: it needs a bypass user, which a guard declares.
+    def _require_all_rows_roles(self, connection: Connection) -> None:
+        users = self.bootstrap.all_rows_users
+        rows = connection.execute(_ALL_ROWS_ROLES, {"schema": self.schema, "names": list(users)})
+        roles = {str(row.rolname): row for row in rows}
+        refused: list[str] = []
+        for name in users:
+            role = roles.get(name)
+            if role is None:
+                refused.append(f"{name} (does not exist)")
+                continue
+            lacking = [
+                what
+                for what, is_held in (
+                    ("BYPASSRLS", role.rolbypassrls),
+                    ("USAGE on the schema", role.has_usage),
+                )
+                if not is_held
+            ]
+            if lacking:
+                refused.append(f"{name} (lacks {' and '.join(lacking)})")
+        if refused:
+            raise ConfigError(
+                f"{self.store.path}.schema.database_users declares users with access read_all "
+                f"or write_all whose role cannot reach every row: {', '.join(refused)}; an "
+                "administrator creates each with LOGIN BYPASSRLS and USAGE on schema "
+                f"{self.schema!r}"
+            )
+
+    def require_data_user(self, connection: Connection) -> None:
+        """Refuse a data run unless a declared ``write_all`` user lands in the schema.
 
         Raises:
-            ConfigError: Always.
+            ConfigError: Naming what the data run found and what it needs.
         """
-        del connection
-        raise ConfigError(
-            "data migrations run as a declared bypass user, which needs schema.guard; "
-            f"{self.store.path} declares none"
-        )
+        user, bypassrls = self._login_bypassrls(connection)
+        if not bypassrls or self.bootstrap.all_rows_users.get(user) != "write_all":
+            raise ConfigError(
+                f"data migrations run as a declared write_all user; {user!r} is not one: "
+                'connect with the URL of a database user declared with access="write_all" '
+                f"in {self.store.path}.schema.database_users, whose role has BYPASSRLS"
+            )
+        _, landed = self._landing(connection)
+        if landed != self.schema:
+            raise ConfigError(
+                f"data migrations of schema {self.schema!r} run inside it, found {user!r} in "
+                f"{landed!r}: set search_path = {self.schema!r} for it"
+            )
 
     def prepare_run(self, connection: Connection) -> None:
         """Create both version tables when absent, and read what protects the tables."""
@@ -209,15 +297,36 @@ class OwnerProtection(SchemaProtection):
         """Refuse a revision that changed a table's protection by hand.
 
         The schema review only applies the models at head, so this is what
-        keeps an earlier revision from committing a weakened table.
+        keeps an earlier revision from committing a weakened table. The all-rows
+        users' grants are then set, before the review reads them.
 
         Raises:
             ConfigError: As :meth:`_RevisionProtection.require_kept`.
         """
         self._revision.require_kept(connection, self.schema, revision)
+        self._grant_all_rows(connection)
 
-    def close_run(self, connection: Connection) -> None:
-        """Nothing: every revision was already closed."""
+    def close_run(self, connection: Connection, *, is_moving: bool) -> None:
+        """Set the all-rows users' grants when the command moves the database.
+
+        Every revision already set them; this covers an ``upgrade`` with no
+        revision to run, after a user was added to the declaration.
+        """
+        if is_moving:
+            self._grant_all_rows(connection)
+
+    def _grant_all_rows(self, connection: Connection) -> None:
+        """Replace what each all-rows user holds on the schema's tables and sequences."""
+        users = self.bootstrap.all_rows_users
+        if not users:
+            return
+        declaration = {
+            "schema": self.schema,
+            "version_table": self.bootstrap.names.version_table,
+            "users": {name: asdict(ALL_ROWS_GRANTS[access]) for name, access in users.items()},
+        }
+        connection.execute(SET_DECLARATION_CLAUSE, {"declaration": json.dumps(declaration)})
+        connection.execute(_GRANT_ALL_ROWS)
 
     def operation_options(self) -> Mapping[str, Any]:
         """This protection, which the table operations call."""
@@ -256,6 +365,7 @@ class OwnerProtection(SchemaProtection):
                 self.protect(connection, name, protection.scopes, protection.privileges)
             elif name in grants:
                 self.grant(connection, name, *grants[name])
+        self._grant_all_rows(connection)
         SchemaReview.read(connection, self.store).require_clean()
 
     def protect(

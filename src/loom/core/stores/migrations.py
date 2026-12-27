@@ -9,8 +9,8 @@ class RevisionKind(StrEnum):
     """Which revisions a line holds.
 
     ``STRUCTURE`` revisions change the schema and run as its owner; ``DATA``
-    revisions change rows and run as a declared bypass user once the structure
-    is at head.
+    revisions change rows and run as a declared user that reaches every row, once
+    the structure is at head.
     """
 
     STRUCTURE = "structure"

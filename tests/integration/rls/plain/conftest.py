@@ -78,8 +78,9 @@ def provision(database_uri: str, created_roles: set[str]) -> Provision:
             f"{s}_{role}" for role in ("owner", "migrator", "readers", "writers")
         )
         reader, writer = f"{s}_ro", f"{s}_rw"
+        nightly, setup = f"{s}_nightly", f"{s}_setup"
         password = secrets.token_hex(12)
-        created_roles.update({owner, migrator, readers, writers, reader, writer})
+        created_roles.update({owner, migrator, readers, writers, reader, writer, nightly, setup})
         await make(UserConnection, url=database_uri).execute(
             *(f"CREATE ROLE {role} NOLOGIN" for role in (owner, readers, writers)),
             f"CREATE ROLE {migrator} LOGIN NOINHERIT PASSWORD '{password}'",
@@ -88,9 +89,16 @@ def provision(database_uri: str, created_roles: set[str]) -> Provision:
             f"GRANT {readers} TO {reader}",
             f"GRANT {readers}, {writers} TO {writer}",
             f"CREATE SCHEMA {s} AUTHORIZATION {owner}",
-            f"GRANT USAGE ON SCHEMA {s} TO {readers}, {writers}",
+            *(
+                f"CREATE ROLE {user} LOGIN BYPASSRLS PASSWORD '{password}'"
+                for user in (nightly, setup)
+            ),
+            f"GRANT USAGE ON SCHEMA {s} TO {readers}, {writers}, {nightly}, {setup}",
             f"ALTER ROLE {migrator} SET role = {owner}",
-            *(f"ALTER ROLE {user} SET search_path = {s}" for user in (migrator, reader, writer)),
+            *(
+                f"ALTER ROLE {user} SET search_path = {s}"
+                for user in (migrator, reader, writer, nightly, setup)
+            ),
         )
         base = ScopedDatabase(
             schema=s, superuser=database_uri, migrator="", read="", write="", bypass=""
@@ -102,6 +110,8 @@ def provision(database_uri: str, created_roles: set[str]) -> Provision:
             read=base.as_user(reader, password),
             write=base.as_user(writer, password),
             bypass="",
+            read_all=base.as_user(nightly, password),
+            write_all=base.as_user(setup, password),
         )
 
     return provisioned
@@ -110,13 +120,25 @@ def provision(database_uri: str, created_roles: set[str]) -> Provision:
 class AccountingConfig(Protocol):
     """Write the configuration of an accounting application over ``database``."""
 
-    def __call__(self, database: ScopedDatabase, *packages: str, pool_size: int = ...) -> Path: ...
+    def __call__(
+        self,
+        database: ScopedDatabase,
+        *packages: str,
+        pool_size: int = ...,
+        users: Mapping[str, str] | None = ...,
+    ) -> Path: ...
 
 
 @pytest.fixture
 def accounting_config(tmp_path: Path) -> AccountingConfig:
-    def written(database: ScopedDatabase, *packages: str, pool_size: int = 2) -> Path:
+    def written(
+        database: ScopedDatabase,
+        *packages: str,
+        pool_size: int = 2,
+        users: Mapping[str, str] | None = None,
+    ) -> Path:
         s = database.schema
+        declared = {"ro": "read", "rw": "write", **(users or {})}
         document = {
             "app": {"name": s, "packages": list(packages or (APP,))},
             "stores": {
@@ -129,8 +151,8 @@ def accounting_config(tmp_path: Path) -> AccountingConfig:
                         "name": s,
                         "roles": {"owner": f"{s}_owner", "migrator": f"{s}_migrator"},
                         "database_users": {
-                            f"{s}_ro": {"login": True, "access": "read"},
-                            f"{s}_rw": {"login": True, "access": "write"},
+                            f"{s}_{user}": {"login": True, "access": access}
+                            for user, access in declared.items()
                         },
                         "scopes": dict(accounting.SCOPE_BINDINGS),
                         "groups": {"readers": f"{s}_readers", "writers": f"{s}_writers"},

@@ -12,7 +12,7 @@ guard each scoped table also needs the trigger that refuses ``TRUNCATE``.
 from __future__ import annotations
 
 from collections.abc import Collection, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Final
 
 from sqlalchemy import Connection, text
@@ -86,6 +86,10 @@ MEMBERSHIPS: Final = (
     "FROM member m JOIN pg_roles b ON b.rolbypassrls AND pg_has_role(m.oid, b.oid, 'MEMBER') "
     "WHERE NOT m.rolbypassrls AND EXISTS (SELECT 1 FROM pg_roles g "
     "WHERE g.rolname IN (:readers, :writers) AND pg_has_role(m.oid, g.oid, 'MEMBER')) "
+    "UNION ALL SELECT 'membership.all_rows', m.rolname, o.rolname "
+    "FROM member m JOIN pg_roles o ON o.rolname = ANY (CAST(:declared AS text[])) "
+    "WHERE m.rolname = ANY (CAST(:all_rows AS text[])) AND o.oid <> m.oid "
+    "AND o.rolname <> :owner AND pg_has_role(m.oid, o.oid, 'MEMBER') "
     "ORDER BY 1, 2, 3"
 )
 SCHEMA_FOREIGN_KEYS: Final = (
@@ -153,7 +157,12 @@ PROBE_CHECKS: Final = (
     "WHERE conrelid = to_regclass('pg_temp.loom_policy_probe') AND contype = 'c'"
 )
 
+ROLE_BYPASSRLS: Final = (
+    "SELECT rolname, rolbypassrls FROM pg_roles WHERE rolname = ANY(CAST(:names AS text[]))"
+)
+
 _SCHEMA_OWNER: Final = text(SCHEMA_OWNER)
+_ROLE_BYPASSRLS: Final = text(ROLE_BYPASSRLS)
 _RELATIONS: Final = text(RELATIONS)
 _COLUMNS: Final = text(COLUMNS)
 _UNIQUE_INDEXES: Final = text(UNIQUE_INDEXES)
@@ -166,6 +175,7 @@ _TRUNCATE_GUARDED: Final = text(TRUNCATE_GUARDED)
 _PROBE_CHECKS: Final = text(PROBE_CHECKS)
 
 _TABLE_KINDS: Final = frozenset({"r", "p"})
+_REACHES_OWNER: Final = "membership.owner"
 _READS: Final = "loom_reads"
 _WRITES: Final = "loom_writes"
 _USING_COMMANDS: Final = frozenset({"SELECT", "UPDATE", "DELETE"})
@@ -255,6 +265,8 @@ class SchemaReview:
             their ``TRUNCATE`` trigger. Empty before head and on a guard's.
         global_models: The unscoped models whose table the database holds. Empty
             before head and on a guard's.
+        user_bypassrls: Whether each declared database user's role has ``BYPASSRLS``;
+            a role that does not exist is left out. Empty on a guard's.
         at_head: Whether the database holds every revision, so the models apply.
     """
 
@@ -273,6 +285,13 @@ class SchemaReview:
     at_head: bool
     truncatable: frozenset[str] = frozenset()
     global_models: tuple[type, ...] = ()
+    user_bypassrls: Mapping[str, bool] = field(default_factory=dict)
+
+    @staticmethod
+    def read_bypassrls(connection: Connection, roles: Collection[str]) -> Mapping[str, bool]:
+        """Whether each of ``roles`` that exists has ``BYPASSRLS``."""
+        rows = connection.execute(_ROLE_BYPASSRLS, {"names": list(roles)})
+        return {str(row.rolname): bool(row.rolbypassrls) for row in rows}
 
     @classmethod
     def read(
@@ -298,6 +317,7 @@ class SchemaReview:
             "readers": bootstrap.names.readers,
             "writers": bootstrap.names.writers,
             "declared": list(bootstrap.role_names),
+            "all_rows": list(bootstrap.all_rows_users),
         }
         catalogue = cls(
             bootstrap=bootstrap,
@@ -315,6 +335,11 @@ class SchemaReview:
             foreign_keys=(),
             privileges=SchemaPrivileges({}, bootstrap),
             at_head=at_head,
+            user_bypassrls=(
+                {}
+                if bootstrap.is_guarded
+                else cls.read_bypassrls(connection, bootstrap.database_users)
+            ),
         )
         return catalogue._with_models(connection, store) if at_head else catalogue
 
@@ -407,6 +432,7 @@ class SchemaReview:
             + self._partitions_elsewhere()
             + self._role_memberships()
             + self._published_views()
+            + self._user_attributes()
         )
         if not self.at_head:
             return findings
@@ -416,6 +442,9 @@ class SchemaReview:
             + self._boundary_indexes()
             + self._foreign_key_boundaries()
             + self.privileges.undeclared_findings(self.scoped)
+            + self.privileges.all_rows_findings(
+                {str(row.name): str(row.kind) for row in self.relations}
+            )
         )
 
     def require_clean(self) -> None:
@@ -517,23 +546,25 @@ class SchemaReview:
         ]
 
     def _role_memberships(self) -> list[Finding]:
-        """No role but the migrator reaches the owner, and no group member reaches a bypass role.
+        """No role reaches around row-level security through another.
 
-        A superuser, and a role with ``CREATEROLE`` the bootstrap does not
+        No role but the migrator reaches the owner, no group member reaches a
+        bypass role and no all-rows user reaches another declared role. A
+        superuser, and a role with ``CREATEROLE`` the bootstrap does not
         declare, administers the roles and is exempt.
         """
         roles = self.bootstrap.roles
-        owners = {str(row.member) for row in self.memberships if row.kind == "membership.owner"}
-        bypass: dict[str, set[str]] = {}
+        owners = {str(row.member) for row in self.memberships if row.kind == _REACHES_OWNER}
+        reached: dict[tuple[str, str], set[str]] = {}
         for row in self.memberships:
-            if row.kind == "membership.bypass":
-                bypass.setdefault(str(row.member), set()).add(str(row.role))
+            if row.kind != _REACHES_OWNER:
+                reached.setdefault((str(row.kind), str(row.member)), set()).add(str(row.role))
         findings: list[Finding] = []
         if owners:
             subject = f"members of {roles.owner} besides {roles.migrator}"
-            findings.append(diff(None, "membership.owner", subject, set(), owners))
+            findings.append(diff(None, _REACHES_OWNER, subject, set(), owners))
         findings += [
-            diff(None, "membership.bypass", member, set(), held) for member, held in bypass.items()
+            diff(None, kind, member, set(), held) for (kind, member), held in reached.items()
         ]
         return findings
 
@@ -551,6 +582,22 @@ class SchemaReview:
                 reason = "it stores rows outside row-level security"
                 found = f"materialized view owned by {row.role}"
             findings.append(Finding(str(row.name), check, f"{rule}: {reason}", found))
+        return findings
+
+    def _user_attributes(self) -> list[Finding]:
+        """Without a guard, the all-rows users have ``BYPASSRLS`` and no other declared user."""
+        if self.bootstrap.is_guarded:
+            return []
+        findings: list[Finding] = []
+        for user, spec in self.bootstrap.database_users.items():
+            held = self.user_bypassrls.get(user)
+            if bool(held) == spec.reaches_all_rows:
+                continue
+            wanted = "BYPASSRLS" if spec.reaches_all_rows else "NOBYPASSRLS"
+            found = {True: "BYPASSRLS", False: "NOBYPASSRLS", None: "no such role"}[held]
+            findings.append(
+                Finding(None, "user.bypassrls", f"{user}: {wanted}", f"{user}: {found}")
+            )
         return findings
 
     def _scope_columns(self) -> list[Finding]:

@@ -150,6 +150,7 @@ class TestRefusals:
 
         message = str(refusal.value)
         assert message.startswith("stores.default declares no schema.guard")
+        assert '"read_all" or "write_all"' in message
         for named in ("(entries)", "(visits)", "(editor)", "(app_ops)"):
             assert named in message
 
