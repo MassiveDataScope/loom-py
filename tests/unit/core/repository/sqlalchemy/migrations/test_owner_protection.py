@@ -130,11 +130,10 @@ class TestRefusals:
             excluded=frozenset(),
         )
         users = {"app_ops": make(SchemaUser, login=True, access="bypass")}
+        scoped = scoped_tables(metadata)
 
         with pytest.raises(ConfigError) as refusal:
-            OwnerProtection.require_supported(
-                scoped_tables(metadata), [audited], users, path="stores.default"
-            )
+            OwnerProtection.require_supported(scoped, [audited], users, path="stores.default")
 
         message = str(refusal.value)
         assert message.startswith("stores.default declares no schema.guard")
@@ -144,13 +143,14 @@ class TestRefusals:
     def test_a_guard_refuses_a_named_boundary_next_to_an_unnarrowed_scope(self) -> None:
         metadata = MetaData()
         compile_all(Ledger, metadata=metadata)
+        scoped = scoped_tables(metadata)
 
         with pytest.raises(ConfigError, match=r"stores\.default: table ledgers.*unit"):
-            SchemaGuard.require_expressible(scoped_tables(metadata), path="stores.default")
+            SchemaGuard.require_expressible(scoped, path="stores.default")
 
     @pytest.mark.parametrize("method", ["require_guard", "document"])
     def test_bootstrap_needs_a_guard(self, owner_hook_store: StoreSchema, method: str) -> None:
-        bootstrap = owner_hook_store.bootstrap
+        refused = getattr(owner_hook_store.bootstrap, method)
 
         with pytest.raises(ConfigError, match="roles and the empty schema must already exist"):
-            getattr(bootstrap, method)()
+            refused()

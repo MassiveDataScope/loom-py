@@ -207,16 +207,24 @@ class Api:
 
     async def fails(self) -> None:
         """A unit of work whose statement fails."""
+        failing = self._divide_by_zero()
         with pytest.raises(DBAPIError, match="division by zero"):
-            async with self.store.unit_of_work():
-                await _active(self.store).execute(text("SELECT 1 / 0"))
+            await failing
+
+    async def _divide_by_zero(self) -> None:
+        async with self.store.unit_of_work():
+            await _active(self.store).execute(text("SELECT 1 / 0"))
 
     async def is_cancelled(self) -> None:
         """A unit of work cancelled after it read."""
+        hanging = asyncio.wait_for(self._read_then_wait(), 0.05)
         with pytest.raises(TimeoutError):
-            async with asyncio.timeout(0.05), self.store.unit_of_work():
-                await _active(self.store).execute(_COMPANIES)
-                await asyncio.sleep(10)
+            await hanging
+
+    async def _read_then_wait(self) -> None:
+        async with self.store.unit_of_work():
+            await _active(self.store).execute(_COMPANIES)
+            await asyncio.sleep(10)
 
     async def observed(self) -> tuple[int, list[str]]:
         """The backend that served a unit of work, and the invoices it showed."""

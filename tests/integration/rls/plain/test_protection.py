@@ -52,6 +52,12 @@ _SCOPES = [
 _REPROTECT = f"""op.unprotect_scoped_table('invoices')
 op.alter_column('invoices', 'status', nullable=True)
 op.protect_scoped_table('invoices', {_SCOPES!r}, ['SELECT', 'INSERT', 'UPDATE', 'DELETE'])"""
+_RECREATE = """op.execute('DROP TABLE {s}.invoices')
+op.execute('CREATE TABLE {s}.invoices (company text NOT NULL, subsidiary text, '
+    'department text, id serial, status text, total int, iban text)')"""
+_WEAKEN = "\n".join(f"op.execute({statement!r})" for statement in _OPEN_SELECT)
+_PROTECT_EXTRA = f"""op.execute('CREATE TABLE {{s}}.extra (company text NOT NULL)')
+op.protect_scoped_table('extra', {_SCOPES[:1]!r}, ['SELECT'])"""
 
 
 @pytest.fixture
@@ -220,6 +226,52 @@ class TestProtectionAcrossRevisions:
 
         assert (await books.applied(), await select_policy()) == (before, policy)
 
+    @pytest.mark.parametrize(
+        ("upgrade", "check"),
+        [
+            (f"{_RECREATE}\nop.execute('GRANT SELECT ON {{s}}.invoices TO {{s}}_readers')", "rls"),
+            (f"{_REPROTECT}\n{_WEAKEN}", "policies"),
+        ],
+        ids=["recreated-unprotected", "protected-then-weakened"],
+    )
+    async def test_a_revision_keeps_what_it_protects(
+        self,
+        books: MigratedSchema,
+        select_policy: Callable[[], Awaitable[object]],
+        upgrade: str,
+        check: str,
+    ) -> None:
+        before = await books.applied()
+        policy = await select_policy()
+        books.add_scripted_revision("r1", upgrade)
+        books.add_revision("r2", "SELECT 1 / 0")
+
+        with pytest.raises(ConfigError, match=f"r1 .*table.{check} invoices"):
+            await asyncio.to_thread(command.upgrade, books.config, "r1")
+
+        assert (await books.applied(), await select_policy()) == (before, policy)
+
+    @pytest.mark.parametrize(
+        "revisions",
+        [
+            (f"{_RECREATE}\n{_REPROTECT.partition(chr(10))[2]}",),
+            (_PROTECT_EXTRA, "op.rename_table('extra', 'moved', schema='{s}')"),
+            (_PROTECT_EXTRA, "op.execute('DROP TABLE {s}.extra')"),
+        ],
+        ids=["recreated-and-protected", "renamed", "dropped"],
+    )
+    async def test_a_revision_may_replace_rename_or_drop_a_protected_table(
+        self, books: MigratedSchema, revisions: tuple[str, ...]
+    ) -> None:
+        for number, upgrade in enumerate(revisions, start=1):
+            books.add_scripted_revision(f"r{number}", upgrade)
+        books.add_revision("later", "SELECT 1 / 0")
+        target = f"r{len(revisions)}"
+
+        await asyncio.to_thread(command.upgrade, books.config, target)
+
+        assert await books.applied() == target
+
     async def test_a_downgrade_that_weakens_a_policy_is_refused(
         self, books: MigratedSchema
     ) -> None:
@@ -325,9 +377,18 @@ class TestCreatedAndServed:
 
         assert report.findings == ()
 
-    async def test_verify_reports_an_absent_scoped_table(self, books: MigratedSchema) -> None:
+    @pytest.mark.parametrize(
+        "leftover",
+        ["SELECT 1", "CREATE VIEW {s}.invoices AS SELECT 1 AS id"],
+        ids=["nothing", "a-view-of-its-name"],
+    )
+    async def test_verify_reports_an_absent_scoped_table(
+        self, books: MigratedSchema, leftover: str
+    ) -> None:
         database = books.reviewed.database
-        await database.superuser_user.execute(f"DROP TABLE {database.schema}.invoices")
+        await database.superuser_user.execute(
+            f"DROP TABLE {database.schema}.invoices", leftover.format(s=database.schema)
+        )
 
         report = await books.reviewed.application.verify(database.superuser)
 

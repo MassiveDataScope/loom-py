@@ -194,6 +194,15 @@ _VERSION_TABLE: Final = """
 CREATE_VERSION_TABLE: Final = _DECLARE + _VERSION_TABLE + _END
 
 
+_POLICY_COLUMNS_SQL: Final = (
+    "SELECT DISTINCT a.attname FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid "
+    "JOIN pg_namespace n ON n.oid = c.relnamespace "
+    "JOIN pg_depend d ON d.classid = 'pg_policy'::regclass AND d.objid = p.oid "
+    "AND d.refclassid = 'pg_class'::regclass AND d.refobjid = c.oid "
+    "JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = d.refobjsubid "
+    "WHERE n.nspname = :schema AND c.relname = :table"
+)
+_POLICY_COLUMNS: Final = text(_POLICY_COLUMNS_SQL)
 _SET_DECLARATION: Final = text(SET_DECLARATION)
 _CREATE_PROBE: Final = text(CREATE_PROBE)
 _PROTECT_TABLE: Final = text(PROTECT_TABLE)
@@ -267,6 +276,11 @@ class DeclaredTable:
             writers_privileges=list(writers_privileges),
         )
         connection.execute(_GRANT_UNSCOPED_TABLE)
+
+    def policy_columns(self, connection: SyncExecutor) -> frozenset[str]:
+        """The columns of the table that its policies depend on in the database."""
+        parameters = {"schema": self.schema, "table": self.name}
+        return frozenset(str(row[0]) for row in connection.execute(_POLICY_COLUMNS, parameters))
 
     def create_version_table(self, connection: SyncExecutor) -> None:
         """Create the table as one of Alembic's version tables, when it is absent."""

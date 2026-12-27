@@ -7,6 +7,7 @@ session provider and its pool reset.
 from __future__ import annotations
 
 import asyncio
+from functools import partial
 from typing import Any
 
 import pytest
@@ -96,8 +97,10 @@ class TestSharedPool:
 
         seen = await api.request(company, read)
 
+        create = partial(api.invoices.create, _invoice("acme"))
+
         with pytest.raises(DBAPIError, match="row-level security"):
-            await api.request(company, lambda: api.invoices.create(_invoice("acme")))
+            await api.request(company, create)
         assert seen == []
 
     @pytest.mark.parametrize(

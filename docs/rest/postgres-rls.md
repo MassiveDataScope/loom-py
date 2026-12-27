@@ -219,8 +219,8 @@ Each scoped table has forced row-level security, one policy per operation and a 
 refuses `TRUNCATE`. Migrations run with `row_security = off`, so a revision that inserts,
 updates or deletes rows of a protected table fails. The application checks at startup that each
 scoped table has forced row-level security and its expected policies; `loom schema verify` also
-compares their expressions, as does
-{meth}`~loom.stores.sqlalchemy.alembic.StoreSchema.check`. A revision that changes a protected table's policies, forced row-level security or `TRUNCATE`
+compares their expressions, as does {meth}`~loom.stores.sqlalchemy.alembic.StoreSchema.check`. A
+revision that changes a protected table's policies, forced row-level security or `TRUNCATE`
 trigger outside `op.unprotect_scoped_table` and `op.protect_scoped_table` does not commit.
 
 A foreign key has no cascade unless the model declares `on_delete=OnDelete.CASCADE`. Postgres

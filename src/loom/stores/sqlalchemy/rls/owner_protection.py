@@ -36,15 +36,6 @@ _TABLE_PROTECTION_SQL: Final = (
     "WHERE n.nspname = :schema AND c.relkind IN ('r', 'p') ORDER BY c.relname"
 )
 _TABLE_PROTECTION: Final = text(_TABLE_PROTECTION_SQL)
-_POLICY_COLUMNS_SQL: Final = (
-    "SELECT DISTINCT a.attname FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid "
-    "JOIN pg_namespace n ON n.oid = c.relnamespace "
-    "JOIN pg_depend d ON d.classid = 'pg_policy'::regclass AND d.objid = p.oid "
-    "AND d.refclassid = 'pg_class'::regclass AND d.refobjid = c.oid "
-    "JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = d.refobjsubid "
-    "WHERE n.nspname = :schema AND c.relname = :table"
-)
-_POLICY_COLUMNS: Final = text(_POLICY_COLUMNS_SQL)
 _PROTECTION_CHECKS: Final = (
     ("table.rls", "row_security"),
     ("table.policies", "policies"),
@@ -54,40 +45,53 @@ _PROTECTION_CHECKS: Final = (
 
 @dataclass(slots=True)
 class _RevisionProtection:
-    """The protection the open revision began with, and the tables it may change.
+    """What each protected table of the open revision must still hold when it closes.
 
-    Held by the run, not by a transaction, so an ``autocommit_block`` keeps it.
-    A run that never began it, such as a read-only one, is not compared.
+    A table is expected to hold what it held when the revision began, or what
+    loom's protect left on it; loom's unprotect expects nothing of it. Held by
+    the run, not by a transaction, so an ``autocommit_block`` keeps it. A run
+    that never began it, such as a read-only one, is not compared.
     """
 
-    began: Mapping[int, Any] | None = None
-    changed: set[str] = field(default_factory=set)
+    expected: dict[int, Any] | None = None
 
     def begin(self, connection: Connection, schema: str) -> None:
-        """Take what ``schema``'s tables hold now as what the next revision begins with."""
-        rows = connection.execute(_TABLE_PROTECTION, {"schema": schema})
-        self.began = {row.id: row for row in rows}
-        self.changed.clear()
+        """Expect of the next revision what ``schema``'s protected tables hold now."""
+        rows = self._tables(connection, schema)
+        self.expected = {row.id: row for row in rows if row.is_protected}
+
+    def expect(self, connection: SyncExecutor, schema: str, table: str) -> None:
+        """Expect of ``table`` what it holds now, after loom protected it."""
+        if self.expected is None:
+            return
+        rows = self._tables(connection, schema)
+        self._forget(rows, table)
+        self.expected.update({row.id: row for row in rows if row.name == table})
+
+    def release(self, connection: SyncExecutor, schema: str, table: str) -> None:
+        """Expect nothing of ``table``, which loom unprotected."""
+        if self.expected is not None:
+            self._forget(self._tables(connection, schema), table)
 
     def require_kept(self, connection: Connection, schema: str, revision: str) -> None:
-        """Refuse a protected table ``revision`` changed without loom's operations.
+        """Refuse a table that no longer holds what is expected of it.
 
-        A dropped table and one the revision protected or unprotected are left
-        out. What the tables hold now is what the next revision begins with.
+        A table is the one with the same oid, else the one with its name; one
+        that is gone altogether is left out. What the tables hold now is what
+        the next revision begins with.
 
         Raises:
             ConfigError: Naming the revision, each table and what differs.
         """
-        if self.began is None:
+        if self.expected is None:
             return
-        began, changed = self.began, frozenset(self.changed)
-        self.begin(connection, schema)
+        rows = self._tables(connection, schema)
+        by_id = {row.id: row for row in rows}
+        by_name = {row.name: row for row in rows}
         differences = [
             f"{check} {before.name}"
-            for table_id, before in began.items()
-            if before.is_protected
-            and (after := self.began.get(table_id)) is not None
-            and changed.isdisjoint((before.name, after.name))
+            for table_id, before in self.expected.items()
+            if (after := by_id.get(table_id) or by_name.get(before.name)) is not None
             for check, column in _PROTECTION_CHECKS
             if getattr(before, column) != getattr(after, column)
         ]
@@ -97,6 +101,21 @@ class _RevisionProtection:
                 f"operations: {', '.join(differences)}; change it between "
                 "op.unprotect_scoped_table and op.protect_scoped_table"
             )
+        self.begin(connection, schema)
+
+    def _forget(self, rows: Sequence[Any], table: str) -> None:
+        """Drop the expectations of the table now named ``table`` and of one it replaced."""
+        present = {row.id for row in rows}
+        current = {row.id for row in rows if row.name == table}
+        self.expected = {
+            table_id: before
+            for table_id, before in (self.expected or {}).items()
+            if table_id not in current and (before.name != table or table_id in present)
+        }
+
+    @staticmethod
+    def _tables(connection: SyncExecutor, schema: str) -> Sequence[Any]:
+        return list(connection.execute(_TABLE_PROTECTION, {"schema": schema}))
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,7 +128,9 @@ class OwnerProtection(SchemaProtection):
     """
 
     refuses_filtered_rows: ClassVar[bool] = True
-    _revision: _RevisionProtection = field(default_factory=_RevisionProtection)
+    _revision: _RevisionProtection = field(
+        default_factory=_RevisionProtection, compare=False, repr=False
+    )
 
     @staticmethod
     def require_supported(
@@ -245,27 +266,22 @@ class OwnerProtection(SchemaProtection):
         privileges: Sequence[str],
     ) -> None:
         """Protect the scoped table ``table`` with a revision's scopes and privileges."""
-        self._revision.changed.add(table)
         DeclaredTable(self.schema, table).protect(
             connection,
             GuardProtection(scopes, privileges),
             readers=self.bootstrap.names.readers,
             writers=self.bootstrap.names.writers,
         )
+        self._revision.expect(connection, self.schema, table)
 
     def unprotect(self, connection: SyncExecutor, table: str) -> None:
         """Remove the protection :meth:`protect` gave ``table``."""
-        self._revision.changed.add(table)
         DeclaredTable(self.schema, table).unprotect(
             connection,
             readers=self.bootstrap.names.readers,
             writers=self.bootstrap.names.writers,
         )
-
-    def policy_columns(self, connection: Connection, table: str) -> frozenset[str]:
-        """The columns of ``table`` that its policies depend on in the database."""
-        parameters = {"schema": self.schema, "table": table}
-        return frozenset(connection.execute(_POLICY_COLUMNS, parameters).scalars())
+        self._revision.release(connection, self.schema, table)
 
     def grant(
         self,
