@@ -1,7 +1,8 @@
 """Row-level security support for the SQLAlchemy backend.
 
 The product declares its database users, names and schema here; loom installs
-a static guard and configures it from that declaration as bound data, and
+a static guard and configures it from that declaration as bound data, or, on a
+store without a guard, creates the declared roles and the empty schema. It
 never names anything itself.
 """
 
@@ -22,6 +23,7 @@ from loom.stores.sqlalchemy.rls.elevate import SQLAlchemyStoreElevation
 from loom.stores.sqlalchemy.rls.findings import Finding
 from loom.stores.sqlalchemy.rls.partitions import PartitionRun
 from loom.stores.sqlalchemy.rls.provider import DeferredScopedSettings, install_pool_reset
+from loom.stores.sqlalchemy.rls.schema_bootstrap import SchemaBootstrap
 from loom.stores.sqlalchemy.rls.sources import register_scope_source
 from loom.stores.sqlalchemy.rls.verify import Report
 
@@ -32,6 +34,7 @@ __all__ = [
     "Finding",
     "GuardBootstrap",
     "Report",
+    "SchemaBootstrap",
     "DatabaseRoles",
     "DatabaseUser",
     "DeferredScopedSettings",

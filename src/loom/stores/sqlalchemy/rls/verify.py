@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict
-from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
@@ -31,7 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from loom.core.model.introspection import ModelDeclaration
 from loom.stores.sqlalchemy.engine import StoreEngine
-from loom.stores.sqlalchemy.rls.config import Access, BootstrapConfig
+from loom.stores.sqlalchemy.rls.config import BootstrapConfig
 from loom.stores.sqlalchemy.rls.findings import Finding, diff
 from loom.stores.sqlalchemy.rls.integrity import AuditLog, GuardCatalog
 from loom.stores.sqlalchemy.rls.registry import GuardRegistry
@@ -49,7 +48,10 @@ GUARD_CONFIG: Final = (
 )
 MEMBERS: Final = (
     "SELECT m.rolname AS member, r.rolname AS role, r.rolbypassrls, m.rolsuper, "
-    "COALESCE((to_jsonb(am) ->> 'inherit_option')::boolean, m.rolinherit) AS inherits "
+    "COALESCE((to_jsonb(am) ->> 'inherit_option')::boolean, m.rolinherit) AS inherits, "
+    "COALESCE(m.rolcreaterole AND am.admin_option "
+    "AND NOT (to_jsonb(am) ->> 'inherit_option')::boolean "
+    "AND NOT (to_jsonb(am) ->> 'set_option')::boolean, false) AS only_administers "
     "FROM pg_auth_members am JOIN pg_roles m ON m.oid = am.member "
     "JOIN pg_roles r ON r.oid = am.roleid"
 )
@@ -277,12 +279,6 @@ class _RoleMemberships:
             + self._auditor_members()
         )
 
-    def _groups_of(self, access: Access) -> set[str]:
-        """The schema groups a user of ``access`` is a member of."""
-        readers, writers = self.bootstrap.names.readers, self.bootstrap.names.writers
-        by_access: Mapping[Access, set[str]] = {"read": {readers}, "write": {readers, writers}}
-        return by_access.get(access, set())
-
     def _access_memberships(self) -> list[Finding]:
         """Each user is in its groups; the schema review judges the all-rows users."""
         groups = {self.bootstrap.names.readers, self.bootstrap.names.writers}
@@ -290,23 +286,32 @@ class _RoleMemberships:
         for user, spec in self.bootstrap.database_users.items():
             if spec.reaches_all_rows:
                 continue
-            wanted = self._groups_of(spec.access)
+            wanted = set(self.bootstrap.groups_of(spec.access))
             actual = self.roles_by_member[user] & groups
             if actual != wanted:
                 findings.append(diff(None, "membership.access", user, wanted, actual))
         return findings
 
     def _undeclared_members(self) -> list[Finding]:
+        """Nobody undeclared is in a group.
+
+        From Postgres 16 whoever creates a role is recorded as a member that
+        administers it without its privileges, which only a store without a
+        guard does not report.
+        """
         groups = {self.bootstrap.names.readers, self.bootstrap.names.writers}
         declared = {
             user
             for user, spec in self.bootstrap.database_users.items()
-            if spec.reaches_all_rows or self._groups_of(spec.access)
+            if spec.reaches_all_rows or self.bootstrap.groups_of(spec.access)
         }
         undeclared = {
             f"{row.member} in {row.role}"
             for row in self.rows
-            if str(row.role) in groups and str(row.member) not in declared and not row.rolsuper
+            if str(row.role) in groups
+            and str(row.member) not in declared
+            and not row.rolsuper
+            and not (row.only_administers and not self.bootstrap.is_guarded)
         }
         if undeclared:
             return [diff(None, "membership.undeclared", "group members", set(), undeclared)]

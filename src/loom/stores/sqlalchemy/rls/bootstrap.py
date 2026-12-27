@@ -2,21 +2,13 @@
 
 No SQL is built from the product's declaration: the guard revisions are static
 files pinned by digest, and every name reaches Postgres as a bound parameter
-that the guard quotes itself. Passwords never reach the server: only
-SCRAM-SHA-256 verifiers computed on the client do, and the transaction turns
-statement logging off before sending them. The bootstrap takes the schema's
-advisory lock before creating anything, the same lock the revision lines
-and ``StoreSchema.create_tables`` take, and re-verifies the guard before it commits.
-
-Passwords are not SASLprep-normalised: a password must already be in its
-SASLprep normal form, which every ASCII password is.
+that the guard quotes itself. The bootstrap runs in one
+:class:`~loom.stores.sqlalchemy.rls.administration.SchemaAdministration`
+transaction and re-verifies the guard before it commits.
 """
 
 from __future__ import annotations
 
-import base64
-import hashlib
-import hmac
 import json
 import os
 from collections.abc import Callable, Mapping
@@ -29,24 +21,14 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from loom.core.config import ConfigError
 from loom.core.stores.catalog import DEFAULT_STORE_PATH
 from loom.core.stores.database import DatabaseConfig
-from loom.stores.sqlalchemy.engine import StoreEngine
-from loom.stores.sqlalchemy.rls.config import POSTGRES_SCRAM_ITERATIONS, BootstrapConfig
+from loom.stores.sqlalchemy.rls.administration import SchemaAdministration
+from loom.stores.sqlalchemy.rls.config import BootstrapConfig
 from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS, GuardRevisions, preflight_sql
 from loom.stores.sqlalchemy.rls.integrity import GuardCatalog
-from loom.stores.sqlalchemy.scoped_ddl import (
-    DEFAULT_LOCK_TIMEOUT,
-    LOCK_TIMEOUT,
-    SCHEMA_LOCK,
-    validate_timeout,
-)
+from loom.stores.sqlalchemy.scoped_ddl import DEFAULT_LOCK_TIMEOUT
 
 MIN_SERVER_VERSION_NUM: Final = 140000
 
-QUIET_LOGS: Final = (
-    "SELECT set_config('log_statement', 'none', true), "
-    "set_config('log_min_duration_statement', '-1', true), "
-    "set_config('log_parameter_max_length', '0', true)"
-)
 INSTALLER: Final = "SELECT current_user"
 CREATE_GUARD: Final = "SELECT pg_temp.loom_create_guard($1, $2)"
 INSTALL_PATH: Final = (
@@ -57,25 +39,7 @@ APPLIED_REVISIONS: Final = "SELECT n, sha256 FROM revision ORDER BY n"
 RECORD_REVISION: Final = "INSERT INTO revision (n, sha256) VALUES ($1, $2)"
 CONFIGURE: Final = "SELECT configure($1::jsonb)"
 SET_PASSWORD: Final = "SELECT set_password_verifier($1, $2)"  # noqa: S105
-_QUIET_LOGS: Final = text(QUIET_LOGS)
 _INSTALLER: Final = text(INSTALLER)
-_LOCK_TIMEOUT: Final = text(LOCK_TIMEOUT)
-_SCHEMA_LOCK: Final = text(SCHEMA_LOCK)
-
-
-def scram_sha256_verifier(
-    password: str, *, salt: bytes, iterations: int = POSTGRES_SCRAM_ITERATIONS
-) -> str:
-    """Return the ``SCRAM-SHA-256$iter:salt$stored_key:server_key`` verifier Postgres stores."""
-    salted = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, iterations)
-    client_key = hmac.new(salted, b"Client Key", hashlib.sha256).digest()
-    stored_key = hashlib.sha256(client_key).digest()
-    server_key = hmac.new(salted, b"Server Key", hashlib.sha256).digest()
-    encode = base64.b64encode
-    return (
-        f"SCRAM-SHA-256${iterations}:{encode(salt).decode()}$"
-        f"{encode(stored_key).decode()}:{encode(server_key).decode()}"
-    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,21 +75,15 @@ class GuardBootstrap:
                 the guard differs from the released one before commit.
         """
         self.config.require_guard()
-        try:
-            self.config.validated()
-            validate_timeout(self.lock_timeout)
-        except ValueError as exc:
-            raise ConfigError(f"{self.path}.schema: {exc}") from exc
-        verifiers = {
-            user: scram_sha256_verifier(
-                password, salt=self.salt_factory(), iterations=self.config.scram_iterations
-            )
-            for user, password in passwords.items()
-        }
-        async with StoreEngine(superuser).connect() as connection, connection.begin():
-            await connection.execute(_QUIET_LOGS)
-            await connection.execute(_LOCK_TIMEOUT, {"lock": self.lock_timeout})
-            await connection.execute(_SCHEMA_LOCK, {"schema": self.config.schema})
+        administration = SchemaAdministration(
+            self.config,
+            lock_timeout=self.lock_timeout,
+            path=self.path,
+            salt_factory=self.salt_factory,
+        )
+        administration.require_valid()
+        verifiers = administration.verifiers(passwords)
+        async with administration.transaction(superuser) as connection:
             raw = await connection.get_raw_connection()
             driver = raw.driver_connection
             if driver is None:
@@ -139,7 +97,8 @@ class GuardBootstrap:
         try:
             await driver.execute(CREATE_GUARD, self.config.require_guard(), MIN_SERVER_VERSION_NUM)
         except Exception as exc:
-            if _is_event_trigger_privilege_error(exc):
+            is_privilege = getattr(exc, "sqlstate", "") == "42501"
+            if is_privilege and "event trigger" in str(exc).lower():
                 raise ConfigError(
                     f"bootstrap of {self.config.schema} needs superuser or rds_superuser: {exc}"
                 ) from exc
@@ -165,7 +124,3 @@ class GuardBootstrap:
         if problems:
             details = "; ".join(f"{p.check} {p.subject}: {p.actual}" for p in problems)
             raise ConfigError(f"the guard {guard} differs from the released one: {details}")
-
-
-def _is_event_trigger_privilege_error(exc: Exception) -> bool:
-    return "event trigger" in str(exc).lower() and getattr(exc, "sqlstate", "") == "42501"

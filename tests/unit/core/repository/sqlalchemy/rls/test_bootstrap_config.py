@@ -6,6 +6,7 @@ import dataclasses
 import pytest
 
 from loom.core.config import ConfigError
+from loom.core.connections import AwsClientConfig
 from loom.core.errors import InvalidValue
 from loom.core.model.redaction import Dsn
 from loom.core.stores.database import DatabaseConfig
@@ -15,13 +16,11 @@ from loom.stores.sqlalchemy.rls import (
     DatabaseRoles,
     DatabaseUser,
     GuardBootstrap,
+    SchemaBootstrap,
     SchemaNames,
 )
-from loom.stores.sqlalchemy.rls.bootstrap import (
-    CONFIGURE,
-    SET_PASSWORD,
-    scram_sha256_verifier,
-)
+from loom.stores.sqlalchemy.rls.administration import SchemaAdministration
+from loom.stores.sqlalchemy.rls.bootstrap import CONFIGURE, SET_PASSWORD
 from loom.stores.sqlalchemy.rls.config import Access
 from loom.testing import make
 
@@ -190,8 +189,37 @@ class TestBootstrapConfig:
         with pytest.raises(ConfigError, match=r"stores\.default\.schema:.*identifier"):
             await bootstrap.apply(database, {})
 
+    @pytest.mark.parametrize(
+        ("guard", "rds_iam", "passwords", "refusal"),
+        [
+            ("loom_guard_s1", None, {}, "declares schema.guard"),
+            (
+                None,
+                None,
+                {"r_migrator": "pw", "u_read": "pw", "postgres": "pw"},
+                "missing or unknown: postgres, u_bypass, u_write$",
+            ),
+            (None, AwsClientConfig(), {"u_read": "pw"}, "rds_iam: its logins have no password"),
+        ],
+        ids=["guarded", "mismatched-logins", "password-with-rds-iam"],
+    )
+    async def test_the_schema_bootstrap_refuses_before_connecting(
+        self,
+        guard: str | None,
+        rds_iam: AwsClientConfig | None,
+        passwords: dict[str, str],
+        refusal: str,
+    ) -> None:
+        config = _config(names=dataclasses.replace(SchemaNames.derived("s1"), guard=guard))
+        bootstrap = make(SchemaBootstrap, config=config)
+        url = Dsn("postgresql+asyncpg://nobody@127.0.0.1:1/none")
+        database = make(DatabaseConfig, url=url, rds_iam=rds_iam)
+
+        with pytest.raises(ConfigError, match=refusal):
+            await bootstrap.apply(database, passwords)
+
     def test_the_scram_verifier_has_the_postgres_shape_and_hides_the_password(self) -> None:
-        verifier = scram_sha256_verifier("s3cret", salt=SALT, iterations=4096)
+        verifier = SchemaAdministration.scram_sha256_verifier("s3cret", salt=SALT, iterations=4096)
 
         head, salt_part, keys = verifier.split("$")
         iterations, salt = salt_part.split(":")
@@ -204,16 +232,16 @@ class TestBootstrapConfig:
         assert "s3cret" not in verifier
 
     def test_the_same_password_and_salt_always_yield_the_same_verifier(self) -> None:
-        a = scram_sha256_verifier("pw", salt=SALT, iterations=4096)
-        b = scram_sha256_verifier("pw", salt=SALT, iterations=4096)
+        a = SchemaAdministration.scram_sha256_verifier("pw", salt=SALT, iterations=4096)
+        b = SchemaAdministration.scram_sha256_verifier("pw", salt=SALT, iterations=4096)
 
         assert a == b
 
     def test_a_different_salt_or_password_yields_a_different_verifier(self) -> None:
-        base = scram_sha256_verifier("pw", salt=SALT)
+        base = SchemaAdministration.scram_sha256_verifier("pw", salt=SALT)
 
-        assert scram_sha256_verifier("pw", salt=b"fedcba9876543210") != base
-        assert scram_sha256_verifier("other", salt=SALT) != base
+        assert SchemaAdministration.scram_sha256_verifier("pw", salt=b"fedcba9876543210") != base
+        assert SchemaAdministration.scram_sha256_verifier("other", salt=SALT) != base
 
     def test_a_declared_auditor_and_retention_reach_the_document(self) -> None:
         config = _config(auditor="s1_readers_of_audit", audit_retention_months=24)

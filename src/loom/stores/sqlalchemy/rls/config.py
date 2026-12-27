@@ -105,7 +105,7 @@ class BootstrapConfig:
 
     @classmethod
     def from_schema_config(cls, schema: SchemaConfig, path: str) -> BootstrapConfig:
-        """The guard declaration ``schema`` names, validated.
+        """The declaration of ``schema``, with or without a guard, validated.
 
         Raises:
             ConfigError: When a required key is missing or a declared name is invalid.
@@ -151,8 +151,7 @@ class BootstrapConfig:
         if self.names.guard is None:
             raise ConfigError(
                 f"schema {self.schema!r} declares no schema.guard, which this operation needs: "
-                "declare schema.guard. Without a guard there is no bootstrap: the roles and the "
-                "empty schema must already exist, created by an administrator"
+                "declare schema.guard"
             )
         return self.names.guard
 
@@ -172,6 +171,21 @@ class BootstrapConfig:
             self.auditor_role,
             *self.database_users,
         )
+
+    def groups_of(self, access: Access) -> tuple[str, ...]:
+        """The schema groups a user of ``access`` is a member of; none for the other accesses."""
+        readers, writers = self.names.readers, self.names.writers
+        by_access: Mapping[Access, tuple[str, ...]] = {
+            "read": (readers,),
+            "write": (readers, writers),
+        }
+        return by_access.get(access, ())
+
+    @property
+    def login_roles(self) -> tuple[str, ...]:
+        """The roles that log in: the migrator and each database user with a login."""
+        users = (name for name, spec in self.database_users.items() if spec.login)
+        return (self.roles.migrator, *users)
 
     @property
     def bypass_users(self) -> tuple[str, ...]:

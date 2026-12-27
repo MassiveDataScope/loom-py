@@ -206,9 +206,82 @@ Postgres, no bootstrap.
 ### Stores without a guard
 
 A Postgres store that declares no `schema.guard` has its scoped tables protected by plain SQL
-run by the schema's owner, as the migrator. There is no bootstrap: an administrator creates the
-roles and the empty schema, with the migrator a member of the owner and `role` and
-`search_path` set for it, and each write login a member of both `readers` and `writers`.
+run by the schema's owner, as the migrator. Before the first `upgrade head` the database needs the
+roles and the empty schema.
+
+`loom schema bootstrap` creates them; an administrator can create them with SQL instead, and then
+the command is not run. The command follows the store's login method, and so does the
+administrator's URL in `LOOM_SUPERUSER_URL`:
+
+| Store section | The logins it creates | Passwords |
+|---|---|---|
+| without `rds_iam` | log in with a password | `LOOM_DB_PASSWORD_<USER>` for the migrator and each user with a login; loom generates and stores none |
+| with `rds_iam` | are members of the `rds_iam` role, which the server must have | none: nothing to set, and no password in the URL either |
+
+Changing the method and running it again converts the declared logins: with `rds_iam` their
+passwords are cleared; without it they are taken out of `rds_iam`. If a membership in `rds_iam`
+cannot be removed, the command refuses and changes nothing.
+
+```bash
+export LOOM_SUPERUSER_URL=postgresql+asyncpg://postgres@localhost/app   # and the passwords, if any
+loom schema bootstrap
+```
+
+The administrator is a superuser, or a role with:
+
+| It needs | When |
+|---|---|
+| `CREATEROLE` | always |
+| `CREATE` on the database | always |
+| `ADMIN OPTION` on `rds_iam` | with `rds_iam`, or to take the logins out of it when the store changes to passwords |
+| `BYPASSRLS` | a `read_all` or `write_all` user is declared, from PostgreSQL 16; before 16 only a superuser creates such a user |
+| `SET` on `log_statement`, `log_min_duration_statement` and `log_parameter_max_length` | passwords are sent, from PostgreSQL 15; before 15 only a superuser can send them |
+
+The command turns statement logging off only when it sends passwords. To create the schema and
+grant `USAGE` on it, an administrator that is not a superuser needs to act as the owner: the
+command grants it that membership inside its transaction and revokes it before committing. A
+membership it already had stays. From PostgreSQL 16 it must be the administrator that created the
+roles, or hold `ADMIN OPTION` on them.
+
+For `loom schema verify`, set `LOOM_VERIFY_URL` to the migrator's URL: it creates a probe in the
+schema, which such an administrator may not.
+
+In SQL, without `rds_iam` (with it, leave out the passwords and `GRANT rds_iam` to each login):
+
+```sql
+CREATE ROLE accounting_owner NOLOGIN;
+CREATE ROLE accounting_readers NOLOGIN;
+CREATE ROLE accounting_writers NOLOGIN;
+CREATE ROLE accounting_migrator LOGIN NOINHERIT PASSWORD '...';
+CREATE ROLE accounting_api LOGIN PASSWORD '...';
+GRANT accounting_owner TO accounting_migrator;
+GRANT accounting_readers, accounting_writers TO accounting_api;  -- a read user: readers only
+GRANT accounting_owner TO CURRENT_USER;  -- not needed by a superuser
+CREATE SCHEMA accounting AUTHORIZATION accounting_owner;
+SET ROLE accounting_owner;
+GRANT USAGE ON SCHEMA accounting TO accounting_readers, accounting_writers;
+RESET ROLE;
+REVOKE accounting_owner FROM CURRENT_USER;  -- only if the line above granted it
+ALTER ROLE accounting_migrator SET role = accounting_owner;
+ALTER ROLE accounting_migrator SET search_path = accounting;
+ALTER ROLE accounting_api SET search_path = accounting;
+```
+
+The command creates no table and grants nothing on tables or sequences; the migration does. It
+runs in one transaction:
+
+| Case | What the command does |
+|---|---|
+| Run again | Converges to the same state; passwords are set again |
+| User added to the YAML | Creates it |
+| A role exists with the declared attributes | Accepts it, whoever created it |
+| A role exists with other attributes | Refuses, naming the role and the difference; this includes a change between `write` and `read_all`, which differ in `BYPASSRLS` |
+| User moved from `write` to `read` | Takes it out of `writers` |
+| The schema exists with another owner | Refuses |
+| User removed from the YAML | Leaves it; an administrator retires it |
+| Administrator that lacks one of the above | Refuses |
+
+A refusal changes nothing.
 
 Name the boundary with `ScopedField(..., scope="company", boundary=True)` when a table has more
 than one scope over reads and writes. Every scope but the boundary, named or not, also opens to
@@ -229,8 +302,7 @@ children in levels the caller cannot see. It never leaves the company, because t
 the boundary. Without the cascade, Postgres refuses to delete a parent that still has children.
 
 Not available without a guard, and refused with an error that names it: audited models,
-range-partitioned models, `elevable=True` scopes, users with `access: bypass` and
-`loom schema bootstrap`.
+range-partitioned models, `elevable=True` scopes and users with `access: bypass`.
 
 #### Users that reach every row
 
@@ -245,7 +317,8 @@ database_users:
   accounting_setup:   {login: true, access: write_all}  # reads and writes every row
 ```
 
-loom creates no role. An administrator creates each one before `upgrade`, in neither the
+`loom schema bootstrap` creates each one with `BYPASSRLS` and `USAGE` on the schema. An
+administrator who prepares the database creates each one before `upgrade`, in neither the
 `readers` nor the `writers` group:
 
 ```sql
@@ -799,7 +872,7 @@ schema followed by the guard, and that of every login user to the application sc
 It refuses a role name with a `pg_` or `rds_` prefix.
 
 
-### The bootstrap
+### The guard's bootstrap
 
 {meth}`~loom.stores.sqlalchemy.rls.GuardBootstrap.apply` prepares one application
 schema in one transaction, with a superuser URL: the guard, the users and groups, the
@@ -891,7 +964,10 @@ What it guarantees:
   another digest, raises `ConfigError`: upgrade loom first.
 - Revoking `PUBLIC`'s privileges on schema `public` is opt-in, because that schema
   belongs to the whole database: `revoke_public` defaults to `False`, and with `True`
-  the bootstrap revokes `ALL` on schema `public` from `PUBLIC`.
+  the bootstrap revokes `ALL` on schema `public` from `PUBLIC`. Without a guard, whoever runs
+  it needs to own `public` or act as its owner; otherwise Postgres may revoke nothing.
+- With the store's `hide_parameters: false`, password verifiers, never passwords, can appear in
+  the client's logs and error messages.
 - `scram_iterations` is the PBKDF2 iteration count of every verifier. It defaults to
   `4096`, Postgres' own default, and a lower value raises `ConfigError`.
 - When the structural version table already exists, each bypass user is left with
@@ -1923,7 +1999,7 @@ unmarked table pays nothing.
   password that SASLprep would change may not authenticate. Use ASCII passwords, which
   SASLprep leaves unchanged, or leave the user out of `passwords` and set a verifier you
   computed yourself. The iteration count is `scram_iterations` (see
-  [The bootstrap](#the-bootstrap)).
+  [The guard's bootstrap](#the-guards-bootstrap)).
 - **Removed users.** Removing a user from `database_users` revokes what it held but
   leaves its role in place; see
   [Adding users and upgrading loom](#adding-users-and-upgrading-loom).

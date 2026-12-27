@@ -44,7 +44,7 @@ LAMBDA_LOG_FORMAT_VARIABLE: Final = "AWS_LAMBDA_LOG_FORMAT"
 """Log format the AWS Lambda runtime is configured with: ``JSON`` or ``Text``."""
 
 SUPERUSER_URL_VARIABLE: Final = "LOOM_SUPERUSER_URL"
-"""Database URL ``loom schema bootstrap`` installs the guard with."""
+"""Database URL ``loom schema bootstrap`` connects with: a superuser's for a guard."""
 
 VERIFY_URL_VARIABLE: Final = "LOOM_VERIFY_URL"
 """Database URL ``loom schema verify`` reads the catalogue with."""

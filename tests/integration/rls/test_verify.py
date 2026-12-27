@@ -83,6 +83,22 @@ async def _skip_below_postgres_16(uri: str) -> None:
 
 
 class TestVerify:
+    async def test_a_guard_reports_a_member_that_only_administers_a_group(
+        self, products, database_uri: str, created_roles: set[str]
+    ) -> None:
+        await _skip_below_postgres_16(database_uri)
+        database, application = products[notes.SCHEMA]
+        creator = f"{notes.SCHEMA}_creator"
+        created_roles.add(creator)
+        await make(UserConnection, url=database_uri).execute(
+            f"CREATE ROLE {creator} CREATEROLE",
+            f"GRANT {notes.SCHEMA}_readers TO {creator} WITH ADMIN TRUE, INHERIT FALSE, SET FALSE",
+        )
+
+        report = await application.verify(database.superuser)
+
+        assert "membership.undeclared" in report.failed_checks
+
     async def test_a_freshly_created_schema_verifies_clean(self, products) -> None:
         for database, application in products.values():
             report = await application.verify(database.superuser)

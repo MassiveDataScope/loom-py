@@ -5,6 +5,8 @@ The connected paths run against Postgres in ``tests/integration/rls``.
 
 from __future__ import annotations
 
+import secrets
+import subprocess
 import sys
 from collections.abc import Iterator
 from pathlib import Path
@@ -94,6 +96,25 @@ def _login_environment(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 class TestSchemaCommands:
+    def test_a_failing_bootstrap_process_prints_no_password(
+        self, guarded_config: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        sentinel = "s3ntinel-" + secrets.token_hex(8)
+        monkeypatch.setenv("LOOM_DB_PASSWORD_NOTES_RW", sentinel)
+        monkeypatch.setenv("LOOM_SUPERUSER_URL", "postgresql+asyncpg://app@127.0.0.1:1/notes")
+        command = ["schema", "bootstrap", "--config", str(guarded_config)]
+
+        process = subprocess.run(  # noqa: S603
+            [sys.executable, "-c", "from loom.cli import main; main()", *command],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+
+        assert process.returncode == 1
+        assert "OSError" in process.stderr or "ConnectionRefusedError" in process.stderr
+        assert sentinel not in process.stdout + process.stderr
+
     def test_bootstrap_names_the_missing_password_variable(
         self, guarded_config: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
