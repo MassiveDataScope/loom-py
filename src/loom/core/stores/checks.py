@@ -1,0 +1,98 @@
+"""Deploy checks of ``stores``: what a store's declaration leaves open, without connecting.
+
+``loom.audit.W001``: ``stores.<name>.schema.audit.enabled: false`` keeps the
+history but stops recording; every table marked ``Audited`` in that store writes
+no row until the switch is back on. The check reads the switch as written, so it
+runs in CI without the models; the compiled models already refuse an excluded
+or secret column in a primary key at startup and in ``StoreSchema.create_tables``.
+
+``loom.schema.E001``: a store with ``schema.roles`` and no ``schema.guard``
+serves an unscoped model that neither declares nor inherits ``__privileges__``,
+so the groups would hold nothing on its table. ``{}`` declares that on purpose.
+The keys are read as written and the models are those of the run's scan; a
+process that scans no package is not judged.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from typing import TYPE_CHECKING, Any, Final
+
+from loom.core.checks import CheckSet, Finding
+from loom.core.config.keys import ConfigSection
+from loom.core.model.introspection import ModelDeclaration
+from loom.core.stores.catalog import SETTINGS_KEY
+
+if TYPE_CHECKING:
+    from loom.core.checks import CheckRun
+    from loom.core.config.context import ConfigContext
+
+AUDIT_DISABLED_CHECK: Final = "loom.audit.W001"
+UNDECLARED_PRIVILEGES_CHECK: Final = "loom.schema.E001"
+"""The id of the check of the unscoped tables that declare no privilege."""
+CHECKS: Final = CheckSet()
+"""Checks of ``stores``, run when the process uses that path."""
+
+_STORES: Final = str(ConfigSection.STORES)
+
+
+@CHECKS.register(AUDIT_DISABLED_CHECK)
+def _audit_disabled(config: ConfigContext) -> Finding | None:
+    off = _stores_whose_schema(config.raw(_STORES, {}), _is_audit_off)
+    if not off:
+        return None
+    paths = ", ".join(f"{_STORES}.{name}.schema.audit.enabled" for name in off)
+    return Finding(
+        message=f"{paths} is false: tables marked Audited record nothing in that store.",
+        hint="remove the key or set it to true; history is kept either way.",
+    )
+
+
+@CHECKS.register_run_check(UNDECLARED_PRIVILEGES_CHECK)
+def _undeclared_privileges(run: CheckRun) -> Finding | None:
+    unguarded = _stores_whose_schema(run.config.raw(_STORES, {}), _is_unguarded)
+    if not unguarded or run.scan is None:
+        return None
+    models = run.discovered.models
+    found = [
+        f"{_STORES}.{name} declares no schema.guard and these tables have no "
+        f"__privileges__: {', '.join(tables)}."
+        for name in unguarded
+        if (
+            tables := ModelDeclaration.tables_without_privileges(
+                model for model in models if ModelDeclaration(model).store == name
+            )
+        )
+    ]
+    if not found:
+        return None
+    return Finding(
+        message=" ".join(found),
+        hint="declare __privileges__ on the model or its base class, {} for none.",
+    )
+
+
+def _stores_whose_schema(stores: object, holds: Callable[[Mapping[str, Any]], bool]) -> list[str]:
+    """The stores whose written ``schema`` *holds*, sorted, ``stores.settings`` excluded."""
+    if not isinstance(stores, dict):
+        return []
+    return sorted(
+        name
+        for name, store in stores.items()
+        if name != SETTINGS_KEY
+        and isinstance(store, dict)
+        and isinstance(schema := store.get("schema"), dict)
+        and holds(schema)
+    )
+
+
+def _is_unguarded(schema: Mapping[str, Any]) -> bool:
+    return schema.get("roles") is not None and schema.get("guard") is None
+
+
+def _is_audit_off(schema: Mapping[str, Any]) -> bool:
+    audit = schema.get("audit")
+    return isinstance(audit, dict) and audit.get("enabled") is False
+
+
+__all__ = ["AUDIT_DISABLED_CHECK", "CHECKS", "UNDECLARED_PRIVILEGES_CHECK"]

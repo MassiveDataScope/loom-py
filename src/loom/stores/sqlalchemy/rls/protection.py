@@ -60,8 +60,9 @@ class SchemaProtection(ABC):
         ``purpose`` names the command in the refusal of a store with nothing to protect.
 
         Raises:
-            ConfigError: When the store declares no scoped or audited table, or
-                a declared name is invalid, naming the store's section.
+            ConfigError: As :meth:`StoreSchema.require_bootstrap
+                <loom.stores.sqlalchemy.alembic.StoreSchema.require_bootstrap>`, or when a
+                declared name is invalid, naming the store's section.
         """
         bootstrap = store.require_bootstrap(purpose)
         cls._require_declared(bootstrap)

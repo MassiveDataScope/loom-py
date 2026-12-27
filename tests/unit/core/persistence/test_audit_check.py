@@ -5,7 +5,7 @@ from __future__ import annotations
 from loom.core.checks import CheckRun, Finding
 from loom.core.config import ConfigContext
 from loom.core.plugins.entrypoints import InstalledEntryPoints
-from loom.core.stores.audit_checks import AUDIT_DISABLED_CHECK, CHECKS
+from loom.core.stores.checks import AUDIT_DISABLED_CHECK, CHECKS
 from loom.testing import make
 
 

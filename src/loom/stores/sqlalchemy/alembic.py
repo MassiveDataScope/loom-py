@@ -57,6 +57,7 @@ from loom.stores.sqlalchemy.rls.verify import Report, _StoreVerifier
 from loom.stores.sqlalchemy.schema import SqlCompilation, configured_naming_convention
 from loom.stores.sqlalchemy.scoped_ddl import (
     DEFAULT_LOCK_TIMEOUT,
+    POSTGRES_DIALECT,
     SCHEMA_KEY,
     GuardProtection,
     check_dialect,
@@ -89,7 +90,8 @@ class StoreSchema:
 
     Attributes:
         bootstrap: The protection's declaration; set when the store declares
-            scoped or audited tables, else ``None``. Without ``schema.guard``
+            scoped or audited tables, or ``schema.roles`` without
+            ``schema.guard``, else ``None``. Without ``schema.guard``
             the schema's owner protects the tables with plain SQL.
         store: The store whose models and declarations these are.
     """
@@ -169,7 +171,9 @@ class StoreSchema:
         """Compile *models*, all of *store*, with its *database* section, read from *path*.
 
         Raises:
-            ConfigError: When the section lacks a key its models need, naming it.
+            ConfigError: When the section lacks a key its models need, naming it, or,
+                with ``schema.roles`` and no guard, an unscoped model declares no
+                ``__privileges__``, naming every such table.
         """
         schema = database.schema
         metadata = MetaData(
@@ -181,19 +185,28 @@ class StoreSchema:
         compilation.compile_all(*models, store=store)
         scoped = compilation.scoped
         audited = dict(compilation.audited)
+        is_migrated = bool(scoped or audited) or (schema.guard is None and schema.roles is not None)
         if schema.guard is not None:
             SchemaGuard.require_expressible(scoped, path=path)
-        elif scoped or audited:
+        elif is_migrated:
             OwnerProtection.require_supported(
                 scoped, audited.values(), schema.database_users, path=path
+            )
+        bootstrap = BootstrapConfig.from_schema_config(schema, path) if is_migrated else None
+        if (
+            bootstrap is not None
+            and not bootstrap.is_guarded
+            and (undeclared := ModelDeclaration.tables_without_privileges(models))
+        ):
+            raise ConfigError(
+                f"{path}: tables without __privileges__: {', '.join(undeclared)}; declare "
+                "__privileges__ on the model or its base class, {} for none"
             )
         return cls(
             models=tuple(models),
             metadata=metadata,
             database=database,
-            bootstrap=(
-                BootstrapConfig.from_schema_config(schema, path) if scoped or audited else None
-            ),
+            bootstrap=bootstrap,
             scoped=scoped,
             scope_sources=(
                 DeferredScopedSettings(schema.scopes, path=path).declared_bindings(scoped)
@@ -272,24 +285,28 @@ class StoreSchema:
         """Return the protection's declaration, which *purpose* (``"migrations"``, ...) needs.
 
         Raises:
-            ConfigError: When the store declares no scoped or audited table, so
-                it has nothing to protect, naming its section.
+            ConfigError: When the store declares no scoped or audited table and,
+                without a guard, no ``schema.roles``, naming what to declare.
         """
-        if self.bootstrap is None:
+        if self.bootstrap is not None:
+            return self.bootstrap
+        if self.database.schema.guard is not None:
             raise ConfigError(f"{purpose} need scoped or audited tables; {self.path} declares none")
-        return self.bootstrap
+        raise ConfigError(
+            f"{purpose} need {self.path}.schema.roles; declare it with schema.name, "
+            "schema.database_users, schema.groups and schema.version_tables"
+        )
 
     @property
     def is_protected_by_owner(self) -> bool:
-        """Whether the store protects tables and declares no ``schema.guard``."""
+        """Whether the schema's owner runs the store's tables: it declares no ``schema.guard``."""
         return self.bootstrap is not None and not self.bootstrap.is_guarded
 
     def protection(self, *, purpose: GuardPurpose) -> SchemaProtection:
         """What protects this store's tables: its guard, or the owner's plain SQL.
 
         Raises:
-            ConfigError: When the store declares no scoped or audited table, or
-                a declared name is invalid.
+            ConfigError: As :meth:`require_bootstrap`, or when a declared name is invalid.
         """
         if self.require_bootstrap(purpose).is_guarded:
             return SchemaGuard.from_store(self, purpose=purpose)
@@ -370,8 +387,8 @@ class StoreSchema:
         """Compare the database with this schema's declaration.
 
         The privileged reader's URL uses the store's driver arguments. A store
-        that declares no scoped or audited table returns a clean report without
-        connecting; one without a guard is compared on everything but a guard's.
+        with no :attr:`bootstrap` returns a clean report without connecting; one
+        without a guard is compared on everything but a guard's.
 
         Raises:
             ConfigError: When the URL does not fit the store section.
@@ -391,7 +408,8 @@ class StoreSchema:
         and reconciles the audited ones, in one transaction. Without a guard,
         :meth:`OwnerProtection.create_tables
         <loom.stores.sqlalchemy.rls.owner_protection.OwnerProtection.create_tables>`
-        protects the tables this call creates and reviews the schema.
+        protects the tables this call creates and reviews the schema. A dialect other
+        than Postgres only creates them.
 
         Raises:
             ConfigError: When *migrator_url* does not fit the store section, scoped tables
@@ -411,7 +429,7 @@ class StoreSchema:
             path=self.path,
         )
         async with StoreEngine(database).connect() as connection, connection.begin():
-            if self.bootstrap is None:
+            if self.bootstrap is None or database.backend_name != POSTGRES_DIALECT:
                 await connection.run_sync(self.metadata.create_all)
             else:
                 protection = self.protection(purpose=GuardPurpose.CREATE_SCHEMA)

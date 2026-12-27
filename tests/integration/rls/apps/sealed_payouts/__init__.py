@@ -8,5 +8,6 @@ from loom.core.model.types import Integer
 
 class Payout(BaseModel):
     __tablename__ = "payouts"
+    __privileges__ = {}
     id: int = ColumnField(Integer, primary_key=True, autoincrement=True)
     iban: str = EncryptedField()

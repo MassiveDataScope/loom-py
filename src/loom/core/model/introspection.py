@@ -806,6 +806,20 @@ class ModelDeclaration:
         """Whether the model carries the ``Audited`` marker."""
         return bool(getattr(self.model, "__audited__", False))
 
+    @staticmethod
+    def tables_without_privileges(models: Iterable[type]) -> list[str]:
+        """The tables of the unscoped ``models`` that declare no ``__privileges__``, sorted.
+
+        An inherited declaration counts, and so does ``{}``, which grants nothing.
+        """
+        declarations = map(ModelDeclaration, models)
+        return sorted(
+            declared.table_name
+            for declared in declarations
+            if not declared.is_row_scoped
+            and getattr(declared.model, "__privileges__", None) is None
+        )
+
     @property
     def privileges(self) -> Mapping[str, frozenset[Privilege]]:
         """The group privileges declared with ``__privileges__`` on an unscoped model."""

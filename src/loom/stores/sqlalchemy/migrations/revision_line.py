@@ -133,8 +133,8 @@ class RevisionLine(ABC):
         Call it from the environment Alembic is running, which it configures.
 
         Raises:
-            ConfigError: Before connecting, when the store declares no scoped or
-                audited table or a declared name is invalid.
+            ConfigError: Before connecting, as :meth:`StoreSchema.protection
+                <loom.stores.sqlalchemy.alembic.StoreSchema.protection>`.
         """
         protection = self.store.protection(purpose=GuardPurpose.MIGRATIONS)
         async with StoreEngine(database).connect() as connection:

@@ -581,6 +581,88 @@ such as `inspect.signature` show the method as declared, including that
 parameter. When calling the method, pass the remaining arguments. An
 explicit `session=` raises `TypeError` before any session or cache access.
 
+## `sqlalchemy` migrations without row-level security
+
+A Postgres store needs no `RowScoped` model for loom to prepare and migrate its schema.
+Declare `schema.roles` and no `schema.guard`: the schema's owner creates the tables with
+Alembic and grants the two groups what each model declares.
+
+```yaml
+app:
+  name: library
+  packages: [library]
+
+secrets:
+  library_db_url: {ssm: /library/db-url}   # postgresql+asyncpg://library_api:<password>@<host>/library
+
+stores:
+  default:
+    backend: sqlalchemy
+    url: ${secrets:library_db_url}   # the application's login
+    schema:
+      mode: external              # the application creates no table at startup
+      name: library
+      roles:
+        owner: library_owner
+        migrator: library_migrator
+      database_users:
+        library_api: {login: true, access: write}
+        library_report: {login: true, access: read}
+      groups:
+        readers: library_readers
+        writers: library_writers
+      version_tables:
+        structure: alembic_version
+        data: alembic_version_data
+```
+
+`__privileges__` says what the `readers` and `writers` groups hold on a table. Declare it
+once on a base class; a model may declare its own, and `{}` gives the groups nothing. A
+`write` user is in both groups, so it reads through `readers`.
+
+```python
+from loom.core.model import BaseModel, ColumnField, Privilege
+from loom.core.model.types import Integer, Text
+
+
+class LibraryModel(BaseModel):
+    __privileges__ = {
+        "readers": frozenset({Privilege.SELECT}),
+        "writers": frozenset({Privilege.INSERT, Privilege.UPDATE, Privilege.DELETE}),
+    }
+
+
+class Book(LibraryModel):
+    __tablename__ = "books"
+    id: int = ColumnField(Integer, primary_key=True, autoincrement=True)
+    title: str = ColumnField(Text)
+
+
+class PayrollEntry(LibraryModel):
+    __tablename__ = "payroll"
+    __privileges__ = {}
+    id: int = ColumnField(Integer, primary_key=True)
+```
+
+A model without `__privileges__`, declared or inherited, is refused by name: by
+`loom check --deploy` (`loom.schema.E001`, which also stops a deployed application at
+startup) and before a bootstrap, a migration, `create_tables` or `verify` connects.
+
+Before the commands below, set `LOOM_SUPERUSER_URL` to an administrator's URL and one
+`LOOM_DB_PASSWORD_<USER>` for `library_migrator`, `library_api` and `library_report`, the
+user's name in capitals.
+
+```bash
+loom schema bootstrap                              # the roles and the empty schema
+alembic -x config=config/base.yaml upgrade head    # the tables and grants, as the migrator
+loom schema verify                                 # the database matches the models
+```
+
+The Alembic layout, its `env.py` and `autogenerate` are the same as for a store with
+row-level security: see [CI and production with Alembic](postgres-rls.md#ci-and-production-with-alembic).
+What the bootstrap creates, the `read_all` and `write_all` users and how grants follow the
+models are in [Stores without a guard](postgres-rls.md#stores-without-a-guard).
+
 ## `sqlalchemy` connection pool
 
 The API, the Celery worker and the streaming SQLAlchemy sinks read the same

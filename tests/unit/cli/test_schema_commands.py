@@ -33,7 +33,18 @@ class Note(BaseModel, RowScoped):
 """
 
 
-def _write_config(directory: Path, packages: list[str]) -> Path:
+_UNGUARDED_MODELS = """
+from loom.core.model import BaseModel, ColumnField
+from loom.core.model.types import Integer
+
+
+class Shelf(BaseModel):
+    __tablename__ = "shelves"
+    id: int = ColumnField(Integer, primary_key=True)
+"""
+
+
+def _write_config(directory: Path, packages: list[str], *, omitted: tuple[str, ...] = ()) -> Path:
     section = {
         "backend": "sqlalchemy",
         "url": _URL,
@@ -48,6 +59,9 @@ def _write_config(directory: Path, packages: list[str]) -> Path:
             "groups": {"readers": "notes_readers", "writers": "notes_writers"},
             "version_tables": {"structure": "alembic_version", "data": "alembic_version_data"},
         },
+    }
+    section["schema"] = {
+        key: value for key, value in section["schema"].items() if key not in omitted
     }
     document = {
         "app": {"name": "notes", "code_path": str(directory), "packages": packages},
@@ -74,6 +88,24 @@ def guarded_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[
 def plain_config(tmp_path: Path) -> Path:
     """A configuration declaring no row-scoped model."""
     return _write_config(tmp_path, [])
+
+
+@pytest.fixture
+def unguarded_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
+    """A store without a guard over one unscoped model that declares no privilege."""
+    package = tmp_path / "schema_cli_shelves"
+    package.mkdir()
+    (package / "__init__.py").write_text("")
+    (package / "models.py").write_text(_UNGUARDED_MODELS)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    yield _write_config(tmp_path, ["schema_cli_shelves"], omitted=("guard", "scopes"))
+    reset_registry()
+
+
+@pytest.fixture
+def roleless_config(tmp_path: Path) -> Path:
+    """A store declaring neither a guard nor roles, over no model."""
+    return _write_config(tmp_path, [], omitted=("guard", "roles"))
 
 
 @pytest.fixture
@@ -135,6 +167,51 @@ class TestSchemaCommands:
         assert result.output == (
             "bootstraps need scoped or audited tables; stores.default declares none\n"
         )
+
+    def test_bootstrap_of_a_store_without_roles_says_what_to_declare(
+        self, roleless_config: Path
+    ) -> None:
+        result = runner.invoke(app, ["schema", "bootstrap", "--config", str(roleless_config)])
+
+        assert (result.exit_code, result.output) == (
+            1,
+            "bootstraps need stores.default.schema.roles; declare it with schema.name, "
+            "schema.database_users, schema.groups and schema.version_tables\n",
+        )
+
+    @pytest.mark.parametrize("command", ["bootstrap", "verify"])
+    def test_an_undeclared_table_is_refused_before_any_login(
+        self, unguarded_config: Path, command: str
+    ) -> None:
+        result = runner.invoke(app, ["schema", command, "--config", str(unguarded_config)])
+
+        assert (result.exit_code, result.output) == (
+            1,
+            "stores.default: tables without __privileges__: shelves; declare __privileges__ "
+            "on the model or its base class, {} for none\n",
+        )
+
+    @pytest.mark.usefixtures("unguarded_config")
+    def test_a_guarded_store_asks_no_table_for_privileges(
+        self, guarded_config: Path, tmp_path: Path
+    ) -> None:
+        _write_config(tmp_path, ["schema_cli_notes", "schema_cli_shelves"])
+
+        result = runner.invoke(app, ["schema", "bootstrap", "--config", str(guarded_config)])
+
+        assert (result.exit_code, result.output) == (1, "set LOOM_SUPERUSER_URL\n")
+
+    @pytest.mark.parametrize("report", ["text", "json"])
+    def test_check_deploy_names_an_undeclared_table(
+        self, unguarded_config: Path, report: str
+    ) -> None:
+        result = runner.invoke(
+            app, ["check", "--deploy", "--format", report, str(unguarded_config)]
+        )
+
+        assert result.exit_code == 1
+        assert "loom.schema.E001" in result.stdout
+        assert "__privileges__: shelves." in result.stdout
 
     @pytest.mark.parametrize("command", ["bootstrap", "verify"], ids=["bootstrap", "verify"])
     def test_a_command_without_the_superuser_url_names_it(
