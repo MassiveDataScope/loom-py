@@ -48,6 +48,7 @@ from tests.helpers.persistence import build_backend
 from tests.integration.agnosticism import notes
 from tests.integration.rls.conftest import (
     AUDIT,
+    BACKEND_PID,
     DECISION,
     FLAG,
     OWNER_SETTING,
@@ -71,7 +72,6 @@ SEEDS: Mapping[StoreKey, Mapping[str, tuple[str, ...]]] = {
 OWNER = text(OWNER_SETTING)
 EDITOR_FLAG = text(FLAG)
 BODIES = text("SELECT body FROM notes ORDER BY body")
-BACKEND_PID = text("SELECT pg_backend_pid()")
 PROBE = text("SELECT coalesce(current_setting('loom.probe', true), '')")
 
 
@@ -198,6 +198,14 @@ class Store:
             raise RuntimeError(f"store {self.key!r} serves no unit of work")
         return factory.create()
 
+    @property
+    def session(self) -> AsyncSession:
+        """The session of the open unit of work."""
+        session = self.manager.active_session
+        if session is None:
+            raise RuntimeError("no unit-of-work session")
+        return session
+
     def sink(self, policy: AuthzPolicy | None) -> ElevationSink:
         """The composition's sink over this store alone, from the elevation its wiring exposes."""
         if self.elevation is None:
@@ -240,13 +248,6 @@ async def _as(subject: str | None, call: Callable[[], Awaitable[T]]) -> T:
         return await call()
 
 
-def _active(store: Store) -> AsyncSession:
-    session = store.manager.active_session
-    if session is None:
-        raise RuntimeError("no unit-of-work session")
-    return session
-
-
 async def _bodies(session: AsyncSession) -> tuple[str, ...]:
     return tuple((await session.execute(BODIES)).scalars())
 
@@ -254,13 +255,13 @@ async def _bodies(session: AsyncSession) -> tuple[str, ...]:
 async def _visible(store: Store) -> tuple[int, tuple[str, ...]]:
     """The rows the caller sees in one unit of work: the repository's count, the session's rows."""
     async with store.unit_of_work():
-        return await store.notes.count(), await _bodies(_active(store))
+        return await store.notes.count(), await _bodies(store.session)
 
 
 async def _seen_across(opened: Store, other: Store) -> tuple[str, str]:
     """The scope setting of *opened*'s unit of work, and of *other*'s connection meanwhile."""
     async with opened.unit_of_work():
-        own = (await _active(opened).execute(OWNER)).scalar_one()
+        own = (await opened.session.execute(OWNER)).scalar_one()
         async with other.manager.engine.connect() as raw:
             there = (await raw.execute(OWNER)).scalar_one()
     return own, there
@@ -268,15 +269,15 @@ async def _seen_across(opened: Store, other: Store) -> tuple[str, str]:
 
 async def _failing(store: Store) -> None:
     async with store.unit_of_work():
-        await _active(store).execute(OWNER)
-        await _active(store).execute(text("SELECT 1 / 0"))
+        await store.session.execute(OWNER)
+        await store.session.execute(text("SELECT 1 / 0"))
 
 
 async def _cancelled(store: Store) -> bool:
     """Cancel a unit of work in the current task, so its context variables are this task's."""
     try:
         async with asyncio.timeout(0.05), store.unit_of_work():
-            await _active(store).execute(OWNER)
+            await store.session.execute(OWNER)
             await asyncio.sleep(10)
     except TimeoutError:
         return True
@@ -320,7 +321,7 @@ async def _session_setting_left_behind(store: Store) -> tuple[int, str]:
     """Leave a session-level setting on the unit of work's connection; its pid and the value."""
     await store.manager.engine.dispose()
     async with store.unit_of_work():
-        session = _active(store)
+        session = store.session
         await session.execute(text("SET loom.probe = 'left'"))
         pid = (await session.execute(BACKEND_PID)).scalar_one()
         value = (await session.execute(PROBE)).scalar_one()
@@ -531,13 +532,13 @@ class TestTwoStores:
             scope.frame(Frame(DEFAULT_STORE, frozenset({AUDIT}))),
         ):
             for store in stores.values():
-                await _active(store).execute(OWNER)
+                await store.session.execute(OWNER)
             async with ElevationFrame.open(
                 owns_transaction=True, sink=stores[elevated].sink(notes_editor_scope.policy)
             ):
                 await notes_editor_scope.elevate(DECISION, at=Scope.from_segments(U1))
                 return {
-                    key: (await _active(store).execute(EDITOR_FLAG)).scalar_one()
+                    key: (await store.session.execute(EDITOR_FLAG)).scalar_one()
                     for key, store in stores.items()
                 }
 
@@ -560,7 +561,7 @@ class TestTwoStores:
             ),
         ):
             await notes_editor_scope.elevate(DECISION, at=Scope.from_segments(U1))
-            return str((await _active(stores[elevated]).execute(EDITOR_FLAG)).scalar_one())
+            return str((await stores[elevated].session.execute(EDITOR_FLAG)).scalar_one())
 
     @pytest.mark.parametrize("elevated", STORES)
     async def test_an_elevation_flag_is_set_on_its_own_store_s_session_only(

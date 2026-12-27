@@ -182,7 +182,10 @@ class ProtectScopedTableOp(GuardOperation):
 
 @Operations.register_operation("unprotect_scoped_table")
 class UnprotectScopedTableOp(GuardOperation):
-    """Unprotect a scoped table of the application schema; needs the open hatch."""
+    """Unprotect a scoped table of the application schema; needs the open hatch.
+
+    Every grant to the groups is revoked; without a guard, every grant but the owner's.
+    """
 
     def __init__(
         self,
@@ -219,7 +222,10 @@ class UnprotectScopedTableOp(GuardOperation):
 
 @Operations.register_operation("grant_table")
 class GrantTableOp(GuardOperation):
-    """Grant the declared privileges of an unscoped table to the schema's groups."""
+    """Grant an unscoped table's privileges to the schema's groups.
+
+    Without a guard it sets them: what the groups held before is revoked.
+    """
 
     def __init__(self, table: str, readers: Sequence[str], writers: Sequence[str]):
         self.table = table

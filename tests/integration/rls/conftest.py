@@ -73,6 +73,7 @@ URI_ENV_VAR_B = "LOOM_PG_IT_URI_B"
 FIXTURE_USERS = {"ro": "read", "rw": "write", "ops": "bypass"}
 COMPOSE_COMMAND = "docker compose -f docker-compose.local.yaml up -d postgres"
 COMPOSE_COMMAND_B = "docker compose -f docker-compose.local.yaml up -d postgres-b"
+BACKEND_PID = text("SELECT pg_backend_pid()")
 
 
 @dataclass(frozen=True, slots=True)

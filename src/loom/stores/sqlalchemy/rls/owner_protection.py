@@ -249,7 +249,7 @@ class OwnerProtection(SchemaProtection):
         declared = {table.name for table in self.store.metadata.tables.values()}
         present = self.present_tables(connection, declared)
         self.store.metadata.create_all(connection)
-        grants = self.store.unscoped_grants()
+        grants = self.store.owner_grants()
         for name in sorted(declared - present):
             if (scoped := self.store.scoped.by_name.get(name)) is not None:
                 protection = GuardProtection.for_owner(scoped)

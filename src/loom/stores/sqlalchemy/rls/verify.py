@@ -28,6 +28,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from loom.core.model.introspection import ModelDeclaration
 from loom.stores.sqlalchemy.engine import StoreEngine
 from loom.stores.sqlalchemy.rls.config import BootstrapConfig
 from loom.stores.sqlalchemy.rls.findings import Finding, diff
@@ -214,11 +215,7 @@ class _OwnerVerifier:
         findings = self._missing_tables(review) + review.findings()
         privileges = review.privileges
         findings += await privileges.sequence_findings(self.connection, self.schema.scoped)
-        findings += [
-            finding
-            for finding in privileges.global_findings(self.schema.models)
-            if finding not in findings
-        ]
+        findings += privileges.global_findings(self._absent_models(review))
         findings += await privileges.global_parent_findings(self.connection, self.schema.scoped)
         memberships = await _RoleMemberships.read(self.connection, self.bootstrap)
         findings += memberships.findings()
@@ -226,11 +223,18 @@ class _OwnerVerifier:
 
     def _missing_tables(self, review: SchemaReview) -> list[Finding]:
         """The declared scoped tables the database lacks, which the review does not judge."""
-        present = {str(row.name) for row in review.relations if row.kind in ("r", "p")}
         return [
             Finding(name, "table.missing", f"{name}: present", f"{name}: missing")
-            for name in sorted(set(self.schema.scoped.names) - present)
+            for name in sorted(set(self.schema.scoped.names) - review.table_names)
         ]
+
+    def _absent_models(self, review: SchemaReview) -> tuple[type, ...]:
+        """The models whose table the database lacks, whose grants the review does not judge."""
+        return tuple(
+            model
+            for model in self.schema.models
+            if ModelDeclaration(model).table_name not in review.table_names
+        )
 
 
 @dataclass(frozen=True, slots=True)

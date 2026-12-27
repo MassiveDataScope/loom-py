@@ -241,7 +241,8 @@ this shape:
 1. `op.unprotect_scoped_table` for each affected table that is protected now.
 2. Alembic's own operations, in Alembic's order.
 3. `op.protect_scoped_table` for each affected or created table the models declare scoped.
-4. `op.grant_table` for each affected or created table the models declare unscoped.
+4. `op.grant_table` for each affected or created table the models declare unscoped, with two
+   empty lists when its model declares no privilege.
 
 A table is affected when its protection or its grants differ from its model, when a scope column
 changes, or when a new foreign key points from or to it and it is, or will be, protected. A column
@@ -251,10 +252,13 @@ that already exists and becomes a scope needs no edit.
 an unscoped table what its `__privileges__` declare. `op.grant_table` revokes what both groups
 held on the table and its sequences, then grants its two lists. Remove a privilege from the model
 and the revision carries `op.grant_table` without it, with two empty lists when the model declares
-none. `upgrade head` refuses a schema where a group holds anything else, and `check` reports it.
-A grant you give by hand to another role stays on a table that was never scoped.
-`op.unprotect_scoped_table` revokes every grant on the table and its columns except the owner's,
-so a table that stops being scoped loses the grants you added by hand.
+none. A new table gets it too, so the database's default privileges leave the groups nothing the
+model does not declare. A table without a model, such as an association table, is left alone.
+`upgrade head` refuses a schema where a group holds anything else, a grant on a column included,
+and `check` reports it. A grant you give by hand to another role stays on a table that was never
+scoped. `op.unprotect_scoped_table` revokes every grant on the table and its columns except the
+owner's, so a table that stops being scoped loses the grants you added by hand. A grant you gave
+by hand on its sequence survives.
 
 loom does not know which company each old row belongs to. You write that in the revision, in this
 order: add the column as nullable, `UPDATE` the rows, set `NOT NULL`, put the company in the
@@ -1535,7 +1539,7 @@ the first group. `revision` (with or without `--autogenerate`) and `check` close
 | Applies | `check` of each finding |
 |---|---|
 | Always | `schema.owner` and `relation.owner` (the declared owner owns the schema and its relations), `materialized_view`, `table.rules` and `table.column_grants` on tables with row-level security, `table.rls` (a table with row-level security, forced or enabled, or with policies, has it both enabled and forced), `partition.schema` (no partition of the schema's tables lives in another schema), `membership.owner` (only the migrator is a member of the owner), `membership.bypass` (no member of the readers or writers is a member of a role that bypasses RLS) and `view.published` (no view that reads a table with row-level security, directly or through other views, is granted to `PUBLIC` or to a role the bootstrap does not declare; and no view outside the schema reads such a table as an owner that is a superuser or has `BYPASSRLS`, unless it is `security_invoker`); a materialized view outside the schema that reads such a table is reported as `materialized_view`, whoever owns it |
-| At head | `table.rls` on every scoped model table and its partitions, and on them `table.policies` (name, command, roles, permissiveness and expression of each policy) and `table.scope_column`; `index.boundary` (unique and exclusion indexes and primary keys hold the boundary column); `fk.boundary`, `fk.action` and `fk.unscoped`; `table.undeclared` (row-level security or policies no model declares); `group.privileges` and `grant.undeclared` on scoped tables; without a guard, `global.privileges` on unscoped model tables |
+| At head | `table.rls` on every scoped model table and its partitions, and on them `table.policies` (name, command, roles, permissiveness and expression of each policy) and `table.scope_column`; `index.boundary` (unique and exclusion indexes and primary keys hold the boundary column); `fk.boundary`, `fk.action` and `fk.unscoped`; `table.undeclared` (row-level security or policies no model declares); `group.privileges` and `grant.undeclared` on scoped tables; without a guard, `global.privileges` and `global.column_privileges` on unscoped model tables |
 
 Both membership checks follow memberships through other roles. A superuser is exempt, and so is a
 role with `CREATEROLE` that the configuration does not declare: it is the administrator that creates

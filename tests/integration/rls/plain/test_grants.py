@@ -9,6 +9,7 @@ from alembic import command
 from sqlalchemy.exc import DBAPIError
 
 from loom.core.config import ConfigError
+from loom.stores.sqlalchemy.alembic import StoreSchema
 from loom.testing import make
 from tests.integration.rls.apps import fees_append_only, fees_closed, fees_editable
 from tests.integration.rls.conftest import MigratedSchema, UserConnection
@@ -16,8 +17,10 @@ from tests.integration.rls.plain.conftest import (
     APP,
     TICKETS_COMPANY,
     TICKETS_OPEN,
+    AccountingConfig,
     Autogenerate,
     Migrate,
+    Provision,
 )
 
 pytestmark = pytest.mark.integration
@@ -29,6 +32,10 @@ _HOLDERS = (
     "SELECT (aclexplode(c.relacl)).grantee UNION ALL SELECT (aclexplode(t.attacl)).grantee "
     "FROM pg_attribute t WHERE t.attrelid = c.oid) a "
     "WHERE c.oid = to_regclass(:name) ORDER BY 1"
+)
+_DEFAULT_GRANTS = (
+    "ALTER DEFAULT PRIVILEGES FOR ROLE {s}_owner IN SCHEMA {s} "
+    "GRANT SELECT, INSERT ON TABLES TO {s}_readers, {s}_writers"
 )
 
 
@@ -72,6 +79,34 @@ class TestModelPrivileges:
         assert (await revision.generate_next()).operations("upgrade") == ["pass"]
 
 
+class TestDefaultPrivileges:
+    async def test_a_new_model_without_privileges_gets_none(
+        self, books: MigratedSchema, autogenerate: Autogenerate
+    ) -> None:
+        database = books.reviewed.database
+        await database.superuser_user.execute(_DEFAULT_GRANTS.format(s=database.schema))
+        revision = await autogenerate(books, APP, fees_closed.__name__)
+        assert revision.operations("upgrade") == ["create_table", "grant_table"]
+
+        await revision.upgrade()
+        await revision.check()
+
+        with pytest.raises(DBAPIError, match="permission denied for table fees"):
+            await database.read_user.execute("SELECT * FROM fees")
+
+    async def test_create_tables_leaves_a_model_without_privileges_none(
+        self, provision: Provision, accounting_config: AccountingConfig
+    ) -> None:
+        database = await provision()
+        await database.superuser_user.execute(_DEFAULT_GRANTS.format(s=database.schema))
+        config = accounting_config(database, APP, fees_closed.__name__)
+
+        await StoreSchema.from_config(str(config)).create_tables(database.migrator)
+
+        with pytest.raises(DBAPIError, match="permission denied for table fees"):
+            await database.read_user.execute("SELECT * FROM fees")
+
+
 class TestHandGrants:
     async def test_a_table_that_stops_being_scoped_keeps_none(
         self, migrate: Migrate, autogenerate: Autogenerate, created_roles: set[str]
@@ -96,12 +131,37 @@ class TestHandGrants:
         await revision.upgrade()
         await revision.check()
 
+        report = make(UserConnection, url=database.as_user(reporting, "pw"))
         with pytest.raises(DBAPIError, match="permission denied for table tickets"):
-            await make(UserConnection, url=database.as_user(reporting, "pw")).execute(
-                f"SELECT id FROM {s}.tickets"
-            )
+            await report.execute(f"SELECT id FROM {s}.tickets")
         holders = await database.superuser_user.scalars(_HOLDERS, name=f"{s}.tickets")
         assert holders == (f"{s}_owner", f"{s}_readers")
+
+    async def test_a_column_grant_to_a_group_is_revoked(
+        self, books: MigratedSchema, autogenerate: Autogenerate, created_roles: set[str]
+    ) -> None:
+        database = books.reviewed.database
+        s = database.schema
+        reporting = f"{s}_reporting"
+        created_roles.add(reporting)
+        await database.superuser_user.execute(
+            f"CREATE ROLE {reporting} NOLOGIN",
+            f"GRANT UPDATE (percent) ON {s}.tax_rates TO {reporting}, {s}_writers",
+        )
+
+        with pytest.raises(ConfigError, match="tax_rates, check global.column_privileges"):
+            await asyncio.to_thread(books.reviewed.application.check, books.config)
+        revision = await autogenerate(books, APP)
+        assert revision.operations("upgrade") == ["grant_table"]
+        await revision.upgrade()
+        await revision.check()
+
+        updates = "SELECT has_column_privilege(:role, :name, 'percent', 'UPDATE')"
+        held = [
+            await database.superuser_user.scalar(updates, role=role, name=f"{s}.tax_rates")
+            for role in (f"{s}_writers", reporting)
+        ]
+        assert held == [False, True]
 
     async def test_a_migration_that_widens_a_group_is_refused(self, books: MigratedSchema) -> None:
         database = books.reviewed.database

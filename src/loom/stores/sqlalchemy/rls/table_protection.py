@@ -137,7 +137,12 @@ _POLICIES: Final = """
       CASE WHEN command.uses_check THEN format(' WITH CHECK (%s)', writes) ELSE '' END);
   END LOOP;
 """
-_GRANTS: Final = """
+_OWNED_SEQUENCES: Final = """
+    SELECT sq.oid::regclass FROM pg_depend d
+    JOIN pg_class sq ON sq.oid = d.objid AND sq.relkind = 'S'
+    WHERE d.refobjid = rel AND d.deptype = 'a'
+"""
+_GRANT_PRIVILEGES: Final = """
   SELECT string_agg(value, ', ') INTO bad FROM jsonb_array_elements_text(
     (declaration->'readers_privileges') || (declaration->'writers_privileges'))
   WHERE value NOT IN ('SELECT', 'INSERT', 'UPDATE', 'DELETE');
@@ -154,25 +159,24 @@ _GRANTS: Final = """
     EXECUTE format('GRANT %s ON %s TO %I',
       (SELECT string_agg(value, ', ') FROM jsonb_array_elements_text(grantee.privileges)),
       target, grantee.role_name);
-    FOR seq IN SELECT sq.oid::regclass FROM pg_depend d
-               JOIN pg_class sq ON sq.oid = d.objid AND sq.relkind = 'S'
-               WHERE d.refobjid = rel AND d.deptype = 'a' AND grantee.privileges ? 'INSERT'
+    FOR seq IN"""
+_GRANT_USAGE: Final = """      AND grantee.privileges ? 'INSERT'
     LOOP
       EXECUTE format('GRANT USAGE ON SEQUENCE %s TO %I', seq, grantee.role_name);
     END LOOP;
   END LOOP;
 """
-_REVOKE_GROUPS: Final = """
+_GRANTS: Final = _GRANT_PRIVILEGES + _OWNED_SEQUENCES + _GRANT_USAGE
+_REVOKE_TABLE: Final = """
   EXECUTE format('REVOKE ALL ON %s FROM %I, %I',
                  target, declaration->>'readers', declaration->>'writers');
-  FOR seq IN SELECT sq.oid::regclass FROM pg_depend d
-             JOIN pg_class sq ON sq.oid = d.objid AND sq.relkind = 'S'
-             WHERE d.refobjid = rel AND d.deptype = 'a'
-  LOOP
+  FOR seq IN"""
+_REVOKE_USAGE: Final = """  LOOP
     EXECUTE format('REVOKE ALL ON SEQUENCE %s FROM %I, %I',
                    seq, declaration->>'readers', declaration->>'writers');
   END LOOP;
 """
+_REVOKE_GROUPS: Final = _REVOKE_TABLE + _OWNED_SEQUENCES + _REVOKE_USAGE
 _TRUNCATE_TRIGGER: Final = """
   EXECUTE format('CREATE OR REPLACE FUNCTION %I.loom_refuse_truncate() RETURNS trigger '
     'LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $body$ BEGIN '

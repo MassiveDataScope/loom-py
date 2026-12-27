@@ -61,13 +61,12 @@ class OwnerRevision:
         """``operations`` between the unprotects and the protects and grants they need."""
         created = self._created(operations)
         affected = self._affected(operations) | created
-        grants = self.store.unscoped_grants()
-        granted = (affected & (grants.keys() | self.drifted)) - self.store.scoped.names
+        grants = self.store.owner_grants()
         return [
             *self._unprotects((affected & self.protected) - created),
             *operations,
             *(self._protect(name) for name in sorted(affected & self.store.scoped.names)),
-            *(GrantTableOp(name, *grants.get(name, ((), ()))) for name in sorted(granted)),
+            *(GrantTableOp(name, *grants[name]) for name in sorted(affected & grants.keys())),
         ]
 
     def downgrade(self, operations: Sequence[ops.MigrateOperation]) -> list[ops.MigrateOperation]:
@@ -80,7 +79,7 @@ class OwnerRevision:
         ]
 
     def _affected(self, operations: Sequence[ops.MigrateOperation]) -> frozenset[str]:
-        """The tables whose protection the revision must lift or restore, dropped ones aside."""
+        """The tables whose protection or grants the revision must set, dropped ones aside."""
         modified = [op for op in operations if isinstance(op, ops.ModifyTableOps)]
         changed = {op.table_name for op in modified if self._touches_scope(op)}
         key_ends = {
