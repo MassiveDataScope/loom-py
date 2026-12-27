@@ -175,6 +175,7 @@ _TRUNCATE_GUARDED: Final = text(TRUNCATE_GUARDED)
 _PROBE_CHECKS: Final = text(PROBE_CHECKS)
 
 _TABLE_KINDS: Final = frozenset({"r", "p"})
+_REACHES_OWNER: Final = "membership.owner"
 _READS: Final = "loom_reads"
 _WRITES: Final = "loom_writes"
 _USING_COMMANDS: Final = frozenset({"SELECT", "UPDATE", "DELETE"})
@@ -553,15 +554,15 @@ class SchemaReview:
         declare, administers the roles and is exempt.
         """
         roles = self.bootstrap.roles
-        owners = {str(row.member) for row in self.memberships if row.kind == "membership.owner"}
+        owners = {str(row.member) for row in self.memberships if row.kind == _REACHES_OWNER}
         reached: dict[tuple[str, str], set[str]] = {}
         for row in self.memberships:
-            if row.kind != "membership.owner":
+            if row.kind != _REACHES_OWNER:
                 reached.setdefault((str(row.kind), str(row.member)), set()).add(str(row.role))
         findings: list[Finding] = []
         if owners:
             subject = f"members of {roles.owner} besides {roles.migrator}"
-            findings.append(diff(None, "membership.owner", subject, set(), owners))
+            findings.append(diff(None, _REACHES_OWNER, subject, set(), owners))
         findings += [
             diff(None, kind, member, set(), held) for (kind, member), held in reached.items()
         ]
