@@ -48,7 +48,7 @@ class EncryptedText(TypeDecorator[str]):
     impl = LargeBinary
     cache_ok = True
 
-    class comparator_factory(TypeDecorator.Comparator[str]):  # noqa: N801  # pyright: ignore[reportIncompatibleVariableOverride]
+    class comparator_factory(TypeDecorator.Comparator[str]):  # noqa: N801  # pyright: ignore[reportIncompatibleVariableOverride]  # ty: ignore[incompatible-attribute-override]
         """Lets through the ``NULL`` tests and ``==`` between columns.
 
         SQLAlchemy tells its columns apart with ``==``, as in ``column not in

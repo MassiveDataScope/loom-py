@@ -17,7 +17,7 @@ from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar, assert_never
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, assert_never
 
 from alembic import context
 from alembic.runtime.migration import MigrationContext, MigrationInfo
@@ -27,6 +27,7 @@ from sqlalchemy import Connection
 from loom.core.config import ConfigError
 from loom.core.stores.migrations import RevisionKind
 from loom.stores.sqlalchemy.alembic import AlembicAttribute, StoreSchema
+from loom.stores.sqlalchemy.encrypted import EncryptedText
 from loom.stores.sqlalchemy.engine import StoreEngine
 from loom.stores.sqlalchemy.migrations.hook import ScopeProtectionRewriter
 from loom.stores.sqlalchemy.migrations.session import MigrationSession
@@ -252,6 +253,7 @@ class StructureLine(RevisionLine):
                 "target_metadata": self.store.metadata,
                 "compare_type": True,
                 "include_object": self.include_object,
+                "render_item": self.render_item,
                 "process_revision_directives": self._revision_rewriter(),
                 "on_version_apply": partial(self.close_revision, protection, session, started),
                 **protection.operation_options(),
@@ -292,6 +294,13 @@ class StructureLine(RevisionLine):
         """
         deletes_version_rows = context.get_context().purge
         return nullcontext() if deletes_version_rows else session.reviewed_commits()
+
+    @staticmethod
+    def render_item(type_: str, obj: object, _context: object) -> str | Literal[False]:
+        """Write an encrypted column as ``sa.LargeBinary()``; Alembic renders the rest."""
+        if type_ == "type" and isinstance(obj, EncryptedText):
+            return "sa.LargeBinary()"
+        return False
 
     def _revision_rewriter(self) -> ScopeProtectionRewriter | None:
         """What protects a generated revision; none when ``check`` reviews an owner's schema.
