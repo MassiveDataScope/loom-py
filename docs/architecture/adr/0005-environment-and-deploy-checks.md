@@ -340,6 +340,7 @@ configuration select a mechanism bound by an installer.
 | `loom.config.W002` | `observability.otel.enabled` and `observability.otel.config.insecure` are each neither absent nor the literal `false`, and `observability.otel.config.endpoint` is present and non-null and is not a literal URL whose host is `localhost`, `127.0.0.1` or `::1`: the OTLP exporter is insecure for an endpoint that is not local. A placeholder in the endpoint counts as not local. |
 | `loom.logger.E001` | `observability.log.format` is not `lambda`, `json` or `text`. |
 | `loom.logger.E002` | `observability.log.level` or `named_levels` values are not a log level (`DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`, in capitals); one finding names every one. |
+| `loom.schema.E001` | A `sqlalchemy` store with `schema.roles` and no `schema.guard` serves an unscoped model that neither declares nor inherits `__privileges__`; one finding names every table. Judged where `app.packages` is scanned. |
 | `loom.etl.E001` | An `ETLPipeline` discovered in `app.packages` does not compile; one finding names every one. Only `loom check` judges it: start-up compiles the pipeline it launches. |
 | `loom.etl.W001` | `storage` is declared and `app.packages` finds no `ETLPipeline`, so none was checked. Only `loom check` judges it. |
 

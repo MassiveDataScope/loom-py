@@ -59,7 +59,7 @@ class TestModelPrivileges:
             await database.write_user.execute("UPDATE fees SET amount = 2")
         assert (await revision.generate_next()).operations("upgrade") == ["pass"]
 
-    async def test_a_model_without_privileges_leaves_the_groups_nothing(
+    async def test_a_model_with_empty_privileges_leaves_the_groups_nothing(
         self, migrate: Migrate, autogenerate: Autogenerate
     ) -> None:
         books = await migrate(*_FEES)
@@ -80,7 +80,7 @@ class TestModelPrivileges:
 
 
 class TestDefaultPrivileges:
-    async def test_a_new_model_without_privileges_gets_none(
+    async def test_a_new_model_with_empty_privileges_gets_none(
         self, books: MigratedSchema, autogenerate: Autogenerate
     ) -> None:
         database = books.reviewed.database
@@ -94,7 +94,7 @@ class TestDefaultPrivileges:
         with pytest.raises(DBAPIError, match="permission denied for table fees"):
             await database.read_user.execute("SELECT * FROM fees")
 
-    async def test_create_tables_leaves_a_model_without_privileges_none(
+    async def test_create_tables_leaves_a_model_with_empty_privileges_none(
         self, provision: Provision, accounting_config: AccountingConfig
     ) -> None:
         database = await provision()

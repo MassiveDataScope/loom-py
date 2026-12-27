@@ -29,6 +29,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from loom.core.model.introspection import ModelDeclaration
+from loom.core.model.privilege import Privilege
 from loom.stores.sqlalchemy.engine import StoreEngine
 from loom.stores.sqlalchemy.rls.config import BootstrapConfig
 from loom.stores.sqlalchemy.rls.findings import Finding, diff
@@ -122,7 +123,8 @@ class _StoreVerifier:
         review = await self.connection.run_sync(SchemaReview.read, self.schema)
         findings += review.findings()
         privileges = review.privileges
-        findings += await privileges.sequence_findings(self.connection, self.schema.scoped)
+        inserting = self.schema.scoped.names_granting(Privilege.INSERT)
+        findings += await privileges.sequence_findings(self.connection, inserting)
         findings += privileges.audit_findings(audit)
         findings += privileges.bypass_findings(audit.relations)
         findings += privileges.global_findings(self.schema.models)
@@ -221,28 +223,24 @@ class _OwnerVerifier:
         review = await self.connection.run_sync(SchemaReview.read, self.schema)
         findings = self._missing_tables(review) + review.findings()
         privileges = review.privileges
-        findings += await privileges.sequence_findings(self.connection, self.schema.scoped)
-        findings += privileges.global_findings(self._absent_models(review))
+        inserting = self.schema.scoped.names_granting(Privilege.INSERT) | {
+            table
+            for table, (_, writers) in self.schema.unscoped_grants().items()
+            if Privilege.INSERT.value in writers
+        }
+        findings += await privileges.sequence_findings(self.connection, inserting)
         findings += await privileges.global_parent_findings(self.connection, self.schema.scoped)
         memberships = await _RoleMemberships.read(self.connection, self.bootstrap)
         findings += memberships.findings()
         return Report(ok=not findings, findings=tuple(findings))
 
     def _missing_tables(self, review: SchemaReview) -> list[Finding]:
-        """The declared scoped tables the database lacks, which the review does not judge."""
+        """The model tables the database lacks, which the review does not judge."""
+        declared = {ModelDeclaration(model).table_name for model in self.schema.models}
         return [
             Finding(name, "table.missing", f"{name}: present", f"{name}: missing")
-            for name in sorted(set(self.schema.scoped.names) - review.table_names)
+            for name in sorted(declared - review.table_names)
         ]
-
-    def _absent_models(self, review: SchemaReview) -> tuple[type, ...]:
-        """The models whose table the database lacks, whose grants the review does not judge."""
-        present = review.table_names
-        return tuple(
-            model
-            for model in self.schema.models
-            if ModelDeclaration(model).table_name not in present
-        )
 
 
 @dataclass(frozen=True, slots=True)

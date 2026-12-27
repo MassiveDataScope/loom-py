@@ -200,13 +200,17 @@ scoped, by which scopes and how far each scope reaches. From that marker loom de
 local schema, the generated migrations, the database guard and the verification. You
 write no policy, no `GRANT` and no role DDL.
 
-An application without marked models changes nothing: `create_all` at startup, SQLite or
-Postgres, no bootstrap.
+An application without marked models, and without `schema.roles` or with `schema.guard`,
+changes nothing: `create_all` at startup, SQLite or Postgres, no bootstrap. To migrate a store without
+row-level security, see
+[migrations without row-level security](stores.md#sqlalchemy-migrations-without-row-level-security).
 
 ### Stores without a guard
 
 A Postgres store that declares no `schema.guard` has its scoped tables protected by plain SQL
-run by the schema's owner, as the migrator. Before the first `upgrade head` the database needs the
+run by the schema's owner, as the migrator. With `schema.roles` it is migrated, bootstrapped and
+verified the same way even when no model is scoped. Every unscoped model of such a store declares or
+inherits `__privileges__` (`{}` for none). Before the first `upgrade head` the database needs the
 roles and the empty schema.
 
 `loom schema bootstrap` creates them; an administrator can create them with SQL instead, and then
@@ -420,8 +424,7 @@ tables until the revision commits.
 **A model that stops being scoped.** The revision unprotects the table and grants it as an
 unscoped one. Every user its `__privileges__` admit then sees every row, so read the revision
 before you run it. If it also drops the company column, Postgres drops the primary key that
-includes it: write the new key in the revision. The last scoped model of a store cannot stop
-being scoped this way, because loom migrates only stores with a scoped or audited model.
+includes it: write the new key in the revision.
 
 A downgrade of a changed protection, or of changed grants, stops on a `NotImplementedError`.
 Replace it with the protect, or the grant, of the revision you go back to. loom never lifts the

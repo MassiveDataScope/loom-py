@@ -9,6 +9,7 @@ import re
 import secrets
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -35,6 +36,7 @@ from tests.integration.rls.apps import (
     payments,
     payments_by_department,
     sealed_payouts,
+    shelving,
     tickets_company,
     tickets_open,
     tickets_plain,
@@ -60,6 +62,8 @@ TICKETS_OPEN = tickets_open.__name__
 TICKETS_PLAIN = tickets_plain.__name__
 TICKETS_TEAM = tickets_team.__name__
 TICKETS_COMPANY = tickets_company.__name__
+SHELVING = shelving.__name__
+LIBRARY_USERS = {"nightly": "read_all", "setup": "write_all"}
 PAYMENT_SEED = (
     "INSERT INTO {s}.payments (company, paid_on, id, department) VALUES "
     "('acme', '2026-01-10', 1, 'sales'), ('acme', '2026-02-10', 2, 'support'), "
@@ -188,14 +192,18 @@ def accounting_config(tmp_path: Path) -> AccountingConfig:
 class Migrate(Protocol):
     """Autogenerate and upgrade the first revision of ``packages``, then seed the invoices."""
 
-    async def __call__(self, *packages: str) -> MigratedSchema: ...
+    async def __call__(
+        self, *packages: str, users: Mapping[str, str] | None = None
+    ) -> MigratedSchema: ...
 
 
 @pytest.fixture
 def migrate(provision: Provision, accounting_config: AccountingConfig, tmp_path: Path) -> Migrate:
-    async def migrated(*packages: str) -> MigratedSchema:
+    async def migrated(*packages: str, users: Mapping[str, str] | None = None) -> MigratedSchema:
         database = await provision()
-        application = StoreSchema.from_config(str(accounting_config(database, *packages)))
+        configured = accounting_config if users is None else partial(accounting_config, users=users)
+        path = configured(database, *packages)
+        application = StoreSchema.from_config(str(path))
         trees = Trees(tmp_path, application)
         config = trees.config(trees.structural, database.migrator)
         await asyncio.to_thread(command.revision, config, "initial", autogenerate=True)
@@ -212,6 +220,12 @@ def migrate(provision: Provision, accounting_config: AccountingConfig, tmp_path:
 async def books(migrate: Migrate) -> MigratedSchema:
     """The accounting schema migrated to head and seeded."""
     return await migrate()
+
+
+@pytest.fixture
+async def library(migrate: Migrate) -> MigratedSchema:
+    """The store without row-level security, with its all-rows users, migrated to head."""
+    return await migrate(SHELVING, users=LIBRARY_USERS)
 
 
 class ConfigOf(Protocol):

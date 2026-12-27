@@ -39,7 +39,10 @@ class TestRunAlembicEnv:
 
     @pytest.mark.parametrize(
         ("url", "refusal"),
-        [("", r"set sqlalchemy\.url"), (UNREACHABLE_URL, "need scoped or audited tables")],
+        [
+            ("", r"set sqlalchemy\.url"),
+            (UNREACHABLE_URL, r"migrations need stores\.default\.schema\.roles"),
+        ],
         ids=["url-first", "before-connecting"],
     )
     def test_an_unguarded_store_is_refused_after_its_url_and_before_connecting(
@@ -63,6 +66,7 @@ class TestCheck:
             store.check(config)
 
         assert (str(refused.value), dict(config.attributes)) == (
-            "migrations need scoped or audited tables; stores.default declares none",
+            "migrations need stores.default.schema.roles; declare it with schema.name, "
+            "schema.database_users, schema.groups and schema.version_tables",
             {},
         )

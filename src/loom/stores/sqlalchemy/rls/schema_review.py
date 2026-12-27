@@ -306,7 +306,8 @@ class SchemaReview:
                 decides alone apply.
 
         Raises:
-            ConfigError: When the store declares no scoped or audited table.
+            ConfigError: As :meth:`StoreSchema.require_bootstrap
+                <loom.stores.sqlalchemy.alembic.StoreSchema.require_bootstrap>`.
         """
         bootstrap = store.require_bootstrap("schema reviews")
         schema = {"schema": bootstrap.schema}

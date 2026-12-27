@@ -7,10 +7,12 @@ import re
 import secrets
 from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
+from alembic import command
 from sqlalchemy import Engine, event, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError
@@ -26,8 +28,8 @@ from loom.stores.sqlalchemy.engine import StoreEngine
 from loom.stores.sqlalchemy.rls import SchemaBootstrap
 from loom.stores.sqlalchemy.rls.administration import ISOLATED_PATH, QUIET_LOGS
 from loom.testing import make
-from tests.integration.rls.conftest import MigratedSchema, ScopedDatabase, UserConnection
-from tests.integration.rls.plain.conftest import AccountingConfig, Provision, Serve
+from tests.integration.rls.conftest import MigratedSchema, ScopedDatabase, Trees, UserConnection
+from tests.integration.rls.plain.conftest import SHELVING, AccountingConfig, Provision, Serve
 
 pytestmark = pytest.mark.integration
 
@@ -74,10 +76,11 @@ class Product:
     password: str
     write_config: AccountingConfig
     is_iam: bool = False
+    packages: tuple[str, ...] = ()
 
     async def run(self, command: str, users: Mapping[str, str] | None = None) -> tuple[int, str]:
         """Run ``loom schema <command>`` on its own thread: it calls ``asyncio.run``."""
-        path = self.write_config(self.database, users=users)
+        path = self.write_config(self.database, *self.packages, users=users)
         if self.is_iam:
             document = yaml.safe_load(path.read_text())
             store = document["stores"]["default"]
@@ -212,6 +215,21 @@ class TestSchemaBootstrap:
         _, seen = await api.request("acme", api.observed)
         assert {row.partition(":")[0] for row in seen} == {"acme"}
         assert len(seen) == 2
+
+    async def test_a_store_without_row_security_goes_from_empty_to_verified(
+        self, product: Product, tmp_path: Path
+    ) -> None:
+        library = replace(product, packages=(SHELVING,))
+        assert (await library.run("bootstrap"))[0] == 0
+        path = library.write_config(library.database, SHELVING)
+        trees = Trees(tmp_path, StoreSchema.from_config(str(path)))
+        config = trees.config(trees.structural, library.database.migrator)
+
+        await asyncio.to_thread(command.revision, config, "initial", autogenerate=True)
+        await asyncio.to_thread(command.upgrade, config, "head")
+        await asyncio.to_thread(trees.application.check, config)
+
+        assert await library.run("verify") == (0, "")
 
     async def test_a_second_run_converges_and_follows_the_declared_users(
         self, product: Product
