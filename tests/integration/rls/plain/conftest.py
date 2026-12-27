@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import re
 import secrets
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass
@@ -206,15 +207,16 @@ class Generated:
         scripts = ScriptDirectory(str(self.books.trees.structural))
         return Path(scripts.get_revision("head").path)
 
-    def body(self, function: str) -> list[str]:
-        """The statements of the revision's ``upgrade`` or ``downgrade``, one string each."""
+    def operations(self, function: str) -> list[str]:
+        """What each statement of ``upgrade`` or ``downgrade`` calls, or ``raise`` or ``pass``."""
         module = ast.parse(self.path.read_text())
         (found,) = (
             node
             for node in module.body
             if isinstance(node, ast.FunctionDef) and node.name == function
         )
-        return [ast.unparse(statement) for statement in found.body]
+        statements = (ast.unparse(statement) for statement in found.body)
+        return [re.split(r"[ (]", text.removeprefix("op."))[0] for text in statements]
 
     def edit(self, generated: str, written: str) -> None:
         """Replace the ``generated`` line with what a developer writes."""

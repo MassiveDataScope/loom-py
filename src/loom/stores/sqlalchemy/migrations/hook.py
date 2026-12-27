@@ -10,25 +10,17 @@ scopes: it unprotects and stops on a ``NotImplementedError`` the developer
 replaces with the target revision's protect. The revision carries loom's guard
 operations, never SQL.
 
-On a store without a guard there is no hatch, and the hook also reads the
-database: it wraps the whole revision instead of each operation. It unprotects
-every affected table that is protected now, keeps Alembic's operations in their
-order, then protects the affected and created tables the models declare scoped
-and grants those they declare unscoped. A table is affected when the schema
-review finds its protection differs from its model, when a scope column or a
-column its policies depend on changes, or when it is an end of a new foreign key
-and is or will be protected, because Postgres validates the key with a query
-that row-level security refuses. A table no model declares is left alone.
+On a store without a guard the revision is
+:class:`~loom.stores.sqlalchemy.migrations.owner_revision.OwnerRevision`'s.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Any, Self
+from functools import partial
+from typing import TYPE_CHECKING, Any
 
 from alembic.operations import ops
-from sqlalchemy import Connection
 
 from loom.core.errors import InvalidValue
 from loom.stores.sqlalchemy.migrations.operations import (
@@ -39,109 +31,13 @@ from loom.stores.sqlalchemy.migrations.operations import (
     ProtectScopedTableOp,
     UnprotectScopedTableOp,
 )
-from loom.stores.sqlalchemy.rls.schema_review import SchemaReview
-from loom.stores.sqlalchemy.rls.table_protection import DeclaredTable
+from loom.stores.sqlalchemy.migrations.owner_revision import OwnerRevision, changes_any
 from loom.stores.sqlalchemy.scoped_ddl import GuardProtection
 
 if TYPE_CHECKING:
     from loom.stores.sqlalchemy.alembic import StoreSchema
 
 _Seal = Callable[[str], ops.MigrateOperation]
-_COLUMN_OPS = (ops.AlterColumnOp, ops.DropColumnOp)
-
-
-@dataclass(frozen=True, slots=True)
-class _OwnerRevision:
-    """One revision of a store without a guard, over what its database holds before it.
-
-    Attributes:
-        store: The store whose models are the declaration.
-        protected: The tables that hold protection.
-        misprotected: The model tables whose protection differs from the declaration.
-        connection: The database the policy columns are read from, ``None`` without one.
-    """
-
-    store: StoreSchema
-    protected: frozenset[str]
-    misprotected: frozenset[str] = frozenset()
-    connection: Connection | None = None
-
-    @classmethod
-    def from_store(cls, store: StoreSchema) -> Self:
-        """The revision of a store whose scoped tables are all taken as protected."""
-        return cls(store, store.scoped.names)
-
-    def reading(self, connection: Connection) -> Self:
-        """This revision over what ``connection``'s database holds."""
-        review = SchemaReview.read(connection, self.store)
-        modeled = {table.name for table in self.store.metadata.tables.values()}
-        return replace(
-            self,
-            protected=review.protected_tables,
-            misprotected=review.misprotected_tables() & modeled,
-            connection=connection,
-        )
-
-    def upgrade(self, operations: Sequence[ops.MigrateOperation]) -> list[ops.MigrateOperation]:
-        """``operations`` between the unprotects and the protects and grants they need."""
-        created = _tables_of(operations, ops.CreateTableOp)
-        affected = self._affected(operations) | created
-        scoped = self.store.scoped.names
-        grants = self.store.unscoped_grants()
-        return [
-            *self._unprotects((affected & self.protected) - created),
-            *operations,
-            *(self._protect(name) for name in sorted(affected & scoped)),
-            *(GrantTableOp(name, *grants[name]) for name in sorted(affected & grants.keys())),
-        ]
-
-    def downgrade(self, operations: Sequence[ops.MigrateOperation]) -> list[ops.MigrateOperation]:
-        """``operations`` after the unprotects, then a stop for each protection to write by hand."""
-        created = _tables_of(operations, ops.CreateTableOp)
-        affected = self._affected(operations) | created
-        scoped = self.store.scoped.names
-        grants = self.store.unscoped_grants()
-        hand_written = affected - (created - scoped)
-        return [
-            *self._unprotects((affected & scoped) - created),
-            *operations,
-            *(HandWrittenProtectOp(name, or_grant=True) for name in sorted(hand_written)),
-            *(GrantTableOp(name, *grants[name]) for name in sorted(created & grants.keys())),
-        ]
-
-    def _affected(self, operations: Sequence[ops.MigrateOperation]) -> frozenset[str]:
-        """The existing tables whose protection the revision must lift or restore."""
-        modified = [op for op in operations if isinstance(op, ops.ModifyTableOps)]
-        changed = {op.table_name for op in modified if self._touches_scope(op)}
-        key_ends = {
-            end
-            for table in modified
-            for key in table.ops
-            if isinstance(key, ops.CreateForeignKeyOp)
-            for end in (key.source_table, key.referent_table)
-        }
-        guarded_ends = key_ends & (self.protected | self.store.scoped.names)
-        dropped = _tables_of(operations, ops.DropTableOp)
-        return (self.misprotected | changed | guarded_ends) - dropped
-
-    def _touches_scope(self, op: ops.ModifyTableOps) -> bool:
-        scoped = self.store.scoped.by_name.get(op.table_name)
-        if scoped is None:
-            return False
-        return _changes_any(op, scoped.scope_columns | self._policy_columns(op.table_name))
-
-    def _policy_columns(self, table_name: str) -> frozenset[str]:
-        if self.connection is None:
-            return frozenset()
-        schema = self.store.require_bootstrap("revisions").schema
-        return DeclaredTable(schema, table_name).policy_columns(self.connection)
-
-    def _unprotects(self, names: Iterable[str]) -> list[ops.MigrateOperation]:
-        return [UnprotectScopedTableOp(name) for name in sorted(names)]
-
-    def _protect(self, table_name: str) -> ProtectScopedTableOp:
-        protection = GuardProtection.for_owner(self.store.scoped.by_name[table_name])
-        return ProtectScopedTableOp(table_name, protection.scopes, protection.privileges)
 
 
 class ScopeProtectionRewriter:
@@ -153,27 +49,27 @@ class ScopeProtectionRewriter:
     """
 
     def __init__(self, schema: StoreSchema) -> None:
+        self._schema = schema
         self._scoped = schema.scoped.by_name
         self._grants = schema.unscoped_grants()
-        self._owned = _OwnerRevision.from_store(schema) if schema.is_protected_by_owner else None
 
     def __call__(
         self, context: Any, _revision: Any, directives: Sequence[ops.MigrationScript]
     ) -> None:
-        if self._owned is not None and context is not None:
-            self._owned = self._owned.reading(context.connection)
+        upgrade, downgrade = self.rewrite, partial(self.rewrite, downgrade=True)
+        if self._schema.is_protected_by_owner:
+            revision = OwnerRevision.read(context.connection, self._schema)
+            upgrade, downgrade = revision.upgrade, revision.downgrade
         for script in directives:
             if script.upgrade_ops is not None:
-                script.upgrade_ops.ops[:] = self.rewrite(script.upgrade_ops.ops)
+                script.upgrade_ops.ops[:] = upgrade(script.upgrade_ops.ops)
             if script.downgrade_ops is not None:
-                script.downgrade_ops.ops[:] = self.rewrite(script.downgrade_ops.ops, downgrade=True)
+                script.downgrade_ops.ops[:] = downgrade(script.downgrade_ops.ops)
 
     def rewrite(
         self, operations: Iterable[ops.MigrateOperation], *, downgrade: bool = False
     ) -> list[ops.MigrateOperation]:
-        if self._owned is not None:
-            wrap = self._owned.downgrade if downgrade else self._owned.upgrade
-            return wrap(list(operations))
+        """``operations`` with the guard's calls around those that need them."""
         seal = self._hand_written if downgrade else self._protect
         rewritten: list[ops.MigrateOperation] = []
         for op in operations:
@@ -203,7 +99,7 @@ class ScopeProtectionRewriter:
 
     def _touches_scope(self, op: ops.ModifyTableOps) -> bool:
         scoped = self._scoped.get(op.table_name)
-        return scoped is not None and _changes_any(op, scoped.scope_columns)
+        return scoped is not None and changes_any(op, scoped.scope_columns)
 
     def _partitions(self, table_name: str) -> list[ops.MigrateOperation]:
         if self._scoped[table_name].partition_by is None:
@@ -222,22 +118,3 @@ class ScopeProtectionRewriter:
 
     def _unprotect(self, table_name: str) -> UnprotectScopedTableOp:
         return UnprotectScopedTableOp(table_name)
-
-
-def _tables_of(
-    operations: Iterable[ops.MigrateOperation],
-    kind: type[ops.CreateTableOp] | type[ops.DropTableOp],
-) -> frozenset[str]:
-    return frozenset(op.table_name for op in operations if isinstance(op, kind))
-
-
-def _changes_any(op: ops.ModifyTableOps, columns: frozenset[str]) -> bool:
-    return any(_column_name(inner) in columns for inner in op.ops)
-
-
-def _column_name(op: ops.MigrateOperation) -> str | None:
-    if isinstance(op, ops.AddColumnOp):
-        return op.column.name
-    if isinstance(op, _COLUMN_OPS):
-        return op.column_name
-    return None

@@ -349,6 +349,8 @@ class StoreSchema:
             if sqlstate_of(exc) != GUARD_SQLSTATE:
                 raise
             raise ConfigError(f"guard assertion failed: {exc.orig}") from exc
+        finally:
+            del config.attributes[AlembicAttribute.READ_ONLY]
         asyncio.run(protection.require_matching_models_at(self.migration_database(config)))
 
     async def verify(self, url: str) -> Report:

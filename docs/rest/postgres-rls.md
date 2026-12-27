@@ -241,10 +241,10 @@ this shape:
 1. `op.unprotect_scoped_table` for each affected table that is protected now.
 2. Alembic's own operations, in Alembic's order.
 3. `op.protect_scoped_table` for each affected or created table the models declare scoped.
-4. `op.grant_table` for each affected table the models now declare unscoped.
+4. `op.grant_table` for each affected or created table the models declare unscoped.
 
 A table is affected when its protection differs from its model, when a scope column changes, or
-when a new foreign key points from or to it and it is protected. A column that already exists and
+when a new foreign key points from or to it and it is, or will be, protected. A column that already exists and
 becomes a scope needs no edit.
 
 loom does not know which company each old row belongs to. You write that in the revision, in this
@@ -282,17 +282,19 @@ def upgrade() -> None:
     op.unprotect_scoped_table('invoices')
     op.create_foreign_key(None, 'drafts', 'invoices', ['company', 'id'], ['company', 'id'])
     op.protect_scoped_table('drafts', [{'col': 'company', 'scope': 'company', 'on': 'both', 'boundary': True}], ['SELECT', 'INSERT', 'UPDATE', 'DELETE'])
-    op.protect_scoped_table('invoices', [{'col': 'company', 'scope': 'company', 'on': 'both', 'boundary': True}], ['SELECT', 'INSERT', 'UPDATE', 'DELETE'])
+    op.protect_scoped_table('invoices', [{'col': 'company', 'scope': 'company', 'on': 'both', 'boundary': True}, {'col': 'subsidiary', 'scope': 'subsidiary', 'on': 'both', 'boundary': False}, {'col': 'department', 'scope': 'department', 'on': 'both', 'boundary': False}], ['SELECT', 'INSERT', 'UPDATE', 'DELETE'])
 ```
 
-A row that breaks the key still makes the upgrade fail.
+A row that breaks the key still makes the upgrade fail. Other sessions wait to read or write both
+tables until the revision commits.
 
 **A model that stops being scoped.** The revision unprotects the table and grants it as an
-unscoped one, so every user of the application then sees every row: read it before you run it. If
-it also drops the company column, Postgres drops the primary key that includes it. Write the new
-key in the revision.
+unscoped one. Every user its `__privileges__` admit then sees every row, so read the revision
+before you run it. If it also drops the company column, Postgres drops the primary key that
+includes it: write the new key in the revision. The last scoped model of a store cannot stop
+being scoped this way, because loom migrates only stores with a scoped or audited model.
 
-A downgrade unprotects and then stops on a `NotImplementedError`. Replace it with the protect, or
+A downgrade of a changed protection stops on a `NotImplementedError`. Replace it with the protect, or
 the grant, of the revision you go back to. loom never lifts the protection of a table that no
 model declares. `check` reports it.
 

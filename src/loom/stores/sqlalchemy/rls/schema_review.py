@@ -362,15 +362,18 @@ class SchemaReview:
 
     def misprotected_tables(self) -> frozenset[str]:
         """The tables whose protection differs from what their models declare; only at head."""
-        findings = (
-            self._row_security()
-            + self._scope_columns()
+        findings = self._row_security() + self._declared_protection()
+        return frozenset(finding.table for finding in findings if finding.table is not None)
+
+    def _declared_protection(self) -> list[Finding]:
+        """What the tables' protection lacks or exceeds, beyond row-level security itself."""
+        return (
+            self._scope_columns()
             + self._policy_drift()
             + self._truncate_triggers()
             + self._undeclared_protection()
             + self.privileges.group_findings(self.scoped)
         )
-        return frozenset(finding.table for finding in findings if finding.table is not None)
 
     def findings(self) -> list[Finding]:
         """Every difference found; the model rules only at head."""
@@ -387,13 +390,9 @@ class SchemaReview:
             return findings
         return (
             findings
-            + self._scope_columns()
-            + self._policy_drift()
-            + self._truncate_triggers()
+            + self._declared_protection()
             + self._boundary_indexes()
             + self._foreign_key_boundaries()
-            + self._undeclared_protection()
-            + self.privileges.group_findings(self.scoped)
             + self.privileges.undeclared_findings(self.scoped)
         )
 

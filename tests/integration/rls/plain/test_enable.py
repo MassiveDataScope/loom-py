@@ -57,13 +57,14 @@ class TestEnablingOnRows:
         statement: str,
     ) -> None:
         revision = await autogenerate(open_tickets, APP, TICKETS_COMPANY)
+        assert revision.operations("upgrade") == ["add_column", "protect_scoped_table"]
         revision.edit(_ADDED, _BACKFILLED)
 
         await revision.upgrade()
         await revision.check()
 
         assert await agent_of(open_tickets)(statement, {"company": "acme"}) == {1, 2}
-        assert (await revision.again()).body("upgrade") == ["pass"]
+        assert (await revision.again()).operations("upgrade") == ["pass"]
 
     async def test_a_forgotten_backfill_leaves_the_table_as_it_was(
         self, open_tickets: MigratedSchema, autogenerate: Autogenerate
@@ -79,7 +80,7 @@ class TestEnablingOnRows:
         assert await database.read_user.scalars("SELECT * FROM tickets ORDER BY id") == (1, 2, 3)
 
     @pytest.mark.parametrize(
-        ("before", "after", "rows", "table", "visible"),
+        ("before", "after", "rows", "table", "visible", "undone"),
         [
             (
                 (TICKETS_PLAIN,),
@@ -88,6 +89,7 @@ class TestEnablingOnRows:
                 "('acme', 'sales', 1), ('globex', 'sales', 2)",
                 "tickets",
                 (),
+                ["unprotect_scoped_table", "raise"],
             ),
             (
                 (APP, DRAFTS),
@@ -95,6 +97,7 @@ class TestEnablingOnRows:
                 "INSERT INTO {s}.drafts (company, id) VALUES ('acme', 101), ('globex', 201)",
                 "drafts",
                 (),
+                ["drop_constraint"],
             ),
             (
                 (APP, TICKETS_COMPANY),
@@ -102,6 +105,7 @@ class TestEnablingOnRows:
                 "INSERT INTO {s}.tickets (company, id) VALUES ('acme', 1), ('globex', 2)",
                 "tickets",
                 (1, 2),
+                ["add_column", "raise"],
             ),
         ],
         ids=["column-becomes-a-scope", "foreign-key-added", "stops-being-scoped"],
@@ -115,17 +119,19 @@ class TestEnablingOnRows:
         rows: str,
         table: str,
         visible: tuple[int, ...],
+        undone: list[str],
     ) -> None:
         books = await migrate(*before)
         database = books.reviewed.database
         await database.superuser_user.execute(rows.format(s=database.schema))
         revision = await autogenerate(books, *after)
+        assert revision.operations("downgrade") == undone
 
         await revision.upgrade()
         await revision.check()
 
         assert await database.read_user.scalars(f"SELECT id FROM {table} ORDER BY id") == visible
-        assert (await revision.again()).body("upgrade") == ["pass"]
+        assert (await revision.again()).operations("upgrade") == ["pass"]
 
     @pytest.mark.parametrize(
         "row", ["('acme', 999)", "('globex', 101)"], ids=["no-invoice", "another-company"]
