@@ -93,7 +93,7 @@ class BootstrapConfig:
     (``<schema>_auditor`` when not declared) and ``audit_retention_months`` is
     how long its partitions are kept; without one nothing is ever dropped.
     ``group_version_tables`` are the structure version tables of ``schema.migrations``,
-    empty without it.
+    empty without it; ``names.version_table`` is then the first group's.
     """
 
     schema: str

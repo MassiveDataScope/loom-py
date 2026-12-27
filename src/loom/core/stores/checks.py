@@ -95,19 +95,19 @@ def _ungrouped_tables(run: CheckRun) -> Finding | None:
     if not grouped or run.scan is None:
         return None
     declarations = [ModelDeclaration(model) for model in run.discovered.models]
-    found = [
-        f"{_STORES}.{name}.schema.migrations holds these tables in no group or in two: "
-        f"{', '.join(tables)}."
-        for name in grouped
-        if (
-            tables := sorted(
-                declared.table_name
-                for declared in declarations
-                if declared.store == name
-                and declared.group_among(_packages_by_group(stores[name]["schema"])) is None
-            )
+    found: list[str] = []
+    for name in grouped:
+        packages = _packages_by_group(stores[name]["schema"])
+        tables = sorted(
+            declared.table_name
+            for declared in declarations
+            if declared.store == name and declared.group_among(packages) is None
         )
-    ]
+        if tables:
+            found.append(
+                f"{_STORES}.{name}.schema.migrations holds these tables in no group or in two: "
+                f"{', '.join(tables)}."
+            )
     if not found:
         return None
     return Finding(

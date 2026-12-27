@@ -266,9 +266,9 @@ class SchemaReview:
             before head and on a guard's.
         user_bypassrls: Whether each declared database user's role has ``BYPASSRLS``;
             a role that does not exist is left out. Empty on a guard's.
-        at_head: Whether the database holds every revision, so the models apply.
-        pending: The tables of migration groups that are not at head, which no model
-            rule judges; their partitions are added when the models are read.
+        judged: The tables the model rules judge: ``None`` for the whole store,
+            none before head, else those of the migration groups at head, their
+            partitions added when the models are read.
     """
 
     bootstrap: BootstrapConfig
@@ -283,11 +283,10 @@ class SchemaReview:
     indexes: tuple[Any, ...]
     foreign_keys: tuple[Any, ...]
     privileges: SchemaPrivileges
-    at_head: bool
+    judged: frozenset[str] | None = None
     truncatable: frozenset[str] = frozenset()
     global_models: tuple[type, ...] = ()
     user_bypassrls: Mapping[str, bool] = field(default_factory=dict)
-    pending: frozenset[str] = frozenset()
 
     @staticmethod
     def read_bypassrls(connection: Connection, roles: Collection[str]) -> Mapping[str, bool]:
@@ -301,18 +300,17 @@ class SchemaReview:
         connection: Connection,
         store: StoreSchema,
         *,
-        at_head: bool = True,
-        pending: frozenset[str] = frozenset(),
+        judged: frozenset[str] | None = None,
     ) -> SchemaReview:
         """Read the store's schema from the catalogue, of a store with or without a guard.
 
         Args:
             connection: A login that may create temporary tables.
             store: The store whose models are the declaration.
-            at_head: Whether the database holds every revision. Before head the
-                models describe a later schema, so only the rules the catalogue
-                decides alone apply.
-            pending: The tables whose migration group is not at head.
+            judged: The tables the model rules judge: ``None``, the whole store,
+                when the database holds every revision. The models of the others
+                describe a later schema, so only the rules the catalogue decides
+                alone apply to them: to all, before head, with an empty set.
 
         Raises:
             ConfigError: As :meth:`StoreSchema.require_bootstrap
@@ -343,17 +341,16 @@ class SchemaReview:
             indexes=(),
             foreign_keys=(),
             privileges=SchemaPrivileges({}, bootstrap),
-            at_head=at_head,
-            pending=pending,
+            judged=judged,
             user_bypassrls=(
                 {}
                 if bootstrap.is_guarded
                 else cls.read_bypassrls(connection, bootstrap.database_users)
             ),
         )
-        if at_head:
-            return catalogue._with_models(connection, store)
-        return catalogue._with_partitions(connection)
+        if judged == frozenset():
+            return catalogue._with_partitions(connection)
+        return catalogue._with_models(connection, store)
 
     def _with_models(self, connection: Connection, store: StoreSchema) -> SchemaReview:
         """This reading with what the model rules compare."""
@@ -370,6 +367,10 @@ class SchemaReview:
             if table.scope_columns <= columns[table.name].keys()
         }
         actual = probe.actual()
+        judged, unjudged = self.judged, frozenset[str]()
+        if judged is not None:
+            judged |= {name for name, table in declarations.items() if table.name in judged}
+            unjudged = self._partitions_of_protected_tables() - judged
         return replace(
             self,
             columns=columns,
@@ -387,14 +388,14 @@ class SchemaReview:
                 name: ({} if name in closed else expected[table.name], actual.get(name, {}))
                 for name, table in declarations.items()
                 if table.name in expected
-            },
+            }
+            | {name: ({}, actual.get(name, {})) for name in unjudged},
             indexes=tuple(connection.execute(_UNIQUE_INDEXES, schema)),
             foreign_keys=tuple(connection.execute(_SCHEMA_FOREIGN_KEYS, schema)),
             privileges=SchemaPrivileges.read(connection, self.bootstrap),
             global_models=self._global_models(store.models),
-            truncatable=self._truncatable(connection, declarations),
-            pending=self.pending
-            | {name for name, table in declarations.items() if table.name in self.pending},
+            truncatable=self._truncatable(connection, declarations.keys() | unjudged),
+            judged=judged,
         )
 
     def _with_partitions(self, connection: Connection) -> SchemaReview:
@@ -464,7 +465,7 @@ class SchemaReview:
         )
 
     def findings(self) -> list[Finding]:
-        """Every difference found; the model rules only at head, and never on a pending table."""
+        """Every difference found; the model rules only on the judged tables."""
         findings = (
             self._ownership()
             + self._materialized_views()
@@ -475,7 +476,7 @@ class SchemaReview:
             + self._published_views()
             + self._user_attributes()
         )
-        if not self.at_head:
+        if self.judged == frozenset():
             return findings + self._open_partitions()
         modeled = (
             self._protection_findings()
@@ -483,11 +484,14 @@ class SchemaReview:
             + self._foreign_key_boundaries()
             + self.privileges.undeclared_findings(self.scoped)
         )
-        left_open = self.pending & self._partitions_of_protected_tables()
+        if self.judged is not None:
+            unjudged = self._partitions_of_protected_tables() - self.judged
+            modeled = [finding for finding in modeled if finding.table in self.judged]
+            if unjudged:
+                modeled += [f for f in self._open_partitions() if f.table in unjudged]
         return (
             findings
-            + [finding for finding in modeled if finding.table not in self.pending]
-            + [finding for finding in self._open_partitions() if finding.table in left_open]
+            + modeled
             + self.privileges.all_rows_findings(
                 {str(row.name): str(row.kind) for row in self.relations}
             )
@@ -574,7 +578,8 @@ class SchemaReview:
     def _row_security(self) -> list[Finding]:
         """Forced row-level security wherever there is any of it, or the models require it."""
         partitions = self._partitions_of_protected_tables()
-        required = self.protected_tables | (self.scoped.names - self.pending) | partitions
+        modeled = self.scoped.names if self.judged is None else self.scoped.names & self.judged
+        required = self.protected_tables | modeled | partitions
         return [
             Finding(
                 str(row.name),

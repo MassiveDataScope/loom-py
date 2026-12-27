@@ -727,10 +727,15 @@ alembic -n shop -x config=config/base.yaml upgrade head
 loom schema verify
 ```
 
-`autogenerate` and `check` of a group compare its tables alone. The review of a revision
-judges the models of the running group when it reaches head, and those of every other group
-that is at head. A group that fails leaves the earlier ones applied, and running it again
-finishes. Data migrations stay one tree per store and run once every group is at head.
+Groups are applied in the order written: an `upgrade`, `downgrade` or `stamp` of a group is
+refused while one declared before it is behind its head. A group that fails leaves the earlier
+ones applied, and running it again finishes.
+
+`autogenerate` and `check` of a group compare its tables alone; `check` then reviews the models
+of every group at head. The review of a revision judges the models of the running group when
+it reaches head, and those of every other group that is at head; the tables of a group behind
+keep only the rules the database decides alone. Data migrations stay one tree per store and
+run once every group is at head.
 
 ## `sqlalchemy` connection pool
 

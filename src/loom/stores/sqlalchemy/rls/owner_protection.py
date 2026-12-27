@@ -353,13 +353,10 @@ class OwnerProtection(SchemaProtection):
             await connection.run_sync(self._require_reviewed)
 
     def _require_reviewed(self, connection: Connection) -> None:
-        behind = [
-            group
-            for group in MigrationGroup.declared_by(self.store).values()
-            if not group.is_at_head(connection, self.schema)
-        ]
-        pending = MigrationGroup.tables_of(behind)
-        SchemaReview.read(connection, self.store, pending=pending).require_clean()
+        groups = MigrationGroup.declared_by(self.store).values()
+        behind = [group for group in groups if not group.is_at_head(connection, self.schema)]
+        judged = MigrationGroup.judged_tables(groups, behind)
+        SchemaReview.read(connection, self.store, judged=judged).require_clean()
 
     def create_tables(self, connection: Connection, lock_timeout: str) -> None:
         """Create the store's tables, protect or grant those this call created, and review.

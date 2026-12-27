@@ -9,7 +9,16 @@ from alembic import command
 from sqlalchemy.exc import DBAPIError
 
 from loom.core.config import ConfigError
-from tests.integration.rls.plain.conftest import GroupedStore
+from loom.stores.sqlalchemy.rls import PartitionRun
+from tests.integration.rls.apps.crawl_shop.watches import Watch
+from tests.integration.rls.plain.conftest import (
+    ENGINE,
+    JANUARY,
+    MARCH,
+    SHOP,
+    DeclareGroups,
+    GroupedStore,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -30,6 +39,17 @@ def upgrade() -> None:
 _ENGINE_DRIFT = (
     "ALTER TABLE {s}.sources DROP COLUMN label",
     "REVOKE SELECT ON {s}.jobs FROM {s}_readers",
+)
+_OFFERS = f"{SHOP}.offers"
+_DROP_WATCHES = ("DROP TABLE {s}.watches",)
+_DROP_SHOP = ("DROP TABLE {s}.watches", "DROP TABLE {s}.offers")
+_UNPROTECTED_WATCHES = (
+    *(
+        f"DROP POLICY loom_{command_name} ON {{s}}.watches"
+        for command_name in ("select", "insert", "update", "delete")
+    ),
+    "ALTER TABLE {s}.watches NO FORCE ROW LEVEL SECURITY",
+    "ALTER TABLE {s}.watches DISABLE ROW LEVEL SECURITY",
 )
 _SHOP_DRIFT = (
     "ALTER TABLE {s}.offers DROP COLUMN note",
@@ -60,25 +80,138 @@ class TestMigrationGroups:
 
         assert generated.operations("upgrade") == ["pass"]
 
+    async def test_a_single_group_migrates_from_empty(self, declare_groups: DeclareGroups) -> None:
+        store = await declare_groups(engine=ENGINE)
+
+        await store.migrates("engine")
+
+        assert (await store.application.verify(store.database.superuser)).findings == ()
+
+    async def test_a_later_group_is_refused_while_an_earlier_one_is_behind(
+        self, migrated_groups: GroupedStore
+    ) -> None:
+        migrated_groups.groups["engine"].add_revision("p1")
+        await migrated_groups.break_by_hand(*_ENGINE_DRIFT)
+        await migrated_groups.generated("shop").check()
+        await migrated_groups.generated("shop").generate_next()
+        applied = await migrated_groups.history("shop")
+        upgrade = migrated_groups.upgrades("shop")
+
+        with pytest.raises(
+            ConfigError, match="^migration group engine must be at head before migration group shop"
+        ):
+            await upgrade
+
+        assert await migrated_groups.history("shop") == applied
+
+    async def test_an_earlier_group_skips_the_tables_of_one_behind(
+        self, migrated_groups: GroupedStore
+    ) -> None:
+        migrated_groups.groups["shop"].add_revision("p1")
+        await migrated_groups.break_by_hand(*_SHOP_DRIFT)
+        migrated_groups.groups["engine"].add_revision("r1")
+
+        await migrated_groups.upgrades("engine")
+
+        await migrated_groups.generated("engine").check()
+
     @pytest.mark.parametrize(
-        ("running", "pending", "drift"),
-        [("engine", "shop", _SHOP_DRIFT), ("shop", "engine", _ENGINE_DRIFT)],
-        ids=["engine-over-pending-shop", "shop-over-pending-engine"],
+        ("packages", "drops"),
+        [((ENGINE, _OFFERS), _DROP_WATCHES), ((ENGINE,), _DROP_SHOP)],
+        ids=["one-table-retired", "a-group-left-without-models"],
     )
-    async def test_a_group_behind_its_head_is_not_judged(
+    async def test_a_retired_table_is_not_judged_until_its_group_drops_it(
         self,
         migrated_groups: GroupedStore,
-        running: str,
-        pending: str,
-        drift: tuple[str, ...],
+        packages: tuple[str, ...],
+        drops: tuple[str, ...],
     ) -> None:
-        migrated_groups.groups[pending].add_revision("p1")
-        await migrated_groups.break_by_hand(*drift)
-        migrated_groups.groups[running].add_revision("r1")
+        retired = migrated_groups.reading(*packages)
+        retired.groups["shop"].add_scripted_revision(
+            "r1", "\n".join(f"op.execute({statement!r})" for statement in drops)
+        )
+        retired.groups["engine"].add_revision("r2")
 
-        await migrated_groups.upgrades(running)
+        await retired.upgrades("engine")
+        await retired.upgrades("shop")
 
-        await migrated_groups.generated(running).check()
+        assert (await retired.application.verify(retired.database.superuser)).findings == ()
+
+    async def test_a_table_its_group_has_yet_to_protect_is_not_judged(
+        self, migrated_groups: GroupedStore
+    ) -> None:
+        migrated_groups.groups["shop"].add_revision("p1")
+        await migrated_groups.break_by_hand(*_UNPROTECTED_WATCHES)
+        migrated_groups.groups["engine"].add_revision("r1")
+
+        await migrated_groups.upgrades("engine")
+
+        assert await migrated_groups.history("engine") == ("r1",)
+
+    @pytest.mark.parametrize(
+        ("opened", "check"),
+        [
+            ("CREATE POLICY leak ON {s}.watches_p202601 USING (true)", "table.policies"),
+            ("GRANT SELECT ON {s}.watches_p202601 TO {s}_readers", "group.privileges"),
+        ],
+        ids=["policy", "grant"],
+    )
+    @pytest.mark.parametrize(
+        "packages", [(ENGINE, SHOP), (ENGINE, _OFFERS)], ids=["declared", "retired"]
+    )
+    async def test_an_open_partition_of_a_group_behind_is_refused(
+        self,
+        migrated_groups: GroupedStore,
+        packages: tuple[str, ...],
+        opened: str,
+        check: str,
+    ) -> None:
+        database = migrated_groups.database
+        await PartitionRun.ensure_range_partitions(
+            database.migrator, migrated_groups.application, Watch, JANUARY, MARCH
+        )
+        behind = migrated_groups.reading(*packages)
+        behind.groups["shop"].add_revision("p1")
+        await behind.break_by_hand(opened)
+        behind.groups["engine"].add_revision("r1")
+        upgrade = behind.upgrades("engine")
+
+        with pytest.raises(ConfigError, match=f"table watches_p202601, check {check}"):
+            await upgrade
+
+    async def test_a_partition_of_a_group_at_head_keeps_its_model_rules(
+        self, migrated_groups: GroupedStore
+    ) -> None:
+        database = migrated_groups.database
+        await PartitionRun.ensure_range_partitions(
+            database.migrator, migrated_groups.application, Watch, JANUARY, MARCH
+        )
+        migrated_groups.groups["engine"].add_revision("r1")
+        migrated_groups.groups["engine"].add_revision("r2")
+        await migrated_groups.break_by_hand("GRANT SELECT ON {s}.watches_p202601 TO {s}_ro")
+        upgrade = migrated_groups.upgrades("engine", "r1")
+
+        with pytest.raises(ConfigError, match="table watches_p202601, check grant.undeclared"):
+            await upgrade
+
+    async def test_a_revision_that_grants_too_much_on_an_earlier_table_is_not_committed(
+        self, migrated_groups: GroupedStore
+    ) -> None:
+        migrated_groups.groups["shop"].add_revision("r1", "GRANT DELETE ON {s}.jobs TO {s}_readers")
+        applied = await migrated_groups.history("shop")
+        upgrade = migrated_groups.upgrades("shop")
+
+        with pytest.raises(ConfigError, match="table jobs, check group.privileges"):
+            await upgrade
+
+        database = migrated_groups.database
+        held = await database.superuser_user.scalars(
+            _PRIVILEGES,
+            schema=database.schema,
+            table="jobs",
+            grantee=f"{database.schema}_readers",
+        )
+        assert (held, await migrated_groups.history("shop")) == (("SELECT",), applied)
 
     @pytest.mark.parametrize(
         ("running", "target", "table"),
@@ -114,11 +247,16 @@ class TestMigrationGroups:
             grantee=f"{database.schema}_readers",
         )
         (shop.trees.structural / "versions" / "s2.py").unlink()
+        shop.add_revision("s2")
 
         await grouped.upgrades("shop")
 
         report = await grouped.application.verify(database.superuser)
-        assert (granted, report.findings) == (("SELECT",), ())
+        assert (granted, await grouped.history("shop"), report.findings) == (
+            ("SELECT",),
+            ("s2",),
+            (),
+        )
 
     async def test_data_migrations_wait_for_every_group(self, grouped: GroupedStore) -> None:
         await grouped.migrates("engine")
@@ -135,19 +273,19 @@ class TestMigrationGroups:
 
         assert await grouped.database.read_all_user.scalar("SELECT label FROM sources") == "feed"
 
-    async def test_the_all_rows_writer_only_reads_each_version_table(
-        self, grouped: GroupedStore
+    @pytest.mark.parametrize("user", ["nightly", "setup"], ids=["read-all", "write-all"])
+    async def test_an_all_rows_user_only_reads_each_version_table(
+        self, grouped: GroupedStore, user: str
     ) -> None:
         await grouped.migrates("engine")
         database = grouped.database
-        writer = f"{database.schema}_setup"
 
         held = [
             await database.superuser_user.scalars(
                 _PRIVILEGES,
                 schema=database.schema,
                 table=f"alembic_version_{group}",
-                grantee=writer,
+                grantee=f"{database.schema}_{user}",
             )
             for group in ("engine", "shop")
         ]

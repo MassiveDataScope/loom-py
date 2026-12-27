@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import copy
 import datetime as dt
 import re
 import secrets
@@ -11,7 +12,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 
 import pytest
 import yaml
@@ -497,17 +498,36 @@ async def migrator_connection(ledger: MigratedSchema) -> AsyncIterator[AsyncConn
 
 @dataclass(frozen=True)
 class GroupedStore:
-    """A store whose engine and shop tables are migrated by one Alembic tree each."""
+    """A store whose groups of tables are migrated by one Alembic tree each.
+
+    ``config_path`` is the application's configuration.
+    """
 
     groups: Mapping[str, MigratedSchema]
+    config_path: Path
 
     @property
     def database(self) -> ScopedDatabase:
-        return self.groups["engine"].reviewed.database
+        return next(iter(self.groups.values())).reviewed.database
 
     @property
     def application(self) -> StoreSchema:
-        return self.groups["engine"].reviewed.application
+        return next(iter(self.groups.values())).reviewed.application
+
+    def reading(self, *packages: str) -> GroupedStore:
+        """The same database and trees, for an application that scans ``packages``."""
+        document = yaml.safe_load(self.config_path.read_text())
+        document["app"]["packages"] = list(packages)
+        path = self.config_path.with_name("reading.yaml")
+        path.write_text(yaml.safe_dump(document))
+        application = StoreSchema.from_config(str(path))
+        reviewed = make(ReviewedSchema, database=self.database, application=application)
+        groups: dict[str, MigratedSchema] = {}
+        for group, migrated in self.groups.items():
+            trees = copy.copy(migrated.trees)
+            trees.application = application
+            groups[group] = make(MigratedSchema, reviewed=reviewed, trees=trees)
+        return GroupedStore(groups, path)
 
     def generated(self, group: str) -> Generated:
         return Generated(self.groups[group], self.groups[group].config)
@@ -521,6 +541,12 @@ class GroupedStore:
     async def upgrades(self, group: str, revision: str = "head") -> None:
         await asyncio.to_thread(command.upgrade, self.groups[group].config, revision)
 
+    async def history(self, group: str) -> tuple[str, ...]:
+        """The revisions the version table of ``group`` records."""
+        return await self.database.superuser_user.scalars(
+            f"SELECT version_num FROM {self.database.schema}.alembic_version_{group}"
+        )
+
     async def break_by_hand(self, *statements: str) -> None:
         """Run *statements* as the superuser; ``{s}`` stands for the schema."""
         await self.database.superuser_user.execute(
@@ -528,42 +554,64 @@ class GroupedStore:
         )
 
 
+class DeclareGroups(Protocol):
+    """An empty schema whose groups hold the given packages, in the order given."""
+
+    async def __call__(self, **groups: str) -> GroupedStore: ...
+
+
 @pytest.fixture
-async def grouped(
+def declare_groups(
     provision: Provision,
     accounting_config: AccountingConfig,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-) -> GroupedStore:
-    """The empty schema of an engine and a shop, the engine's tree inside a package."""
-    database = await provision()
-    package = f"engine_{database.schema}"
-    roots = {"engine": tmp_path / package, "shop": tmp_path / "shop"}
-    locations = {"engine": f"{package}:alembic", "shop": str(roots["shop"] / "alembic")}
-    path = accounting_config(database, ENGINE, SHOP, users=LIBRARY_USERS)
-    document = yaml.safe_load(path.read_text())
-    schema = document["stores"]["default"]["schema"]
-    schema["version_tables"] = {"data": "alembic_version_data"}
-    schema["migrations"] = [
-        {
-            "name": group,
-            "script_location": locations[group],
-            "version_table": f"alembic_version_{group}",
-            "models": [models],
-        }
-        for group, models in (("engine", ENGINE), ("shop", SHOP))
-    ]
-    path.write_text(yaml.safe_dump(document))
-    application = StoreSchema.from_config(str(path))
-    reviewed = make(ReviewedSchema, database=database, application=application)
-    groups: dict[str, MigratedSchema] = {}
-    for group, root in roots.items():
-        trees = Trees(root, application)
-        (trees.structural / "env.py").write_text(_GROUP_ENV.format(group=group))
-        groups[group] = make(MigratedSchema, reviewed=reviewed, trees=trees)
-    (roots["engine"] / "__init__.py").write_text("")
-    monkeypatch.syspath_prepend(str(tmp_path))
-    return GroupedStore(groups)
+) -> DeclareGroups:
+    """Each group's tree; the first one inside an importable package."""
+
+    async def declared(**groups: str) -> GroupedStore:
+        database = await provision()
+        first = next(iter(groups))
+        package = f"{first}_{database.schema}"
+        roots = {name: tmp_path / (package if name == first else name) for name in groups}
+        locations = {name: str(root / "alembic") for name, root in roots.items()}
+        locations[first] = f"{package}:alembic"
+        path = accounting_config(database, *groups.values(), users=LIBRARY_USERS)
+        document = yaml.safe_load(path.read_text())
+        schema = document["stores"]["default"]["schema"]
+        schema["version_tables"] = {"data": "alembic_version_data"}
+        schema["migrations"] = [
+            {
+                "name": name,
+                "script_location": locations[name],
+                "version_table": f"alembic_version_{name}",
+                "models": [models],
+            }
+            for name, models in groups.items()
+        ]
+        path.write_text(yaml.safe_dump(document))
+        trees: dict[str, Trees] = {}
+        for name, root in roots.items():
+            trees[name] = Trees(root, cast(StoreSchema, None))
+            (trees[name].structural / "env.py").write_text(_GROUP_ENV.format(group=name))
+        (roots[first] / "__init__.py").write_text("")
+        monkeypatch.syspath_prepend(str(tmp_path))
+        application = StoreSchema.from_config(str(path))
+        reviewed = make(ReviewedSchema, database=database, application=application)
+        for tree in trees.values():
+            tree.application = application
+        return GroupedStore(
+            {name: make(MigratedSchema, reviewed=reviewed, trees=trees[name]) for name in groups},
+            path,
+        )
+
+    return declared
+
+
+@pytest.fixture
+async def grouped(declare_groups: DeclareGroups) -> GroupedStore:
+    """The empty schema of an engine and a shop."""
+    return await declare_groups(engine=ENGINE, shop=SHOP)
 
 
 @pytest.fixture

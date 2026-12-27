@@ -4,6 +4,7 @@ import datetime as dt
 import sqlite3
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import replace
+from pathlib import Path
 
 import msgspec
 import pytest
@@ -210,11 +211,18 @@ def scope_change(rewrite: Callable[..., ops.MigrationScript]) -> ops.MigrationSc
 
 
 @pytest.fixture
-def grouped_store(build_store: StoreBuilder) -> StoreSchema:
+def grouped_store(build_store: StoreBuilder, tmp_path: Path) -> StoreSchema:
     """The store ``s1`` whose structure the ``engine`` and ``shop`` trees migrate."""
     store = build_store()
+    for name in ("engine", "shop"):
+        (tmp_path / name).mkdir()
     groups = [
-        {"name": name, "script_location": name, "version_table": f"v_{name}", "models": [name]}
+        {
+            "name": name,
+            "script_location": str(tmp_path / name),
+            "version_table": f"v_{name}",
+            "models": [name],
+        }
         for name in ("engine", "shop")
     ]
     schema = msgspec.convert({"name": SCHEMA, "migrations": groups}, SchemaConfig)

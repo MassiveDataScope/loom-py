@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from loom.core.config import ConfigError
@@ -38,3 +40,13 @@ class TestGroupArgument:
         )
 
         assert line.version_table == "v_shop"
+
+    @pytest.mark.parametrize("kind", [RevisionKind.STRUCTURE, RevisionKind.DATA], ids=str)
+    def test_a_script_location_that_is_no_tree_is_refused_before_connecting(
+        self, grouped_store: StoreSchema, tmp_path: Path, kind: RevisionKind
+    ) -> None:
+        (tmp_path / "shop").rmdir()
+        group = "engine" if kind is RevisionKind.STRUCTURE else None
+
+        with pytest.raises(ConfigError, match="^migration group shop: script_location .*shop"):
+            RevisionLine.from_store(grouped_store, kind, read_only=False, group=group)

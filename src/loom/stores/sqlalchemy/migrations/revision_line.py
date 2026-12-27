@@ -74,6 +74,7 @@ class RevisionLine(ABC):
 
     store: StoreSchema
     read_only: bool
+    groups: tuple[MigrationGroup, ...] = ()
     revision_marking: ClassVar[_RevisionMarking]
 
     @classmethod
@@ -84,7 +85,8 @@ class RevisionLine(ABC):
 
         Raises:
             ConfigError: When a structural line of a store with ``schema.migrations``
-                names none of its groups, or any other line names one.
+                names none of its groups, any other line names one, or a group's
+                ``script_location`` holds no script tree.
         """
         declared = MigrationGroup.declared_by(store)
         allowed: Collection[str | None] = (
@@ -96,13 +98,13 @@ class RevisionLine(ABC):
                 f"schema.migrations declares {', '.join(declared) or 'none'}: a structure "
                 "run of declared groups names one, any other run none"
             )
+        groups = tuple(declared.values())
         match kind:
             case RevisionKind.STRUCTURE:
-                others = tuple(entry for name, entry in declared.items() if name != group)
                 running = None if group is None else declared[group]
-                return StructureLine(store, read_only, running, others)
+                return StructureLine(store, read_only, groups, running)
             case RevisionKind.DATA:
-                return DataLine(store, read_only)
+                return DataLine(store, read_only, groups)
             case _:
                 assert_never(kind)
 
@@ -199,6 +201,7 @@ class RevisionLine(ABC):
                 version_table_schema=protection.schema,
                 **options,
             )
+            self._require_order(session, protection.schema)
             with self._commit_rule(session):
                 context.run_migrations()
 
@@ -206,6 +209,14 @@ class RevisionLine(ABC):
         """What each commit of the revisions must satisfy: nothing, unless a line says."""
         del session
         return nullcontext()
+
+    def _require_order(self, session: MigrationSession, schema: str) -> None:
+        """Refuse, before any revision runs, a command whose turn it is not: none is, by default.
+
+        Raises:
+            ConfigError: Naming what must be applied first.
+        """
+        del session, schema
 
     @abstractmethod
     def _require_login(self, protection: SchemaProtection, connection: Connection) -> None:
@@ -245,9 +256,11 @@ class StructureLine(RevisionLine):
     head. The models describe head, so before it only the catalogue's own rules
     apply.
 
-    With ``schema.migrations`` the line is one ``group``'s: autogenerate sees its
-    tables alone, and the review's model rules judge them at its head, and those of
-    each of the ``others`` that is at head.
+    With ``schema.migrations`` the line is one ``group``'s of ``groups``:
+    autogenerate sees its tables alone, a command that moves the database is
+    refused while a group declared before it is behind, and the review's model
+    rules judge the group's tables at its head and those of each other group at
+    head.
 
     An upgrade revision keeps every model table the run started with. A
     revision commits no change without that review, so inside Alembic's
@@ -256,7 +269,6 @@ class StructureLine(RevisionLine):
     """
 
     group: MigrationGroup | None = None
-    others: tuple[MigrationGroup, ...] = ()
     revision_marking: ClassVar[_RevisionMarking] = _RevisionMarking(
         is_data_migration=False,
         refusal=(
@@ -273,11 +285,21 @@ class StructureLine(RevisionLine):
     def include_object(
         self, _obj: object, name: str | None, type_: str, reflected: bool, compare_to: object
     ) -> bool:
-        """As :meth:`RevisionLine.include_object`, leaving other groups' tables alone too."""
-        # Named, not super(): slots=True rebuilds the class and breaks the bare call.
+        """As :meth:`RevisionLine.include_object`, leaving other groups' tables alone too.
+
+        The base is called by name: ``slots=True`` rebuilds the class, which breaks
+        a bare ``super()``.
+        """
         if not RevisionLine.include_object(self, _obj, name, type_, reflected, compare_to):
             return False
         return type_ != "table" or self.group is None or name in self.group.tables
+
+    def _require_order(self, session: MigrationSession, schema: str) -> None:
+        if self.group is None or "destination_rev" not in context.get_context().opts:
+            return
+        earlier = self.groups[: self.groups.index(self.group)]
+        MigrationGroup.require_at_head(earlier, session.connection, schema, before=self.group.label)
+        session.commit()
 
     def _require_login(self, protection: SchemaProtection, connection: Connection) -> None:
         protection.require_migrator(connection)
@@ -325,9 +347,9 @@ class StructureLine(RevisionLine):
             protection.close_run(connection, is_moving=is_moving)
             if is_moving:
                 at_head = self._is_at_head(context.get_context().get_current_heads())
-                judged, pending = self._judged(connection, protection.schema, at_head=at_head)
-                if judged:
-                    SchemaReview.read(connection, self.store, pending=pending).require_clean()
+                judged = self._judged(connection, protection.schema, at_head=at_head)
+                if judged is None or judged:
+                    SchemaReview.read(connection, self.store, judged=judged).require_clean()
 
     def _commit_rule(self, session: MigrationSession) -> AbstractContextManager[None]:
         """Reviewed commits, except in ``stamp --purge``, which runs no revision body.
@@ -368,16 +390,19 @@ class StructureLine(RevisionLine):
 
     def _judged(
         self, connection: Connection, schema: str, *, at_head: bool
-    ) -> tuple[bool, frozenset[str]]:
-        """Whether the model rules apply to any group, and the tables they leave out.
+    ) -> frozenset[str] | None:
+        """What the review judges, as :meth:`SchemaReview.read` takes it.
 
         ``at_head`` says the running tree is at head.
         """
-        behind = [group for group in self.others if not group.is_at_head(connection, schema)]
-        is_judging = at_head or len(behind) < len(self.others)
-        if not at_head and self.group is not None:
-            behind.append(self.group)
-        return is_judging, MigrationGroup.tables_of(behind)
+        if self.group is None:
+            return None if at_head else frozenset()
+        behind = [
+            group
+            for group in self.groups
+            if not (at_head if group == self.group else group.is_at_head(connection, schema))
+        ]
+        return MigrationGroup.judged_tables(self.groups, behind)
 
     def close_revision(
         self,
@@ -414,8 +439,8 @@ class StructureLine(RevisionLine):
             connection, revision=str(step.up_revision_id), is_recording=is_recording
         )
         at_head = step.is_upgrade and self._is_at_head(heads)
-        judged, pending = self._judged(connection, protection.schema, at_head=at_head)
-        SchemaReview.read(connection, self.store, at_head=judged, pending=pending).require_clean()
+        judged = self._judged(connection, protection.schema, at_head=at_head)
+        SchemaReview.read(connection, self.store, judged=judged).require_clean()
         session.mark_reviewed()
 
     def _require_kept(
@@ -469,20 +494,11 @@ class DataLine(RevisionLine):
 
         Without ``schema.migrations`` it is the parent script directory.
         """
-        groups = tuple(MigrationGroup.declared_by(self.store).values()) or (
-            MigrationGroup(
+        groups = self.groups or (
+            MigrationGroup.from_tree(
                 "the structural tree",
                 self._names.version_table,
                 str(Path(context.script.dir).parent),
             ),
         )
-        behind: list[str] = []
-        for group in groups:
-            heads, applied = group.heads, group.applied(connection, schema)
-            if heads != applied:
-                behind.append(
-                    f"{group.label} must be at head before data migrations: "
-                    f"heads {sorted(heads)}, applied {sorted(applied)}"
-                )
-        if behind:
-            raise ConfigError("; ".join(behind))
+        MigrationGroup.require_at_head(groups, connection, schema, before="data migrations")
