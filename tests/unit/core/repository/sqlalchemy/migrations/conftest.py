@@ -4,11 +4,9 @@ import datetime as dt
 import sqlite3
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import replace
-from pathlib import Path
 
 import msgspec
 import pytest
-import yaml
 from alembic.operations import ops
 from sqlalchemy import Column, Connection, Engine, MetaData, event
 from sqlalchemy import Text as SqlText
@@ -33,8 +31,6 @@ from loom.stores.sqlalchemy.scoped_ddl import (
 from loom.testing import make
 
 SCHEMA = "s1"
-ENGINE = "tests.integration.rls.apps.crawl_engine"
-SHOP = "tests.integration.rls.apps.crawl_shop"
 
 StoreBuilder = Callable[..., StoreSchema]
 
@@ -223,21 +219,3 @@ def grouped_store(build_store: StoreBuilder) -> StoreSchema:
     ]
     schema = msgspec.convert({"name": SCHEMA, "migrations": groups}, SchemaConfig)
     return replace(store, database=msgspec.structs.replace(store.database, schema=schema))
-
-
-@pytest.fixture
-def ungrouped_config(tmp_path: Path) -> Path:
-    """A configuration whose only migration group holds the engine's models and not the shop's."""
-    group = {"name": "engine", "script_location": "e", "version_table": "v", "models": [ENGINE]}
-    store = {
-        "backend": "sqlalchemy",
-        "url": "postgresql+asyncpg://u:p@localhost/db",
-        "schema": {"scopes": {"company": "identity.company"}, "migrations": [group]},
-    }
-    document = {
-        "app": {"name": "crawl", "packages": [ENGINE, SHOP]},
-        "stores": {"default": store, "settings": {"cursors": {"signing": "ephemeral"}}},
-    }
-    path = tmp_path / "crawl.yaml"
-    path.write_text(yaml.safe_dump(document))
-    return path

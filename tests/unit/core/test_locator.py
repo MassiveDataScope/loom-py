@@ -188,7 +188,7 @@ class TestScopedApplicationSchema:
         ],
         ids=["no-structure-history", "group-table-not-an-identifier"],
     )
-    def test_a_structure_history_must_be_declared_and_usable(
+    def test_an_unusable_structure_history_is_refused(
         self, tmp_path: Path, changes: dict[str, object], refusal: str
     ) -> None:
         schema = _scoped_schema() | changes
@@ -196,6 +196,13 @@ class TestScopedApplicationSchema:
         path = _write(tmp_path, "app.yaml", _config(__name__, **schema))
 
         with pytest.raises(ConfigError, match=refusal):
+            StoreSchema.from_config(path)
+
+    def test_a_table_in_no_migration_group_is_refused(self, tmp_path: Path) -> None:
+        schema = {"migrations": [_GROUP | {"models": ["elsewhere"]}]}
+        path = _write(tmp_path, "app.yaml", _config(SCOPED_MODULE, **schema))
+
+        with pytest.raises(ConfigError, match="in no group or in two: "):
             StoreSchema.from_config(path)
 
     def test_a_declared_scope_without_a_source_names_the_scope(self, tmp_path: Path) -> None:

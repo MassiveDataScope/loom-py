@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Protocol
+from collections.abc import Callable
 
 import pytest
 
@@ -14,21 +14,13 @@ from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.core.stores.checks import CHECKS
 from loom.testing import make
 
-
-class RunCheck(Protocol):
-    """Run the ``stores`` check ``check_id``; with no scan the process reads no package."""
-
-    def __call__(
-        self,
-        check_id: str,
-        stores: dict[str, object],
-        *models: type[BaseModel],
-        is_scanning: bool = ...,
-    ) -> Finding | None: ...
+RunCheck = Callable[..., Finding | None]
 
 
 @pytest.fixture
 def run_check() -> RunCheck:
+    """Run one check of ``stores``; without ``is_scanning`` the process reads no package."""
+
     def run(
         check_id: str,
         stores: dict[str, object],

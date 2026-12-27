@@ -32,7 +32,7 @@ from loom.stores.sqlalchemy.encrypted import EncryptedText
 from loom.stores.sqlalchemy.engine import StoreEngine
 from loom.stores.sqlalchemy.migrations.hook import ScopeProtectionRewriter
 from loom.stores.sqlalchemy.migrations.session import MigrationSession
-from loom.stores.sqlalchemy.rls._groups import GROUP_TABLES_OPTION, MigrationGroup
+from loom.stores.sqlalchemy.rls._groups import MigrationGroup
 from loom.stores.sqlalchemy.rls.protection import SchemaProtection
 from loom.stores.sqlalchemy.rls.schema_guard import GuardPurpose
 from loom.stores.sqlalchemy.rls.schema_review import SchemaReview
@@ -294,7 +294,6 @@ class StructureLine(RevisionLine):
                 "include_object": self.include_object,
                 "render_item": self.render_item,
                 "process_revision_directives": self._revision_rewriter(),
-                **({} if self.group is None else {GROUP_TABLES_OPTION: self.group.tables}),
                 "on_version_apply": partial(self.close_revision, protection, session, started),
                 **protection.operation_options(),
             }
@@ -352,7 +351,8 @@ class StructureLine(RevisionLine):
         """
         if self.read_only and self.store.is_protected_by_owner:
             return None
-        return ScopeProtectionRewriter(self.store)
+        tables = None if self.group is None else self.group.tables
+        return ScopeProtectionRewriter(self.store, tables=tables)
 
     def _starting_tables(
         self, protection: SchemaProtection, connection: Connection
@@ -471,15 +471,14 @@ class DataLine(RevisionLine):
         """
         groups = tuple(MigrationGroup.declared_by(self.store).values()) or (
             MigrationGroup(
-                None,
+                "the structural tree",
                 self._names.version_table,
                 str(Path(context.script.dir).parent),
-                frozenset(),
             ),
         )
         behind: list[str] = []
         for group in groups:
-            heads, applied = group.heads(), group.applied(connection, schema)
+            heads, applied = group.heads, group.applied(connection, schema)
             if heads != applied:
                 behind.append(
                     f"{group.label} must be at head before data migrations: "

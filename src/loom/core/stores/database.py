@@ -151,9 +151,9 @@ class SchemaConfig(msgspec.Struct, kw_only=True, frozen=True, forbid_unknown_fie
 
     def __post_init__(self) -> None:
         if self.migrations is not None:
-            self._require_distinct_migrations(self.migrations)
+            self._check_migrations(self.migrations)
 
-    def _require_distinct_migrations(self, migrations: tuple[_SchemaMigration, ...]) -> None:
+    def _check_migrations(self, migrations: tuple[_SchemaMigration, ...]) -> None:
         """Refuse groups that are none, share a name or a history, or sit next to a guard."""
         if not migrations:
             raise InvalidValue("migrations is empty: declare a group or remove the key")

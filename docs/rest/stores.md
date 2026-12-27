@@ -702,7 +702,8 @@ stores:
       version_tables: {data: alembic_version_data}          # no `structure` with `migrations`
 ```
 
-`script_location` is Alembic's, a path or `package:folder`. Each model is in exactly one
+`script_location` is Alembic's, a path or `package:folder`, with its revisions in `versions`
+(`version_locations` is not read). Each model is in exactly one
 group, the one whose `models` holds a package that contains its module; a table in none or
 two is refused before connecting and by `loom check --deploy` (`loom.schema.E002`). To keep
 the history a tree already has, give its group that `version_table`.

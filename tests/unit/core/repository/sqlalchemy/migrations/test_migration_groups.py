@@ -1,8 +1,6 @@
-"""Which ``group=`` a revision line takes, and which tables a store's groups must hold."""
+"""Which ``group=`` a revision line takes."""
 
 from __future__ import annotations
-
-from pathlib import Path
 
 import pytest
 
@@ -40,9 +38,3 @@ class TestGroupArgument:
         )
 
         assert line.version_table == "v_shop"
-
-
-class TestUngroupedTables:
-    def test_a_table_in_no_group_stops_the_load(self, ungrouped_config: Path) -> None:
-        with pytest.raises(ConfigError, match="in no group or in two: offers;"):
-            StoreSchema.from_config(str(ungrouped_config))

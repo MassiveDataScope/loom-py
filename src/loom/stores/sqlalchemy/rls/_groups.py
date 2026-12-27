@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Final, Self
+from functools import cached_property
+from typing import TYPE_CHECKING, Self
 
 from alembic.config import Config
 from alembic.runtime.migration import MigrationContext
@@ -16,21 +17,15 @@ from loom.core.model.introspection import ModelDeclaration
 if TYPE_CHECKING:
     from loom.stores.sqlalchemy.alembic import StoreSchema
 
-GROUP_TABLES_OPTION: Final = "loom_group_tables"
-"""The ``context.configure`` option that holds the running group's tables."""
 
-
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True)
 class MigrationGroup:
-    """One Alembic tree of a store.
+    """One Alembic tree of a store; ``label`` is how a message names it."""
 
-    ``name`` is ``None`` for the only tree of a store without ``schema.migrations``.
-    """
-
-    name: str | None
+    label: str
     version_table: str
     script_location: str
-    tables: frozenset[str]
+    tables: frozenset[str] = frozenset()
 
     @classmethod
     def declared_by(cls, store: StoreSchema) -> Mapping[str, Self]:
@@ -40,7 +35,7 @@ class MigrationGroup:
         declarations = [ModelDeclaration(model) for model in store.models]
         return {
             entry.name: cls(
-                entry.name,
+                f"migration group {entry.name}",
                 entry.version_table,
                 entry.script_location,
                 frozenset(
@@ -57,11 +52,7 @@ class MigrationGroup:
         """The tables of all ``groups``."""
         return frozenset().union(*(group.tables for group in groups))
 
-    @property
-    def label(self) -> str:
-        """How a message names the group's tree."""
-        return "the structural tree" if self.name is None else f"migration group {self.name}"
-
+    @cached_property
     def heads(self) -> set[str]:
         """The head revisions of the script tree, its location read as Alembic reads it."""
         config = Config()
@@ -75,4 +66,4 @@ class MigrationGroup:
 
     def is_at_head(self, connection: Connection, schema: str) -> bool:
         """Whether the database holds every revision of the group."""
-        return self.applied(connection, schema) == self.heads()
+        return self.applied(connection, schema) == self.heads
