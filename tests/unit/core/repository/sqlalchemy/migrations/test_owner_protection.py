@@ -69,7 +69,7 @@ class _Operations:
 @pytest.fixture
 def revision(owner_hook_store: StoreSchema) -> OwnerRevision:
     """A revision over a database that protects ``notes`` as its model declares."""
-    return OwnerRevision(owner_hook_store, protected=frozenset({"notes"}), misprotected=frozenset())
+    return OwnerRevision(owner_hook_store, protected=frozenset({"notes"}), drifted=frozenset())
 
 
 class TestRevisionsWithoutAGuard:

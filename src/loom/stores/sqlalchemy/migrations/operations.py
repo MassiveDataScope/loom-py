@@ -46,9 +46,9 @@ class GuardOperations(Protocol):
 class GuardOperation(MigrateOperation):
     """A migrate operation that makes one call to the guard, with the guard first.
 
-    Each subclass is Alembic's implementation of itself: defining it registers
-    :meth:`run` for it. ``minimum_revision`` is the guard revision the call
-    needs, ``None`` when any compatible guard serves.
+    Each subclass is Alembic's implementation and renderer of itself: defining it
+    registers :meth:`run` and :meth:`rendered` for it. ``minimum_revision`` is the
+    guard revision the call needs, ``None`` when any compatible guard serves.
     """
 
     minimum_revision: ClassVar[int | None] = None
@@ -56,6 +56,16 @@ class GuardOperation(MigrateOperation):
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
         Operations.implementation_for(cls)(lambda operations, op: op.run(operations))
+        renderers.dispatch_for(cls)(lambda context, op: op.rendered_in(context))
+
+    def rendered_in(self, context: AutogenContext) -> str:
+        """The call, after importing this module in the revision ``context`` writes."""
+        context.imports.add(_IMPORT)
+        return self.rendered()
+
+    def rendered(self) -> str:
+        """The call a generated revision carries."""
+        raise NotImplementedError
 
     def run(self, operations: GuardOperations) -> None:
         """Make the call with the guard resolved before the application schema.
@@ -120,6 +130,10 @@ class OpenHatchOp(GuardOperation):
     def reverse(self) -> OpenHatchOp:
         return OpenHatchOp()
 
+    def rendered(self) -> str:
+        """The call a generated revision carries."""
+        return "op.open_hatch()"
+
     def to_diff_tuple(self) -> tuple[str]:
         return ("open_hatch",)
 
@@ -149,6 +163,10 @@ class ProtectScopedTableOp(GuardOperation):
 
     def reverse(self) -> UnprotectScopedTableOp:
         return UnprotectScopedTableOp(self.table, self.scopes, self.privileges)
+
+    def rendered(self) -> str:
+        """The call a generated revision carries."""
+        return f"op.protect_scoped_table({self.table!r}, {self.scopes!r}, {self.privileges!r})"
 
     def to_diff_tuple(self) -> tuple[str, str]:
         return ("protect_scoped_table", self.table)
@@ -183,6 +201,10 @@ class UnprotectScopedTableOp(GuardOperation):
     def reverse(self) -> ProtectScopedTableOp:
         return ProtectScopedTableOp(self.table, self.scopes, self.privileges)
 
+    def rendered(self) -> str:
+        """The call a generated revision carries."""
+        return f"op.unprotect_scoped_table({self.table!r})"
+
     def to_diff_tuple(self) -> tuple[str, str]:
         return ("unprotect_scoped_table", self.table)
 
@@ -212,6 +234,10 @@ class GrantTableOp(GuardOperation):
 
     def reverse(self) -> GrantTableOp:
         return GrantTableOp(self.table, (), ())
+
+    def rendered(self) -> str:
+        """The call a generated revision carries."""
+        return f"op.grant_table({self.table!r}, {self.readers!r}, {self.writers!r})"
 
     def to_diff_tuple(self) -> tuple[str, str]:
         return ("grant_table", self.table)
@@ -266,6 +292,13 @@ class EnsureRangePartitionsOp(GuardOperation):
             "interval=..., drop=...) by hand"
         )
 
+    def rendered(self) -> str:
+        """The call a generated revision carries."""
+        return (
+            f"op.ensure_range_partitions({self.table!r}, {self.start.isoformat()!r}, "
+            f"{self.end.isoformat()!r}, interval={str(self.interval)!r})"
+        )
+
     def to_diff_tuple(self) -> tuple[str, str]:
         return ("ensure_range_partitions", self.table)
 
@@ -312,6 +345,13 @@ class DetachRangePartitionsOp(GuardOperation):
     def reverse(self) -> EnsureRangePartitionsOp:
         return EnsureRangePartitionsOp(self.table, self.start, self.end, self.interval)
 
+    def rendered(self) -> str:
+        """The call a generated revision carries."""
+        return (
+            f"op.detach_range_partitions({self.table!r}, {self.start.isoformat()!r}, "
+            f"{self.end.isoformat()!r}, interval={str(self.interval)!r}, drop={self.drop!r})"
+        )
+
     def to_diff_tuple(self) -> tuple[str, str]:
         return ("detach_range_partitions", self.table)
 
@@ -335,6 +375,10 @@ class DropPartitionsOp(GuardOperation):
     def drop_partitions(cls, operations: Operations, table: str) -> None:
         operations.invoke(cls(table))
 
+    def rendered(self) -> str:
+        """The call a generated revision carries."""
+        return f"op.drop_partitions({self.table!r})"
+
     def to_diff_tuple(self) -> tuple[str, str]:
         return ("drop_partitions", self.table)
 
@@ -345,25 +389,17 @@ class DropPartitionsOp(GuardOperation):
 
 
 class HandWrittenProtectOp(MigrateOperation):
-    """Stop a downgrade where only the developer knows the scopes of the target revision.
+    """Stop a downgrade where only the developer knows what protected the target revision."""
 
-    With ``or_grant`` the target revision may also have held the table unscoped.
-    """
-
-    def __init__(self, table: str, *, or_grant: bool = False):
+    def __init__(self, table: str):
         self.table = table
-        self.or_grant = or_grant
 
     def message(self) -> str:
-        message = (
+        return (
             f"the downgrade of {self.table!r} must re-protect it with the scopes of the target "
             f"revision: replace this line with op.protect_scoped_table({self.table!r}, "
-            "<scopes>, <privileges>) written by hand"
-        )
-        if not self.or_grant:
-            return message
-        return (
-            f"{message}, or with op.grant_table({self.table!r}, <readers>, <writers>) "
+            "<scopes>, <privileges>) written by hand, "
+            f"or with op.grant_table({self.table!r}, <readers>, <writers>) "
             "when that revision held it unscoped"
         )
 
@@ -371,54 +407,6 @@ class HandWrittenProtectOp(MigrateOperation):
         return ("hand_written_protect", self.table)
 
 
-@renderers.dispatch_for(OpenHatchOp)
-def _render_open_hatch(context: AutogenContext, _op: OpenHatchOp) -> str:
-    context.imports.add(_IMPORT)
-    return "op.open_hatch()"
-
-
-@renderers.dispatch_for(ProtectScopedTableOp)
-def _render_protect(context: AutogenContext, op: ProtectScopedTableOp) -> str:
-    context.imports.add(_IMPORT)
-    return f"op.protect_scoped_table({op.table!r}, {op.scopes!r}, {op.privileges!r})"
-
-
-@renderers.dispatch_for(UnprotectScopedTableOp)
-def _render_unprotect(context: AutogenContext, op: UnprotectScopedTableOp) -> str:
-    context.imports.add(_IMPORT)
-    return f"op.unprotect_scoped_table({op.table!r})"
-
-
-@renderers.dispatch_for(GrantTableOp)
-def _render_grant(context: AutogenContext, op: GrantTableOp) -> str:
-    context.imports.add(_IMPORT)
-    return f"op.grant_table({op.table!r}, {op.readers!r}, {op.writers!r})"
-
-
-@renderers.dispatch_for(EnsureRangePartitionsOp)
-def _render_ensure_partitions(context: AutogenContext, op: EnsureRangePartitionsOp) -> str:
-    context.imports.add(_IMPORT)
-    return (
-        f"op.ensure_range_partitions({op.table!r}, {op.start.isoformat()!r}, "
-        f"{op.end.isoformat()!r}, interval={str(op.interval)!r})"
-    )
-
-
-@renderers.dispatch_for(DetachRangePartitionsOp)
-def _render_detach_partitions(context: AutogenContext, op: DetachRangePartitionsOp) -> str:
-    context.imports.add(_IMPORT)
-    return (
-        f"op.detach_range_partitions({op.table!r}, {op.start.isoformat()!r}, "
-        f"{op.end.isoformat()!r}, interval={str(op.interval)!r}, drop={op.drop!r})"
-    )
-
-
-@renderers.dispatch_for(DropPartitionsOp)
-def _render_drop_partitions(context: AutogenContext, op: DropPartitionsOp) -> str:
-    context.imports.add(_IMPORT)
-    return f"op.drop_partitions({op.table!r})"
-
-
-@renderers.dispatch_for(HandWrittenProtectOp)
-def _render_hand_written_protect(_context: AutogenContext, op: HandWrittenProtectOp) -> str:
-    return f"raise {NotImplementedError.__name__}({op.message()!r})"
+renderers.dispatch_for(HandWrittenProtectOp)(
+    lambda _context, op: f"raise {NotImplementedError.__name__}({op.message()!r})"
+)

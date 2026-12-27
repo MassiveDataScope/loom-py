@@ -42,19 +42,19 @@ class OwnerRevision:
     Attributes:
         store: The store whose models are the declaration.
         protected: The tables that hold protection.
-        misprotected: The model tables whose protection differs from the declaration.
+        drifted: The model tables whose protection differs from the declaration.
     """
 
     store: StoreSchema
     protected: frozenset[str]
-    misprotected: frozenset[str]
+    drifted: frozenset[str]
 
     @classmethod
     def read(cls, connection: Connection, store: StoreSchema) -> Self:
         """The revision of ``store`` over what ``connection``'s database holds."""
         review = SchemaReview.read(connection, store)
         modeled = {table.name for table in store.metadata.tables.values()}
-        return cls(store, review.protected_tables, review.misprotected_tables() & modeled)
+        return cls(store, review.protected_tables, review.drifted_tables() & modeled)
 
     def upgrade(self, operations: Sequence[ops.MigrateOperation]) -> list[ops.MigrateOperation]:
         """``operations`` between the unprotects and the protects and grants they need."""
@@ -74,7 +74,7 @@ class OwnerRevision:
         return [
             *self._unprotects(affected & self.store.scoped.names),
             *operations,
-            *(HandWrittenProtectOp(name, or_grant=True) for name in sorted(affected)),
+            *(HandWrittenProtectOp(name) for name in sorted(affected)),
         ]
 
     def _affected(self, operations: Sequence[ops.MigrateOperation]) -> frozenset[str]:
@@ -82,19 +82,19 @@ class OwnerRevision:
         modified = [op for op in operations if isinstance(op, ops.ModifyTableOps)]
         changed = {op.table_name for op in modified if self._touches_scope(op)}
         key_ends = {
-            end
+            name
             for table in modified
             for key in table.ops
             if isinstance(key, ops.CreateForeignKeyOp)
-            for end in (key.source_table, key.referent_table)
+            for name in (key.source_table, key.referent_table)
         }
         protected_ends = key_ends & (self.protected | self.store.scoped.names)
         dropped = {op.table_name for op in operations if isinstance(op, ops.DropTableOp)}
-        return (self.misprotected | changed | protected_ends) - dropped
+        return (self.drifted | changed | protected_ends) - dropped
 
     def _touches_scope(self, op: ops.ModifyTableOps) -> bool:
         scoped = self.store.scoped.by_name.get(op.table_name)
-        return scoped is not None and changes_any(op, scoped.scope_columns)
+        return scoped is not None and changes_any_column(op, scoped.scope_columns)
 
     def _protect(self, table_name: str) -> ProtectScopedTableOp:
         protection = GuardProtection.for_owner(self.store.scoped.by_name[table_name])
@@ -109,7 +109,7 @@ class OwnerRevision:
         return [UnprotectScopedTableOp(name) for name in sorted(names)]
 
 
-def changes_any(op: ops.ModifyTableOps, columns: frozenset[str]) -> bool:
+def changes_any_column(op: ops.ModifyTableOps, columns: frozenset[str]) -> bool:
     """Whether ``op`` adds, alters or drops one of ``columns``."""
     return any(_column_name(inner) in columns for inner in op.ops)
 

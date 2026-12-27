@@ -64,7 +64,7 @@ class TestEnablingOnRows:
         await revision.check()
 
         assert await agent_of(open_tickets)(statement, {"company": "acme"}) == {1, 2}
-        assert (await revision.again()).operations("upgrade") == ["pass"]
+        assert (await revision.generate_next()).operations("upgrade") == ["pass"]
 
     async def test_a_forgotten_backfill_leaves_the_table_as_it_was(
         self, open_tickets: MigratedSchema, autogenerate: Autogenerate
@@ -80,7 +80,7 @@ class TestEnablingOnRows:
         assert await database.read_user.scalars("SELECT * FROM tickets ORDER BY id") == (1, 2, 3)
 
     @pytest.mark.parametrize(
-        ("before", "after", "rows", "table", "visible", "undone"),
+        ("before", "after", "rows", "table", "visible", "downgrade"),
         [
             (
                 (TICKETS_PLAIN,),
@@ -119,19 +119,19 @@ class TestEnablingOnRows:
         rows: str,
         table: str,
         visible: tuple[int, ...],
-        undone: list[str],
+        downgrade: list[str],
     ) -> None:
         books = await migrate(*before)
         database = books.reviewed.database
         await database.superuser_user.execute(rows.format(s=database.schema))
         revision = await autogenerate(books, *after)
-        assert revision.operations("downgrade") == undone
+        assert revision.operations("downgrade") == downgrade
 
         await revision.upgrade()
         await revision.check()
 
         assert await database.read_user.scalars(f"SELECT id FROM {table} ORDER BY id") == visible
-        assert (await revision.again()).operations("upgrade") == ["pass"]
+        assert (await revision.generate_next()).operations("upgrade") == ["pass"]
 
     @pytest.mark.parametrize(
         "row", ["('acme', 999)", "('globex', 101)"], ids=["no-invoice", "another-company"]

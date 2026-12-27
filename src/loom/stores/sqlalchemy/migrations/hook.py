@@ -31,7 +31,7 @@ from loom.stores.sqlalchemy.migrations.operations import (
     ProtectScopedTableOp,
     UnprotectScopedTableOp,
 )
-from loom.stores.sqlalchemy.migrations.owner_revision import OwnerRevision, changes_any
+from loom.stores.sqlalchemy.migrations.owner_revision import OwnerRevision, changes_any_column
 from loom.stores.sqlalchemy.scoped_ddl import GuardProtection
 
 if TYPE_CHECKING:
@@ -99,7 +99,7 @@ class ScopeProtectionRewriter:
 
     def _touches_scope(self, op: ops.ModifyTableOps) -> bool:
         scoped = self._scoped.get(op.table_name)
-        return scoped is not None and changes_any(op, scoped.scope_columns)
+        return scoped is not None and changes_any_column(op, scoped.scope_columns)
 
     def _partitions(self, table_name: str) -> list[ops.MigrateOperation]:
         if self._scoped[table_name].partition_by is None:

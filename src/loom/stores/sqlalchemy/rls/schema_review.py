@@ -360,12 +360,12 @@ class SchemaReview:
             if row.kind in _TABLE_KINDS and (row.has_rls or row.is_forced or row.has_policies)
         )
 
-    def misprotected_tables(self) -> frozenset[str]:
+    def drifted_tables(self) -> frozenset[str]:
         """The tables whose protection differs from what their models declare; only at head."""
-        findings = self._row_security() + self._declared_protection()
+        findings = self._row_security() + self._protection_findings()
         return frozenset(finding.table for finding in findings if finding.table is not None)
 
-    def _declared_protection(self) -> list[Finding]:
+    def _protection_findings(self) -> list[Finding]:
         """What the tables' protection lacks or exceeds, beyond row-level security itself."""
         return (
             self._scope_columns()
@@ -390,7 +390,7 @@ class SchemaReview:
             return findings
         return (
             findings
-            + self._declared_protection()
+            + self._protection_findings()
             + self._boundary_indexes()
             + self._foreign_key_boundaries()
             + self.privileges.undeclared_findings(self.scoped)

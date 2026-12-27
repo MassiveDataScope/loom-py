@@ -324,7 +324,7 @@ class TestModelChanges:
 
         with pytest.raises(ConfigError, match="table tickets, check table.policies"):
             await asyncio.to_thread(config.attributes["loom.store_schema"].check, config)
-        revision = await Generated(books, config).again()
+        revision = await Generated(books, config).generate_next()
 
         assert revision.operations("upgrade") == [
             "unprotect_scoped_table",

@@ -230,7 +230,7 @@ class Generated:
     async def check(self) -> None:
         await asyncio.to_thread(self.config.attributes["loom.store_schema"].check, self.config)
 
-    async def again(self) -> Generated:
+    async def generate_next(self) -> Generated:
         """Autogenerate one more revision for the same models."""
         await asyncio.to_thread(command.revision, self.config, "next", autogenerate=True)
         return self
@@ -245,7 +245,7 @@ class Autogenerate(Protocol):
 @pytest.fixture
 def autogenerate(config_of: ConfigOf) -> Autogenerate:
     async def generated(books: MigratedSchema, *packages: str) -> Generated:
-        return await Generated(books, config_of(books, *packages)).again()
+        return await Generated(books, config_of(books, *packages)).generate_next()
 
     return generated
 
