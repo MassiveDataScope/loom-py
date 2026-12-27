@@ -57,6 +57,10 @@ class _UnstorableKind:
 
 
 _UNSTORABLE_KINDS: Final[Mapping[ColumnKind, _UnstorableKind]] = {
+    ColumnKind.ENCRYPTED_TEXT: _UnstorableKind(
+        "is encrypted, which the lake cannot hold",
+        "leave it out of the contract, or store a value that is not secret",
+    ),
     ColumnKind.TIME: _UnstorableKind(
         "is a Time, which Delta has no type for", "store it as a Text or a DateTime"
     ),
@@ -241,6 +245,15 @@ class LakeTranslator:
                 f"Class {contract.__name__!r} has no type annotations. "
                 "Add field annotations or pass an explicit tuple[ColumnSchema, ...] instead."
             )
+        for info in columns.values():
+            if reached := ModelDeclaration.encrypted_reach(info.source.annotation):
+                held, column = reached
+                raise self._refusal(
+                    info.resolved,
+                    f"holds the encrypted field {held.__name__}.{column}, which the lake "
+                    "cannot hold",
+                    "leave it out of the contract, or store a value that is not secret",
+                )
         return tuple(info.resolved for info in columns.values())
 
 

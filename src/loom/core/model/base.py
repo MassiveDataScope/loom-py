@@ -6,9 +6,10 @@ from msgspec import UNSET
 
 from loom.core.errors import InvalidType
 from loom.core.model.field import ColumnFieldSpec
-from loom.core.model.inference import ClassAnnotations
+from loom.core.model.inference import UNRESOLVED_ANNOTATION_ERRORS, ClassAnnotations
 from loom.core.model.introspection import ModelDeclaration, ModelKeys
 from loom.core.model.projection import Projection
+from loom.core.model.redaction import MASK, Secret
 from loom.core.model.relation import Relation
 from loom.core.model.struct import LoomStruct
 
@@ -16,6 +17,7 @@ _KEY_FOR = "key_for"
 _COLUMN_NAMES = "__loom_column_names__"
 _COLUMN_NAMESPACE = "c"
 _DERIVES_KEY = "__derives_key__"
+_MASKED = Secret(MASK)
 
 
 class ColumnNames:
@@ -173,6 +175,23 @@ class BaseModel(LoomStruct, metaclass=LoomStructMeta):
 
     __tablename__: ClassVar[str]
     __store__: ClassVar[str]
+
+    def __rich_repr__(self) -> list[tuple[str, Any]]:
+        """Each field's name and displayed value.
+
+        An encrypted column, and a projection that carries one, shows as
+        ``***``. When the annotations cannot be resolved, so these are unknown,
+        every value does.
+        """
+        declaration = ModelDeclaration(type(self))
+        try:
+            hidden = declaration.encrypted_columns.union(declaration.encrypted_projections)
+        except UNRESOLVED_ANNOTATION_ERRORS:
+            hidden = frozenset(self.__struct_fields__)
+        return [
+            (name, _MASKED if name in hidden and value not in (None, UNSET) else value)
+            for name, value in super().__rich_repr__()
+        ]
 
     @classmethod
     def key_for(cls, row: object) -> str:

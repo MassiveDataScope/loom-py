@@ -9,7 +9,7 @@ from uuid import UUID
 
 import msgspec
 
-from loom.core.model import BaseModel, Field
+from loom.core.model import BaseModel, ColumnField, EncryptedField, Field
 from loom.core.model.types import (
     BigInteger,
     DateTime,
@@ -41,6 +41,13 @@ class Buyer(msgspec.Struct):
 
 class Priced(msgspec.Struct):
     price: Decimal
+
+
+class Vaulted(BaseModel):
+    __tablename__ = "vaulted"
+
+    id: int = ColumnField(primary_key=True)
+    iban: str = EncryptedField()
 
 
 class Order(BaseModel):

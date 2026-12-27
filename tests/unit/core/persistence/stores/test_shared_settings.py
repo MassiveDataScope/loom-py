@@ -25,7 +25,11 @@ class TestSharedSettings:
         catalog = load_store_catalog(
             {
                 "default": _STORE,
-                "settings": {"rollback_timeout": 5, "cursors": {"signing": "ephemeral"}},
+                "settings": {
+                    "rollback_timeout": 5,
+                    "cursors": {"signing": "ephemeral"},
+                    "encryption": {},
+                },
             }
         )
 

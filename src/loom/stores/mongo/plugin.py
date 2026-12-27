@@ -19,7 +19,7 @@ from pymongo import AsyncMongoClient
 from loom.connections.mongo.client import build_async_mongo_client
 from loom.core.config import ConfigContext
 from loom.core.connections.mongo import MongoConnection, MongoPool
-from loom.core.model import BaseModel, ModelKeys
+from loom.core.model import BaseModel, ModelDeclaration, ModelKeys
 from loom.core.model.types import NonNegativeInt, PositiveInt
 from loom.core.stores.catalog import StoreCapabilities, StoreKey, StoreSpec
 from loom.core.stores.database import PoolConfig
@@ -159,9 +159,10 @@ class MongoStorePlugin:
 
     @staticmethod
     def _prepare_models(models: Sequence[type[BaseModel]]) -> None:
-        """Validate each model's derived-key declaration before registering repositories."""
+        """Validate each model's derived key and refuse encrypted columns before registering."""
         for model in models:
             ModelKeys.derived_key(model)
+            ModelDeclaration(model).require_no_encrypted_columns(backend="MongoDB")
 
 
 class _MongoStoreBinding:

@@ -1,15 +1,18 @@
 from __future__ import annotations
 
+import base64
 from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager, nullcontext
+from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Annotated, Any, Protocol, cast
 
+import httpx
 import msgspec
 import pytest
-from sqlalchemy import Engine, create_engine, event
+from sqlalchemy import Engine, MetaData, create_engine, event, insert, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from sqlalchemy.orm import Session
@@ -18,14 +21,24 @@ from loom.composition import AppConfig, Application
 from loom.core.config import ConfigContext
 from loom.core.model import BaseModel, Field, Integer, LoomStruct
 from loom.core.stores.catalog import DEFAULT_STORE
+from loom.core.stores.encryption import FieldCipher
 from loom.core.stores.plugin import StorePlugin, StoreWiring
 from loom.core.stores.profile import SERVER_PROFILE, STREAMING_PROFILE
 from loom.core.stores.repository import (
     CursorCodec,
 )
 from loom.core.stores.repository.mutation import MutationEvent
-from loom.core.stores.repository.query import FilterParams, PageParams
+from loom.core.stores.repository.query import (
+    FilterGroup,
+    FilterOp,
+    FilterParams,
+    FilterSpec,
+    PageParams,
+    QuerySpec,
+    SortSpec,
+)
 from loom.core.stores.uow.scope import InvocationScope
+from loom.stores.sqlalchemy.encrypted import CIPHER_KEY
 from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin
 from loom.stores.sqlalchemy.query_compiler.filters import FilterCompiler
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
@@ -36,7 +49,7 @@ from loom.stores.sqlalchemy.transactional import transactional
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWorkFactory
 from loom.streaming.nodes._table import IntoTable
 from loom.streaming.nodes._table.config import TableSinkConfigs
-from loom.testing import make
+from loom.testing import HttpTestHarness, make
 from tests.helpers.composition import (
     SQLITE_STORE,
     ExecutorCommits,
@@ -52,6 +65,7 @@ from ...conftest import RecordingSession, RecordingSessionManager
 from ._doubles import (
     _RANKS,
     AUDIT,
+    RaisedChain,
     RepositoryModel,
     TypedRepositoryFor,
     _Asset,
@@ -61,10 +75,13 @@ from ._doubles import (
     _CreateRow,
     _Customer,
     _Doc,
+    _Invoice,
+    _InvoiceApi,
     _Item,
     _Mark,
     _OffsetRow,
     _Pass,
+    _Payee,
     _Row,
     _Seat,
     _Slot,
@@ -733,3 +750,171 @@ def streaming_manager() -> PoolManagerAt:
         return SessionManager.build(resolved.database, STREAMING_PROFILE, database=DEFAULT_STORE)
 
     return build
+
+
+# ---------------------------------------------------------------------------
+# Encrypted columns
+# ---------------------------------------------------------------------------
+
+_IBAN = "ES9121000418450200051332"
+_OTHER_IBAN = "DE89370400440532013000"
+_FIELD_KEY = base64.b64encode(bytes(range(32))).decode()
+
+
+@pytest.fixture
+def iban() -> str:
+    return _IBAN
+
+
+@pytest.fixture
+def field_cipher() -> FieldCipher:
+    return FieldCipher(keys={"k1": bytes(range(32))}, current_key_id="k1")
+
+
+class EncryptedStoreAt(Protocol):
+    def __call__(
+        self, url: str, *, encryption: bool = True, granted: bool = True
+    ) -> ConfigContext: ...
+
+
+@pytest.fixture
+def encrypted_store_at() -> EncryptedStoreAt:
+    """The default store at *url*, read by the service ``api``.
+
+    ``encryption`` declares its ``stores.settings.encryption`` section, and
+    ``granted`` lists the secret of its key among those the service opens.
+    """
+
+    def at(url: str, *, encryption: bool = True, granted: bool = True) -> ConfigContext:
+        settings: dict[str, object] = {"cursors": {"signing": "ephemeral"}}
+        if encryption:
+            settings["encryption"] = {
+                "current_key_id": "k1",
+                "keys": {"k1": "${secrets:field_key}"},
+            }
+        context = store_context(
+            stores={"default": {**SQLITE_STORE, "url": url}, "settings": settings},
+            secrets={"field_key": {"value": _FIELD_KEY}},
+            services={"api": {"secrets": ["field_key"] if granted else []}},
+        )
+        return context.serving("api")
+
+    return at
+
+
+@dataclass(frozen=True)
+class EncryptedInvoices:
+    """A running application serving invoices and their payees."""
+
+    repository: SQLAlchemyRepository[_Invoice, int]
+    manager: SessionManager
+
+    async def stored(self, column: str) -> list[Any]:
+        """What the database holds in *column* of the invoices, in id order."""
+        async with self.manager.engine.connect() as connection:
+            rows = await connection.execute(text(f"SELECT {column} FROM enc_invoices ORDER BY id"))
+            return list(rows.scalars())
+
+    async def run_sql(self, statement: str) -> None:
+        async with self.manager.engine.begin() as connection:
+            await connection.execute(text(statement))
+
+
+@pytest.fixture
+async def invoices(
+    encrypted_store_at: EncryptedStoreAt, tmp_path: Path
+) -> AsyncIterator[EncryptedInvoices]:
+    context = encrypted_store_at(f"sqlite+aiosqlite:///{tmp_path / 'encrypted.db'}")
+    application = composition_project(context).compose(Serving(_Payee, _Invoice))
+    async with application.running() as running:
+        yield make(
+            EncryptedInvoices,
+            repository=running.repositories[_Invoice],
+            manager=running.kernel.container.resolve(SessionManager),
+        )
+
+
+@pytest.fixture
+async def invoice_client(invoices: EncryptedInvoices) -> AsyncIterator[httpx.AsyncClient]:
+    """An HTTP client of the generated ``GET /invoices/{id}`` over the stored invoices."""
+    harness = HttpTestHarness()
+    harness.inject_repo(_Invoice, invoices.repository)
+    served = harness.build_app(interfaces=[_InvoiceApi]).app
+    transport = httpx.ASGITransport(app=served)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        yield client
+
+
+ForbiddenQuery = Callable[[SQLAlchemyRepository[_Invoice, int]], Awaitable[object]]
+
+
+class InvoiceQuery:
+    """Repository queries over one field."""
+
+    @staticmethod
+    def filtering(field: str, op: FilterOp, value: object) -> ForbiddenQuery:
+        query = QuerySpec(filters=FilterGroup(filters=(FilterSpec(field, op, value),)))
+        return lambda repository: repository.list_with_query(query)
+
+    @staticmethod
+    def sorting(field: str, direction: str) -> ForbiddenQuery:
+        query = QuerySpec(sort=(make(SortSpec, field=field, direction=direction),))
+        return lambda repository: repository.list_with_query(query)
+
+
+@pytest.fixture(
+    params=[
+        pytest.param(lambda repository: repository.get_by("iban", _IBAN), id="get_by"),
+        pytest.param(lambda repository: repository.exists_by("iban", _IBAN), id="exists_by"),
+        pytest.param(InvoiceQuery.filtering("iban", FilterOp.EQ, _IBAN), id="eq"),
+        pytest.param(InvoiceQuery.filtering("iban", FilterOp.IN, [_IBAN]), id="in"),
+        pytest.param(InvoiceQuery.filtering("iban", FilterOp.LIKE, "ES%"), id="like"),
+        pytest.param(
+            InvoiceQuery.filtering("payee.tax_id", FilterOp.EQ, "B1"), id="eq_through_relation"
+        ),
+        pytest.param(InvoiceQuery.sorting("iban", "ASC"), id="sort_asc"),
+        pytest.param(InvoiceQuery.sorting("iban", "DESC"), id="sort_desc"),
+        pytest.param(InvoiceQuery.sorting("payee.tax_id", "ASC"), id="sort_through_relation"),
+    ]
+)
+def forbidden_query(request: pytest.FixtureRequest) -> ForbiddenQuery:
+    return cast(ForbiddenQuery, request.param)
+
+
+RefusedValue = tuple[RaisedChain, str]
+
+
+@pytest.fixture(
+    params=[
+        pytest.param((False, _IBAN, "has no cipher; configure stores"), id="no_cipher"),
+        pytest.param((True, _IBAN.encode(), "takes text only"), id="not_text"),
+        pytest.param((True, _IBAN + "\ud800", "takes text that UTF-8 can encode"), id="not_utf8"),
+    ]
+)
+def refused_value(
+    request: pytest.FixtureRequest, sqlite_engine: Engine, field_cipher: FieldCipher
+) -> RefusedValue:
+    """What inserting one unsealable IBAN raised, and the reason it must give."""
+    has_cipher, value, reason = request.param
+    metadata = MetaData(info={CIPHER_KEY: {True: field_cipher, False: None}[has_cipher]})
+    compile_all(_Payee, _Invoice, metadata=metadata)
+    metadata.create_all(sqlite_engine)
+    with sqlite_engine.begin() as connection, pytest.raises(Exception) as raised:
+        connection.execute(insert(metadata.tables["enc_invoices"]), {"iban": value})
+    return RaisedChain(raised.value), reason
+
+
+@pytest.fixture
+def unreadable_rows(sqlite_engine: Engine) -> Callable[[], object]:
+    """Read a stored row through a table compiled without a cipher."""
+    metadata = MetaData()
+    compile_all(_Payee, _Invoice, metadata=metadata)
+    metadata.create_all(sqlite_engine)
+    with sqlite_engine.begin() as connection:
+        connection.execute(text("INSERT INTO enc_invoices (iban) VALUES (x'01')"))
+
+    def read() -> object:
+        with sqlite_engine.connect() as connection:
+            return connection.execute(select(metadata.tables["enc_invoices"].c.iban)).all()
+
+    return read

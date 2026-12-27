@@ -89,6 +89,7 @@ class StoreSetting(StrEnum):
     """
 
     CURSORS = "cursors"
+    ENCRYPTION = "encryption"
     ROLLBACK_TIMEOUT = "rollback_timeout"
 
     @property
