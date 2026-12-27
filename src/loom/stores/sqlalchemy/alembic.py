@@ -269,11 +269,11 @@ class StoreSchema:
         return f"{ConfigSection.STORES}.{self.store}"
 
     def require_bootstrap(self, purpose: str) -> BootstrapConfig:
-        """Return the bootstrap declaration, which *purpose* (``"migrations"``, ...) needs.
+        """Return the protection's declaration, which *purpose* (``"migrations"``, ...) needs.
 
         Raises:
             ConfigError: When the store declares no scoped or audited table, so
-                it has no guard to bootstrap, naming its section.
+                it has nothing to protect, naming its section.
         """
         if self.bootstrap is None:
             raise ConfigError(f"{purpose} need scoped or audited tables; {self.path} declares none")
@@ -322,15 +322,16 @@ class StoreSchema:
     def check(self, config: Config) -> None:
         """Fail when the models, the database or the guard registry disagree.
 
-        A store without a guard keeps no registry, so none is compared.
+        A store without a guard keeps no registry, so the schema itself is
+        reviewed against the models, policies and grants included.
 
         Tables and columns are compared by Alembic's autogenerate on this schema,
         which replaces any schema *config* records; the registry is compared against the
         application's scoped tables. Partitions are in neither:
         :meth:`RevisionLine.include_object` keeps autogenerate away from tables the
         models do not declare, and a registered partition of a partitioned scoped
-        table is not registry drift. Policy and privilege drift belong to
-        :meth:`verify`. Call it from a thread without a running loop.
+        table is not registry drift. On a guard's store policy and privilege drift
+        belong to :meth:`verify`. Call it from a thread without a running loop.
 
         The protection is built before anything is written on *config*.
 
@@ -348,13 +349,14 @@ class StoreSchema:
             if sqlstate_of(exc) != GUARD_SQLSTATE:
                 raise
             raise ConfigError(f"guard assertion failed: {exc.orig}") from exc
-        asyncio.run(protection.require_matching_registry_at(self.migration_database(config)))
+        asyncio.run(protection.require_matching_models_at(self.migration_database(config)))
 
     async def verify(self, url: str) -> Report:
         """Compare the database with this schema's declaration.
 
-        The privileged reader's URL uses the store's driver arguments. A schema
-        without a guard declaration returns a clean report without connecting.
+        The privileged reader's URL uses the store's driver arguments. A store
+        that declares no scoped or audited table returns a clean report without
+        connecting; one without a guard is compared on everything but a guard's.
 
         Raises:
             ConfigError: When the URL does not fit the store section.

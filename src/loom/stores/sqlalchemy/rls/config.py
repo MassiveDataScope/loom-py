@@ -122,9 +122,9 @@ class BootstrapConfig:
         """
         if self.names.guard is None:
             raise ConfigError(
-                f"schema {self.schema!r} declares no schema.guard, which bootstrap needs; without "
-                "a guard, the roles and the empty schema must already exist: create them as an "
-                "administrator, then migrate"
+                f"schema {self.schema!r} declares no schema.guard, which this operation needs: "
+                "declare schema.guard. Without a guard there is no bootstrap: the roles and the "
+                "empty schema must already exist, created by an administrator"
             )
         return self.names.guard
 

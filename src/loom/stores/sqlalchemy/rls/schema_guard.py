@@ -187,8 +187,9 @@ class SchemaGuard(SchemaProtection):
         path.put_guard_first(connection)
         path.prepare_version_tables(connection)
 
-    def close_revision(self, connection: Connection, *, is_recording: bool) -> None:
+    def close_revision(self, connection: Connection, *, revision: str, is_recording: bool) -> None:
         """Audit the tables the revision created, then run the guard's assertion."""
+        del revision
         if is_recording:
             self.reconcile_present(connection)
         else:
@@ -218,7 +219,7 @@ class SchemaGuard(SchemaProtection):
                 'connect with the URL of a database user declared with access="bypass"'
             )
 
-    async def require_matching_registry_at(self, database: DatabaseConfig) -> None:
+    async def require_matching_models_at(self, database: DatabaseConfig) -> None:
         """Run :meth:`require_matching_registry` on a connection of its own to ``database``.
 
         Raises:

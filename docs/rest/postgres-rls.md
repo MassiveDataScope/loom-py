@@ -208,10 +208,10 @@ Postgres, no bootstrap.
 A Postgres store that declares no `schema.guard` has its scoped tables protected by plain SQL
 run by the schema's owner, as the migrator. There is no bootstrap: an administrator creates the
 roles and the empty schema, with the migrator a member of the owner and `role` and
-`search_path` set for it.
+`search_path` set for it, and each write login a member of both `readers` and `writers`.
 
 Name the boundary with `ScopedField(..., scope="company", boundary=True)` when a table has more
-than one scope over reads and writes. The other scopes then also open to
+than one scope over reads and writes. Every scope but the boundary, named or not, also opens to
 `loom.scope.<scope>.read` and `loom.scope.<scope>.write` set to `on`; the boundary opens to no
 flag, and an unset value opens nothing. No session provider sets those flags yet.
 
@@ -219,7 +219,14 @@ Each scoped table has forced row-level security, one policy per operation and a 
 refuses `TRUNCATE`. Migrations run with `row_security = off`, so a revision that inserts,
 updates or deletes rows of a protected table fails. The application checks at startup that each
 scoped table has forced row-level security and its expected policies; `loom schema verify` also
-compares their expressions.
+compares their expressions, as does
+{meth}`~loom.stores.sqlalchemy.alembic.StoreSchema.check`. A revision that changes a protected table's policies, forced row-level security or `TRUNCATE`
+trigger outside `op.unprotect_scoped_table` and `op.protect_scoped_table` does not commit.
+
+A foreign key has no cascade unless the model declares `on_delete=OnDelete.CASCADE`. Postgres
+does not apply row-level security to a cascaded delete, so deleting a parent also deletes its
+children in levels the caller cannot see. It never leaves the company, because the key includes
+the boundary. Without the cascade, Postgres refuses to delete a parent that still has children.
 
 Not available without a guard, and refused with an error that names it: audited models,
 range-partitioned models, `elevable=True` scopes, users with `access: bypass`, data

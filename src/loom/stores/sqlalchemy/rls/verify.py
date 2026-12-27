@@ -31,7 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from loom.stores.sqlalchemy.engine import StoreEngine
 from loom.stores.sqlalchemy.rls.config import BootstrapConfig
 from loom.stores.sqlalchemy.rls.findings import Finding, diff
-from loom.stores.sqlalchemy.rls.integrity import AuditLog, GuardCatalog
+from loom.stores.sqlalchemy.rls.integrity import AuditLog, GuardCatalog, RowSecurity
 from loom.stores.sqlalchemy.rls.registry import GuardRegistry
 from loom.stores.sqlalchemy.rls.schema_review import SchemaReview
 from loom.stores.sqlalchemy.scoped_ddl import GuardSearchPath
@@ -211,7 +211,7 @@ class _OwnerVerifier:
 
     async def inspect(self) -> Report:
         review = await self.connection.run_sync(SchemaReview.read, self.schema)
-        findings = review.findings()
+        findings = await self._missing_tables() + review.findings()
         privileges = review.privileges
         findings += await privileges.sequence_findings(self.connection, self.schema.scoped)
         findings += privileges.global_findings(self.schema.models)
@@ -219,6 +219,17 @@ class _OwnerVerifier:
         memberships = await _RoleMemberships.read(self.connection, self.bootstrap)
         findings += memberships.findings()
         return Report(ok=not findings, findings=tuple(findings))
+
+    async def _missing_tables(self) -> list[Finding]:
+        """The declared scoped tables the database lacks, which the review does not judge."""
+        problems = await RowSecurity.table_problems(
+            self.connection, schema=self.bootstrap.schema, scoped=self.schema.scoped
+        )
+        return [
+            Finding.from_problem(problem, table=problem.subject)
+            for problem in problems
+            if problem.check == "table.missing"
+        ]
 
 
 @dataclass(frozen=True, slots=True)

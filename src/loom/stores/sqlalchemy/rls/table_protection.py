@@ -39,7 +39,6 @@ DECLARE
   grantee record;
   seq regclass;
   policy record;
-  version_table text;
 BEGIN
 """
 _END: Final = """
@@ -188,14 +187,11 @@ _UNPROTECT: Final = """
                  target, declaration->>'readers', declaration->>'writers');
 """
 UNPROTECT_TABLE: Final = _DECLARE + _UNPROTECT + _END
-_VERSION_TABLES: Final = """
-  FOR version_table IN SELECT jsonb_array_elements_text(declaration->'version_tables')
-  LOOP
-    EXECUTE format('CREATE TABLE IF NOT EXISTS %I.%I (version_num VARCHAR(32) NOT NULL, '
-      'CONSTRAINT %I PRIMARY KEY (version_num))', app, version_table, version_table || '_pkc');
-  END LOOP;
+_VERSION_TABLE: Final = """
+  EXECUTE format('CREATE TABLE IF NOT EXISTS %s (version_num VARCHAR(32) NOT NULL, '
+    'CONSTRAINT %I PRIMARY KEY (version_num))', target, (declaration->>'table') || '_pkc');
 """
-CREATE_VERSION_TABLES: Final = _DECLARE + _VERSION_TABLES + _END
+CREATE_VERSION_TABLE: Final = _DECLARE + _VERSION_TABLE + _END
 
 
 _SET_DECLARATION: Final = text(SET_DECLARATION)
@@ -203,6 +199,7 @@ _CREATE_PROBE: Final = text(CREATE_PROBE)
 _PROTECT_TABLE: Final = text(PROTECT_TABLE)
 _UNPROTECT_TABLE: Final = text(UNPROTECT_TABLE)
 _GRANT_UNSCOPED_TABLE: Final = text(GRANT_UNSCOPED_TABLE)
+_CREATE_VERSION_TABLE: Final = text(CREATE_VERSION_TABLE)
 
 
 @dataclass(frozen=True, slots=True)
@@ -270,6 +267,11 @@ class DeclaredTable:
             writers_privileges=list(writers_privileges),
         )
         connection.execute(_GRANT_UNSCOPED_TABLE)
+
+    def create_version_table(self, connection: SyncExecutor) -> None:
+        """Create the table as one of Alembic's version tables, when it is absent."""
+        self._declare(connection)
+        connection.execute(_CREATE_VERSION_TABLE)
 
     def probe_owned(self, connection: SyncExecutor, protection: GuardProtection) -> None:
         """Create the probe table holding the predicates :meth:`protect` would create."""

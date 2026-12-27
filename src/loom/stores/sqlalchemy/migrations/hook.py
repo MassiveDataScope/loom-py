@@ -12,7 +12,8 @@ operations, never SQL.
 
 On a store without a guard there is no hatch: a table is created then
 protected, dropped as it is, and unprotected, changed and protected when a
-scope column changes.
+scope column changes. A scope column the models no longer declare is one the
+table's policies still depend on, which the hook reads from the database.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from collections.abc import Callable, Iterable, Sequence
 from typing import TYPE_CHECKING, Any
 
 from alembic.operations import ops
+from sqlalchemy import Connection
 
 from loom.core.errors import InvalidValue
 from loom.stores.sqlalchemy.migrations.operations import (
@@ -31,6 +33,8 @@ from loom.stores.sqlalchemy.migrations.operations import (
     ProtectScopedTableOp,
     UnprotectScopedTableOp,
 )
+from loom.stores.sqlalchemy.rls.owner_protection import OwnerProtection
+from loom.stores.sqlalchemy.rls.schema_guard import GuardPurpose
 from loom.stores.sqlalchemy.scoped_ddl import GuardProtection
 
 if TYPE_CHECKING:
@@ -43,18 +47,26 @@ _COLUMN_OPS = (ops.AlterColumnOp, ops.DropColumnOp)
 class ScopeProtectionRewriter:
     """Alembic ``process_revision_directives`` hook that protects scoped tables.
 
-    Reads compiled metadata only. Callers pass the instance as
-    ``process_revision_directives``.
+    Reads the compiled metadata and, without a guard, the columns the existing
+    policies depend on, through the context Alembic passes. Callers pass the
+    instance as ``process_revision_directives``.
     """
 
     def __init__(self, schema: StoreSchema) -> None:
         self._scoped = schema.scoped.by_name
         self._grants = schema.unscoped_grants()
-        self._is_owner_run = schema.is_protected_by_owner
+        self._owner = (
+            OwnerProtection.from_store(schema, purpose=GuardPurpose.MIGRATIONS)
+            if schema.is_protected_by_owner
+            else None
+        )
+        self._connection: Connection | None = None
 
     def __call__(
-        self, _context: Any, _revision: Any, directives: Sequence[ops.MigrationScript]
+        self, context: Any, _revision: Any, directives: Sequence[ops.MigrationScript]
     ) -> None:
+        if self._owner is not None and context is not None:
+            self._connection = context.connection
         for script in directives:
             if script.upgrade_ops is not None:
                 script.upgrade_ops.ops[:] = self.rewrite(script.upgrade_ops.ops)
@@ -88,20 +100,26 @@ class ScopeProtectionRewriter:
         return [op, GrantTableOp(op.table_name, *grants)]
 
     def _drop(self, op: ops.DropTableOp) -> list[ops.MigrateOperation]:
-        if self._is_owner_run:
+        if self._owner is not None:
             return [op]
         partitions = self._partitions(op.table_name)
         return [OpenHatchOp(), *partitions, self._unprotect(op.table_name), op]
 
     def _hatch(self) -> list[ops.MigrateOperation]:
-        return [] if self._is_owner_run else [OpenHatchOp()]
+        return [] if self._owner is not None else [OpenHatchOp()]
 
     def _touches_scope(self, op: ops.ModifyTableOps) -> bool:
         scoped = self._scoped.get(op.table_name)
         if scoped is None:
             return False
         columns = {column.column for column in scoped.scopes}
+        columns |= self._policy_columns(op.table_name)
         return any(_column_name(inner) in columns for inner in op.ops)
+
+    def _policy_columns(self, table_name: str) -> frozenset[str]:
+        if self._owner is None or self._connection is None:
+            return frozenset()
+        return self._owner.policy_columns(self._connection, table_name)
 
     def _partitions(self, table_name: str) -> list[ops.MigrateOperation]:
         if self._scoped[table_name].partition_by is None:
@@ -112,7 +130,8 @@ class ScopeProtectionRewriter:
         scoped = self._scoped.get(table_name)
         if scoped is None:
             raise InvalidValue(f"{table_name!r} is not a scoped table of this application")
-        documents = GuardProtection.for_owner if self._is_owner_run else GuardProtection.from_scoped
+        is_owner_run = self._owner is not None
+        documents = GuardProtection.for_owner if is_owner_run else GuardProtection.from_scoped
         protection = documents(scoped)
         return ProtectScopedTableOp(table_name, protection.scopes, protection.privileges)
 

@@ -112,8 +112,8 @@ class SchemaProtection(ABC):
         """Prepare the version tables before the first revision of a structural run."""
 
     @abstractmethod
-    def close_revision(self, connection: Connection, *, is_recording: bool) -> None:
-        """Do the protection's work before a revision commits.
+    def close_revision(self, connection: Connection, *, revision: str, is_recording: bool) -> None:
+        """Do the protection's work before ``revision`` commits.
 
         ``is_recording`` says the run changes the database and the store audits.
         """
@@ -135,9 +135,9 @@ class SchemaProtection(ABC):
         """
 
     @abstractmethod
-    async def require_matching_registry_at(self, database: DatabaseConfig) -> None:
-        """Refuse a record of protected tables that differs from the models, where one is kept.
+    async def require_matching_models_at(self, database: DatabaseConfig) -> None:
+        """Refuse a database whose protected tables differ from the models, as ``check`` sees it.
 
         Raises:
-            ConfigError: Naming the tables that differ.
+            ConfigError: Naming what differs.
         """

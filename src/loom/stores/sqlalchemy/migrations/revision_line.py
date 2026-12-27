@@ -335,7 +335,9 @@ class StructureLine(RevisionLine):
         if step.is_upgrade:
             self._require_kept(protection, connection, step, started)
         is_recording = bool(self.store.recording_audit_tables) and not self.read_only
-        protection.close_revision(connection, is_recording=is_recording)
+        protection.close_revision(
+            connection, revision=str(step.up_revision_id), is_recording=is_recording
+        )
         at_head = step.is_upgrade and self._is_at_head(heads)
         SchemaReview.read(connection, self.store, at_head=at_head).require_clean()
         session.mark_reviewed()

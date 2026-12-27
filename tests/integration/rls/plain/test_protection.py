@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 
 import pytest
 from alembic import command
+from alembic.config import Config
 from sqlalchemy.exc import DBAPIError
 
 from loom.core.config import ConfigError
@@ -15,6 +16,9 @@ from tests.integration.rls.conftest import MigratedSchema, ScopedDatabase
 from tests.integration.rls.plain.conftest import (
     APP,
     DRAFTS,
+    TICKETS_COMPANY,
+    TICKETS_PLAIN,
+    TICKETS_TEAM,
     AccountingConfig,
     AsAgent,
     Migrate,
@@ -37,6 +41,46 @@ _PROTECTION = (
     "JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace "
     "WHERE n.nspname = :schema AND NOT t.tgisinternal ORDER BY 1"
 )
+_OPEN_SELECT = (
+    "DROP POLICY loom_select ON {s}.invoices",
+    "CREATE POLICY loom_select ON {s}.invoices FOR SELECT TO PUBLIC USING (true)",
+)
+_SCOPES = [
+    {"col": name, "scope": name, "on": "both", "boundary": name == "company"}
+    for name in ("company", "subsidiary", "department")
+]
+_REPROTECT = f"""op.unprotect_scoped_table('invoices')
+op.alter_column('invoices', 'status', nullable=True)
+op.protect_scoped_table('invoices', {_SCOPES!r}, ['SELECT', 'INSERT', 'UPDATE', 'DELETE'])"""
+
+
+@pytest.fixture
+def select_policy(books: MigratedSchema) -> Callable[[], Awaitable[object]]:
+    """The read predicate of the invoices, as Postgres prints it."""
+    database = books.reviewed.database
+
+    async def read() -> object:
+        return await database.superuser_user.scalar(
+            "SELECT qual FROM pg_policies WHERE schemaname = :schema "
+            "AND tablename = 'invoices' AND policyname = 'loom_select'",
+            schema=database.schema,
+        )
+
+    return read
+
+
+@pytest.fixture
+def config_of(accounting_config: AccountingConfig) -> Callable[[MigratedSchema, str], Config]:
+    """The Alembic config of a migrated schema as the application reads it with other models."""
+
+    def configured(books: MigratedSchema, package: str) -> Config:
+        database = books.reviewed.database
+        config = books.trees.config(books.trees.structural, database.migrator)
+        application = StoreSchema.from_config(str(accounting_config(database, package)))
+        config.attributes["loom.store_schema"] = application
+        return config
+
+    return configured
 
 
 class TestScopes:
@@ -158,6 +202,102 @@ class TestRevisions:
         )
 
 
+class TestProtectionAcrossRevisions:
+    @pytest.mark.parametrize("target", ["head", "r1"])
+    async def test_a_weakened_policy_is_never_committed(
+        self,
+        books: MigratedSchema,
+        select_policy: Callable[[], Awaitable[object]],
+        target: str,
+    ) -> None:
+        before = await books.applied()
+        policy = await select_policy()
+        books.add_revision("r1", *_OPEN_SELECT)
+        books.add_revision("r2", "SELECT 1 / 0")
+
+        with pytest.raises(ConfigError, match="r1 .*table.policies invoices"):
+            await asyncio.to_thread(command.upgrade, books.config, target)
+
+        assert (await books.applied(), await select_policy()) == (before, policy)
+
+    async def test_a_downgrade_that_weakens_a_policy_is_refused(
+        self, books: MigratedSchema
+    ) -> None:
+        downgrade = "\n".join(f"op.execute({statement!r})" for statement in _OPEN_SELECT)
+        books.add_scripted_revision("r1", "pass", downgrade)
+        await asyncio.to_thread(command.upgrade, books.config, "head")
+
+        with pytest.raises(ConfigError, match="table.policies invoices"):
+            await asyncio.to_thread(command.downgrade, books.config, "-1")
+
+        assert await books.applied() == "r1"
+
+    async def test_each_revision_answers_for_the_protection_it_changes(
+        self, books: MigratedSchema
+    ) -> None:
+        books.add_scripted_revision("r1", _REPROTECT)
+        books.add_revision(
+            "r2", outside=("CREATE INDEX CONCURRENTLY status_ix ON {s}.invoices (status)",)
+        )
+        books.add_revision("r3", *_OPEN_SELECT)
+
+        with pytest.raises(ConfigError, match="r3 .*table.policies invoices"):
+            await asyncio.to_thread(command.upgrade, books.config, "head")
+
+        assert await books.applied() == "r2"
+
+    @pytest.mark.parametrize(
+        ("columns", "scope", "refusal"),
+        [
+            ("company text NOT NULL", {}, "already has policies"),
+            ("company text NOT NULL", {"col": "tenant"}, "scope column tenant does not exist"),
+            ("company text NOT NULL", {"boundary": False}, "exactly one boundary scope, got 0"),
+            ("company text", {}, "boundary column company .* must be NOT NULL"),
+            ("company char(4) NOT NULL", {}, "may not be char"),
+            ("company text NOT NULL, code int UNIQUE", {}, "lacks the boundary column"),
+        ],
+        ids=["policies", "no-column", "no-boundary", "nullable", "char", "unique-index"],
+    )
+    async def test_a_table_that_cannot_be_protected_is_refused(
+        self,
+        books: MigratedSchema,
+        columns: str,
+        scope: Mapping[str, object],
+        refusal: str,
+    ) -> None:
+        document = {"col": "company", "scope": "company", "on": "both", "boundary": True} | scope
+        body = [f"op.execute('CREATE TABLE {{s}}.extra ({columns})')"]
+        if "already" in refusal:
+            body.append("op.execute('CREATE POLICY mine ON {s}.extra USING (true)')")
+        body.append(f"op.protect_scoped_table('extra', [{document!r}], ['SELECT'])")
+        books.add_scripted_revision("r1", "\n".join(body))
+
+        with pytest.raises(DBAPIError, match=refusal):
+            await asyncio.to_thread(command.upgrade, books.config, "head")
+
+
+class TestModelChanges:
+    async def test_check_reports_a_column_that_became_a_scope(
+        self, migrate: Migrate, config_of: Callable[[MigratedSchema, str], Config]
+    ) -> None:
+        books = await migrate(TICKETS_PLAIN)
+        config = config_of(books, TICKETS_TEAM)
+
+        with pytest.raises(ConfigError, match="table tickets, check table.policies"):
+            await asyncio.to_thread(config.attributes["loom.store_schema"].check, config)
+
+    async def test_a_dropped_scope_column_is_migrated_by_the_generated_revision(
+        self, migrate: Migrate, config_of: Callable[[MigratedSchema, str], Config]
+    ) -> None:
+        books = await migrate(TICKETS_TEAM)
+        config = config_of(books, TICKETS_COMPANY)
+
+        await asyncio.to_thread(command.revision, config, "no team", autogenerate=True)
+        await asyncio.to_thread(command.upgrade, config, "head")
+
+        await asyncio.to_thread(config.attributes["loom.store_schema"].check, config)
+
+
 class TestCreatedAndServed:
     async def test_create_tables_protects_as_the_migration_does(
         self, books: MigratedSchema, provision: Provision, accounting_config: AccountingConfig
@@ -184,6 +324,14 @@ class TestCreatedAndServed:
         await serve()
 
         assert report.findings == ()
+
+    async def test_verify_reports_an_absent_scoped_table(self, books: MigratedSchema) -> None:
+        database = books.reviewed.database
+        await database.superuser_user.execute(f"DROP TABLE {database.schema}.invoices")
+
+        report = await books.reviewed.application.verify(database.superuser)
+
+        assert ("invoices", "table.missing") in {(f.table, f.check) for f in report.findings}
 
     async def test_the_application_refuses_to_start_without_a_policy(
         self, books: MigratedSchema, serve: Serve

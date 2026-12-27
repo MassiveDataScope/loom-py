@@ -16,37 +16,12 @@ from sqlalchemy.exc import DBAPIError
 from tests.integration.rls.apps.accounting import Invoice
 from tests.integration.rls.conftest import MigratedSchema
 from tests.integration.rls.plain.conftest import Api, Serve
-from tests.integration.rls.test_two_stores import BACKEND_PID, _active
+from tests.integration.rls.test_two_stores import _active
 
 pytestmark = pytest.mark.integration
 
 _COMPANIES = text("SELECT company || ':' || id FROM invoices ORDER BY 1")
 _SEEN_BY = {"acme": ["acme:101"], "globex": ["globex:201"]}
-
-
-async def _completes(api: Api) -> None:
-    async with api.store.unit_of_work():
-        await _active(api.store).execute(_COMPANIES)
-
-
-async def _fails(api: Api) -> None:
-    with pytest.raises(DBAPIError, match="division by zero"):
-        async with api.store.unit_of_work():
-            await _active(api.store).execute(text("SELECT 1 / 0"))
-
-
-async def _is_cancelled(api: Api) -> None:
-    with pytest.raises(TimeoutError):
-        async with asyncio.timeout(0.05), api.store.unit_of_work():
-            await _active(api.store).execute(_COMPANIES)
-            await asyncio.sleep(10)
-
-
-async def _observed(api: Api) -> tuple[int, list[str]]:
-    async with api.store.unit_of_work():
-        session = _active(api.store)
-        pid = (await session.execute(BACKEND_PID)).scalar_one()
-        return pid, list((await session.execute(_COMPANIES)).scalars())
 
 
 def _invoice(company: str) -> Invoice:
@@ -62,16 +37,18 @@ def _invoice(company: str) -> Invoice:
 
 class TestSharedPool:
     @pytest.mark.parametrize(
-        "ending", [_completes, _fails, _is_cancelled], ids=["success", "error", "cancellation"]
+        "ending",
+        [Api.completes, Api.fails, Api.is_cancelled],
+        ids=["success", "error", "cancellation"],
     )
     async def test_the_next_company_on_the_connection_sees_nothing_of_the_last(
         self, serve: Serve, ending: Any
     ) -> None:
         api = await serve(pool_size=1)
-        first = await api.request("acme", lambda: _observed(api))
+        first = await api.request("acme", api.observed)
         await api.request("acme", lambda: ending(api))
 
-        second = await api.request("globex", lambda: _observed(api))
+        second = await api.request("globex", api.observed)
 
         assert (first, second) == (
             (first[0], _SEEN_BY["acme"]),
@@ -115,7 +92,7 @@ class TestSharedPool:
         api = await serve(pool_size=1)
 
         async def read() -> list[str]:
-            return (await _observed(api))[1]
+            return (await api.observed())[1]
 
         seen = await api.request(company, read)
 

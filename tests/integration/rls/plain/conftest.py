@@ -13,6 +13,7 @@ import pytest
 import yaml
 from alembic import command
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
@@ -21,7 +22,13 @@ from loom.core.identity import Identity, IdentityContext
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.stores.sqlalchemy.alembic import StoreSchema
 from loom.testing import make
-from tests.integration.rls.apps import accounting, accounting_drafts
+from tests.integration.rls.apps import (
+    accounting,
+    accounting_drafts,
+    tickets_company,
+    tickets_plain,
+    tickets_team,
+)
 from tests.integration.rls.conftest import (
     MigratedSchema,
     ReviewedSchema,
@@ -29,10 +36,14 @@ from tests.integration.rls.conftest import (
     Trees,
     UserConnection,
 )
-from tests.integration.rls.test_two_stores import Store
+from tests.integration.rls.test_two_stores import BACKEND_PID, Store, _active
 
 APP = accounting.__name__
 DRAFTS = accounting_drafts.__name__
+TICKETS_PLAIN = tickets_plain.__name__
+TICKETS_TEAM = tickets_team.__name__
+TICKETS_COMPANY = tickets_company.__name__
+_COMPANIES = text("SELECT company || ':' || id FROM invoices ORDER BY 1")
 SEED = (
     "INSERT INTO {s}.invoices (company, subsidiary, department, id, status, total, iban) VALUES "
     "('acme', 'north', 'sales', 101, 'open', 10, 'ES1'), "
@@ -143,7 +154,8 @@ def migrate(provision: Provision, accounting_config: AccountingConfig, tmp_path:
         config = trees.config(trees.structural, database.migrator)
         await asyncio.to_thread(command.revision, config, "initial", autogenerate=True)
         await asyncio.to_thread(command.upgrade, config, "head")
-        await database.superuser_user.execute(SEED.format(s=database.schema))
+        if not packages or APP in packages:
+            await database.superuser_user.execute(SEED.format(s=database.schema))
         reviewed = make(ReviewedSchema, database=database, application=application)
         return make(MigratedSchema, reviewed=reviewed, trees=trees)
 
@@ -187,6 +199,31 @@ class Api:
     @property
     def invoices(self) -> Any:
         return self.store.notes
+
+    async def completes(self) -> None:
+        """A unit of work that reads and commits."""
+        async with self.store.unit_of_work():
+            await _active(self.store).execute(_COMPANIES)
+
+    async def fails(self) -> None:
+        """A unit of work whose statement fails."""
+        with pytest.raises(DBAPIError, match="division by zero"):
+            async with self.store.unit_of_work():
+                await _active(self.store).execute(text("SELECT 1 / 0"))
+
+    async def is_cancelled(self) -> None:
+        """A unit of work cancelled after it read."""
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0.05), self.store.unit_of_work():
+                await _active(self.store).execute(_COMPANIES)
+                await asyncio.sleep(10)
+
+    async def observed(self) -> tuple[int, list[str]]:
+        """The backend that served a unit of work, and the invoices it showed."""
+        async with self.store.unit_of_work():
+            session = _active(self.store)
+            pid = (await session.execute(BACKEND_PID)).scalar_one()
+            return pid, list((await session.execute(_COMPANIES)).scalars())
 
     async def request(self, company: str | None, call: Callable[[], Awaitable[Any]]) -> Any:
         """Run ``call`` as the north sales agent of ``company``; anonymous without one."""

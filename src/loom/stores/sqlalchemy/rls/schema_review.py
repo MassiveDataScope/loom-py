@@ -274,7 +274,7 @@ class SchemaReview:
     def read(
         cls, connection: Connection, store: StoreSchema, *, at_head: bool = True
     ) -> SchemaReview:
-        """Read the store's schema from the catalogue.
+        """Read the store's schema from the catalogue, of a store with or without a guard.
 
         Args:
             connection: A login that may create temporary tables.
