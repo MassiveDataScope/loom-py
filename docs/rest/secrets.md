@@ -148,7 +148,8 @@ path where the secret is kept, never the secret: it opens nothing.
   secrets it lists under `services.<service>.secrets` and those that a store it
   opens reads directly in `stores.<store>`. `stores.settings`, shared by every
   store, opens nothing, and neither does a value a store copies from another
-  key. The service is fixed when the configuration loads, before any section
+  key. A service therefore lists the keys of its [encrypted fields](encrypted-fields.md).
+  The service is fixed when the configuration loads, before any section
   is read, and never changes.
 - A secret the service does not open is never read. Its section still reads,
   so `orders` can load `payments` for `timeout_s`; only `reveal()`, or any part

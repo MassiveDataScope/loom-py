@@ -747,3 +747,22 @@ async def rotated_vault(open_vault: OpenVault) -> AsyncIterator[Vault]:
         await before.created()
     async with open_vault(current_key_id="k2", key_ids=("k1", "k2")) as after:
         yield after
+
+
+@pytest.fixture
+async def rekeyed_vault(open_vault: OpenVault) -> AsyncIterator[Vault]:
+    """Three invoices sealed under ``k1``, in an application that now seals under ``k2``."""
+    async with open_vault() as before:
+        await before.invoices.create({"iban": FIRST_IBAN})
+        await before.invoices.create({"iban": SECOND_IBAN, "notes": "paid"})
+        await before.invoices.create({"iban": FIRST_IBAN})
+    async with open_vault(current_key_id="k2", key_ids=("k1", "k2")) as after:
+        yield after
+
+
+@pytest.fixture
+async def resealed_vault(open_vault: OpenVault, rekeyed_vault: Vault) -> AsyncIterator[Vault]:
+    """The rekeyed invoices re-sealed in batches, read by an application holding ``k2`` alone."""
+    await rekeyed_vault.resealer().reseal(batch_size=2)
+    async with open_vault(current_key_id="k2", key_ids=("k2",)) as after:
+        yield after

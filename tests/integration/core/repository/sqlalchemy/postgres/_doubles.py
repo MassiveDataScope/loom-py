@@ -11,7 +11,7 @@ from enum import Enum
 from typing import Annotated, Any, cast
 from uuid import UUID
 
-from sqlalchemy import text
+from sqlalchemy import text, update
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession
 
 from loom.core.cache import CachedRepository, GenerationalDependencyResolver
@@ -44,6 +44,7 @@ from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.stores.sqlalchemy.transactional import transactional
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWorkFactory
 from loom.testing import make
+from tests.docs.examples.sealed_invoices import InvoiceRepository
 
 
 class AcmeBulkSku(BaseModel):
@@ -365,6 +366,12 @@ FIRST_IBAN = "ES9121000418450200051332"
 SECOND_IBAN = "DE89370400440532013000"
 
 
+_BLOCKS_ANOTHER = text(
+    "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted "
+    "AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))"
+)
+
+
 class VaultCustomer(BaseModel):
     __tablename__ = "loom_it_vault_customers"
 
@@ -402,6 +409,38 @@ class Vault:
         """The rows *statement* reads straight from the database."""
         async with self.manager.engine.connect() as connection:
             return [tuple(row) for row in await connection.execute(text(statement))]
+
+    async def made_unopenable(self, invoice_id: int) -> None:
+        """Put the sealed notes of invoice 2 in the IBAN of *invoice_id*, which cannot open them."""
+        async with self.manager.engine.begin() as connection:
+            await connection.execute(
+                text(
+                    "UPDATE loom_it_vault_invoices SET iban ="
+                    " (SELECT notes FROM loom_it_vault_invoices WHERE id = 2) WHERE id = :id"
+                ),
+                {"id": invoice_id},
+            )
+
+    def resealer(self) -> InvoiceRepository:
+        """The repository of the encrypted fields guide, over the invoices of this vault."""
+        return InvoiceRepository(
+            self.manager, VaultInvoice, cursor_codec=self.invoices.cursor_codec
+        )
+
+    async def resealed_while_changed(self, invoice_id: int, iban: str) -> None:
+        """Re-seal while another transaction holds *iban* for the invoice, uncommitted.
+
+        That transaction commits once the re-seal waits for the row.
+        """
+        invoices = self.manager.metadata.tables[VaultInvoice.__tablename__]
+        change = update(invoices).where(invoices.c.id == invoice_id).values(iban=iban)
+        async with asyncio.timeout(10), self.manager.engine.connect() as other:
+            await other.execute(change)
+            resealing = asyncio.create_task(self.resealer().reseal(batch_size=10))
+            while not (resealing.done() or await other.scalar(_BLOCKS_ANOTHER)):
+                await asyncio.sleep(0.01)
+            await other.commit()
+            await resealing
 
     async def created(self) -> list[str]:
         """The IBANs ``create`` returns."""

@@ -1,0 +1,27 @@
+app:
+  name: shop
+  job_service: inline
+  packages: [tests.docs.examples.sealed_invoices]
+
+secrets:
+  db_url:      {secretsmanager: /shop/%LOOM_ENV%/db-url}
+  fields_2027: {secretsmanager: /shop/%LOOM_ENV%/fields-2027}
+  fields_2026: {secretsmanager: /shop/%LOOM_ENV%/fields-2026}
+
+stores:
+  default:
+    backend: sqlalchemy
+    url: ${secrets:db_url}
+  settings:
+    encryption:
+      current_key_id: "2027"             # seals new values
+      keys:
+        "2027": ${secrets:fields_2027}
+        "2026": ${secrets:fields_2026}   # only opens what it sealed
+
+services:
+  api:
+    runtime: {kind: lambda}
+    trigger: {source: http, interfaces: [InvoiceInterface]}
+    stores: [default]
+    secrets: [fields_2027, fields_2026]
