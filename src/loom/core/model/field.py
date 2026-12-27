@@ -73,6 +73,7 @@ class Field:
         primary_key_count: int,
     ) -> None:
         """Refuse inconsistent column metadata before inferring its nullability."""
+        self._check_encrypted(name, python_type=python_type, column_type=column_type)
         self._check_fill_sources(name)
         self._check_now_fills(name, python_type=python_type, column_type=column_type)
         if self.fill_on_create is not None and runtime_default is not msgspec.UNSET:
@@ -89,6 +90,27 @@ class Field:
             and self.nullable != admits_none
         ):
             raise InvalidType(f"{name}: nullable contradicts the annotation")
+
+    def _check_encrypted(
+        self, name: str, *, python_type: type, column_type: ColumnType | None
+    ) -> None:
+        """Refuse an encrypted column that is not text or declares what needs its plain value."""
+        if column_type is None or column_type.kind is not ColumnKind.ENCRYPTED_TEXT:
+            return
+        if python_type is not str:
+            raise InvalidType(f"{name}: an encrypted column requires str or str | None")
+        options = (
+            ("primary_key", self.primary_key),
+            ("unique", self.unique),
+            ("index", self.index),
+            ("foreign_key", self.foreign_key is not None),
+            ("scope", self.scope is not None),
+            ("derived", self.derived is not None),
+            ("server_default", self.server_default is not None),
+        )
+        refused = next((option for option, is_declared in options if is_declared), None)
+        if refused is not None:
+            raise InvalidType(f"{name}: an encrypted column cannot declare {refused}")
 
     def _check_fill_sources(self, name: str) -> None:
         """Refuse an unsupported update fill and more than one producer of the created value."""
@@ -217,6 +239,16 @@ def CreatedAtField() -> Any:
 def UpdatedAtField() -> Any:
     """Declare the column the store stamps with the time of the row's insertion and every update."""
     return ColumnField(server_default=ServerDefault.NOW, server_onupdate=ServerOnUpdate.NOW)
+
+
+def EncryptedField(*, nullable: bool | None = None, default: Any = msgspec.UNSET) -> Any:
+    """Declare a ``str`` or ``str | None`` column the store holds encrypted.
+
+    The column cannot be a key, unique, indexed, scoped or partitioned, and it
+    cannot be filtered or sorted on. A callable ``default`` is called for each
+    instance that needs the default value.
+    """
+    return ColumnField(ColumnType(ColumnKind.ENCRYPTED_TEXT), nullable=nullable, default=default)
 
 
 def ScopedField(

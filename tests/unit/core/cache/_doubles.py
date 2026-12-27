@@ -35,8 +35,16 @@ from loom.core.cache.decorators import cache_query, cached
 from loom.core.cache.result_codec import EncodedResult
 from loom.core.command import Command
 from loom.core.engine.post_commit import PostCommitChannel
-from loom.core.model import BaseModel, Cardinality, ColumnField, ProjectionField, RelationField
+from loom.core.model import (
+    BaseModel,
+    Cardinality,
+    ColumnField,
+    EncryptedField,
+    ProjectionField,
+    RelationField,
+)
 from loom.core.model.introspection import ModelDeclaration
+from loom.core.projection.loaders import JoinFieldsLoader
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.repository import (
     CursorCodec,
@@ -1306,3 +1314,87 @@ class RecordingBackend:
         if self.failure is not None:
             raise self.failure
         return True
+
+
+class AcmeVaultCustomer(BaseModel):
+    """Row with an encrypted column."""
+
+    __tablename__ = "vault_customers"
+
+    id: int = ColumnField(primary_key=True)
+    iban: str = EncryptedField()
+
+
+class AcmeVaultInvoice(BaseModel):
+    """Row related to one customer."""
+
+    __tablename__ = "vault_invoices"
+
+    id: int = ColumnField(primary_key=True)
+    customer_id: int = ColumnField(foreign_key="vault_customers.id")
+    customer: AcmeVaultCustomer | None = RelationField(
+        foreign_key="customer_id",
+        cardinality=Cardinality.MANY_TO_ONE,
+        profiles=("with_customer",),
+    )
+
+
+class AcmeVaultRegion(BaseModel):
+    """Row related to many customers."""
+
+    __tablename__ = "vault_regions"
+
+    id: int = ColumnField(primary_key=True)
+    customers: list[AcmeVaultCustomer] = RelationField(
+        foreign_key="region_id",
+        cardinality=Cardinality.ONE_TO_MANY,
+        profiles=("with_customers",),
+    )
+
+
+class AcmeVaultStatement(BaseModel):
+    """Row projecting the encrypted column of customers."""
+
+    __tablename__ = "vault_statements"
+
+    id: int = ColumnField(primary_key=True)
+    accounts: list[dict[str, Any]] = ProjectionField(
+        loader=JoinFieldsLoader(model=lambda: AcmeVaultCustomer, value_columns=("id", "iban")),
+        default=[],
+    )
+
+
+class AcmeVaultReceipt(BaseModel):
+    """Row projecting only the plain columns of customers."""
+
+    __tablename__ = "vault_receipts"
+
+    id: int = ColumnField(primary_key=True)
+    accounts: list[dict[str, Any]] = ProjectionField(
+        loader=JoinFieldsLoader(model=AcmeVaultCustomer, value_columns=("id",)),
+        default=[],
+    )
+
+
+class RowsRepository(WritableRepository[Any]):
+    """Unmarked double over any model."""
+
+    def __init__(self, model: type) -> None:
+        super().__init__((), model)
+
+
+@cached
+class CachedRowsRepository(RowsRepository):
+    """:class:`RowsRepository` marked ``@cached``."""
+
+
+class AcmeVaultPage(msgspec.Struct):
+    """A page of customers, so of their encrypted column."""
+
+    items: list[AcmeVaultCustomer]
+
+
+class PagedCustomerRepository(CachedRowsRepository):
+    @cache_query()
+    async def overdue(self) -> AcmeVaultPage:
+        return AcmeVaultPage(items=[])

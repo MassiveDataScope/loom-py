@@ -38,6 +38,7 @@ if TYPE_CHECKING:
     from loom.stores.sqlalchemy.alembic import StoreSchema
 
 _Seal = Callable[[str], ops.MigrateOperation]
+_Rewrite = Callable[[Sequence[ops.MigrateOperation]], list[ops.MigrateOperation]]
 
 
 class ScopeProtectionRewriter:
@@ -56,7 +57,8 @@ class ScopeProtectionRewriter:
     def __call__(
         self, context: Any, _revision: Any, directives: Sequence[ops.MigrationScript]
     ) -> None:
-        upgrade, downgrade = self.rewrite, partial(self.rewrite, downgrade=True)
+        upgrade: _Rewrite = self.rewrite
+        downgrade: _Rewrite = partial(self.rewrite, downgrade=True)
         if self._schema.is_protected_by_owner:
             revision = OwnerRevision.read(context.connection, self._schema)
             upgrade, downgrade = revision.upgrade, revision.downgrade

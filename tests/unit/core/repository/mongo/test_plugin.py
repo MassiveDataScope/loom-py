@@ -27,6 +27,7 @@ from loom.stores.mongo.plugin import MongoStorePlugin
 from loom.stores.mongo.repository import MongoRepository
 from loom.stores.mongo.uow import MongoSessions, MongoUnitOfWorkFactory
 from loom.testing import make
+from tests.helpers.encrypted_models import AcmeSealedAccount, AcmeSealedArchive
 from tests.helpers.persistence import build_backend, catalog_of
 
 from ._fake import FakeClientMongoStorePlugin, FakeMongoClient
@@ -259,6 +260,29 @@ class TestMongoClientOptions:
 
         with pytest.raises(ValueError, match="AcmeMongoDerived: derived key 'id' needs"):
             wiring.prepare_models((AcmeMongoDerived,))
+
+    @pytest.mark.parametrize(
+        ("model", "refusal"),
+        [
+            pytest.param(
+                AcmeSealedAccount,
+                r"AcmeSealedAccount declares encrypted columns \(iban\).*MongoDB",
+                id="own",
+            ),
+            pytest.param(
+                AcmeSealedArchive,
+                r"AcmeSealedArchive\.accounts holds .*AcmeSealedAccount\.iban.*MongoDB",
+                id="nested",
+            ),
+        ],
+    )
+    def test_prepare_models_refuses_an_encrypted_column(
+        self, model: type[BaseModel], refusal: str
+    ) -> None:
+        wiring = _wiring(FakeMongoClient(), _SECTION, (model,))
+
+        with pytest.raises(ConfigError, match=refusal):
+            wiring.prepare_models((model,))
 
     def test_prepare_models_accepts_models_with_a_client_or_generated_key(self) -> None:
         wiring = _wiring(FakeMongoClient(), _SECTION, (Article,))

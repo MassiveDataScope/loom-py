@@ -15,6 +15,7 @@ from tests.integration.rls.conftest import MigratedSchema, ScopedDatabase
 from tests.integration.rls.plain.conftest import (
     APP,
     DRAFTS,
+    SEALED_PAYOUTS,
     TICKETS_COMPANY,
     TICKETS_PLAIN,
     TICKETS_TEAM,
@@ -397,3 +398,22 @@ class TestCreatedAndServed:
 
         with pytest.raises(ConfigError, match="table.policies invoices"):
             await serve()
+
+
+class TestEncryptedColumns:
+    async def test_the_generated_revision_holds_a_binary_column_and_check_is_clean(
+        self, migrate: Migrate, config_of: ConfigOf
+    ) -> None:
+        books = await migrate(APP, SEALED_PAYOUTS)
+        generated = Generated(books, config_of(books, APP, SEALED_PAYOUTS))
+        source = generated.path.read_text()
+        column_type = await books.reviewed.database.superuser_user.scalar(
+            "SELECT data_type FROM information_schema.columns "
+            "WHERE table_schema = :schema AND table_name = 'payouts' AND column_name = 'iban'",
+            schema=books.reviewed.database.schema,
+        )
+
+        assert "sa.LargeBinary()" in source
+        assert "EncryptedText" not in source
+        assert column_type == "bytea"
+        await generated.check()

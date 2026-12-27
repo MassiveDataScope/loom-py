@@ -65,6 +65,7 @@ from loom.core.model.privilege import READ_WRITE, Privilege
 from loom.core.model.projection import Projection
 from loom.core.model.relation import Relation
 from loom.core.model.scoped import ScopeColumn, ScopedTable, ScopedTables
+from loom.core.model.types import JSON as JSON_COLUMN
 from loom.core.model.types import ColumnKind, ColumnType
 from loom.core.projection.loaders import (
     ProjectionDescriptor,
@@ -73,7 +74,9 @@ from loom.core.projection.loaders import (
 from loom.core.projection.plan import ProjectionPlan, ProjectionStep
 from loom.core.schema_names import MAX_IDENTIFIER_LENGTH, naming_convention
 from loom.core.stores.catalog import StoreKey, StoreModels
+from loom.core.stores.encryption import FieldCipher
 from loom.stores.sqlalchemy.core_model import CoreModel, CoreProfilePlan, CoreRelationStep
+from loom.stores.sqlalchemy.encrypted import CIPHER_KEY, EncryptedText
 from loom.stores.sqlalchemy.loaders import SqlProjection
 from loom.stores.sqlalchemy.relations import (
     ForeignKeyReference,
@@ -224,6 +227,7 @@ class SqlCompilation:
             )
         column_fields = declaration.column_fields
         self._refuse_undeclared_column_types(struct_cls, column_fields)
+        self._refuse_nested_plaintext(struct_cls, column_fields)
         scopes = RowScope(struct_cls).columns()
         boundary = next((scope for scope in scopes if scope.is_boundary), None)
         constraints, composite_columns = self._foreign_key_constraints(
@@ -233,7 +237,7 @@ class SqlCompilation:
         partition = ModelConstraints(struct_cls).partition()
         update_fills = declaration.update_fills(struct_cls)
         columns = [
-            self._column(name, info, composite_columns, update_fills.get(name))
+            self._column(table_name, name, info, composite_columns, update_fills.get(name))
             for name, info in column_fields.items()
         ]
         options: dict[str, Any] = (
@@ -512,13 +516,19 @@ class SqlCompilation:
 
     def _column(
         self,
+        table_name: str,
         name: str,
         info: ColumnFieldInfo,
         composite_columns: set[str],
         update_fill: StoreFill | None,
     ) -> Column[Any]:
         column = info.field
-        col_type = self._build_sa_column_type(cast(ColumnType, info.column_type))
+        col_type = self._sa_type_of(
+            cast(ColumnType, info.column_type),
+            table=table_name,
+            column=name,
+            cipher=self.metadata.info.get(CIPHER_KEY),
+        )
         if isinstance(col_type, JSON):
             col_type = type(col_type)(none_as_null=True)
         kwargs: dict[str, Any] = {
@@ -595,7 +605,12 @@ class SqlCompilation:
         columns = [
             Column(
                 field_name,
-                cls._build_sa_column_type(cast(ColumnType, info.column_type)),
+                cls._sa_type_of(
+                    cast(ColumnType, info.column_type),
+                    table=name,
+                    column=field_name,
+                    cipher=None,
+                ),
                 info={COLUMN_TYPE_INFO: info.column_type},
             )
             for field_name, info in column_fields.items()
@@ -622,6 +637,34 @@ class SqlCompilation:
                     "`ColumnField(JSON)` to store it as JSON, "
                     "or store a str, int or Decimal and convert it in the domain"
                 )
+
+    @staticmethod
+    def _refuse_nested_plaintext(
+        struct_cls: type, column_fields: Mapping[str, ColumnFieldInfo]
+    ) -> None:
+        """Refuse a JSON column whose type reaches an encrypted column.
+
+        Raises:
+            InvalidValue: Naming the model, the field and the nested encrypted field.
+        """
+        for name, info in column_fields.items():
+            if cast(ColumnType, info.column_type).portable() != JSON_COLUMN:
+                continue
+            if reached := ModelDeclaration.encrypted_reach(info.source.annotation):
+                held, column = reached
+                raise InvalidValue(
+                    f"{struct_cls.__name__}.{name}: a JSON column would store the encrypted "
+                    f"field {held.__name__}.{column} in plain text"
+                )
+
+    @staticmethod
+    def _sa_type_of(
+        col_type: ColumnType, *, table: str, column: str, cipher: FieldCipher | None
+    ) -> Any:
+        """The SQLAlchemy type of the column *column* of *table*."""
+        if col_type.kind is ColumnKind.ENCRYPTED_TEXT:
+            return EncryptedText(table=table, column=column, cipher=cipher)
+        return SqlCompilation._build_sa_column_type(col_type)
 
     @staticmethod
     def _build_sa_column_type(col_type: ColumnType) -> Any:

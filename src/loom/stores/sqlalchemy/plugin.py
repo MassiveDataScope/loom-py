@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from loom.core.config import ConfigContext, ConfigError
 from loom.core.di.container import LoomContainer
 from loom.core.model import BaseModel
+from loom.core.model.introspection import ModelDeclaration
 from loom.core.model.scoped import ScopedTables
 from loom.core.stores.catalog import (
     SQLALCHEMY_BACKEND,
@@ -26,9 +27,11 @@ from loom.core.stores.database import (
     SchemaConfig,
     require_schema_key,
 )
+from loom.core.stores.encryption import ENCRYPTION_SECTION, EncryptionConfig, FieldCipher
 from loom.core.stores.event import StoresKey
 from loom.core.stores.plugin import StoreWiring, no_model_preparation
 from loom.core.stores.profile import StorePluginContext
+from loom.stores.sqlalchemy.encrypted import CIPHER_KEY
 from loom.stores.sqlalchemy.event import SqlalchemyEvent, SqlalchemyKey
 from loom.stores.sqlalchemy.registry import SQLAlchemyRepositoryBuilder
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
@@ -79,6 +82,7 @@ class _Store:
         schema: The store's ``schema`` section.
         session_manager: Its engine, and the metadata its models compile into.
         settings: The scoped session settings, when this store's sessions carry them.
+        encryption: The ``stores.settings.encryption`` section, when present.
     """
 
     key: StoreKey
@@ -86,9 +90,17 @@ class _Store:
     schema: SchemaConfig
     session_manager: SessionManager
     settings: DeferredScopedSettings | None = None
+    encryption: EncryptionConfig | None = None
 
     @classmethod
-    def open(cls, spec: StoreSpec, config: DatabaseConfig, context: StorePluginContext) -> _Store:
+    def open(
+        cls,
+        spec: StoreSpec,
+        config: DatabaseConfig,
+        context: StorePluginContext,
+        *,
+        encryption: EncryptionConfig | None,
+    ) -> _Store:
         """The store ``spec`` names, with its session manager built and no connection open.
 
         A Postgres store in ``schema.mode: external`` carries scoped session
@@ -126,6 +138,7 @@ class _Store:
             schema=config.schema,
             session_manager=session_manager,
             settings=settings,
+            encryption=encryption,
         )
 
     def prepare_models(self, models: Sequence[type[BaseModel]]) -> None:
@@ -133,14 +146,39 @@ class _Store:
 
         The database is not contacted. A later ``startup_checks`` is what creates
         or verifies the schema, from the scoped tables this compilation captured.
+        The encryption keys are read only when a model has encrypted columns.
+
+        Raises:
+            ConfigError: When a model has encrypted columns and the
+                ``stores.settings.encryption`` section is missing or its keys are invalid.
         """
         if not models:
             _logger.warning(SqlalchemyEvent.NO_MODELS_DISCOVERED, extra={StoresKey.STORE: self.key})
+        self._attach_cipher(models)
         compilation = self.session_manager.compilation
         compilation.compile_all(*models, store=self.key)
         if self.settings is None:
             return
         self.settings.attach(compilation.scoped)
+
+    def _attach_cipher(self, models: Sequence[type[BaseModel]]) -> None:
+        """Give the metadata the cipher its encrypted columns are compiled with.
+
+        Raises:
+            ConfigError: As :meth:`prepare_models`.
+        """
+        encrypted = sorted(
+            model.__qualname__ for model in models if ModelDeclaration(model).encrypted_columns
+        )
+        if not encrypted:
+            return
+        if self.encryption is None:
+            raise ConfigError(
+                f"models with encrypted columns ({', '.join(encrypted)}) need the "
+                f"{ENCRYPTION_SECTION} section"
+            )
+        cipher = FieldCipher.from_config(self.encryption)
+        self.session_manager.metadata.info[CIPHER_KEY] = cipher
 
     def startup_checks(self, dialect: str, scoped: ScopedTables) -> tuple[str, ...]:
         """Decide what startup may do; return the scoped tables left unprotected on purpose.
@@ -435,7 +473,8 @@ class SQLAlchemyStorePlugin:
         """Build the SQLAlchemy wiring of the store ``context.store`` for the discovered models.
 
         Args:
-            ctx: Configuration context holding the ``stores.settings.cursors`` section.
+            ctx: Configuration context holding the ``stores.settings.cursors`` section
+                and, for models with encrypted columns, ``stores.settings.encryption``.
             models: Models whose repositories the DI module registers.
             context: Entry-point pool defaults, the optional pool-metrics
                 receiver, the catalog and the store to serve.
@@ -452,7 +491,12 @@ class SQLAlchemyStorePlugin:
                 ``stores.settings.cursors`` cannot build a cursor codec.
         """
         spec = context.catalog.served_by(self.name, context.store)
-        store = _Store.open(spec, spec.decode(DatabaseConfig), context)
+        store = _Store.open(
+            spec,
+            spec.decode(DatabaseConfig),
+            context,
+            encryption=ctx.section_optional(ENCRYPTION_SECTION, EncryptionConfig),
+        )
         session_manager, settings = store.session_manager, store.settings
         module: Callable[[LoomContainer], None]
         prepare: Callable[[Sequence[type[BaseModel]]], None]

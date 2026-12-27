@@ -38,6 +38,7 @@ class ColumnKind(StrEnum):
     TIME = "Time"
     DATETIME = "DateTime"
     UUID = "Uuid"
+    ENCRYPTED_TEXT = "EncryptedText"
     POSTGRES_JSONB = "Postgres.JSONB"
     POSTGRES_UUID = "Postgres.UUID"
     POSTGRES_TSVECTOR = "Postgres.TSVECTOR"

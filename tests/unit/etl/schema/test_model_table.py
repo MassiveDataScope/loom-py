@@ -9,10 +9,10 @@ from typing import Annotated, Any
 import pytest
 
 from loom.core.errors import InvalidType, InvalidValue
-from loom.core.model import BaseModel
+from loom.core.model import BaseModel, ColumnKind, ColumnType
 from loom.core.model.types import Numeric, Postgres
 from loom.etl.schema import ColumnSchema, FrameType, ModelTable
-from tests.unit.etl.models import LAKE_ROWS, Priced, probe_model
+from tests.unit.etl.models import LAKE_ROWS, Priced, Vaulted, probe_model
 
 _REFUSALS = {
     "unbounded-numeric": (Annotated[Decimal, Numeric()], "unbounded Numeric"),
@@ -20,6 +20,11 @@ _REFUSALS = {
     "wide-numeric": (Annotated[Decimal, Numeric(precision=39)], "precision 39"),
     "time": (time, "Time"),
     "tsvector": (Annotated[str, Postgres.TSVECTOR], "tsvector"),
+    "encrypted": (
+        Annotated[str, ColumnType(ColumnKind.ENCRYPTED_TEXT)],
+        "is encrypted, which the lake cannot hold",
+    ),
+    "holds-encrypted": (Vaulted, r"Probe\.value holds the encrypted field Vaulted\.iban"),
     "undeclared": (Any, "no column type"),
     "sub-entity-decimal": (Priced, r"Probe\.value\.price .*no column type \(a Decimal\)"),
     "list-of-sub-entity-decimal": (list[Priced], r"Probe\.value\.item\.price"),

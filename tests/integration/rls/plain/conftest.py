@@ -30,6 +30,7 @@ from tests.integration.rls.apps import (
     accounting,
     accounting_drafts,
     linked_drafts,
+    sealed_payouts,
     tickets_company,
     tickets_open,
     tickets_plain,
@@ -48,6 +49,7 @@ from tests.integration.rls.test_two_stores import Store
 APP = accounting.__name__
 DRAFTS = accounting_drafts.__name__
 LINKED_DRAFTS = linked_drafts.__name__
+SEALED_PAYOUTS = sealed_payouts.__name__
 TICKETS_OPEN = tickets_open.__name__
 TICKETS_PLAIN = tickets_plain.__name__
 TICKETS_TEAM = tickets_team.__name__

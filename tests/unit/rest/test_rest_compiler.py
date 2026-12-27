@@ -27,6 +27,7 @@ from loom.rest.event import RestEvent
 from loom.rest.model import ALL, RestApiDefaults, RestInterface, RestRoute
 from loom.testing import make
 from tests.helpers.compiled_routes import CompileColumns, SelectRoutes
+from tests.helpers.encrypted_models import AcmeSealedAccount
 from tests.unit.rest.doubles import (
     Book,
     CompileBooks,
@@ -732,6 +733,12 @@ class _ListUuidKeyed(UseCase[_UuidKeyed, PageResult[_UuidKeyed]]):
         raise NotImplementedError
 
 
+class _ListInvoices(UseCase[AcmeSealedAccount, PageResult[AcmeSealedAccount]]):
+    async def execute(self, query: QuerySpec) -> PageResult[AcmeSealedAccount]:
+        raise NotImplementedError
+
+
+_INVOICE_LIST = make(RestRoute, use_case=_ListInvoices, method="GET", path="/")
 _BOOK_LIST = make(RestRoute, use_case=_ListBooks, method="GET", path="/")
 _CARD_LIST = make(RestRoute, use_case=_ListBookCards, method="GET", path="/")
 _TITLE_LIST = make(RestRoute, use_case=_ListBookTitles, method="GET", path="/")
@@ -910,6 +917,34 @@ class TestDeclaredColumns:
         assert (declared.filter_fields, declared.sort_fields) == ((("ref", UUID),), ("ref", "id"))
         assert dict(everything.filter_fields) == {"id": int, "ref": UUID}
         assert set(everything.sort_fields) == {"id", "ref"}
+
+    @pytest.mark.parametrize("kind", ["filterable", "sortable"])
+    def test_an_encrypted_column_cannot_be_declared(
+        self, kind: str, compile_columns: CompileColumns, rest_interface: RestInterfaceFactory
+    ) -> None:
+        interface = rest_interface(
+            dataclasses.replace(_INVOICE_LIST, **{kind: ("iban",)}),
+            prefix="/invoices",
+            model=AcmeSealedAccount,
+        )
+
+        with pytest.raises(InterfaceCompilationError, match=r"\(GET, '/'\).*'iban'"):
+            compile_columns(interface)
+
+    def test_all_leaves_an_encrypted_column_out(
+        self, compile_columns: CompileColumns, rest_interface: RestInterfaceFactory
+    ) -> None:
+        (route,) = compile_columns(
+            rest_interface(
+                _INVOICE_LIST,
+                prefix="/invoices",
+                model=AcmeSealedAccount,
+                filterable=ALL,
+                sortable=ALL,
+            )
+        )
+
+        assert (route.filter_fields, route.sort_fields) == ((("id", str),), ("id",))
 
 
 class TestCursorCapableRoutes:

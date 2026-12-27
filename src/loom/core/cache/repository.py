@@ -4,7 +4,7 @@ import asyncio
 import inspect
 import logging
 import random
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cache, partial, wraps
 from types import GenericAlias
@@ -31,11 +31,12 @@ from loom.core.cache.result_codec import (
     build_result_codec,
     to_payload,
 )
+from loom.core.config import ConfigError
 from loom.core.errors import BoundaryValidationError, InvalidType, InvalidValue
 from loom.core.model import LoomType, is_pydantic_model, loom_type_of
 from loom.core.model.convert import to_struct
 from loom.core.model.enums import Cardinality
-from loom.core.model.inference import AnnotatedClass, Annotation
+from loom.core.model.inference import AnnotatedClass, Annotation, resolve_type_hints
 from loom.core.model.introspection import ModelDeclaration
 from loom.core.model.projection import Projection
 from loom.core.model.relation import Relation
@@ -245,6 +246,51 @@ class _WrappedRepository:
                 "so its cache entries could not be kept apart by scope."
             )
 
+    def require_no_encrypted_reach(self) -> None:
+        """Refuse a repository through which an encrypted column would reach the cache.
+
+        Checked are its model, the target of every relation, the projections
+        that carry an encrypted column and whatever the return type of a cached
+        read reaches, as
+        :meth:`~loom.core.model.introspection.ModelDeclaration.encrypted_reach`
+        follows it.
+
+        Raises:
+            ConfigError: Naming the repository and the ``Model.field`` reached.
+        """
+        model = getattr(self.repository, "model", None)
+        if isinstance(model, type):
+            self._require_plaintext_model(model)
+        for name, method in self._cached_reads():
+            annotation = resolve_type_hints(method).get("return")
+            if reached := ModelDeclaration.encrypted_reach(annotation):
+                self._refuse_encrypted(reached, f"the return type of {name}()")
+
+    def _require_plaintext_model(self, model: type) -> None:
+        self._require_plaintext(model, "its model")
+        declaration = ModelDeclaration(model)
+        hints = AnnotatedClass(model).type_hints()
+        for name in declaration.relations:
+            target = Annotation(hints.get(name)).model_type()
+            self._require_plaintext(target, f"relation {name!r}")
+        for name, reached in declaration.encrypted_projections.items():
+            self._refuse_encrypted(reached, f"projection {name!r}")
+
+    def _require_plaintext(self, candidate: object, route: str) -> None:
+        """Refuse *candidate* when it is a struct holding an encrypted column."""
+        if not (isinstance(candidate, type) and issubclass(candidate, msgspec.Struct)):
+            return
+        if encrypted := ModelDeclaration(candidate).encrypted_columns:
+            self._refuse_encrypted((candidate, min(encrypted)), route)
+
+    def _refuse_encrypted(self, reached: tuple[type, str], route: str) -> None:
+        model, column = reached
+        raise ConfigError(
+            f"{type(self.repository).__qualname__} cannot be cached: it reaches the encrypted "
+            f"column {model.__qualname__}.{column} through {route}; "
+            "the cache would hold it in plain text"
+        )
+
     def result_codecs(self) -> dict[str, ResultCodec]:
         """Build one result codec per cached read, at construction time.
 
@@ -257,7 +303,13 @@ class _WrappedRepository:
                 be built from.
         """
         model = getattr(self.repository, "model", None)
-        codecs: dict[str, ResultCodec] = {}
+        return {name: self._codec_of(name, method, model) for name, method in self._cached_reads()}
+
+    def _cached_reads(self) -> Iterator[tuple[str, Callable[..., Any]]]:
+        """Yield the name and function of each cached read of the wrapped repository.
+
+        The first declaration of a name in MRO order shadows the later ones.
+        """
         declared: set[str] = set()
         for klass in type(self.repository).__mro__:
             for name, attr in vars(klass).items():
@@ -265,8 +317,7 @@ class _WrappedRepository:
                     continue
                 declared.add(name)
                 if _declares_cache_query(attr):
-                    codecs[name] = self._codec_of(name, attr, model)
-        return codecs
+                    yield name, attr
 
     def _codec_of(
         self, method_name: str, method: Callable[..., Any], model: object | None
@@ -362,6 +413,7 @@ class CachedRepository(
         wrapped = _WrappedRepository(repository)
         wrapped.require_full(CachedRepository._delegated_methods())
         wrapped.require_reported_scope()
+        wrapped.require_no_encrypted_reach()
         model = getattr(repository, "model", None)
         if not isinstance(model, type):
             raise InvalidType(
