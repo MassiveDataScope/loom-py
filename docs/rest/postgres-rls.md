@@ -203,6 +203,28 @@ write no policy, no `GRANT` and no role DDL.
 An application without marked models changes nothing: `create_all` at startup, SQLite or
 Postgres, no bootstrap.
 
+### Stores without a guard
+
+A Postgres store that declares no `schema.guard` has its scoped tables protected by plain SQL
+run by the schema's owner, as the migrator. There is no bootstrap: an administrator creates the
+roles and the empty schema, with the migrator a member of the owner and `role` and
+`search_path` set for it.
+
+Name the boundary with `ScopedField(..., scope="company", boundary=True)` when a table has more
+than one scope over reads and writes. The other scopes then also open to
+`loom.scope.<scope>.read` and `loom.scope.<scope>.write` set to `on`; the boundary opens to no
+flag, and an unset value opens nothing. No session provider sets those flags yet.
+
+Each scoped table has forced row-level security, one policy per operation and a trigger that
+refuses `TRUNCATE`. Migrations run with `row_security = off`, so a revision that inserts,
+updates or deletes rows of a protected table fails. The application checks at startup that each
+scoped table has forced row-level security and its expected policies; `loom schema verify` also
+compares their expressions.
+
+Not available without a guard, and refused with an error that names it: audited models,
+range-partitioned models, `elevable=True` scopes, users with `access: bypass`, data
+migrations, and `loom schema bootstrap`.
+
 ### Marking a model
 
 Mix {class}`~loom.core.model.RowScoped` into the model and name a scope on each scoping
@@ -518,7 +540,7 @@ stores:
 | `mode` | `create_all` | `external` never creates tables; at startup it wires the session values, refuses scoped models on another dialect, a superuser or bypass connection, a missing table, a scoped table that is not protected canonically, and a guard that differs from the released one |
 | `allow_unprotected_dialect` | `false` | see [Other dialects](#other-dialects) |
 | `name` | none | the application schema; required when any model is `RowScoped` |
-| `guard` | none | the guard schema; see [Names](#names) |
+| `guard` | none | the guard schema; see [Names](#names). Without it, see [Stores without a guard](#stores-without-a-guard) |
 | `groups` | none | `readers` and `writers`, the two schema groups |
 | `version_tables` | none | `structure` and `data`, the version tables of the two Alembic trees |
 | `roles` | none | `owner` and `migrator` |

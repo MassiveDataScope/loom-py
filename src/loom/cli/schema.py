@@ -170,6 +170,7 @@ def bootstrap(config: _ConfigOption = None) -> None:
     try:
         command = _SchemaCommand.from_config(config)
         settings = command.schema.require_bootstrap("bootstraps")
+        settings.require_guard()
         logins = [settings.roles.migrator] + [
             name for name, user in settings.database_users.items() if user.login
         ]

@@ -121,7 +121,7 @@ class TestScopedApplicationSchema:
 
     @pytest.mark.parametrize(
         "missing",
-        ["name", "roles", "database_users", "scopes", "guard", "groups", "version_tables"],
+        ["name", "roles", "database_users", "scopes", "groups", "version_tables"],
     )
     def test_a_missing_schema_key_names_itself(self, tmp_path: Path, missing: str) -> None:
         schema = _scoped_schema()
@@ -139,7 +139,7 @@ class TestScopedApplicationSchema:
 
     def test_a_missing_name_points_at_schema_init(self, tmp_path: Path) -> None:
         schema = _scoped_schema()
-        del schema["guard"]
+        del schema["name"]
 
         config_path = _write(tmp_path, "a.yaml", _config(SCOPED_MODULE, **schema))
 

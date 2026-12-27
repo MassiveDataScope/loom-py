@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import datetime as dt
 from collections.abc import Mapping, Sequence
-from typing import Any, ClassVar, Final, NoReturn, Protocol
+from typing import Any, ClassVar, NoReturn, Protocol
 
 from alembic.autogenerate import renderers
 from alembic.autogenerate.api import AutogenContext
@@ -19,10 +19,16 @@ from loom.core.config import ConfigError
 from loom.core.model.partition import PartitionInterval, PartitionRange, as_date
 from loom.stores.sqlalchemy.rls.catalog import CATALOG, catalog_lines, catalog_parameters
 from loom.stores.sqlalchemy.rls.guard_manifest import FUNCTIONS, GUARD_REVISIONS
-from loom.stores.sqlalchemy.scoped_ddl import GuardProtection, GuardSearchPath, SyncExecutor
+from loom.stores.sqlalchemy.rls.owner_protection import OwnerProtection
+from loom.stores.sqlalchemy.scoped_ddl import (
+    GUARD_OPTION,
+    OWNER_OPTION,
+    GuardProtection,
+    GuardSearchPath,
+    SyncExecutor,
+)
 
 _IMPORT = "import loom.stores.sqlalchemy.migrations.operations"
-GUARD_OPTION: Final = "loom_guard"
 
 
 class _Context(Protocol):
@@ -54,6 +60,8 @@ class GuardOperation(MigrateOperation):
     def run(self, operations: GuardOperations) -> None:
         """Make the call with the guard resolved before the application schema.
 
+        On a store without a guard the call is :meth:`run_as_owner`.
+
         The guard name comes from ``RevisionLine.run_alembic_env``; outside it the operation
         is refused, so a revision can never reach a routine the application
         schema shadows.
@@ -63,6 +71,9 @@ class GuardOperation(MigrateOperation):
                 ``minimum_revision``.
         """
         opts = operations.get_context().opts
+        if (owner := opts.get(OWNER_OPTION)) is not None:
+            self.run_as_owner(operations.get_bind(), owner)
+            return
         schema, guard = opts.get("version_table_schema"), opts.get(GUARD_OPTION)
         if not schema or not guard:
             raise ConfigError(
@@ -80,6 +91,21 @@ class GuardOperation(MigrateOperation):
 
     def call_guard(self, connection: SyncExecutor, path: GuardSearchPath) -> None:
         """Make the operation's own call; the guard is first on ``connection``'s path."""
+        raise NotImplementedError
+
+    def run_as_owner(self, connection: SyncExecutor, owner: OwnerProtection) -> None:
+        """Make the call as the schema's owner, without a guard.
+
+        Raises:
+            ConfigError: When the operation exists only with a guard.
+        """
+        del connection
+        raise ConfigError(
+            f"op.{self.to_diff_tuple()[0]} needs schema.guard; {owner.store.path} declares none"
+        )
+
+    def to_diff_tuple(self) -> tuple[str, ...]:
+        """The operation's name, then what it acts on."""
         raise NotImplementedError
 
 
@@ -131,6 +157,10 @@ class ProtectScopedTableOp(GuardOperation):
         """Protect the table with the revision's scopes and privileges."""
         path.table(self.table).protect(connection, GuardProtection(self.scopes, self.privileges))
 
+    def run_as_owner(self, connection: SyncExecutor, owner: OwnerProtection) -> None:
+        """Protect the table with the revision's scopes and privileges."""
+        owner.protect(connection, self.table, self.scopes, self.privileges)
+
 
 @Operations.register_operation("unprotect_scoped_table")
 class UnprotectScopedTableOp(GuardOperation):
@@ -160,6 +190,10 @@ class UnprotectScopedTableOp(GuardOperation):
         """Unprotect the table."""
         path.table(self.table).unprotect(connection)
 
+    def run_as_owner(self, connection: SyncExecutor, owner: OwnerProtection) -> None:
+        """Unprotect the table."""
+        owner.unprotect(connection, self.table)
+
 
 @Operations.register_operation("grant_table")
 class GrantTableOp(GuardOperation):
@@ -185,6 +219,10 @@ class GrantTableOp(GuardOperation):
     def call_guard(self, connection: SyncExecutor, path: GuardSearchPath) -> None:
         """Grant the readers' and the writers' privileges."""
         path.table(self.table).grant(connection, self.readers, self.writers)
+
+    def run_as_owner(self, connection: SyncExecutor, owner: OwnerProtection) -> None:
+        """Grant the readers' and the writers' privileges."""
+        owner.grant(connection, self.table, self.readers, self.writers)
 
 
 @Operations.register_operation("ensure_range_partitions")

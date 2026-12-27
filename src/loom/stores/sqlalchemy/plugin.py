@@ -41,7 +41,9 @@ from loom.stores.sqlalchemy.rls.integrity import (
     AuditLog,
     GuardCatalog,
     Problem,
+    RowSecurity,
 )
+from loom.stores.sqlalchemy.rls.owner_protection import OwnerProtection
 from loom.stores.sqlalchemy.rls.provider import DeferredScopedSettings, install_pool_reset
 from loom.stores.sqlalchemy.schema import configured_naming_convention
 from loom.stores.sqlalchemy.scoped_ddl import POSTGRES_DIALECT, check_dialect
@@ -241,8 +243,35 @@ class _Store:
         await self._require_tables(connection)
         marked = self.session_manager.compilation.audited
         recording = sorted(t.name for t in marked.values()) if self.schema.audit.enabled else []
-        if connection.dialect.name == POSTGRES_DIALECT and (scoped or marked):
-            await self._check_guard(connection, scoped, audited=bool(marked), recording=recording)
+        if connection.dialect.name != POSTGRES_DIALECT or not (scoped or marked):
+            return
+        if self.schema.guard is None:
+            await self._check_row_security(connection, scoped)
+            return
+        await self._check_guard(connection, scoped, audited=bool(marked), recording=recording)
+
+    async def _check_row_security(self, connection: AsyncConnection, scoped: ScopedTables) -> None:
+        """Check, as the application user, every scoped table of a store without a guard.
+
+        Each one exists, has forced row-level security and exactly the expected
+        permissive policies. ``verify`` compares the policies' expressions.
+
+        Raises:
+            ConfigError: When the store declares what needs a guard, or a table differs.
+        """
+        marked = self.session_manager.compilation.audited
+        OwnerProtection.require_supported(
+            scoped, marked.values(), self.schema.database_users, path=self.path
+        )
+        landing = (await connection.execute(_LANDING)).one_or_none()
+        if landing is None:
+            raise ConfigError(f"{self.path}.url lands in no schema: set its search_path")
+        problems = await RowSecurity.table_problems(
+            connection, schema=str(landing.schema), scoped=scoped
+        )
+        if problems:
+            details = "; ".join(f"{p.check} {p.subject}: {p.actual}" for p in problems)
+            raise ConfigError(f"{self.path}: the scoped tables are not protected: {details}")
 
     async def _require_tables(self, connection: AsyncConnection) -> None:
         """Refuse an external store whose database lacks a table the models declare."""

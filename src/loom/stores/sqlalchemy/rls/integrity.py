@@ -16,7 +16,7 @@ pinned shape.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
@@ -135,17 +135,24 @@ _LANDING_SQL: Final = (
     "SELECT n.nspname AS schema, r.rolname AS owner FROM pg_namespace n "
     "JOIN pg_roles r ON r.oid = n.nspowner WHERE n.nspname = current_schema()"
 )
-_SCOPED_TABLES_SQL: Final = (
+_ROW_SECURITY_COLUMNS: Final = (
     "SELECT c.relname AS name, c.relrowsecurity AND c.relforcerowsecurity AS forced, "
     "ARRAY(SELECT p.polname::text FROM pg_policy p WHERE p.polrelid = c.oid ORDER BY 1) "
     "AS policies, NOT EXISTS (SELECT 1 FROM pg_policy p WHERE p.polrelid = c.oid "
-    "AND NOT p.polpermissive) AS permissive, EXISTS (SELECT 1 FROM pg_trigger t "
+    "AND NOT p.polpermissive) AS permissive"
+)
+_OWNER_TRIGGER_COLUMN: Final = (
+    ", EXISTS (SELECT 1 FROM pg_trigger t "
     "JOIN pg_proc f ON f.oid = t.tgfoid JOIN pg_namespace fn ON fn.oid = f.pronamespace "
     "WHERE t.tgrelid = c.oid AND t.tgname = :trigger AND t.tgenabled = 'A' "
-    "AND f.proname = 'deny_owner_dml' AND fn.nspname = :guard) AS owner_trigger "
-    "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+    "AND f.proname = 'deny_owner_dml' AND fn.nspname = :guard) AS owner_trigger"
+)
+_NAMED_TABLES: Final = (
+    " FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
     "WHERE n.nspname = :schema AND c.relname = ANY (CAST(:names AS text[]))"
 )
+_SCOPED_TABLES_SQL: Final = _ROW_SECURITY_COLUMNS + _OWNER_TRIGGER_COLUMN + _NAMED_TABLES
+_ROW_SECURITY_SQL: Final = _ROW_SECURITY_COLUMNS + _NAMED_TABLES
 _AUDIT_SHAPE: Final = text(AUDIT_SHAPE)
 _AUDIT_SUPPORTED: Final = text(AUDIT_SUPPORTED)
 _AUDIT_RELATIONS: Final = text(AUDIT_RELATIONS)
@@ -177,6 +184,7 @@ _AUDIT_MONTHS_COVERED: Final = text(AUDIT_MONTHS_COVERED)
 _ACCESS: Final = text(_ACCESS_SQL)
 _LANDING: Final = text(_LANDING_SQL)
 _SCOPED_TABLES: Final = text(_SCOPED_TABLES_SQL)
+_ROW_SECURITY: Final = text(_ROW_SECURITY_SQL)
 _MISSING_EVENT_TRIGGERS: Final = text(MISSING_EVENT_TRIGGERS)
 _ENSURE_AUDIT_PARTITIONS: Final = text(ENSURE_AUDIT_PARTITIONS)
 _LOCK_TIMEOUT: Final = text(LOCK_TIMEOUT)
@@ -362,6 +370,42 @@ class GuardCatalog:
             "names": sorted(scoped.names),
         }
         rows = await connection.execute(_SCOPED_TABLES, parameters)
+        return RowSecurity.compare(rows, scoped, self._protection_problems)
+
+    @staticmethod
+    def _protection_problems(row: Any, table: ScopedTable) -> list[Problem]:
+        """How ``row`` differs from the protection ``table`` declares; empty when it matches."""
+        problems = RowSecurity.problems(row, table)
+        if not row.owner_trigger:
+            problems.append(
+                Problem("table.owner_trigger", table.name, "enabled always, guard function", "no")
+            )
+        return problems
+
+
+class RowSecurity:
+    """The row-level security of scoped tables, as the catalogue holds it for any role."""
+
+    @classmethod
+    async def table_problems(
+        cls, connection: AsyncConnection, *, schema: str, scoped: ScopedTables
+    ) -> list[Problem]:
+        """Compare every scoped table of ``schema`` with its declaration, without a guard.
+
+        A table the catalogue does not have is missing; one it has is compared
+        on forced row-level security, policy names and permissiveness.
+        """
+        parameters = {_SCHEMA_PARAM: schema, "names": sorted(scoped.names)}
+        rows = await connection.execute(_ROW_SECURITY, parameters)
+        return cls.compare(rows, scoped, cls.problems)
+
+    @staticmethod
+    def compare(
+        rows: Iterable[Any],
+        scoped: ScopedTables,
+        judge: Callable[[Any, ScopedTable], list[Problem]],
+    ) -> list[Problem]:
+        """``judge`` each scoped table's row of ``rows``; a table without a row is missing."""
         found = {str(row.name): row for row in rows}
         problems: list[Problem] = []
         for table in scoped.values():
@@ -369,24 +413,18 @@ class GuardCatalog:
             if row is None:
                 problems.append(Problem("table.missing", table.name, "present", _MISSING))
             else:
-                problems += self._protection_problems(row, table)
+                problems += judge(row, table)
         return problems
 
     @staticmethod
-    def _protection_problems(row: Any, table: ScopedTable) -> list[Problem]:
-        """How ``row`` differs from the protection ``table`` declares; empty when it matches."""
+    def problems(row: Any, table: ScopedTable) -> list[Problem]:
+        """How ``row``'s row-level security differs from what ``table`` declares."""
         expected = expected_policies(GuardProtection.privilege_names(table.privileges))
         actual = {str(policy) for policy in row.policies}
         checks = (
             ("table.rls", bool(row.forced), "forced row-level security", "not forced"),
             ("table.policies", actual == expected, str(sorted(expected)), str(sorted(actual))),
             ("table.permissive", bool(row.permissive), "permissive policies", "restrictive"),
-            (
-                "table.owner_trigger",
-                bool(row.owner_trigger),
-                "enabled always, guard function",
-                "no",
-            ),
         )
         return [
             Problem(check, table.name, wanted, got)

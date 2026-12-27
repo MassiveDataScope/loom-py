@@ -1,5 +1,8 @@
 """One revision line of a store: its version table, its autogenerate filter and its run.
 
+The line runs through the store's :class:`~loom.stores.sqlalchemy.rls.protection.SchemaProtection`:
+its guard, or the owner's plain SQL on a store without one.
+
 A store's default owner keeps one line per :class:`RevisionKind`.
 :class:`StructureLine` and :class:`DataLine` hold everything the two kinds do
 differently, and :meth:`RevisionLine.from_store` picks one once.
@@ -26,9 +29,9 @@ from loom.core.stores.migrations import RevisionKind
 from loom.stores.sqlalchemy.alembic import AlembicAttribute, StoreSchema
 from loom.stores.sqlalchemy.engine import StoreEngine
 from loom.stores.sqlalchemy.migrations.hook import ScopeProtectionRewriter
-from loom.stores.sqlalchemy.migrations.operations import GUARD_OPTION
 from loom.stores.sqlalchemy.migrations.session import MigrationSession
-from loom.stores.sqlalchemy.rls.schema_guard import GuardPurpose, SchemaGuard
+from loom.stores.sqlalchemy.rls.protection import SchemaProtection
+from loom.stores.sqlalchemy.rls.schema_guard import GuardPurpose
 from loom.stores.sqlalchemy.rls.schema_review import SchemaReview
 from loom.stores.sqlalchemy.scoped_ddl import DEFAULT_LOCK_TIMEOUT, DEFAULT_STATEMENT_TIMEOUT
 
@@ -59,7 +62,7 @@ class _RevisionMarking:
 
 @dataclass(frozen=True, slots=True)
 class RevisionLine(ABC):
-    """The revisions of one kind that ``store``'s default owner keeps, run through its guard.
+    """The revisions of one kind that ``store``'s default owner keeps, run through its protection.
 
     Both kinds check the login before the schema's lock, hold the lock for the
     run unless it is ``read_only`` (``check``), and run one transaction per
@@ -132,15 +135,15 @@ class RevisionLine(ABC):
             ConfigError: Before connecting, when the store declares no scoped or
                 audited table or a declared name is invalid.
         """
-        guard = SchemaGuard.from_store(self.store, purpose=GuardPurpose.MIGRATIONS)
+        protection = self.store.protection(purpose=GuardPurpose.MIGRATIONS)
         async with StoreEngine(database).connect() as connection:
-            await connection.run_sync(self._run, guard)
+            await connection.run_sync(self._run, protection)
 
     @property
     def _names(self) -> SchemaNames:
         return self.store.require_bootstrap(GuardPurpose.MIGRATIONS).names
 
-    def _run(self, connection: Connection, guard: SchemaGuard) -> None:
+    def _run(self, connection: Connection, protection: SchemaProtection) -> None:
         """Run the line's revisions on *connection*.
 
         The session commits right before ``context.configure``, with no
@@ -153,18 +156,22 @@ class RevisionLine(ABC):
         """
         for script in context.script.walk_revisions():
             self.revision_marking.require_matching(script)
-        self._require_login(guard, connection)
+        self._require_login(protection, connection)
         session = MigrationSession(
-            connection, guard.schema, DEFAULT_LOCK_TIMEOUT, DEFAULT_STATEMENT_TIMEOUT
+            connection,
+            protection.schema,
+            DEFAULT_LOCK_TIMEOUT,
+            DEFAULT_STATEMENT_TIMEOUT,
+            refuses_filtered_rows=protection.refuses_filtered_rows,
         )
         lock = nullcontext() if self.read_only else session.schema_lock()
-        with session.timeouts(), lock, self._configure_options(guard, session) as options:
+        with session.timeouts(), lock, self._configure_options(protection, session) as options:
             session.commit()
             context.configure(
                 connection=connection,
                 transaction_per_migration=True,
                 version_table=self.version_table,
-                version_table_schema=guard.schema,
+                version_table_schema=protection.schema,
                 **options,
             )
             with self._commit_rule(session):
@@ -176,7 +183,7 @@ class RevisionLine(ABC):
         return nullcontext()
 
     @abstractmethod
-    def _require_login(self, guard: SchemaGuard, connection: Connection) -> None:
+    def _require_login(self, protection: SchemaProtection, connection: Connection) -> None:
         """Refuse, before the lock, a login this line does not run as.
 
         Raises:
@@ -185,7 +192,7 @@ class RevisionLine(ABC):
 
     @abstractmethod
     def _configure_options(
-        self, guard: SchemaGuard, session: MigrationSession
+        self, protection: SchemaProtection, session: MigrationSession
     ) -> AbstractContextManager[Mapping[str, Any]]:
         """Hold the line's work around the run and yield the options ``context.configure`` adds.
 
@@ -205,7 +212,8 @@ class StructureLine(RevisionLine):
     The guard prepares the version tables, closes every revision with its
     assertion and, after the last one, reconciles the audited tables. A
     read-only run prepares nothing, reconciles nothing and still asserts every
-    revision.
+    revision. Without a guard the owner creates the version tables, and no
+    revision may write rows that row-level security would filter.
 
     A :class:`~loom.stores.sqlalchemy.rls.schema_review.SchemaReview` follows the
     assertion before each revision commits, and closes an upgrade that ends at
@@ -231,30 +239,32 @@ class StructureLine(RevisionLine):
         """The configured structure version table."""
         return self._names.version_table
 
-    def _require_login(self, guard: SchemaGuard, connection: Connection) -> None:
-        guard.require_migrator(connection)
+    def _require_login(self, protection: SchemaProtection, connection: Connection) -> None:
+        protection.require_migrator(connection)
 
     @contextmanager
     def _configure_options(
-        self, guard: SchemaGuard, session: MigrationSession
+        self, protection: SchemaProtection, session: MigrationSession
     ) -> Generator[Mapping[str, Any]]:
-        with self.guarded_run(guard, session):
-            started = self._starting_tables(guard, session.connection)
+        with self.guarded_run(protection, session):
+            started = self._starting_tables(protection, session.connection)
             yield {
                 "target_metadata": self.store.metadata,
                 "compare_type": True,
                 "include_object": self.include_object,
                 "process_revision_directives": ScopeProtectionRewriter(self.store),
-                "on_version_apply": partial(self.close_revision, guard, session, started),
-                GUARD_OPTION: guard.name,
+                "on_version_apply": partial(self.close_revision, protection, session, started),
+                **protection.operation_options(),
             }
 
     @contextmanager
-    def guarded_run(self, guard: SchemaGuard, session: MigrationSession) -> Generator[None]:
-        """Prepare the version tables, run the block, then reconcile the audited tables.
+    def guarded_run(
+        self, protection: SchemaProtection, session: MigrationSession
+    ) -> Generator[None]:
+        """Prepare the version tables, run the block, then close the run.
 
-        The closing reconciliation, closed by the guard's assertion, runs in a
-        transaction of its own, and only when the block raised nothing. A
+        The protection's closing work (the guard's reconciliation and assertion)
+        runs in a transaction of its own, and only when the block raised nothing. A
         read-only run does neither. That transaction also reviews the schema
         when the command moves the database and leaves it at head: not for
         ``revision``, whose models may be ahead of the database.
@@ -266,12 +276,10 @@ class StructureLine(RevisionLine):
             yield
             return
         connection = session.connection
-        guard.path.put_guard_first(connection)
-        guard.path.prepare_version_tables(connection)
+        protection.prepare_run(connection)
         yield
         with session.own_transaction():
-            guard.reconcile_present(connection)
-            guard.path.assert_schema(connection)
+            protection.close_run(connection)
             if "destination_rev" in context.get_context().opts and self._is_at_head(
                 context.get_context().get_current_heads()
             ):
@@ -285,19 +293,21 @@ class StructureLine(RevisionLine):
         deletes_version_rows = context.get_context().purge
         return nullcontext() if deletes_version_rows else session.reviewed_commits()
 
-    def _starting_tables(self, guard: SchemaGuard, connection: Connection) -> frozenset[str]:
+    def _starting_tables(
+        self, protection: SchemaProtection, connection: Connection
+    ) -> frozenset[str]:
         """The model tables the database holds before the first revision; none if read-only."""
         if self.read_only:
             return frozenset()
         declared = {table.name for table in self.store.metadata.tables.values()}
-        return guard.present_tables(connection, declared)
+        return protection.present_tables(connection, declared)
 
     def _is_at_head(self, applied: Collection[str]) -> bool:
         return set(applied) == set(context.script.get_heads())
 
     def close_revision(
         self,
-        guard: SchemaGuard,
+        protection: SchemaProtection,
         session: MigrationSession,
         started: frozenset[str],
         ctx: MigrationContext,
@@ -323,25 +333,22 @@ class StructureLine(RevisionLine):
         if connection is None:
             return
         if step.is_upgrade:
-            self._require_kept(guard, connection, step, started)
-        if self.store.recording_audit_tables and not self.read_only:
-            guard.reconcile_present(connection)
-        else:
-            guard.path.put_guard_first(connection)
-        guard.path.assert_schema(connection)
+            self._require_kept(protection, connection, step, started)
+        is_recording = bool(self.store.recording_audit_tables) and not self.read_only
+        protection.close_revision(connection, is_recording=is_recording)
         at_head = step.is_upgrade and self._is_at_head(heads)
         SchemaReview.read(connection, self.store, at_head=at_head).require_clean()
         session.mark_reviewed()
 
     def _require_kept(
         self,
-        guard: SchemaGuard,
+        protection: SchemaProtection,
         connection: Connection,
         step: MigrationInfo,
         started: frozenset[str],
     ) -> None:
         """Refuse an upgrade revision that removed a model table the run started with."""
-        removed = started - guard.present_tables(connection, started)
+        removed = started - protection.present_tables(connection, started)
         if removed:
             raise ConfigError(
                 f"revision {step.up_revision_id} removes tables the models still declare: "
@@ -352,7 +359,10 @@ class StructureLine(RevisionLine):
 
 @dataclass(frozen=True, slots=True)
 class DataLine(RevisionLine):
-    """Row changes, run as a declared bypass user once the structure line is at head."""
+    """Row changes, run as a declared bypass user once the structure line is at head.
+
+    A store without a guard has no bypass user, so it takes no data revisions.
+    """
 
     revision_marking: ClassVar[_RevisionMarking] = _RevisionMarking(
         is_data_migration=True,
@@ -364,14 +374,14 @@ class DataLine(RevisionLine):
         """The configured data version table."""
         return self._names.data_version_table
 
-    def _require_login(self, guard: SchemaGuard, connection: Connection) -> None:
-        guard.require_bypass(connection)
+    def _require_login(self, protection: SchemaProtection, connection: Connection) -> None:
+        protection.require_bypass(connection)
 
     @contextmanager
     def _configure_options(
-        self, guard: SchemaGuard, session: MigrationSession
+        self, protection: SchemaProtection, session: MigrationSession
     ) -> Generator[Mapping[str, Any]]:
-        self._require_structure_head(session.connection, guard.schema)
+        self._require_structure_head(session.connection, protection.schema)
         yield {}
 
     def _require_structure_head(self, connection: Connection, schema: str) -> None:

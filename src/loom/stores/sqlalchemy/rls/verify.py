@@ -95,18 +95,20 @@ class _StoreVerifier:
         bootstrap = schema.bootstrap
         if bootstrap is None:
             return Report(ok=True, findings=())
-        path = GuardSearchPath.from_bootstrap(bootstrap)
         database = schema.database_at(url, source="url")
         async with StoreEngine(database).connect() as connection:
+            if not bootstrap.is_guarded:
+                return await _OwnerVerifier(connection, schema, bootstrap).inspect()
+            path = GuardSearchPath.from_bootstrap(bootstrap)
             return await cls(connection, schema, bootstrap, path)._inspect()
 
     async def _inspect(self) -> Report:
         await self.connection.run_sync(self.path.put_guard_first)
         row = (await self.connection.execute(_GUARD_CONFIG)).one_or_none()
-        catalog = await GuardCatalog.read(self.connection, self.bootstrap.names.guard)
+        catalog = await GuardCatalog.read(self.connection, self.bootstrap.require_guard())
         findings = self._guard_integrity(row, catalog)
         log = AuditLog.on(self.connection, schema=self.bootstrap.schema)
-        audit = await log.state(self.bootstrap.names.guard)
+        audit = await log.state(self.bootstrap.require_guard())
         findings += audit.findings(self.schema.recording_audit_tables)
         if audit.relations or self.schema.audited:
             findings += await log.shape_findings()
@@ -197,6 +199,26 @@ class _StoreVerifier:
             await self.connection.rollback()
             return [Finding(None, "assertion", "passes", str(exc.orig))]
         return []
+
+
+@dataclass(frozen=True, slots=True)
+class _OwnerVerifier:
+    """Compare a store without a guard with its declaration; nothing of a guard is read."""
+
+    connection: AsyncConnection
+    schema: StoreSchema
+    bootstrap: BootstrapConfig
+
+    async def inspect(self) -> Report:
+        review = await self.connection.run_sync(SchemaReview.read, self.schema)
+        findings = review.findings()
+        privileges = review.privileges
+        findings += await privileges.sequence_findings(self.connection, self.schema.scoped)
+        findings += privileges.global_findings(self.schema.models)
+        findings += await privileges.global_parent_findings(self.connection, self.schema.scoped)
+        memberships = await _RoleMemberships.read(self.connection, self.bootstrap)
+        findings += memberships.findings()
+        return Report(ok=not findings, findings=tuple(findings))
 
 
 @dataclass(frozen=True, slots=True)

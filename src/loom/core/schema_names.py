@@ -188,9 +188,10 @@ class SchemaNames:
 
     ``loom schema init`` proposes them with :meth:`derived` and writes them into
     the product's configuration, where the product may change any of them.
+    ``guard`` is ``None`` for a schema whose owner protects its tables itself.
     """
 
-    guard: str
+    guard: str | None
     readers: str
     writers: str
     version_table: str

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Any
 
 import pytest
 
@@ -179,3 +179,48 @@ class TestRowScopeReach:
             "key",
             "editor",
         ]
+
+
+class TestNamedBoundary:
+    def test_a_named_boundary_leaves_every_other_scope_outside_it(self) -> None:
+        class Ledger(BaseModel, RowScoped):
+            __tablename__ = "ledgers"
+            company: str = ScopedField(Text, primary_key=True, scope="company", boundary=True)
+            unit: str = ScopedField(Text, scope="unit")
+            id: int = ColumnField(Integer, primary_key=True)
+
+        columns = make(RowScope, model=Ledger).columns()
+
+        assert [(c.scope, c.is_boundary) for c in columns] == [("company", True), ("unit", False)]
+
+    @pytest.mark.parametrize(
+        ("first", "second", "refusal"),
+        [
+            ({"boundary": True}, {"boundary": True}, "C1"),
+            ({"boundary": True, "on": "read"}, {}, "C1"),
+            ({"boundary": True, "on": "write"}, {}, "C1"),
+            ({"boundary": True, "on": "write", "elevable": True}, {}, "C1"),
+        ],
+        ids=["twice", "read-only", "write-only", "elevable"],
+    )
+    def test_c1_a_boundary_is_one_scope_over_reads_and_writes(
+        self, first: dict[str, Any], second: dict[str, Any], refusal: str
+    ) -> None:
+        class Misdeclared(BaseModel, RowScoped):
+            __tablename__ = "misdeclared"
+            a: str = ScopedField(Text, primary_key=True, scope="a", **first)
+            b: str = ScopedField(Text, scope="b", **second)
+
+        row_scope = make(RowScope, model=Misdeclared)
+        with pytest.raises(ValueError, match=rf"{refusal}.*Misdeclared"):
+            row_scope.columns()
+
+    def test_c4_a_boundary_needs_a_scope(self) -> None:
+        class Unscoped(BaseModel, RowScoped):
+            __tablename__ = "unscoped_boundary"
+            key: str = ScopedField(Text, primary_key=True, scope="holder")
+            other: Annotated[str, Text, Field(boundary=True)]
+
+        row_scope = make(RowScope, model=Unscoped)
+        with pytest.raises(ValueError, match=r"C4.*Unscoped\.other"):
+            row_scope.columns()

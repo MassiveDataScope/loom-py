@@ -914,9 +914,14 @@ class RowScope:
         """
         fields = ModelDeclaration(self.model).column_fields
         marked = ModelDeclaration(self.model).is_row_scoped
+        is_named = any(info.field.boundary for info in fields.values())
         scopes = tuple(
             ScopeColumn(
-                scope=info.field.scope, column=name, on=info.field.on, elevable=info.field.elevable
+                scope=info.field.scope,
+                column=name,
+                on=info.field.on,
+                elevable=info.field.elevable,
+                boundary=info.field.boundary if is_named else None,
             )
             for name, info in fields.items()
             if info.field.scope is not None
@@ -925,6 +930,7 @@ class RowScope:
         if not marked:
             return ()
         self._check_c3(scopes)
+        self._check_named_boundary(scopes)
         self._check_c2(scopes)
         boundary = self._check_c1(scopes)
         self._check_c8(fields, boundary)
@@ -942,6 +948,10 @@ class RowScope:
                 raise InvalidValue(
                     f"C4: {self.model.__name__}.{name} declares reach or elevable without a scope"
                 )
+            if field.scope is None and field.boundary:
+                raise InvalidValue(
+                    f"C4: {self.model.__name__}.{name} declares boundary without a scope"
+                )
 
     def _check_c3(self, scopes: tuple[ScopeColumn, ...]) -> None:
         seen: set[str] = set()
@@ -956,6 +966,14 @@ class RowScope:
                     f"C3: {self.model.__name__}.{scope.column} repeats scope {scope.scope!r}"
                 )
             seen.add(scope.scope)
+
+    def _check_named_boundary(self, scopes: tuple[ScopeColumn, ...]) -> None:
+        for scope in scopes:
+            if scope.boundary and (scope.on != "both" or scope.elevable):
+                raise InvalidValue(
+                    f"C1: {self.model.__name__}.{scope.column} is the boundary, so it applies "
+                    "to reads and writes and is not elevable"
+                )
 
     def _check_c2(self, scopes: tuple[ScopeColumn, ...]) -> None:
         for scope in scopes:

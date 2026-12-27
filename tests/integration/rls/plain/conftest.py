@@ -1,0 +1,224 @@
+"""A database provisioned with plain SQL, as an administrator would, and no bootstrap."""
+
+from __future__ import annotations
+
+import asyncio
+import secrets
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Protocol
+
+import pytest
+import yaml
+from alembic import command
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.pool import NullPool
+
+from loom.core.config import ConfigContext
+from loom.core.identity import Identity, IdentityContext
+from loom.core.stores.catalog import DEFAULT_STORE
+from loom.stores.sqlalchemy.alembic import StoreSchema
+from loom.testing import make
+from tests.integration.rls.apps import accounting, accounting_drafts
+from tests.integration.rls.conftest import (
+    MigratedSchema,
+    ReviewedSchema,
+    ScopedDatabase,
+    Trees,
+    UserConnection,
+)
+from tests.integration.rls.test_two_stores import Store
+
+APP = accounting.__name__
+DRAFTS = accounting_drafts.__name__
+SEED = (
+    "INSERT INTO {s}.invoices (company, subsidiary, department, id, status, total, iban) VALUES "
+    "('acme', 'north', 'sales', 101, 'open', 10, 'ES1'), "
+    "('acme', 'north', 'support', 102, 'open', 20, 'ES2'), "
+    "('acme', 'south', 'sales', 103, 'open', 30, 'ES3'), "
+    "('globex', 'north', 'sales', 201, 'open', 40, 'ES4')"
+)
+
+
+class Provision(Protocol):
+    """Create the roles and the empty schema of one application, as an administrator would."""
+
+    async def __call__(self) -> ScopedDatabase: ...
+
+
+@pytest.fixture
+def provision(database_uri: str, created_roles: set[str]) -> Provision:
+    async def provisioned() -> ScopedDatabase:
+        s = f"acc{secrets.token_hex(3)}"
+        owner, migrator, readers, writers = (
+            f"{s}_{role}" for role in ("owner", "migrator", "readers", "writers")
+        )
+        reader, writer = f"{s}_ro", f"{s}_rw"
+        password = secrets.token_hex(12)
+        created_roles.update({owner, migrator, readers, writers, reader, writer})
+        await make(UserConnection, url=database_uri).execute(
+            *(f"CREATE ROLE {role} NOLOGIN" for role in (owner, readers, writers)),
+            f"CREATE ROLE {migrator} LOGIN NOINHERIT PASSWORD '{password}'",
+            *(f"CREATE ROLE {user} LOGIN PASSWORD '{password}'" for user in (reader, writer)),
+            f"GRANT {owner} TO {migrator}",
+            f"GRANT {readers} TO {reader}",
+            f"GRANT {readers}, {writers} TO {writer}",
+            f"CREATE SCHEMA {s} AUTHORIZATION {owner}",
+            f"GRANT USAGE ON SCHEMA {s} TO {readers}, {writers}",
+            f"ALTER ROLE {migrator} SET role = {owner}",
+            *(f"ALTER ROLE {user} SET search_path = {s}" for user in (migrator, reader, writer)),
+        )
+        base = ScopedDatabase(
+            schema=s, superuser=database_uri, migrator="", read="", write="", bypass=""
+        )
+        return ScopedDatabase(
+            schema=s,
+            superuser=database_uri,
+            migrator=base.as_user(migrator, password),
+            read=base.as_user(reader, password),
+            write=base.as_user(writer, password),
+            bypass="",
+        )
+
+    return provisioned
+
+
+class AccountingConfig(Protocol):
+    """Write the configuration of an accounting application over ``database``."""
+
+    def __call__(self, database: ScopedDatabase, *packages: str, pool_size: int = ...) -> Path: ...
+
+
+@pytest.fixture
+def accounting_config(tmp_path: Path) -> AccountingConfig:
+    def written(database: ScopedDatabase, *packages: str, pool_size: int = 2) -> Path:
+        s = database.schema
+        document = {
+            "app": {"name": s, "packages": list(packages or (APP,))},
+            "stores": {
+                "default": {
+                    "backend": "sqlalchemy",
+                    "url": database.write,
+                    "pool": {"size": pool_size, "max_overflow": 0},
+                    "schema": {
+                        "mode": "external",
+                        "name": s,
+                        "roles": {"owner": f"{s}_owner", "migrator": f"{s}_migrator"},
+                        "database_users": {
+                            f"{s}_ro": {"login": True, "access": "read"},
+                            f"{s}_rw": {"login": True, "access": "write"},
+                        },
+                        "scopes": dict(accounting.SCOPE_BINDINGS),
+                        "groups": {"readers": f"{s}_readers", "writers": f"{s}_writers"},
+                        "version_tables": {
+                            "structure": "alembic_version",
+                            "data": "alembic_version_data",
+                        },
+                    },
+                },
+                "settings": {"cursors": {"signing": "ephemeral"}},
+            },
+        }
+        path = tmp_path / f"{s}.yaml"
+        path.write_text(yaml.safe_dump(document))
+        return path
+
+    return written
+
+
+class Migrate(Protocol):
+    """Autogenerate and upgrade the first revision of ``packages``, then seed the invoices."""
+
+    async def __call__(self, *packages: str) -> MigratedSchema: ...
+
+
+@pytest.fixture
+def migrate(provision: Provision, accounting_config: AccountingConfig, tmp_path: Path) -> Migrate:
+    async def migrated(*packages: str) -> MigratedSchema:
+        database = await provision()
+        application = StoreSchema.from_config(str(accounting_config(database, *packages)))
+        trees = Trees(tmp_path, application)
+        config = trees.config(trees.structural, database.migrator)
+        await asyncio.to_thread(command.revision, config, "initial", autogenerate=True)
+        await asyncio.to_thread(command.upgrade, config, "head")
+        await database.superuser_user.execute(SEED.format(s=database.schema))
+        reviewed = make(ReviewedSchema, database=database, application=application)
+        return make(MigratedSchema, reviewed=reviewed, trees=trees)
+
+    return migrated
+
+
+@pytest.fixture
+async def books(migrate: Migrate) -> MigratedSchema:
+    """The accounting schema migrated to head and seeded."""
+    return await migrate()
+
+
+AsAgent = Callable[[str, Mapping[str, str]], Awaitable[set[Any]]]
+"""Run one statement as the write user under ``loom.scope.*`` settings; its first column."""
+
+
+@pytest.fixture
+def as_agent(books: MigratedSchema) -> AsAgent:
+    async def run(statement: str, scopes: Mapping[str, str]) -> set[Any]:
+        engine = create_async_engine(books.reviewed.database.write, poolclass=NullPool)
+        try:
+            async with engine.begin() as connection:
+                for name, value in scopes.items():
+                    await connection.execute(
+                        text("SELECT set_config(:name, :value, true)"),
+                        {"name": f"loom.scope.{name}", "value": value},
+                    )
+                return set((await connection.execute(text(statement))).scalars())
+        finally:
+            await engine.dispose()
+
+    return run
+
+
+@dataclass(frozen=True)
+class Api:
+    """One API process: the store's wiring serving every company through its one pool."""
+
+    store: Store
+
+    @property
+    def invoices(self) -> Any:
+        return self.store.notes
+
+    async def request(self, company: str | None, call: Callable[[], Awaitable[Any]]) -> Any:
+        """Run ``call`` as the north sales agent of ``company``; anonymous without one."""
+        if company is None:
+            return await call()
+        attributes = {"company": company, "subsidiary": "north", "department": "sales"}
+        identity = make(Identity, subject=f"agent@{company}", attributes=attributes)
+        with IdentityContext.as_transport_caller(identity):
+            return await call()
+
+
+class Serve(Protocol):
+    """Start the API over the seeded schema with a pool of ``pool_size`` connections."""
+
+    async def __call__(self, pool_size: int = ...) -> Api: ...
+
+
+@pytest.fixture
+async def serve(books: MigratedSchema, accounting_config: AccountingConfig) -> AsyncIterator[Serve]:
+    started: list[tuple[Store, Any]] = []
+
+    async def served(pool_size: int = 2) -> Api:
+        path = accounting_config(books.reviewed.database, pool_size=pool_size)
+        ctx = ConfigContext.from_dict(yaml.safe_load(path.read_text()))
+        store = Store.from_config(ctx, DEFAULT_STORE, accounting.Invoice, accounting.TaxRate)
+        await store.wiring.startup_checks()
+        lifespan = store.wiring.lifespan_init()
+        await lifespan.__aenter__()
+        started.append((store, lifespan))
+        return Api(store)
+
+    yield served
+    for store, lifespan in started:
+        await lifespan.__aexit__(None, None, None)
+        await store.manager.close()

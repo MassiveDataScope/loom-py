@@ -27,15 +27,22 @@ class RowScoped:
 
 @dataclass(frozen=True, slots=True)
 class ScopeColumn:
-    """One scoped column: which scope, which column, and how far it reaches."""
+    """One scoped column: which scope, which column, and how far it reaches.
+
+    ``boundary`` is set when the model names its boundary scope; ``None``
+    leaves the reach and ``elevable`` to decide.
+    """
 
     scope: str
     column: str
     on: Reach
     elevable: bool
+    boundary: bool | None = None
 
     @property
     def is_boundary(self) -> bool:
+        if self.boundary is not None:
+            return self.boundary
         return self.on == "both" and not self.elevable
 
 

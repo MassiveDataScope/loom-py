@@ -1,0 +1,143 @@
+"""What protects a store schema's tables, as the migrator calls it.
+
+:class:`~loom.stores.sqlalchemy.rls.schema_guard.SchemaGuard` calls the guard;
+:class:`~loom.stores.sqlalchemy.rls.owner_protection.OwnerProtection` runs
+plain SQL as the schema's owner on a store that declares no ``schema.guard``.
+:meth:`StoreSchema.protection <loom.stores.sqlalchemy.alembic.StoreSchema.protection>`
+picks one once.
+"""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from collections.abc import Collection, Mapping
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, ClassVar, Final, Self
+
+from sqlalchemy import Connection, text
+
+from loom.core.config import ConfigError
+from loom.stores.sqlalchemy.scoped_ddl import LANDING, LOCK_TIMEOUT, SCHEMA_LOCK
+
+if TYPE_CHECKING:
+    from loom.core.stores.database import DatabaseConfig
+    from loom.stores.sqlalchemy.alembic import StoreSchema
+    from loom.stores.sqlalchemy.rls.config import BootstrapConfig
+
+PRESENT_TABLES: Final = (
+    "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+    "WHERE n.nspname = :schema AND c.relkind IN ('r', 'p') "
+    "AND c.relname = ANY(CAST(:names AS text[]))"
+)
+_PRESENT_TABLES: Final = text(PRESENT_TABLES)
+_LANDING: Final = text(LANDING)
+_LOCK_TIMEOUT: Final = text(LOCK_TIMEOUT)
+_SCHEMA_LOCK: Final = text(SCHEMA_LOCK)
+
+
+@dataclass(frozen=True, slots=True)
+class SchemaProtection(ABC):
+    """The protection of ``store``'s schema for one run of the migrator.
+
+    ``refuses_filtered_rows`` makes every migration transaction fail on a
+    statement that row-level security would filter.
+    """
+
+    refuses_filtered_rows: ClassVar[bool] = False
+    store: StoreSchema
+    bootstrap: BootstrapConfig
+
+    @classmethod
+    def from_store(cls, store: StoreSchema, *, purpose: str) -> Self:
+        """The protection of ``store``, after validating every name its bootstrap declares.
+
+        ``purpose`` names the command in the refusal of a store with nothing to protect.
+
+        Raises:
+            ConfigError: When the store declares no scoped or audited table, or
+                a declared name is invalid, naming the store's section.
+        """
+        bootstrap = store.require_bootstrap(purpose)
+        cls._require_declared(bootstrap)
+        try:
+            return cls(store, bootstrap.validated())
+        except ValueError as exc:
+            raise ConfigError(f"{store.path}.schema: {exc}") from exc
+
+    @staticmethod
+    def _require_declared(bootstrap: BootstrapConfig) -> None:
+        """Refuse a declaration that lacks what this protection runs on: nothing here."""
+        del bootstrap
+
+    @property
+    def schema(self) -> str:
+        """The application schema that is protected."""
+        return self.bootstrap.schema
+
+    def present_tables(self, connection: Connection, names: Collection[str]) -> frozenset[str]:
+        """Those of ``names`` that are tables of the schema now."""
+        if not names:
+            return frozenset()
+        parameters = {"schema": self.schema, "names": sorted(names)}
+        rows = connection.execute(_PRESENT_TABLES, parameters)
+        return frozenset(str(row.relname) for row in rows)
+
+    def _take_schema_lock(self, connection: Connection, lock_timeout: str) -> None:
+        connection.execute(_LOCK_TIMEOUT, {"lock": lock_timeout})
+        connection.execute(_SCHEMA_LOCK, {"schema": self.schema})
+
+    def _landing(self, connection: Connection) -> tuple[str, str]:
+        """The connection's current user and schema."""
+        user, landed = connection.execute(_LANDING).one()
+        return user, landed
+
+    @abstractmethod
+    def require_migrator(self, connection: Connection) -> None:
+        """Refuse a connection that does not act as the owner inside the schema.
+
+        Raises:
+            ConfigError: Naming what the migrator found and what it needs.
+        """
+
+    @abstractmethod
+    def require_bypass(self, connection: Connection) -> None:
+        """Refuse a data run whose user may not read and write across boundaries.
+
+        Raises:
+            ConfigError: Naming what the data run needs.
+        """
+
+    @abstractmethod
+    def prepare_run(self, connection: Connection) -> None:
+        """Prepare the version tables before the first revision of a structural run."""
+
+    @abstractmethod
+    def close_revision(self, connection: Connection, *, is_recording: bool) -> None:
+        """Do the protection's work before a revision commits.
+
+        ``is_recording`` says the run changes the database and the store audits.
+        """
+
+    @abstractmethod
+    def close_run(self, connection: Connection) -> None:
+        """Do the protection's work after the last revision of a structural run."""
+
+    @abstractmethod
+    def operation_options(self) -> Mapping[str, Any]:
+        """The options ``context.configure`` adds for loom's operations."""
+
+    @abstractmethod
+    def create_tables(self, connection: Connection, lock_timeout: str) -> None:
+        """Create the store's tables as the migrator, each protected in the caller's transaction.
+
+        Raises:
+            ConfigError: As :meth:`require_migrator`.
+        """
+
+    @abstractmethod
+    async def require_matching_registry_at(self, database: DatabaseConfig) -> None:
+        """Refuse a record of protected tables that differs from the models, where one is kept.
+
+        Raises:
+            ConfigError: Naming the tables that differ.
+        """

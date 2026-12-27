@@ -49,6 +49,8 @@ from loom.stores.sqlalchemy.engine import StoreEngine
 from loom.stores.sqlalchemy.event import SqlalchemyEvent, SqlalchemyKey
 from loom.stores.sqlalchemy.integrity import sqlstate_of
 from loom.stores.sqlalchemy.rls.config import BootstrapConfig
+from loom.stores.sqlalchemy.rls.owner_protection import OwnerProtection
+from loom.stores.sqlalchemy.rls.protection import SchemaProtection
 from loom.stores.sqlalchemy.rls.provider import DeferredScopedSettings
 from loom.stores.sqlalchemy.rls.schema_guard import GUARD_SQLSTATE, GuardPurpose, SchemaGuard
 from loom.stores.sqlalchemy.rls.verify import Report, _StoreVerifier
@@ -56,6 +58,7 @@ from loom.stores.sqlalchemy.schema import SqlCompilation, configured_naming_conv
 from loom.stores.sqlalchemy.scoped_ddl import (
     DEFAULT_LOCK_TIMEOUT,
     SCHEMA_KEY,
+    GuardProtection,
     check_dialect,
     validate_timeout,
 )
@@ -85,8 +88,9 @@ class StoreSchema:
     """One store schema: its models compiled into their own metadata and its declarations.
 
     Attributes:
-        bootstrap: The guard's declaration; set when the store declares scoped
-            or audited tables, which need the guard, else ``None``.
+        bootstrap: The protection's declaration; set when the store declares
+            scoped or audited tables, else ``None``. Without ``schema.guard``
+            the schema's owner protects the tables with plain SQL.
         store: The store whose models and declarations these are.
     """
 
@@ -171,12 +175,18 @@ class StoreSchema:
         metadata = MetaData(
             naming_convention=configured_naming_convention(schema.naming_convention, path=path)
         )
-        if (name := schema.validated_name(path)) is not None:
+        if (name := schema.validated_name(path)) is not None and schema.guard is not None:
             metadata.info[SCHEMA_KEY] = name
         compilation = SqlCompilation.for_metadata(metadata)
         compilation.compile_all(*models, store=store)
         scoped = compilation.scoped
         audited = dict(compilation.audited)
+        if schema.guard is not None:
+            SchemaGuard.require_expressible(scoped, path=path)
+        elif scoped or audited:
+            OwnerProtection.require_supported(
+                scoped, audited.values(), schema.database_users, path=path
+            )
         return cls(
             models=tuple(models),
             metadata=metadata,
@@ -269,6 +279,31 @@ class StoreSchema:
             raise ConfigError(f"{purpose} need scoped or audited tables; {self.path} declares none")
         return self.bootstrap
 
+    @property
+    def is_protected_by_owner(self) -> bool:
+        """Whether the store protects tables and declares no ``schema.guard``."""
+        return self.bootstrap is not None and not self.bootstrap.is_guarded
+
+    def protection(self, *, purpose: GuardPurpose) -> SchemaProtection:
+        """What protects this store's tables: its guard, or the owner's plain SQL.
+
+        Raises:
+            ConfigError: When the store declares no scoped or audited table, or
+                a declared name is invalid.
+        """
+        if self.require_bootstrap(purpose).is_guarded:
+            return SchemaGuard.from_store(self, purpose=purpose)
+        return OwnerProtection.from_store(self, purpose=purpose)
+
+    def unscoped_grants(self) -> Mapping[str, tuple[list[str], list[str]]]:
+        """The readers' and writers' privileges of each unscoped table that declares any."""
+        declarations = (ModelDeclaration(model) for model in self.models)
+        return {
+            declared.table_name: GuardProtection.group_privilege_names(declared.privileges)
+            for declared in declarations
+            if not declared.is_row_scoped and declared.privileges
+        }
+
     def require_partitioned(self, model: type | str) -> ScopedTable:
         """The range-partitioned scoped table of ``model``, a model class or its table name.
 
@@ -287,6 +322,8 @@ class StoreSchema:
     def check(self, config: Config) -> None:
         """Fail when the models, the database or the guard registry disagree.
 
+        A store without a guard keeps no registry, so none is compared.
+
         Tables and columns are compared by Alembic's autogenerate on this schema,
         which replaces any schema *config* records; the registry is compared against the
         application's scoped tables. Partitions are in neither:
@@ -295,12 +332,12 @@ class StoreSchema:
         table is not registry drift. Policy and privilege drift belong to
         :meth:`verify`. Call it from a thread without a running loop.
 
-        The guard is built before anything is written on *config*.
+        The protection is built before anything is written on *config*.
 
         Raises:
             ConfigError: Naming the first drift found.
         """
-        guard = SchemaGuard.from_store(self, purpose=GuardPurpose.MIGRATIONS)
+        protection = self.protection(purpose=GuardPurpose.MIGRATIONS)
         config.attributes[AlembicAttribute.STORE_SCHEMA] = self
         config.attributes[AlembicAttribute.READ_ONLY] = True
         try:
@@ -311,7 +348,7 @@ class StoreSchema:
             if sqlstate_of(exc) != GUARD_SQLSTATE:
                 raise
             raise ConfigError(f"guard assertion failed: {exc.orig}") from exc
-        asyncio.run(guard.require_matching_registry_at(self.migration_database(config)))
+        asyncio.run(protection.require_matching_registry_at(self.migration_database(config)))
 
     async def verify(self, url: str) -> Report:
         """Compare the database with this schema's declaration.
@@ -334,7 +371,10 @@ class StoreSchema:
         On a store with a guard, :meth:`SchemaGuard.create_tables
         <loom.stores.sqlalchemy.rls.schema_guard.SchemaGuard.create_tables>` takes
         the schema's lock, checks the migrator, creates and protects every table
-        and reconciles the audited ones, in one transaction.
+        and reconciles the audited ones, in one transaction. Without a guard,
+        :meth:`OwnerProtection.create_tables
+        <loom.stores.sqlalchemy.rls.owner_protection.OwnerProtection.create_tables>`
+        protects the tables this call creates and reviews the schema.
 
         Raises:
             ConfigError: When *migrator_url* does not fit the store section, scoped tables
@@ -357,5 +397,5 @@ class StoreSchema:
             if self.bootstrap is None:
                 await connection.run_sync(self.metadata.create_all)
             else:
-                guard = SchemaGuard.from_store(self, purpose=GuardPurpose.CREATE_SCHEMA)
-                await connection.run_sync(guard.create_tables, lock_timeout)
+                protection = self.protection(purpose=GuardPurpose.CREATE_SCHEMA)
+                await connection.run_sync(protection.create_tables, lock_timeout)
