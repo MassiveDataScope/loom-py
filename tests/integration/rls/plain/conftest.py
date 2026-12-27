@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import datetime as dt
 import re
 import secrets
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
@@ -18,18 +19,21 @@ from alembic.config import Config
 from alembic.script import ScriptDirectory
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from loom.core.config import ConfigContext
 from loom.core.identity import Identity, IdentityContext
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.stores.sqlalchemy.alembic import StoreSchema
+from loom.stores.sqlalchemy.rls import PartitionRun
 from loom.testing import make
 from tests.integration.rls.apps import (
     accounting,
     accounting_drafts,
     linked_drafts,
+    payments,
+    payments_by_department,
     sealed_payouts,
     tickets_company,
     tickets_open,
@@ -50,10 +54,19 @@ APP = accounting.__name__
 DRAFTS = accounting_drafts.__name__
 LINKED_DRAFTS = linked_drafts.__name__
 SEALED_PAYOUTS = sealed_payouts.__name__
+PAYMENTS = payments.__name__
+PAYMENTS_BY_DEPARTMENT = payments_by_department.__name__
 TICKETS_OPEN = tickets_open.__name__
 TICKETS_PLAIN = tickets_plain.__name__
 TICKETS_TEAM = tickets_team.__name__
 TICKETS_COMPANY = tickets_company.__name__
+PAYMENT_SEED = (
+    "INSERT INTO {s}.payments (company, paid_on, id, department) VALUES "
+    "('acme', '2026-01-10', 1, 'sales'), ('acme', '2026-02-10', 2, 'support'), "
+    "('globex', '2026-01-10', 3, 'sales')"
+)
+JANUARY = dt.date(2026, 1, 1)
+MARCH = dt.date(2026, 3, 1)
 _COMPANIES = text("SELECT company || ':' || id FROM invoices ORDER BY 1")
 SEED = (
     "INSERT INTO {s}.invoices (company, subsidiary, department, id, status, total, iban) VALUES "
@@ -397,3 +410,64 @@ async def serve(books: MigratedSchema, accounting_config: AccountingConfig) -> A
     for store, lifespan in started:
         await lifespan.__aexit__(None, None, None)
         await store.manager.close()
+
+
+class SeedMonths(Protocol):
+    """Create January's and February's partitions of the payments and seed them."""
+
+    async def __call__(self, database: ScopedDatabase, application: StoreSchema) -> None: ...
+
+
+@pytest.fixture
+def seed_months() -> SeedMonths:
+    async def seeded(database: ScopedDatabase, application: StoreSchema) -> None:
+        await PartitionRun.ensure_range_partitions(
+            database.migrator, application, payments.Payment, JANUARY, MARCH
+        )
+        await database.superuser_user.execute(PAYMENT_SEED.format(s=database.schema))
+
+    return seeded
+
+
+@pytest.fixture
+async def ledger(migrate: Migrate, seed_months: SeedMonths) -> MigratedSchema:
+    """The accounting schema with payments, migrated to head, two months seeded."""
+    books = await migrate(APP, PAYMENTS)
+    await seed_months(books.reviewed.database, books.reviewed.application)
+    return books
+
+
+@pytest.fixture
+def as_clerk(ledger: MigratedSchema, agent_of: AgentOf) -> AsAgent:
+    return agent_of(ledger)
+
+
+@pytest.fixture
+async def created_ledger(
+    provision: Provision, accounting_config: AccountingConfig, seed_months: SeedMonths
+) -> ReviewedSchema:
+    """Payments created by ``create_tables`` for a ``read_all`` user, two months seeded."""
+    database = await provision()
+    path = accounting_config(database, APP, PAYMENTS, users={"nightly": "read_all"})
+    application = StoreSchema.from_config(str(path))
+    await application.create_tables(database.migrator)
+    await seed_months(database, application)
+    return make(ReviewedSchema, database=database, application=application)
+
+
+@pytest.fixture
+async def granted_by_hand(ledger: MigratedSchema) -> None:
+    """The writers hold ``SELECT`` and ``INSERT`` on January's partition, granted by hand."""
+    database = ledger.reviewed.database
+    await database.superuser_user.execute(
+        f"GRANT SELECT, INSERT ON {database.schema}.payments_p202601 TO {database.schema}_writers"
+    )
+
+
+@pytest.fixture
+async def migrator_connection(ledger: MigratedSchema) -> AsyncIterator[AsyncConnection]:
+    """An open connection of the migrator, with no transaction begun."""
+    engine = create_async_engine(ledger.reviewed.database.migrator, poolclass=NullPool)
+    async with engine.connect() as connection:
+        yield connection
+    await engine.dispose()

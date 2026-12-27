@@ -1,12 +1,13 @@
-"""Create and retire the partitions of a range-partitioned scoped table, through the guard.
+"""Create and retire the partitions of a range-partitioned scoped table.
 
 Partitions are created ahead of time by the migrator, never by the
-application: the guard creates each one, registers it and protects it with
-its parent's scopes and privileges in the caller's transaction, and refuses
-anyone who is not the schema's owner. Retention detaches a partition after
-unprotecting it and may drop it. Names and bounds are derived by
+application, in the caller's transaction, and anyone who is not the schema's
+owner is refused. With a guard, it creates each one, registers it and protects
+it with its parent's scopes and privileges. Without one, each partition is
+closed and rows are reached through the parent. Retention detaches a partition
+after unprotecting it and may drop it. Names and bounds are derived by
 :meth:`~loom.core.model.partition.PartitionRange.from_date_range` and travel as bound
-parameters; the guard quotes them.
+parameters; Postgres quotes them.
 """
 
 from __future__ import annotations
@@ -22,9 +23,9 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from loom.core.config import ConfigError
 from loom.core.model.partition import PartitionInterval, PartitionRange
 from loom.stores.sqlalchemy.engine import StoreEngine
-from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS
-from loom.stores.sqlalchemy.rls.schema_guard import GuardPurpose, SchemaGuard
-from loom.stores.sqlalchemy.scoped_ddl import DEFAULT_LOCK_TIMEOUT, GuardTable, validate_timeout
+from loom.stores.sqlalchemy.rls.protection import SchemaProtection
+from loom.stores.sqlalchemy.rls.schema_guard import GuardPurpose
+from loom.stores.sqlalchemy.scoped_ddl import DEFAULT_LOCK_TIMEOUT, validate_timeout
 
 if TYPE_CHECKING:
     from loom.stores.sqlalchemy.alembic import StoreSchema
@@ -32,13 +33,13 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True, slots=True)
 class PartitionRun:
-    """One partition command on ``table``: the migrator's checks, the schema lock, the guard call.
+    """One partition command on ``table``, run by what protects the store's schema.
 
     The whole command runs synchronously in one transaction, entered once
     through ``AsyncConnection.run_sync``.
     """
 
-    guard: SchemaGuard
+    protection: SchemaProtection
     table: str
     lock_timeout: str
 
@@ -58,8 +59,9 @@ class PartitionRun:
 
         ``target`` is the migrator's URL, connected with the store's driver
         arguments and run in its own transaction, or an open connection of the
-        migrator, run inside the caller's transaction. Each partition is created,
-        registered and protected by the guard in that transaction.
+        migrator, run inside the caller's transaction. Each partition is created in
+        that transaction: protected by the guard, or closed on a store without
+        one, where the ``read_all`` and ``write_all`` grants are set too.
 
         Returns:
             The names of the partitions created, in order.
@@ -68,16 +70,17 @@ class PartitionRun:
             ConfigError: When ``model`` is not a range-partitioned scoped table of
                 the application, a name the store declares is invalid, ``target`` is
                 a URL the store section does not fit, the connection does not act as
-                the schema's owner inside it, the guard predates partition support
-                (or the audit log, when the store audits), or one of its event
-                triggers is missing or misconfigured.
+                the schema's owner inside it, or, with a guard, the guard predates
+                partition support (or the audit log, when the store audits), or one
+                of its event triggers is missing or misconfigured.
             ValueError: When ``interval`` is unknown or a partition name is too long.
         """
         scoped = schema.require_partitioned(model)
         partitions = PartitionRange.from_date_range(scoped.name, start, end, interval)
         run = cls.from_store(schema, scoped.name, lock_timeout)
         return await run.on(
-            target, lambda connection, table: table.create_partitions(connection, partitions)
+            target,
+            lambda connection: run.protection.create_partitions(connection, run.table, partitions),
         )
 
     @classmethod
@@ -95,10 +98,10 @@ class PartitionRun:
     ) -> tuple[str, ...]:
         """Detach, and with ``drop`` drop, the partitions of ``model`` covering ``[start, end)``.
 
-        Each partition is unprotected and detached by the guard; a partition that
-        no longer exists is skipped. A detached table keeps its rows without
-        row-level security and without group grants; only the owner and the
-        bypass users reach it.
+        Each partition is unprotected and detached; a partition that no longer
+        exists is skipped. A detached table keeps its rows without row-level
+        security and without group grants; only the owner and the users that
+        reach every row (``bypass``, or ``read_all`` and ``write_all``) reach it.
 
         Returns:
             The names of the partitions detached, in order.
@@ -111,7 +114,10 @@ class PartitionRun:
         names = [p.name for p in PartitionRange.from_date_range(scoped.name, start, end, interval)]
         run = cls.from_store(schema, scoped.name, lock_timeout)
         return await run.on(
-            target, lambda connection, table: table.detach_partitions(connection, names, drop=drop)
+            target,
+            lambda connection: run.protection.detach_partitions(
+                connection, run.table, names, drop=drop
+            ),
         )
 
     @classmethod
@@ -122,49 +128,38 @@ class PartitionRun:
             ConfigError: When the store has no bootstrap, a name it declares is
                 invalid, or ``lock_timeout`` is not a Postgres duration.
         """
-        guard = SchemaGuard.from_store(store, purpose=GuardPurpose.PARTITIONS)
+        protection = store.protection(purpose=GuardPurpose.PARTITIONS)
         try:
             validate_timeout(lock_timeout)
         except ValueError as exc:
             raise ConfigError(f"partitions: {exc}") from exc
-        return cls(guard, table, lock_timeout)
+        return cls(protection, table, lock_timeout)
 
     async def on(
         self,
         target: str | AsyncConnection,
-        call: Callable[[Connection, GuardTable], tuple[str, ...]],
+        change: Callable[[Connection], tuple[str, ...]],
     ) -> tuple[str, ...]:
-        """Make ``call`` in the caller's transaction, or in one of its own at the URL ``target``.
+        """Make ``change`` in the caller's transaction, or in one of its own at the URL ``target``.
 
         Raises:
             ConfigError: When ``target`` is a URL the store section does not
-                fit, or the connection is not the migrator on a guard that
-                supports partitions.
+                fit, or the protection does not admit the connection.
         """
         if isinstance(target, AsyncConnection):
-            return await target.run_sync(self._in_callers_transaction, call)
-        database = self.guard.store.database_at(target, source="target")
+            return await target.run_sync(self._change, change, is_own_transaction=False)
+        database = self.protection.store.database_at(target, source="target")
         async with StoreEngine(database).connect() as connection, connection.begin():
-            return await connection.run_sync(self._in_own_transaction, call)
+            return await connection.run_sync(self._change, change, is_own_transaction=True)
 
-    def _in_callers_transaction(
-        self, connection: Connection, call: Callable[[Connection, GuardTable], tuple[str, ...]]
+    def _change(
+        self,
+        connection: Connection,
+        change: Callable[[Connection], tuple[str, ...]],
+        *,
+        is_own_transaction: bool,
     ) -> tuple[str, ...]:
-        self._admit(connection)
-        path = self.guard.path
-        with path.guard_first(connection):
-            return call(connection, path.table(self.table))
-
-    def _in_own_transaction(
-        self, connection: Connection, call: Callable[[Connection, GuardTable], tuple[str, ...]]
-    ) -> tuple[str, ...]:
-        self._admit(connection)
-        path = self.guard.path
-        path.put_guard_first(connection)
-        changed = call(connection, path.table(self.table))
-        path.assert_schema(connection)
-        return changed
-
-    def _admit(self, connection: Connection) -> None:
-        """Take the schema lock and admit the migrator on a guard that manages partitions."""
-        self.guard.admit(connection, self.lock_timeout, minimum=GUARD_REVISIONS.partition_revision)
+        with self.protection.partition_change(
+            connection, self.lock_timeout, is_own_transaction=is_own_transaction
+        ):
+            return change(connection)

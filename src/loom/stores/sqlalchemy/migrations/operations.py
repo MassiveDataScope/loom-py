@@ -1,4 +1,4 @@
-"""Alembic operations for the guard, so generated revisions carry calls and never SQL.
+"""Alembic operations for protected tables, so generated revisions carry calls and never SQL.
 
 A revision reads ``op.protect_scoped_table("notes", scopes, privileges)``; the
 implementation executes a constant statement with bound parameters. The
@@ -261,8 +261,8 @@ class GrantTableOp(GuardOperation):
 class EnsureRangePartitionsOp(GuardOperation):
     """Create the missing partitions of a range-partitioned scoped table covering ``[start, end)``.
 
-    The guard creates, registers and protects each partition in the
-    revision's transaction; one that already exists is left alone.
+    Each is created in the revision's transaction, protected by the guard or,
+    without one, closed; one that already exists is left alone.
     """
 
     minimum_revision = GUARD_REVISIONS.partition_revision
@@ -310,8 +310,14 @@ class EnsureRangePartitionsOp(GuardOperation):
 
     def call_guard(self, connection: SyncExecutor, path: GuardSearchPath) -> None:
         """Create the partitions covering the range."""
-        partitions = PartitionRange.from_date_range(self.table, self.start, self.end, self.interval)
-        path.table(self.table).create_partitions(connection, partitions)
+        path.table(self.table).create_partitions(connection, self._partitions())
+
+    def run_as_owner(self, connection: SyncExecutor, owner: OwnerProtection) -> None:
+        """Create the partitions covering the range, each closed."""
+        owner.create_partitions(connection, self.table, self._partitions())
+
+    def _partitions(self) -> tuple[PartitionRange, ...]:
+        return PartitionRange.from_date_range(self.table, self.start, self.end, self.interval)
 
 
 @Operations.register_operation("detach_range_partitions")
@@ -363,9 +369,15 @@ class DetachRangePartitionsOp(GuardOperation):
 
     def call_guard(self, connection: SyncExecutor, path: GuardSearchPath) -> None:
         """Detach, and with ``drop`` drop, the partitions covering the range."""
+        path.table(self.table).detach_partitions(connection, self._names(), drop=self.drop)
+
+    def run_as_owner(self, connection: SyncExecutor, owner: OwnerProtection) -> None:
+        """Detach, and with ``drop`` drop, the partitions covering the range."""
+        owner.detach_partitions(connection, self.table, self._names(), drop=self.drop)
+
+    def _names(self) -> list[str]:
         partitions = PartitionRange.from_date_range(self.table, self.start, self.end, self.interval)
-        names = [partition.name for partition in partitions]
-        path.table(self.table).detach_partitions(connection, names, drop=self.drop)
+        return [partition.name for partition in partitions]
 
 
 @Operations.register_operation("drop_partitions")
@@ -392,6 +404,10 @@ class DropPartitionsOp(GuardOperation):
         """Detach and drop every partition the table has now."""
         table = path.table(self.table)
         table.detach_partitions(connection, table.partition_names(connection), drop=True)
+
+    def run_as_owner(self, connection: SyncExecutor, owner: OwnerProtection) -> None:
+        """Detach and drop every partition the table has now."""
+        owner.drop_partitions(connection, self.table)
 
 
 class HandWrittenProtectOp(MigrateOperation):

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import operator
 from collections import defaultdict
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Final
 
@@ -70,6 +70,7 @@ _RELATION_ACL: Final = text(RELATION_ACL)
 _COLUMN_ACL: Final = text(COLUMN_ACL)
 _SERIALS: Final = text(SERIALS)
 _FOREIGN_KEYS: Final = text(FOREIGN_KEYS)
+_GROUP_PRIVILEGES: Final = "group.privileges"
 
 
 @dataclass(frozen=True, slots=True)
@@ -202,8 +203,23 @@ class SchemaPrivileges:
             for group, wanted in expected.items():
                 actual = self.acl.get(table.name, {}).get(group, set())
                 if actual != wanted:
-                    findings.append(diff(table.name, "group.privileges", group, wanted, actual))
+                    findings.append(diff(table.name, _GROUP_PRIVILEGES, group, wanted, actual))
         return findings
+
+    def closed_findings(self, relations: Collection[str]) -> list[Finding]:
+        """Report what the groups or ``PUBLIC`` hold on tables that grant them nothing."""
+        names = self.bootstrap.names
+        holders = (
+            (names.readers, _GROUP_PRIVILEGES),
+            (names.writers, _GROUP_PRIVILEGES),
+            ("PUBLIC", "grant.undeclared"),
+        )
+        return [
+            diff(relname, check, grantee, set(), held)
+            for relname in sorted(relations)
+            for grantee, check in holders
+            if (held := self.acl.get(relname, {}).get(grantee, set()))
+        ]
 
     def undeclared_findings(self, scoped: ScopedTables) -> list[Finding]:
         """Report the grants on scoped tables that no declaration allows.

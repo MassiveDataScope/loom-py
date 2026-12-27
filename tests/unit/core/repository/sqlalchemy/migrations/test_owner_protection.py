@@ -17,8 +17,6 @@ from loom.core.model.types import DateTime, Text
 from loom.core.stores.database import SchemaUser
 from loom.stores.sqlalchemy.alembic import StoreSchema
 from loom.stores.sqlalchemy.migrations.operations import (
-    DropPartitionsOp,
-    GuardOperation,
     OpenHatchOp,
     ProtectScopedTableOp,
     UnprotectScopedTableOp,
@@ -118,19 +116,12 @@ class TestRevisionsWithoutAGuard:
 
 
 class TestRefusals:
-    @pytest.mark.parametrize(
-        "operation",
-        [OpenHatchOp(), DropPartitionsOp("notes")],
-        ids=["hatch", "partitions"],
-    )
-    def test_a_guard_only_operation_is_refused(
-        self, owner_hook_store: StoreSchema, operation: GuardOperation
-    ) -> None:
+    def test_a_guard_only_operation_is_refused(self, owner_hook_store: StoreSchema) -> None:
         owner = OwnerProtection.from_store(owner_hook_store, purpose=GuardPurpose.MIGRATIONS)
         operations = _Operations({OWNER_OPTION: owner})
 
         with pytest.raises(ConfigError, match=r"needs schema\.guard"):
-            operation.run(operations)
+            OpenHatchOp().run(operations)
 
     def test_what_needs_a_guard_is_named_in_one_refusal(self) -> None:
         metadata = MetaData()
@@ -151,7 +142,7 @@ class TestRefusals:
         message = str(refusal.value)
         assert message.startswith("stores.default declares no schema.guard")
         assert '"read_all" or "write_all"' in message
-        for named in ("(entries)", "(visits)", "(editor)", "(app_ops)"):
+        for named in ("(entries)", "(editor)", "(app_ops)"):
             assert named in message
 
     def test_a_guard_refuses_a_named_boundary_next_to_an_unnarrowed_scope(self) -> None:
