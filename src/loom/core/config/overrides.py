@@ -85,6 +85,7 @@ _PROTECTED: Final = (
     (_ALLOWLIST_SECTION,),
     ("checks",),
     ("stores", "settings", "cursors"),
+    ("stores", "settings", "encryption"),
     ("aws",),
     ("sqs", "queues"),
     (ConfigSection.SERVICES, "*", "trigger"),
@@ -100,12 +101,13 @@ _PROTECTED: Final = (
 
 ``config`` and ``checks`` are read as written, so the files cannot route them to
 the environment any other way. ``stores.settings.cursors`` decides whether, and with
-which key, cursor tokens are signed, ``aws`` and ``sqs.queues`` where AWS calls
-and jobs go, a service's ``trigger`` what invokes it, which job runs and as
-whom, its ``stores`` and ``secrets`` what it is given access to, ``secrets`` where
-each secret is kept, ``services.defaults.lambda.handler``
-the code every service runs and ``app.packages``, ``app.entry_points`` and
-``app.agents`` the code it loads: no per-deploy variable may change them."""
+which key, cursor tokens are signed, ``stores.settings.encryption`` which keys seal
+encrypted fields, ``aws`` and ``sqs.queues`` where AWS calls and jobs go, a
+service's ``trigger`` what invokes it, which job runs and as whom, its ``stores``
+and ``secrets`` what it is given access to, ``secrets`` where each secret is kept,
+``services.defaults.lambda.handler`` the code every service runs and
+``app.packages``, ``app.entry_points`` and ``app.agents`` the code it loads: no
+per-deploy variable may change them."""
 
 OVERRIDABLE: Final = (
     "app.entry",
@@ -360,7 +362,8 @@ class _Allowlist:
         if levels[0] == "*" or opens_protected:
             raise ConfigError(
                 f"{_ALLOWLIST_KEY} entry {entry!r} opens a key no override may set: '*' as the "
-                "first level, checks, config, stores.settings.cursors, aws, sqs.queues, "
+                "first level, checks, config, stores.settings.cursors, "
+                "stores.settings.encryption, aws, sqs.queues, "
                 "services.*.trigger, services.*.stores, services.defaults.lambda.handler or "
                 "app.packages"
             )

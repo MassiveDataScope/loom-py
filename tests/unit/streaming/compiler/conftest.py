@@ -2,12 +2,21 @@
 
 from __future__ import annotations
 
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 
 import pytest
 
 from loom.core.config import ConfigContext
-from loom.streaming import IntoTable, TableEngine
+from loom.streaming import (
+    FromTopic,
+    IntoSink,
+    IntoTable,
+    Process,
+    Router,
+    StreamFlow,
+    TableEngine,
+    msg,
+)
 from loom.streaming.nodes._table.config import TableSinkConfigs
 from tests.helpers.persistence import catalog_of
 
@@ -70,3 +79,22 @@ def delta_writes(monkeypatch: pytest.MonkeyPatch) -> DeltaWrites:
     writes = DeltaWrites()
     monkeypatch.setattr(delta, "write_deltalake", writes)
     return writes
+
+
+class FlowWriting(Protocol):
+    def __call__(self, *sinks: IntoSink[Any]) -> StreamFlow[Any, Any]: ...
+
+
+@pytest.fixture
+def flow_writing() -> FlowWriting:
+    """A flow routing its orders to *sinks*, one route each."""
+
+    def build(*sinks: IntoSink[Any]) -> StreamFlow[Any, Any]:
+        routes = {str(index): Process(cast(Any, sink)) for index, sink in enumerate(sinks)}
+        return StreamFlow(
+            name="writes",
+            source=FromTopic("in", payload=Order),
+            process=Process(Router.by(msg.payload.order_id, routes=routes)),
+        )
+
+    return build

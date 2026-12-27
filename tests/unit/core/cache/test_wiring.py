@@ -16,7 +16,7 @@ from loom.core.cache.calls import AsyncCallable, _ConfiguredCalls, _Unconfigured
 from loom.core.cache.event import CacheEvent, CacheKey
 from loom.core.cache.keys import call_key
 from loom.core.cache.wiring import CacheGateways, CacheRegistration
-from loom.core.config import ConfigContext
+from loom.core.config import ConfigContext, ConfigError
 from loom.core.di.container import LoomContainer, ResolutionError
 from loom.core.errors import InvalidType
 from loom.core.stores.repository import RepositoryDecorator
@@ -27,10 +27,18 @@ from tests.helpers.loggers import CapturedLog
 
 from ._doubles import (
     AcmeCacheWidget,
+    AcmeVaultCustomer,
+    AcmeVaultInvoice,
+    AcmeVaultReceipt,
+    AcmeVaultRegion,
+    AcmeVaultStatement,
+    CachedRowsRepository,
     CachedWidgetRepository,
     CodeWidget,
+    PagedCustomerRepository,
     PlainCodeWidgetRepository,
     ReadOnlyWidgetRepository,
+    RowsRepository,
     SpyBuilder,
     WidgetUpdate,
     enlisted_write,
@@ -387,3 +395,76 @@ class TestTheBinderReportsAnAbandonedLoad:
         return [
             record for record in caplog.records if CacheEvent.LOAD_ABANDONED in record.getMessage()
         ]
+
+
+class TestEncryptedReach:
+    @pytest.mark.parametrize(
+        ("repository_type", "model", "reached"),
+        [
+            pytest.param(
+                CachedRowsRepository,
+                AcmeVaultCustomer,
+                "AcmeVaultCustomer.iban through its model",
+                id="own-model",
+            ),
+            pytest.param(
+                CachedRowsRepository,
+                AcmeVaultInvoice,
+                "AcmeVaultCustomer.iban through relation 'customer'",
+                id="to-one-relation-of-another-profile",
+            ),
+            pytest.param(
+                CachedRowsRepository,
+                AcmeVaultRegion,
+                "AcmeVaultCustomer.iban through relation 'customers'",
+                id="to-many-relation",
+            ),
+            pytest.param(
+                CachedRowsRepository,
+                AcmeVaultStatement,
+                "AcmeVaultCustomer.iban through projection 'accounts'",
+                id="joined-columns",
+            ),
+            pytest.param(
+                PagedCustomerRepository,
+                AcmeCacheWidget,
+                "AcmeVaultCustomer.iban through the return type of overdue",
+                id="query-returns-a-struct-holding-it",
+            ),
+        ],
+    )
+    @pytest.mark.parametrize("repository_decorator", ["enabled"], indirect=True)
+    def test_a_cached_repository_reaching_an_encrypted_column_is_refused(
+        self,
+        repository_decorator: RepositoryDecorator,
+        repository_type: type[RowsRepository],
+        model: type,
+        reached: str,
+    ) -> None:
+        repository = repository_type(model)
+
+        with pytest.raises(
+            ConfigError, match=f"{repository_type.__name__} cannot be cached.*{reached}"
+        ):
+            repository_decorator(repository)
+
+    @pytest.mark.parametrize("repository_decorator", ["disabled", "by-hand"], indirect=True)
+    def test_every_entry_point_refuses_it(self, repository_decorator: RepositoryDecorator) -> None:
+        with pytest.raises(ConfigError, match="AcmeVaultCustomer.iban through its model"):
+            repository_decorator(CachedRowsRepository(AcmeVaultCustomer))
+
+    @pytest.mark.parametrize(
+        ("repository_type", "model"),
+        [
+            pytest.param(RowsRepository, AcmeVaultCustomer, id="uncached-encrypted-model"),
+            pytest.param(CachedRowsRepository, AcmeCacheWidget, id="cached-plain-model"),
+            pytest.param(CachedRowsRepository, AcmeVaultReceipt, id="joined-plain-columns"),
+        ],
+    )
+    def test_a_repository_reaching_no_encrypted_column_into_the_cache_is_accepted(
+        self,
+        repository_decorator: RepositoryDecorator,
+        repository_type: type[RowsRepository],
+        model: type,
+    ) -> None:
+        assert repository_decorator(repository_type(model)).model is model

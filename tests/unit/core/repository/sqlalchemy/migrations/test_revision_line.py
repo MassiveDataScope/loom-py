@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import pytest
+from sqlalchemy import String
 
+from loom.stores.sqlalchemy.encrypted import EncryptedText
 from loom.stores.sqlalchemy.migrations import RevisionKind, RevisionLine
+from loom.stores.sqlalchemy.migrations.revision_line import StructureLine
 from loom.stores.sqlalchemy.rls import SchemaNames
 from tests.unit.core.repository.sqlalchemy.migrations.conftest import SCHEMA, StoreBuilder
 
@@ -58,3 +61,18 @@ class TestIncludeObject:
         included: bool,
     ) -> None:
         assert line.include_object(None, name, type_, reflected, compare_to) is included
+
+
+class TestRenderItem:
+    @pytest.mark.parametrize(
+        ("column_type", "written"),
+        [
+            (EncryptedText(table="accounts", column="iban", cipher=None), "sa.LargeBinary()"),
+            (String(), False),
+        ],
+        ids=["encrypted", "ordinary"],
+    )
+    def test_a_revision_names_no_type_of_loom(
+        self, structure_line: StructureLine, column_type: object, written: str | bool
+    ) -> None:
+        assert structure_line.render_item("type", column_type, None) == written

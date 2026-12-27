@@ -71,7 +71,7 @@ class ClassAnnotations:
                     self.hints = annotationlib.call_annotate_function(
                         annotate, annotationlib.Format.VALUE
                     )
-                except (NameError, AttributeError, TypeError, SyntaxError):
+                except UNRESOLVED_ANNOTATION_ERRORS:
                     self.hints = annotationlib.call_annotate_function(
                         annotate, annotationlib.Format.STRING
                     )
@@ -458,6 +458,10 @@ class Annotation:
         if len(args) != 1 or not isinstance(args[0], type):
             return None
         return args[0]
+
+
+UNRESOLVED_ANNOTATION_ERRORS: Final = (NameError, AttributeError, TypeError, SyntaxError)
+"""What resolving the annotations of a class raises when one cannot be resolved."""
 
 
 @dataclass(frozen=True, slots=True)

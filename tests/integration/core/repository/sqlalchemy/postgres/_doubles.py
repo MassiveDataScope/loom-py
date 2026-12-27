@@ -5,9 +5,10 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Mapping
 from contextvars import ContextVar
+from dataclasses import dataclass
 from datetime import date, datetime, time
 from enum import Enum
-from typing import Annotated, Any
+from typing import Annotated, Any, cast
 from uuid import UUID
 
 from sqlalchemy import text
@@ -24,18 +25,25 @@ from loom.core.model import (
     ColumnField,
     ColumnType,
     DateTime,
+    EncryptedField,
     Postgres,
+    ProjectionField,
     Real,
     ServerDefault,
     String,
 )
+from loom.core.model.enums import Cardinality
+from loom.core.model.relation import RelationField
+from loom.core.projection.loaders import JoinFieldsLoader
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.repository.mutation import MutationEvent
+from loom.core.stores.repository.query import PageParams
 from loom.core.stores.uow.coordinator import OrderedCommits
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.stores.sqlalchemy.transactional import transactional
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWorkFactory
+from loom.testing import make
 
 
 class AcmeBulkSku(BaseModel):
@@ -351,3 +359,73 @@ class TransactionTrace:
 
     def rolled_back(self, connection: object) -> None:
         self.trace.append("rollback")
+
+
+FIRST_IBAN = "ES9121000418450200051332"
+SECOND_IBAN = "DE89370400440532013000"
+
+
+class VaultCustomer(BaseModel):
+    __tablename__ = "loom_it_vault_customers"
+
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    tax_id: str = EncryptedField()
+
+
+class VaultInvoice(BaseModel):
+    __tablename__ = "loom_it_vault_invoices"
+
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    customer_id: int | None = ColumnField(foreign_key="loom_it_vault_customers.id", default=None)
+    number: str | None = ColumnField(String(20), unique=True, default=None)
+    iban: str = EncryptedField()
+    notes: str | None = EncryptedField(default=None)
+    customer: VaultCustomer | None = RelationField(
+        foreign_key="loom_it_vault_customers.id", cardinality=Cardinality.MANY_TO_ONE
+    )
+    customer_tax_ids: list[dict[str, Any]] = ProjectionField(
+        loader=JoinFieldsLoader(model=VaultCustomer, value_columns=("tax_id",)),
+        profiles=("with_tax_ids",),
+        default=[],
+    )
+
+
+@dataclass(frozen=True)
+class Vault:
+    """A running application serving invoices and their customers, with encrypted columns."""
+
+    invoices: SQLAlchemyRepository[VaultInvoice, int]
+    customers: SQLAlchemyRepository[VaultCustomer, int]
+    manager: SessionManager
+
+    async def rows(self, statement: str) -> list[tuple[Any, ...]]:
+        """The rows *statement* reads straight from the database."""
+        async with self.manager.engine.connect() as connection:
+            return [tuple(row) for row in await connection.execute(text(statement))]
+
+    async def created(self) -> list[str]:
+        """The IBANs ``create`` returns."""
+        return [(await self.invoices.create({"iban": FIRST_IBAN})).iban]
+
+    async def created_in_bulk(self) -> list[str]:
+        """The IBANs ``create_many`` returns."""
+        rows = await self.invoices.create_many([{"iban": FIRST_IBAN}, {"iban": SECOND_IBAN}])
+        return [row.iban for row in rows]
+
+    async def updated(self) -> list[str]:
+        """The IBANs ``update`` returns for a stored invoice."""
+        row = await self.invoices.create({"iban": FIRST_IBAN})
+        changed = await self.invoices.update(row.id, {"iban": SECOND_IBAN})
+        return [cast(VaultInvoice, changed).iban]
+
+    async def fetched(self) -> list[str]:
+        """The IBANs ``get_by_id`` returns for a stored invoice."""
+        row = await self.invoices.create({"iban": FIRST_IBAN})
+        return [cast(VaultInvoice, await self.invoices.get_by_id(row.id)).iban]
+
+    async def listed(self) -> list[str]:
+        """The IBANs ``list_paginated`` returns for two stored invoices, in id order."""
+        await self.invoices.create({"iban": FIRST_IBAN})
+        await self.invoices.create({"iban": SECOND_IBAN})
+        page = await self.invoices.list_paginated(make(PageParams, page=1, limit=10))
+        return [row.iban for row in sorted(page.items, key=lambda row: row.id)]
