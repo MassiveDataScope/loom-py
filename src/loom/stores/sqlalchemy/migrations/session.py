@@ -22,6 +22,7 @@ _SET_TIMEOUTS: Final = (
     "SELECT set_config('lock_timeout', :lock, true), "
     "set_config('statement_timeout', :statement, true)"
 )
+_REFUSE_FILTERED_ROWS: Final = "SELECT set_config('row_security', 'off', true)"
 _HAS_WRITTEN: Final = "SELECT pg_current_xact_id_if_assigned() IS NOT NULL"
 _REVIEWED: Final = "loom.reviewed"
 _CONCURRENT_INDEX: Final = re.compile(
@@ -40,7 +41,8 @@ class MigrationSession:
     ``StoreSchema.create_tables`` take as a transaction lock, so none of them runs next to
     a migration. Once SQLAlchemy invalidates the connection the session touches
     it no more: the backend died with its lock, and any statement would
-    reconnect to a new one.
+    reconnect to a new one. With ``refuses_filtered_rows`` a statement that
+    row-level security would filter is an error instead.
 
     Raises:
         InvalidValue: When a timeout is not a Postgres duration.
@@ -50,6 +52,7 @@ class MigrationSession:
     schema: str
     lock_timeout: str
     statement_timeout: str
+    refuses_filtered_rows: bool = False
 
     def __post_init__(self) -> None:
         validate_timeout(self.lock_timeout)
@@ -81,8 +84,11 @@ class MigrationSession:
         timeouts = {"lock": self.lock_timeout, "statement": self.statement_timeout}
 
         def on_begin(conn: Connection) -> None:
-            if not self._is_autocommit(conn):
-                conn.execute(text(_SET_TIMEOUTS), timeouts)
+            if self._is_autocommit(conn):
+                return
+            conn.execute(text(_SET_TIMEOUTS), timeouts)
+            if self.refuses_filtered_rows:
+                conn.execute(text(_REFUSE_FILTERED_ROWS))
 
         event.listen(self.connection, "begin", on_begin)
         try:

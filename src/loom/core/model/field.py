@@ -42,6 +42,7 @@ class Field:
     scope: str | None = None
     on: Reach = "both"
     elevable: bool = False
+    boundary: bool = False
     derived: KeyHash | None = None
 
     @property
@@ -224,6 +225,7 @@ def ScopedField(
     scope: str,
     on: Reach = "both",
     elevable: bool = False,
+    boundary: bool = False,
     primary_key: bool = False,
     nullable: bool | None = None,
     foreign_key: str | None = None,
@@ -235,7 +237,9 @@ def ScopedField(
 
     ``scope`` names the session value the column is compared with; ``on`` limits
     the comparison to reads or writes, and ``elevable`` lets an authorized
-    execution lift a write-only scope within the table's boundary.
+    execution lift a write-only scope within the table's boundary. ``boundary``
+    names the table's boundary scope, which no flag opens; without it the one
+    scope that applies to reads and writes and is not elevable is the boundary.
     """
     selected_type = db_type or column_type
     return cast(
@@ -251,6 +255,7 @@ def ScopedField(
                 scope=scope,
                 on=on,
                 elevable=elevable,
+                boundary=boundary,
             ),
         ),
     )

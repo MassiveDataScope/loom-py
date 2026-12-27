@@ -8,15 +8,16 @@ else with the same rule. The data tree runs as a declared bypass user.
 
 from __future__ import annotations
 
-from collections.abc import Collection
+from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from sqlalchemy import Connection, text
 
 from loom.core.config import ConfigError
 from loom.core.model.audited import AuditedTables
+from loom.core.model.scoped import ScopedTables
 from loom.core.schema_names import schema_identifier, sql_identifier
 from loom.stores.sqlalchemy.engine import StoreEngine
 from loom.stores.sqlalchemy.rls.catalog import CATALOG, catalog_lines, catalog_parameters
@@ -26,20 +27,18 @@ from loom.stores.sqlalchemy.rls.integrity import (
     AUDIT_SUPPORTED,
     ENSURE_AUDIT_PARTITIONS,
 )
+from loom.stores.sqlalchemy.rls.protection import SchemaProtection
 from loom.stores.sqlalchemy.rls.registry import GuardRegistry
 from loom.stores.sqlalchemy.scoped_ddl import (
+    GUARD_OPTION,
     GUARD_PATH,
-    LANDING,
-    LOCK_TIMEOUT,
     MISSING_EVENT_TRIGGERS,
     MISSING_EVENT_TRIGGERS_STATE,
-    SCHEMA_LOCK,
     GuardSearchPath,
 )
 
 if TYPE_CHECKING:
     from loom.core.stores.database import DatabaseConfig
-    from loom.stores.sqlalchemy.alembic import StoreSchema
     from loom.stores.sqlalchemy.rls.config import BootstrapConfig
 
 GUARD_SQLSTATE: Final = "LG002"
@@ -54,23 +53,14 @@ REGISTERED_AUDITED: Final = (
     "JOIN pg_class c ON c.oid = a.rel JOIN pg_namespace n ON n.oid = c.relnamespace "
     "WHERE n.nspname = :schema"
 )
-PRESENT_TABLES: Final = (
-    "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
-    "WHERE n.nspname = :schema AND c.relkind IN ('r', 'p') "
-    "AND c.relname = ANY(CAST(:names AS text[]))"
-)
 AUDIT_LOG_EXISTS: Final = "SELECT to_regclass(quote_ident(:schema) || '.audit_log') IS NOT NULL"
 _BYPASS_SELF: Final = "SELECT current_user, rolbypassrls FROM pg_roles WHERE rolname = current_user"
-_LANDING: Final = text(LANDING)
-_LOCK_TIMEOUT: Final = text(LOCK_TIMEOUT)
-_SCHEMA_LOCK: Final = text(SCHEMA_LOCK)
 _MISSING_EVENT_TRIGGERS: Final = text(MISSING_EVENT_TRIGGERS)
 _PREPARE_AUDIT_LOG: Final = text(PREPARE_AUDIT_LOG)
 _PROTECT_AUDITED: Final = text(PROTECT_AUDITED)
 _UNPROTECT_AUDITED: Final = text(UNPROTECT_AUDITED)
 _REGISTERED_AUDITED: Final = text(REGISTERED_AUDITED)
 _AUDIT_SUPPORTED: Final = text(AUDIT_SUPPORTED)
-_PRESENT_TABLES: Final = text(PRESENT_TABLES)
 _AUDIT_LOG_EXISTS: Final = text(AUDIT_LOG_EXISTS)
 _ENSURE_AUDIT_PARTITIONS: Final = text(ENSURE_AUDIT_PARTITIONS)
 
@@ -84,37 +74,43 @@ class GuardPurpose(StrEnum):
 
 
 @dataclass(frozen=True, slots=True)
-class SchemaGuard:
+class SchemaGuard(SchemaProtection):
     """The guard serving ``store``'s schema for one run of the migrator."""
 
-    store: StoreSchema
-    bootstrap: BootstrapConfig
-
-    @classmethod
-    def from_store(cls, store: StoreSchema, *, purpose: GuardPurpose) -> SchemaGuard:
-        """The guard of ``store``, after validating every name its bootstrap declares.
-
-        ``purpose`` names the command in the refusal of a store with no guard.
+    @staticmethod
+    def _require_declared(bootstrap: BootstrapConfig) -> None:
+        """Refuse a store that declares no ``schema.guard``.
 
         Raises:
-            ConfigError: When the store declares no scoped or audited table, or
-                a declared name is invalid, naming the store's section.
+            ConfigError: As :meth:`BootstrapConfig.require_guard`.
         """
-        bootstrap = store.require_bootstrap(purpose)
-        try:
-            return cls(store, bootstrap.validated())
-        except ValueError as exc:
-            raise ConfigError(f"{store.path}.schema: {exc}") from exc
+        bootstrap.require_guard()
 
-    @property
-    def schema(self) -> str:
-        """The application schema the guard protects."""
-        return self.bootstrap.schema
+    @staticmethod
+    def require_expressible(scoped: ScopedTables, *, path: str) -> None:
+        """Refuse a named boundary next to a scope the guard would also read as one.
+
+        Raises:
+            ConfigError: Naming the table and the store section.
+        """
+        for table in scoped.values():
+            boundary = next(scope for scope in table.scopes if scope.is_boundary)
+            others = [
+                scope.scope
+                for scope in table.scopes
+                if scope is not boundary and scope.on == "both" and not scope.elevable
+            ]
+            if boundary.boundary and others:
+                raise ConfigError(
+                    f"{path}: table {table.name} names {boundary.scope!r} its boundary next to "
+                    f"{', '.join(others)}, which the guard of schema.guard would also read as a "
+                    "boundary; remove schema.guard or narrow those scopes"
+                )
 
     @property
     def name(self) -> str:
         """The guard's own schema."""
-        return self.bootstrap.names.guard
+        return self.bootstrap.require_guard()
 
     @property
     def path(self) -> GuardSearchPath:
@@ -132,8 +128,7 @@ class SchemaGuard:
         Raises:
             ConfigError: As :meth:`require_migrator`.
         """
-        connection.execute(_LOCK_TIMEOUT, {"lock": lock_timeout})
-        connection.execute(_SCHEMA_LOCK, {"schema": self.schema})
+        self._take_schema_lock(connection, lock_timeout)
         self.require_migrator(connection, minimum=minimum)
 
     def require_migrator(self, connection: Connection, *, minimum: int | None = None) -> None:
@@ -147,7 +142,7 @@ class SchemaGuard:
                 the guard revision that is pending, or the missing event triggers.
         """
         owner = self.bootstrap.roles.owner
-        user, landed = connection.execute(_LANDING).one()
+        user, landed = self._landing(connection)
         if user != owner or landed != self.schema:
             raise ConfigError(
                 f"the migrator must act as {owner!r} inside schema {self.schema!r}, "
@@ -186,6 +181,30 @@ class SchemaGuard:
         self.reconcile_audited(connection, self.store.recording_audit_tables)
         path.assert_schema(connection)
 
+    def prepare_run(self, connection: Connection) -> None:
+        """Put the guard first and let it prepare the version tables."""
+        path = self.path
+        path.put_guard_first(connection)
+        path.prepare_version_tables(connection)
+
+    def close_revision(self, connection: Connection, *, revision: str, is_recording: bool) -> None:
+        """Audit the tables the revision created, then run the guard's assertion."""
+        del revision
+        if is_recording:
+            self.reconcile_present(connection)
+        else:
+            self.path.put_guard_first(connection)
+        self.path.assert_schema(connection)
+
+    def close_run(self, connection: Connection) -> None:
+        """Reconcile the audited tables, then run the guard's assertion."""
+        self.reconcile_present(connection)
+        self.path.assert_schema(connection)
+
+    def operation_options(self) -> Mapping[str, Any]:
+        """The guard's schema, which the guard operations call."""
+        return {GUARD_OPTION: self.name}
+
     def require_bypass(self, connection: Connection) -> None:
         """Refuse a data run whose user is not a declared bypass user.
 
@@ -200,7 +219,7 @@ class SchemaGuard:
                 'connect with the URL of a database user declared with access="bypass"'
             )
 
-    async def require_matching_registry_at(self, database: DatabaseConfig) -> None:
+    async def require_matching_models_at(self, database: DatabaseConfig) -> None:
         """Run :meth:`require_matching_registry` on a connection of its own to ``database``.
 
         Raises:
@@ -270,14 +289,6 @@ class SchemaGuard:
         declared = self.store.recording_audit_tables
         self.path.put_guard_first(connection)
         self.reconcile_audited(connection, self._present(connection, declared))
-
-    def present_tables(self, connection: Connection, names: Collection[str]) -> frozenset[str]:
-        """Those of ``names`` that are tables of the schema now."""
-        if not names:
-            return frozenset()
-        parameters = {"schema": self.schema, "names": sorted(names)}
-        rows = connection.execute(_PRESENT_TABLES, parameters)
-        return frozenset(str(row.relname) for row in rows)
 
     def _present(self, connection: Connection, declared: AuditedTables) -> AuditedTables:
         """The ``declared`` tables that exist in the schema now."""

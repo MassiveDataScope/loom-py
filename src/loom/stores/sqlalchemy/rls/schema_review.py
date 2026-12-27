@@ -4,14 +4,14 @@ The expected side comes from the store's models and bootstrap declaration and
 the actual side from ``pg_catalog``; nothing of the guard is read. Policy
 expressions are compared as Postgres prints them: each expected expression is
 added as a check constraint to an empty temporary table with the same scope
-columns, inside a savepoint that is always rolled back. The declaration travels
-as a transaction-local setting and Postgres quotes it.
+columns, inside a savepoint that is always rolled back. The expressions come
+from :mod:`loom.stores.sqlalchemy.rls.table_protection`. On a schema without a
+guard each scoped table also needs the trigger that refuses ``TRUNCATE``.
 """
 
 from __future__ import annotations
 
-import json
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Final
 
@@ -22,7 +22,7 @@ from loom.core.model.privilege import Privilege
 from loom.core.model.scoped import ScopedTable, ScopedTables
 from loom.stores.sqlalchemy.rls.audit_verify import SchemaPrivileges
 from loom.stores.sqlalchemy.rls.findings import Finding, diff
-from loom.stores.sqlalchemy.rls.provider import SCOPE_PREFIX
+from loom.stores.sqlalchemy.rls.table_protection import DeclaredTable
 from loom.stores.sqlalchemy.scoped_ddl import GuardProtection, expected_policies
 
 if TYPE_CHECKING:
@@ -139,45 +139,13 @@ PUBLISHED_VIEWS: Final = (
     "AND coalesce(g.rolname, 'PUBLIC') <> ALL (CAST(:declared AS text[]))) "
     "ORDER BY 1, 2, 3, 4"
 )
-SET_PROBE: Final = "SELECT set_config('loom.review.probe', :probe, true)"
-CREATE_PROBE: Final = """
-DO $$
-DECLARE
-  probe jsonb := current_setting('loom.review.probe')::jsonb;
-  declared text;
-  reads text;
-  writes text;
-BEGIN
-  WITH scope AS (
-    SELECT e.ordinal, e.item->>'on' AS reach, a.attname, format_type(a.atttypid, NULL) AS type,
-           (e.item->>'elevable')::boolean AS elevable,
-           (probe->>'prefix') || (e.item->>'scope') AS setting
-    FROM jsonb_array_elements(probe->'scopes') WITH ORDINALITY AS e(item, ordinal)
-    JOIN pg_attribute a ON a.attname = e.item->>'col'
-      AND a.attrelid = to_regclass(format('%I.%I', probe->>'schema', probe->>'table'))
-  ), equality AS (
-    SELECT *, format('%I = NULLIF(current_setting(%L, true), %L)::%s',
-                     attname, setting, '', type) AS equals
-    FROM scope
-  ), term AS (
-    SELECT ordinal, reach, attname, type,
-           CASE WHEN elevable
-                THEN format('(%s OR current_setting(%L, true) = %L)',
-                            equals, setting || '.any', 'on')
-                ELSE equals END AS predicate
-    FROM equality
-  )
-  SELECT string_agg(format('%I %s', attname, type), ', ' ORDER BY ordinal),
-         string_agg(predicate, ' AND ' ORDER BY ordinal) FILTER (WHERE reach <> 'write'),
-         string_agg(predicate, ' AND ' ORDER BY ordinal) FILTER (WHERE reach <> 'read')
-  INTO declared, reads, writes FROM term;
-  EXECUTE format('CREATE TEMP TABLE loom_policy_probe (%s)', declared);
-  EXECUTE format(
-    'ALTER TABLE pg_temp.loom_policy_probe ADD CONSTRAINT loom_reads CHECK (%s)', reads);
-  EXECUTE format(
-    'ALTER TABLE pg_temp.loom_policy_probe ADD CONSTRAINT loom_writes CHECK (%s)', writes);
-END $$
-"""
+TRUNCATE_GUARDED: Final = (
+    "SELECT c.relname FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid "
+    "JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_proc f ON f.oid = t.tgfoid "
+    "WHERE n.nspname = :schema AND t.tgname = 'loom_refuse_truncate' AND t.tgenabled = 'A' "
+    "AND f.proname = 'loom_refuse_truncate' AND f.pronamespace = n.oid "
+    "AND (t.tgtype & 2) <> 0 AND (t.tgtype & 32) <> 0 AND t.tgqual IS NULL"
+)
 PROBE_CHECKS: Final = (
     "SELECT conname AS name, pg_get_expr(conbin, conrelid) AS expression "
     "FROM pg_constraint "
@@ -193,8 +161,7 @@ _FOREIGN_PARTITIONS: Final = text(FOREIGN_PARTITIONS)
 _MEMBERSHIPS: Final = text(MEMBERSHIPS)
 _POLICIES: Final = text(POLICIES)
 _PUBLISHED_VIEWS: Final = text(PUBLISHED_VIEWS)
-_SET_PROBE: Final = text(SET_PROBE)
-_CREATE_PROBE: Final = text(CREATE_PROBE)
+_TRUNCATE_GUARDED: Final = text(TRUNCATE_GUARDED)
 _PROBE_CHECKS: Final = text(PROBE_CHECKS)
 
 _TABLE_KINDS: Final = frozenset({"r", "p"})
@@ -213,6 +180,7 @@ class _PolicyProbe:
 
     connection: Connection
     schema: str
+    is_guarded: bool
 
     def actual(self) -> Mapping[str, _Policies]:
         """The policies each of the schema's tables holds, by table and policy name."""
@@ -248,16 +216,13 @@ class _PolicyProbe:
 
         Everything runs in a savepoint that is rolled back, also when a statement fails.
         """
-        probe = {
-            "schema": self.schema,
-            "table": table.name,
-            "prefix": SCOPE_PREFIX,
-            "scopes": GuardProtection.from_scoped(table).scopes,
-        }
+        declared = DeclaredTable(self.schema, table.name)
         savepoint = self.connection.begin_nested()
         try:
-            self.connection.execute(_SET_PROBE, {"probe": json.dumps(probe)})
-            self.connection.execute(_CREATE_PROBE)
+            if self.is_guarded:
+                declared.probe_guarded(self.connection, GuardProtection.from_scoped(table))
+            else:
+                declared.probe_owned(self.connection, GuardProtection.for_owner(table))
             rows = self.connection.execute(_PROBE_CHECKS)
             return {str(row.name): str(row.expression) for row in rows}
         finally:
@@ -285,6 +250,8 @@ class SchemaReview:
         indexes: The unique and exclusion indexes, primary keys included.
         foreign_keys: The foreign keys between tables of the schema.
         privileges: The grants on the schema's tables and sequences.
+        truncatable: The scoped tables of a schema without a guard that lack
+            their ``TRUNCATE`` trigger. Empty before head and on a guard's.
         at_head: Whether the database holds every revision, so the models apply.
     """
 
@@ -301,12 +268,13 @@ class SchemaReview:
     foreign_keys: tuple[Any, ...]
     privileges: SchemaPrivileges
     at_head: bool
+    truncatable: frozenset[str] = frozenset()
 
     @classmethod
     def read(
         cls, connection: Connection, store: StoreSchema, *, at_head: bool = True
     ) -> SchemaReview:
-        """Read the store's schema from the catalogue.
+        """Read the store's schema from the catalogue, of a store with or without a guard.
 
         Args:
             connection: A login that may create temporary tables.
@@ -353,7 +321,7 @@ class SchemaReview:
         for row in connection.execute(_COLUMNS, schema):
             columns.setdefault(str(row.table_name), {})[str(row.name)] = int(row.number)
         declarations = self._protected(declared, self.relations)
-        probe = _PolicyProbe(connection, self.bootstrap.schema)
+        probe = _PolicyProbe(connection, self.bootstrap.schema, self.bootstrap.is_guarded)
         expected = {
             table.name: probe.expected(table)
             for table in set(declarations.values())
@@ -374,7 +342,14 @@ class SchemaReview:
             indexes=tuple(connection.execute(_UNIQUE_INDEXES, schema)),
             foreign_keys=tuple(connection.execute(_SCHEMA_FOREIGN_KEYS, schema)),
             privileges=SchemaPrivileges.read(connection, self.bootstrap),
+            truncatable=self._truncatable(connection, declarations),
         )
+
+    def _truncatable(self, connection: Connection, scoped: Collection[str]) -> frozenset[str]:
+        if self.bootstrap.is_guarded:
+            return frozenset()
+        rows = connection.execute(_TRUNCATE_GUARDED, {"schema": self.bootstrap.schema})
+        return frozenset(scoped) - {str(row.relname) for row in rows}
 
     def findings(self) -> list[Finding]:
         """Every difference found; the model rules only at head."""
@@ -393,6 +368,7 @@ class SchemaReview:
             findings
             + self._scope_columns()
             + self._policy_drift()
+            + self._truncate_triggers()
             + self._boundary_indexes()
             + self._foreign_key_boundaries()
             + self._undeclared_protection()
@@ -565,6 +541,17 @@ class SchemaReview:
                 if expected[name] != actual[name]
             ]
         return findings
+
+    def _truncate_triggers(self) -> list[Finding]:
+        return [
+            Finding(
+                name,
+                "table.truncate_trigger",
+                "loom_refuse_truncate before TRUNCATE, enabled always",
+                "missing",
+            )
+            for name in sorted(self.truncatable)
+        ]
 
     def _boundary_indexes(self) -> list[Finding]:
         findings: list[Finding] = []

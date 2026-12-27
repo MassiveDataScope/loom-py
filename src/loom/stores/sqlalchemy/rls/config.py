@@ -95,7 +95,7 @@ class BootstrapConfig:
                 for user, section in users.items()
             },
             names=SchemaNames(
-                guard=require_schema_key(schema.guard, path, "guard"),
+                guard=schema.guard,
                 readers=groups.readers,
                 writers=groups.writers,
                 version_table=version_tables.structure,
@@ -108,6 +108,25 @@ class BootstrapConfig:
             return config.validated()
         except ValueError as exc:
             raise ConfigError(f"{path}.schema: {exc}") from exc
+
+    @property
+    def is_guarded(self) -> bool:
+        """Whether a guard protects the schema's tables; else its owner does, with plain SQL."""
+        return self.names.guard is not None
+
+    def require_guard(self) -> str:
+        """The guard's schema, which a bootstrap and every guard call need.
+
+        Raises:
+            ConfigError: When the schema declares no ``schema.guard``.
+        """
+        if self.names.guard is None:
+            raise ConfigError(
+                f"schema {self.schema!r} declares no schema.guard, which this operation needs: "
+                "declare schema.guard. Without a guard there is no bootstrap: the roles and the "
+                "empty schema must already exist, created by an administrator"
+            )
+        return self.names.guard
 
     @property
     def auditor_role(self) -> str:
@@ -145,7 +164,8 @@ class BootstrapConfig:
     def _check_names(self) -> None:
         """Every identifier is one Postgres keeps as written, and the roles are distinct."""
         schema_identifier(self.schema)
-        sql_identifier(self.names.guard, max_length=MAX_GUARD_LENGTH)
+        if self.names.guard is not None:
+            sql_identifier(self.names.guard, max_length=MAX_GUARD_LENGTH)
         for table in (self.names.version_table, self.names.data_version_table):
             sql_identifier(table, max_length=MAX_VERSION_TABLE_LENGTH)
         roles = self.role_names
@@ -165,7 +185,12 @@ class BootstrapConfig:
             raise InvalidValue(f"scram_iterations must be at least {POSTGRES_SCRAM_ITERATIONS}")
 
     def document(self) -> dict[str, object]:
-        """The bound JSON document the guard's ``configure`` consumes."""
+        """The bound JSON document the guard's ``configure`` consumes.
+
+        Raises:
+            ConfigError: When the schema declares no ``schema.guard``.
+        """
+        self.require_guard()
         return {
             "app_schema": self.schema,
             "owner_role": self.roles.owner,

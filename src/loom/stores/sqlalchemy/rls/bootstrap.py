@@ -110,6 +110,7 @@ class GuardBootstrap:
                 needed), the guard holds revisions this release does not know, or
                 the guard differs from the released one before commit.
         """
+        self.config.require_guard()
         try:
             self.config.validated()
             validate_timeout(self.lock_timeout)
@@ -136,7 +137,7 @@ class GuardBootstrap:
     async def _create_guard(self, driver: Any) -> None:
         await driver.execute(preflight_sql())
         try:
-            await driver.execute(CREATE_GUARD, self.config.names.guard, MIN_SERVER_VERSION_NUM)
+            await driver.execute(CREATE_GUARD, self.config.require_guard(), MIN_SERVER_VERSION_NUM)
         except Exception as exc:
             if _is_event_trigger_privilege_error(exc):
                 raise ConfigError(
@@ -145,7 +146,7 @@ class GuardBootstrap:
             raise
 
     async def _install(self, driver: Any, verifiers: Mapping[str, str]) -> None:
-        await driver.execute(INSTALL_PATH, self.config.names.guard)
+        await driver.execute(INSTALL_PATH, self.config.require_guard())
         applied = {row["n"]: row["sha256"] for row in await driver.fetch(APPLIED_REVISIONS)}
         for revision in self.revisions.pending(applied):
             await driver.execute(revision.sql())
@@ -155,7 +156,7 @@ class GuardBootstrap:
             await driver.execute(SET_PASSWORD, user, verifier)
 
     async def _reverify(self, connection: AsyncConnection) -> None:
-        guard = self.config.names.guard
+        guard = self.config.require_guard()
         installer = str((await connection.execute(_INSTALLER)).scalar())
         catalog = await GuardCatalog.read(connection, guard)
         problems = catalog.problems(

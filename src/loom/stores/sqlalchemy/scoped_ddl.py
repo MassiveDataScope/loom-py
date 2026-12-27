@@ -35,6 +35,10 @@ if TYPE_CHECKING:
 
 SCHEMA_KEY: Final = "loom.schema"
 GUARD_PATH: Final = "loom.guard_path"
+GUARD_OPTION: Final = "loom_guard"
+"""The Alembic option holding the guard's schema, which the guard operations read."""
+OWNER_OPTION: Final = "loom_owner"
+"""The Alembic option holding the owner's protection of a schema without a guard."""
 POSTGRES_DIALECT: Final = "postgresql"
 _REGISTERED: Final = "loom.scoped_ddl"
 _TIMEOUT: Final = re.compile(r"^\d+(ms|s|min)?$")
@@ -129,7 +133,7 @@ class GuardSearchPath:
     @classmethod
     def from_bootstrap(cls, bootstrap: BootstrapConfig) -> GuardSearchPath:
         """The search path of the guard ``bootstrap`` installs for its schema."""
-        return cls(bootstrap.schema, bootstrap.names.guard)
+        return cls(bootstrap.schema, bootstrap.require_guard())
 
     def put_guard_first(self, connection: SyncExecutor) -> None:
         """Resolve the guard before any other schema, for the rest of the transaction."""
@@ -181,9 +185,10 @@ class GuardSearchPath:
 class GuardProtection:
     """The scope documents and privileges the guard protects a scoped table with.
 
-    Both are the guard's wire format, the one revision files store:
-    ``scopes`` holds one ``{"col", "scope", "on", "elevable"}`` document per
-    scoped column, ``privileges`` the privilege names in canonical order.
+    Both are the format revision files store: ``scopes`` holds one document per
+    scoped column, ``{"col", "scope", "on", "elevable"}`` for a guard and
+    ``{"col", "scope", "on", "boundary"}`` for a schema without one,
+    ``privileges`` the privilege names in canonical order.
     """
 
     scopes: Sequence[Mapping[str, Any]]
@@ -209,6 +214,20 @@ class GuardProtection:
             for s in scoped.scopes
         ]
         return cls(scopes, cls.privilege_names(scoped.privileges))
+
+    @classmethod
+    def for_owner(cls, scoped: ScopedTable) -> GuardProtection:
+        """The protection ``scoped`` declares, as the owner applies it without a guard.
+
+        Raises:
+            InvalidValue: As :meth:`from_scoped`.
+        """
+        guarded = cls.from_scoped(scoped)
+        scopes = [
+            {"col": s.column, "scope": s.scope, "on": s.on, "boundary": s.is_boundary}
+            for s in scoped.scopes
+        ]
+        return cls(scopes, guarded.privileges)
 
     @staticmethod
     def privilege_names(privileges: frozenset[Privilege]) -> list[str]:
