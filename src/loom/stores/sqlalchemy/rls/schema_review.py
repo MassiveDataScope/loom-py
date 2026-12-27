@@ -7,7 +7,9 @@ added as a check constraint to an empty temporary table with the same scope
 columns, inside a savepoint that is always rolled back. The expressions come
 from :mod:`loom.stores.sqlalchemy.rls.table_protection`. On a schema without a
 guard each scoped table also needs the trigger that refuses ``TRUNCATE``, and
-each partition of one is closed: no policy and no group grant.
+each partition of one is closed: no policy and no grant to the groups or
+``PUBLIC``. A partition is checked at every revision, from the catalogue alone
+before head.
 """
 
 from __future__ import annotations
@@ -24,7 +26,7 @@ from loom.core.model.privilege import Privilege
 from loom.core.model.scoped import ScopedTable, ScopedTables
 from loom.stores.sqlalchemy.rls.audit_verify import SchemaPrivileges
 from loom.stores.sqlalchemy.rls.findings import Finding, diff
-from loom.stores.sqlalchemy.rls.table_protection import DeclaredTable
+from loom.stores.sqlalchemy.rls.table_protection import TRUNCATE_GUARDED, DeclaredTable
 from loom.stores.sqlalchemy.scoped_ddl import GuardProtection, expected_policies
 
 if TYPE_CHECKING:
@@ -145,13 +147,6 @@ PUBLISHED_VIEWS: Final = (
     "AND coalesce(g.rolname, 'PUBLIC') <> ALL (CAST(:declared AS text[]))) "
     "ORDER BY 1, 2, 3, 4"
 )
-TRUNCATE_GUARDED: Final = (
-    "SELECT c.relname FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid "
-    "JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_proc f ON f.oid = t.tgfoid "
-    "WHERE n.nspname = :schema AND t.tgname = 'loom_refuse_truncate' AND t.tgenabled = 'A' "
-    "AND f.proname = 'loom_refuse_truncate' AND f.pronamespace = n.oid "
-    "AND (t.tgtype & 2) <> 0 AND (t.tgtype & 32) <> 0 AND t.tgqual IS NULL"
-)
 PROBE_CHECKS: Final = (
     "SELECT conname AS name, pg_get_expr(conbin, conrelid) AS expression "
     "FROM pg_constraint "
@@ -258,12 +253,15 @@ class SchemaReview:
         columns: Each column's number, by table and column name. Empty before head.
         scoped: The tables that must be protected, by name: the scoped model
             tables the database holds and their partitions. Empty before head.
-        policies: The expected and the actual policies of each scoped table.
+        policies: The expected and the actual policies of each scoped table; before
+            head, of each partition of a protected table on a schema without a guard.
         indexes: The unique and exclusion indexes, primary keys included.
         foreign_keys: The foreign keys between tables of the schema.
-        privileges: The grants on the schema's tables and sequences.
+        privileges: The grants on the schema's tables and sequences. Empty before
+            head on a guard's.
         truncatable: The scoped tables of a schema without a guard that lack
-            their ``TRUNCATE`` trigger. Empty before head and on a guard's.
+            their ``TRUNCATE`` trigger; before head, the partitions of protected
+            tables that lack it. Empty on a guard's.
         global_models: The unscoped models whose table the database holds. Empty
             before head and on a guard's.
         user_bypassrls: Whether each declared database user's role has ``BYPASSRLS``;
@@ -342,7 +340,9 @@ class SchemaReview:
                 else cls.read_bypassrls(connection, bootstrap.database_users)
             ),
         )
-        return catalogue._with_models(connection, store) if at_head else catalogue
+        if at_head:
+            return catalogue._with_models(connection, store)
+        return catalogue._with_partitions(connection)
 
     def _with_models(self, connection: Connection, store: StoreSchema) -> SchemaReview:
         """This reading with what the model rules compare."""
@@ -382,6 +382,19 @@ class SchemaReview:
             privileges=SchemaPrivileges.read(connection, self.bootstrap),
             global_models=self._global_models(store.models),
             truncatable=self._truncatable(connection, declarations),
+        )
+
+    def _with_partitions(self, connection: Connection) -> SchemaReview:
+        """This reading with what each partition of a protected table holds, without a guard."""
+        if self.bootstrap.is_guarded:
+            return self
+        partitions = self._partitions_of_protected_tables()
+        actual = _PolicyProbe(connection, self.bootstrap.schema, is_guarded=False).actual()
+        return replace(
+            self,
+            policies={name: ({}, actual.get(name, {})) for name in sorted(partitions)},
+            privileges=SchemaPrivileges.read(connection, self.bootstrap),
+            truncatable=self._truncatable(connection, partitions),
         )
 
     def _closed_partitions(self, declarations: Mapping[str, ScopedTable]) -> frozenset[str]:
@@ -450,7 +463,7 @@ class SchemaReview:
             + self._user_attributes()
         )
         if not self.at_head:
-            return findings
+            return findings + self._open_partitions()
         return (
             findings
             + self._protection_findings()
@@ -460,6 +473,14 @@ class SchemaReview:
             + self.privileges.all_rows_findings(
                 {str(row.name): str(row.kind) for row in self.relations}
             )
+        )
+
+    def _open_partitions(self) -> list[Finding]:
+        """What leaves a partition open before head, where no model rule applies."""
+        return (
+            self._policy_drift()
+            + self._truncate_triggers()
+            + self.privileges.closed_findings(self._partitions_of_protected_tables())
         )
 
     def require_clean(self) -> None:
@@ -534,7 +555,8 @@ class SchemaReview:
 
     def _row_security(self) -> list[Finding]:
         """Forced row-level security wherever there is any of it, or the models require it."""
-        required = self.protected_tables | self.scoped.names | self._protected_partitions()
+        partitions = self._partitions_of_protected_tables()
+        required = self.protected_tables | self.scoped.names | partitions
         return [
             Finding(
                 str(row.name),
@@ -548,7 +570,7 @@ class SchemaReview:
             and not (row.has_rls and row.is_forced)
         ]
 
-    def _protected_partitions(self) -> frozenset[str]:
+    def _partitions_of_protected_tables(self) -> frozenset[str]:
         """Without a guard, the partitions of protected tables, which the catalogue decides."""
         if self.bootstrap.is_guarded:
             return frozenset()

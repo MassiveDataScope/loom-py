@@ -1525,6 +1525,7 @@ registered with other scopes or privileges than its parent. Dropping the partiti
 table in a revision, including the downgrade of the revision that created it, drops its
 partitions first with `op.drop_partitions("note_events")`, which the hook emits.
 
+(partitions-without-a-guard)=
 #### Partitions without a guard
 
 The model, the revision operations and `PartitionRun` are the same. An insert needs a
@@ -1548,8 +1549,9 @@ readers, the writers or `PUBLIC`, and the `TRUNCATE` trigger.
   refused.
 - Changing a scope re-protects the parent only.
 - `read_all` and `write_all` users get their grants on each partition too.
-- A partition made by hand must be closed the same way: otherwise the revision does not
-  commit, and `check` and `loom schema verify` report it.
+- A partition made by hand must be closed the same way, so never pass one to
+  `op.protect_scoped_table`: a revision that leaves it open does not commit, even when later
+  revisions follow, and `check` and `loom schema verify` report it.
 - Detaching lifts the partition's protection first, so a table that is kept is a plain table
   no group can read.
 - Dropping the partitioned table drops its partitions; the generated revision carries no

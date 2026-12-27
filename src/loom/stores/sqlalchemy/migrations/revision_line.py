@@ -117,8 +117,8 @@ class RevisionLine(ABC):
 
         Alembic calls it as ``include_object``. A table the database has and
         the models do not may be one discovery missed, or a partition of a
-        partitioned scoped table, which the guard creates and the models never
-        declare; dropping it is written by hand, or by
+        partitioned scoped table, which loom creates, with or without a guard,
+        and the models never declare; dropping it is written by hand, or by
         ``op.detach_range_partitions``, never generated.
         """
         if type_ != "table":

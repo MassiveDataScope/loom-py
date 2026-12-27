@@ -9,6 +9,7 @@ from collections.abc import Mapping
 import pytest
 from alembic import command
 from sqlalchemy.exc import DBAPIError
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from loom.core.config import ConfigError
 from loom.stores.sqlalchemy.rls import PartitionRun
@@ -43,6 +44,16 @@ _CLOSED_BY_HAND = (
     "FOR EACH STATEMENT EXECUTE FUNCTION {s}.loom_refuse_truncate()",
     "ALTER TABLE {s}.payments_p202605 ENABLE ALWAYS TRIGGER loom_refuse_truncate",
 )
+_PROTECTED_BY_HAND = (
+    f"op.execute({_BY_HAND!r})\n"
+    "op.protect_scoped_table('payments_p202605', "
+    "[{'col': 'company', 'scope': 'company', 'boundary': True}], "
+    "['SELECT', 'INSERT', 'UPDATE', 'DELETE'])"
+)
+_DISABLED_TRIGGER = (
+    *_CLOSED_BY_HAND,
+    "ALTER TABLE {s}.payments_p202605 DISABLE TRIGGER loom_refuse_truncate",
+)
 _UNPROTECTED = [
     pytest.param((_BY_HAND,), "table.rls", id="bare"),
     pytest.param(
@@ -55,6 +66,12 @@ _UNPROTECTED = [
         "group.privileges",
         id="group-grant",
     ),
+    pytest.param(
+        (*_CLOSED_BY_HAND, "GRANT SELECT ON {s}.payments_p202605 TO PUBLIC"),
+        "grant.undeclared",
+        id="public-grant",
+    ),
+    pytest.param(_DISABLED_TRIGGER, "table.truncate_trigger", id="disabled-trigger"),
 ]
 
 
@@ -76,24 +93,12 @@ class TestClosedPartitions:
         with pytest.raises(DBAPIError, match="permission denied"):
             await as_clerk(statement, ACME)
 
-    async def test_a_grant_given_by_hand_shows_no_row(
-        self, ledger: MigratedSchema, as_clerk: AsAgent
-    ) -> None:
-        database = ledger.reviewed.database
-        await database.superuser_user.execute(
-            f"GRANT SELECT, INSERT ON {database.schema}.payments_p202601 "
-            f"TO {database.schema}_writers"
-        )
-
+    @pytest.mark.usefixtures("granted_by_hand")
+    async def test_a_grant_given_by_hand_shows_no_row(self, as_clerk: AsAgent) -> None:
         assert await as_clerk("SELECT id FROM payments_p202601", ACME) == set()
 
-    async def test_a_grant_given_by_hand_opens_no_insert(
-        self, ledger: MigratedSchema, as_clerk: AsAgent
-    ) -> None:
-        database = ledger.reviewed.database
-        await database.superuser_user.execute(
-            f"GRANT INSERT ON {database.schema}.payments_p202601 TO {database.schema}_writers"
-        )
+    @pytest.mark.usefixtures("granted_by_hand")
+    async def test_a_grant_given_by_hand_opens_no_insert(self, as_clerk: AsAgent) -> None:
         insert = "INSERT INTO payments_p202601 VALUES ('acme', '2026-01-11', 9, 'x')"
 
         with pytest.raises(DBAPIError, match="row-level security"):
@@ -147,12 +152,27 @@ class TestRevisions:
         with pytest.raises(ConfigError, match=f"table payments_p202605, check {check}"):
             await asyncio.to_thread(command.upgrade, ledger.config, "head")
 
-    async def test_a_bare_partition_is_refused_before_head(self, ledger: MigratedSchema) -> None:
+    @pytest.mark.parametrize(("statements", "check"), _UNPROTECTED)
+    async def test_a_partition_not_closed_by_hand_is_refused_before_head(
+        self, ledger: MigratedSchema, statements: tuple[str, ...], check: str
+    ) -> None:
         before = await ledger.applied()
-        ledger.add_revision("r1", _BY_HAND)
+        ledger.add_revision("r1", *statements)
         ledger.add_revision("r2", "SELECT 1")
 
-        with pytest.raises(ConfigError, match="table payments_p202605, check table.rls"):
+        with pytest.raises(ConfigError, match=f"table payments_p202605, check {check}"):
+            await asyncio.to_thread(command.upgrade, ledger.config, "head")
+
+        assert await ledger.applied() == before
+
+    async def test_a_partition_protected_by_hand_is_refused_before_head(
+        self, ledger: MigratedSchema
+    ) -> None:
+        before = await ledger.applied()
+        ledger.add_scripted_revision("r1", _PROTECTED_BY_HAND)
+        ledger.add_revision("r2", "SELECT 1")
+
+        with pytest.raises(ConfigError, match="table payments_p202605, check table.policies"):
             await asyncio.to_thread(command.upgrade, ledger.config, "head")
 
         assert await ledger.applied() == before
@@ -197,23 +217,43 @@ class TestRevisions:
         assert revision.operations("upgrade") == ["pass"]
 
     @pytest.mark.parametrize(
-        "operations",
+        ("operations", "partitions"),
         [
-            "op.ensure_range_partitions('payments', '2026-05-01', '2026-06-01')",
-            "op.detach_range_partitions('payments', '2026-01-01', '2026-02-01', drop=True)",
-            "op.detach_range_partitions('payments', '2026-01-01', '2026-02-01')",
-            "op.drop_partitions('payments')",
+            (
+                "op.ensure_range_partitions('payments', '2026-05-01', '2026-06-01')",
+                (
+                    "payments_p202601 attached",
+                    "payments_p202602 attached",
+                    "payments_p202605 attached",
+                ),
+            ),
+            (
+                "op.detach_range_partitions('payments', '2026-01-01', '2026-02-01', drop=True)",
+                ("payments_p202602 attached",),
+            ),
+            (
+                "op.detach_range_partitions('payments', '2026-01-01', '2026-02-01')",
+                ("payments_p202601 detached", "payments_p202602 attached"),
+            ),
+            ("op.drop_partitions('payments')", ()),
         ],
         ids=["ensure", "detach-drop", "detach", "drop-all"],
     )
     async def test_a_revision_changes_partitions_and_leaves_a_clean_schema(
-        self, ledger: MigratedSchema, operations: str
+        self, ledger: MigratedSchema, operations: str, partitions: tuple[str, ...]
     ) -> None:
+        database = ledger.reviewed.database
         ledger.add_scripted_revision("r1", operations)
 
         await asyncio.to_thread(command.upgrade, ledger.config, "head")
 
+        found = await database.superuser_user.scalars(
+            "SELECT relname || CASE WHEN relispartition THEN ' attached' ELSE ' detached' END "
+            f"FROM pg_class WHERE relnamespace = '{database.schema}'::regnamespace "
+            "AND relkind = 'r' AND relname LIKE 'payments_p%' ORDER BY 1"
+        )
         assert await ledger.reviewed.findings() == []
+        assert found == partitions
 
     async def test_a_downgrade_drops_the_partitioned_table_with_its_partitions(
         self, ledger: MigratedSchema
@@ -258,8 +298,9 @@ class TestPartitionRun:
         [
             ("CREATE TABLE {s}.payments_p202605 (id int)",),
             (_BY_HAND,),
+            _DISABLED_TRIGGER,
         ],
-        ids=["another-table", "open-partition"],
+        ids=["another-table", "open-partition", "disabled-trigger"],
     )
     async def test_a_name_taken_is_refused(
         self, ledger: MigratedSchema, statements: tuple[str, ...]
@@ -275,6 +316,41 @@ class TestPartitionRun:
 
         with pytest.raises(DBAPIError, match="exists and is not a protected partition"):
             await creating
+
+    async def test_a_run_that_creates_nothing_leaves_other_grants_alone(
+        self, created_ledger: ReviewedSchema
+    ) -> None:
+        database = created_ledger.database
+        await database.superuser_user.execute(
+            f"GRANT INSERT ON {database.schema}.invoices TO {database.schema}_nightly"
+        )
+
+        created = await PartitionRun.ensure_range_partitions(
+            database.migrator, created_ledger.application, "payments", JANUARY, MARCH
+        )
+
+        kept = await database.superuser_user.scalar(
+            "SELECT has_table_privilege(:user, :table, 'INSERT')",
+            user=f"{database.schema}_nightly",
+            table=f"{database.schema}.invoices",
+        )
+        assert (created, kept) == ((), True)
+
+    async def test_the_callers_transaction_decides(
+        self, ledger: MigratedSchema, migrator_connection: AsyncConnection
+    ) -> None:
+        database = ledger.reviewed.database
+        transaction = await migrator_connection.begin()
+
+        created = await PartitionRun.ensure_range_partitions(
+            migrator_connection, ledger.reviewed.application, "payments", MAY, JUNE
+        )
+        await transaction.rollback()
+
+        missing = await database.superuser_user.scalar(
+            "SELECT to_regclass(:name) IS NULL", name=f"{database.schema}.payments_p202605"
+        )
+        assert (created, missing) == (("payments_p202605",), True)
 
     async def test_an_application_user_cannot_create_partitions(
         self, ledger: MigratedSchema

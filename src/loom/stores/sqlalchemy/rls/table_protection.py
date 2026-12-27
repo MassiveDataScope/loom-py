@@ -225,7 +225,15 @@ _VERSION_TABLE: Final = """
     'CONSTRAINT %I PRIMARY KEY (version_num))', target, (declaration->>'table') || '_pkc');
 """
 CREATE_VERSION_TABLE: Final = _DECLARE + _VERSION_TABLE + _END
-_PARTITION_REFUSALS: Final = """
+_GUARDED: Final = (
+    " FROM pg_trigger gt JOIN pg_class gc ON gc.oid = gt.tgrelid "
+    "JOIN pg_namespace gn ON gn.oid = gc.relnamespace JOIN pg_proc gf ON gf.oid = gt.tgfoid "
+    "WHERE gt.tgname = 'loom_refuse_truncate' AND gt.tgenabled = 'A' "
+    "AND gf.proname = 'loom_refuse_truncate' AND gf.pronamespace = gn.oid "
+    "AND (gt.tgtype & 2) <> 0 AND (gt.tgtype & 32) <> 0 AND gt.tgqual IS NULL"
+)
+TRUNCATE_GUARDED: Final = "SELECT gc.relname" + _GUARDED + " AND gn.nspname = :schema"
+_PARTITION_REFUSALS_TO_TRIGGER: Final = """
   IF NOT EXISTS (SELECT 1 FROM pg_partitioned_table
                  WHERE partrelid = to_regclass(parent_table) AND partstrat = 'r') THEN
     RAISE EXCEPTION 'loom: % is not partitioned by range', parent_table;
@@ -240,8 +248,8 @@ _PARTITION_REFUSALS: Final = """
       WHERE c.oid = rel AND i.inhparent = to_regclass(parent_table)
         AND c.relrowsecurity AND c.relforcerowsecurity
         AND NOT EXISTS (SELECT 1 FROM pg_policy p WHERE p.polrelid = c.oid)
-        AND EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = c.oid
-                    AND t.tgname = 'loom_refuse_truncate')
+        AND EXISTS (SELECT 1"""
+_PARTITION_REFUSALS_FROM_TRIGGER: Final = """ AND gc.oid = c.oid)
         AND NOT EXISTS (SELECT 1 FROM aclexplode(c.relacl) a
                         LEFT JOIN pg_roles r ON r.oid = a.grantee
                         WHERE a.grantee = 0 OR r.rolname IN
@@ -252,6 +260,9 @@ _PARTITION_REFUSALS: Final = """
     RETURN;
   END IF;
 """
+_PARTITION_REFUSALS: Final = (
+    _PARTITION_REFUSALS_TO_TRIGGER + _GUARDED + _PARTITION_REFUSALS_FROM_TRIGGER
+)
 _CLOSED_PARTITION: Final = """
   EXECUTE format('CREATE TABLE %s PARTITION OF %s FOR VALUES FROM (%L) TO (%L)',
                  target, parent_table, declaration->>'lower', declaration->>'upper');

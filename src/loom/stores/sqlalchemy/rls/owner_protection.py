@@ -65,7 +65,9 @@ BEGIN
                   WHEN c.relname = declaration->>'version_table' THEN 'version_table'
                   ELSE 'tables' END AS kind
       FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-      WHERE n.nspname = app AND c.relkind IN ('r', 'p', 'S') ORDER BY c.relname
+      WHERE n.nspname = app AND c.relkind IN ('r', 'p', 'S')
+        AND (declaration->>'relations' IS NULL OR declaration->'relations' ? c.relname)
+      ORDER BY c.relname
     LOOP
       target := format('%s %I.%I',
         CASE relation.kind WHEN 'sequences' THEN 'SEQUENCE' ELSE 'TABLE' END, app, relation.name);
@@ -104,18 +106,18 @@ class _RevisionProtection:
         rows = self._tables(connection, schema)
         self.expected = {row.id: row for row in rows if row.is_protected}
 
-    def expect(self, connection: SyncExecutor, schema: str, table: str) -> None:
-        """Expect of ``table`` what it holds now, after loom protected it."""
-        if self.expected is None:
+    def expect(self, connection: SyncExecutor, schema: str, tables: Collection[str]) -> None:
+        """Expect of ``tables`` what they hold now, after loom protected them."""
+        if self.expected is None or not tables:
             return
         rows = self._tables(connection, schema)
-        self._forget(rows, table)
-        self.expected.update({row.id: row for row in rows if row.name == table})
+        self._forget(rows, tables)
+        self.expected.update({row.id: row for row in rows if row.name in tables})
 
-    def release(self, connection: SyncExecutor, schema: str, table: str) -> None:
-        """Expect nothing of ``table``, which loom unprotected."""
-        if self.expected is not None:
-            self._forget(self._tables(connection, schema), table)
+    def release(self, connection: SyncExecutor, schema: str, tables: Collection[str]) -> None:
+        """Expect nothing of ``tables``, which loom unprotected."""
+        if self.expected is not None and tables:
+            self._forget(self._tables(connection, schema), tables)
 
     def require_kept(self, connection: Connection, schema: str, revision: str) -> None:
         """Refuse a table that no longer holds what is expected of it.
@@ -147,14 +149,14 @@ class _RevisionProtection:
             )
         self.begin(connection, schema)
 
-    def _forget(self, rows: Sequence[Any], table: str) -> None:
-        """Drop the expectations of the table now named ``table`` and of one it replaced."""
+    def _forget(self, rows: Sequence[Any], tables: Collection[str]) -> None:
+        """Drop the expectations of the tables now named ``tables`` and of those they replaced."""
         present = {row.id for row in rows}
-        current = {row.id for row in rows if row.name == table}
+        current = {row.id for row in rows if row.name in tables}
         self.expected = {
             table_id: before
             for table_id, before in (self.expected or {}).items()
-            if table_id not in current and (before.name != table or table_id in present)
+            if table_id not in current and (before.name not in tables or table_id in present)
         }
 
     @staticmethod
@@ -315,15 +317,21 @@ class OwnerProtection(SchemaProtection):
         if is_moving:
             self._grant_all_rows(connection)
 
-    def _grant_all_rows(self, connection: Connection) -> None:
-        """Replace what each all-rows user holds on the schema's tables and sequences."""
+    def _grant_all_rows(
+        self, connection: SyncExecutor, relations: Sequence[str] | None = None
+    ) -> None:
+        """Replace what each all-rows user holds on ``relations``, by default on every one.
+
+        Those are the schema's tables and sequences.
+        """
         users = self.bootstrap.all_rows_users
-        if not users:
+        if not users or (relations is not None and not relations):
             return
         declaration = {
             "schema": self.schema,
             "version_table": self.bootstrap.names.version_table,
             "users": {name: asdict(ALL_ROWS_GRANTS[access]) for name, access in users.items()},
+            "relations": relations,
         }
         connection.execute(SET_DECLARATION_CLAUSE, {"declaration": json.dumps(declaration)})
         connection.execute(_GRANT_ALL_ROWS)
@@ -382,18 +390,18 @@ class OwnerProtection(SchemaProtection):
             readers=self.bootstrap.names.readers,
             writers=self.bootstrap.names.writers,
         )
-        self._revision.expect(connection, self.schema, table)
+        self._revision.expect(connection, self.schema, (table,))
 
     def unprotect(self, connection: SyncExecutor, table: str) -> None:
         """Remove the protection of ``table`` and every grant on it but the owner's."""
         DeclaredTable(self.schema, table).unprotect(connection)
-        self._revision.release(connection, self.schema, table)
+        self._revision.release(connection, self.schema, (table,))
 
     @contextmanager
     def partition_change(
         self, connection: Connection, lock_timeout: str, *, is_own_transaction: bool
     ) -> Generator[None]:
-        """Admit the migrator under the schema lock, then set the all-rows users' grants.
+        """Admit the migrator under the schema lock.
 
         Raises:
             ConfigError: As :meth:`require_migrator`.
@@ -402,12 +410,14 @@ class OwnerProtection(SchemaProtection):
         self._take_schema_lock(connection, lock_timeout)
         self.require_migrator(connection)
         yield
-        self._grant_all_rows(connection)
 
     def create_partitions(
         self, connection: SyncExecutor, table: str, partitions: Iterable[PartitionRange]
     ) -> tuple[str, ...]:
-        """Create each partition of ``table`` closed; the names of those created."""
+        """Create each partition of ``table`` closed; the names of those created.
+
+        The all-rows users' grants are set on those.
+        """
         parent = DeclaredTable(self.schema, table)
         present = parent.partition_names(connection)
         created: list[str] = []
@@ -419,22 +429,28 @@ class OwnerProtection(SchemaProtection):
                 writers=self.bootstrap.names.writers,
             )
             if partition.name not in present:
-                self._revision.expect(connection, self.schema, partition.name)
                 created.append(partition.name)
+        self._revision.expect(connection, self.schema, created)
+        self._grant_all_rows(connection, created)
         return tuple(created)
 
     def detach_partitions(
         self, connection: SyncExecutor, table: str, names: Iterable[str], *, drop: bool
     ) -> tuple[str, ...]:
-        """Detach, and with ``drop`` drop, partitions of ``table``; the names of those detached."""
+        """Detach, and with ``drop`` drop, partitions of ``table``; the names of those detached.
+
+        The all-rows users' grants are set again on those kept.
+        """
         parent = DeclaredTable(self.schema, table)
         present = parent.partition_names(connection)
         detached: list[str] = []
         for name in names:
             parent.detach_partition(connection, name, drop=drop)
             if name in present:
-                self._revision.release(connection, self.schema, name)
                 detached.append(name)
+        self._revision.release(connection, self.schema, detached)
+        if not drop:
+            self._grant_all_rows(connection, detached)
         return tuple(detached)
 
     def drop_partitions(self, connection: SyncExecutor, table: str) -> None:

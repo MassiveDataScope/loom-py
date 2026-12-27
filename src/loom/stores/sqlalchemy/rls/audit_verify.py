@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import operator
 from collections import defaultdict
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Final
 
@@ -204,6 +204,21 @@ class SchemaPrivileges:
                 if actual != wanted:
                     findings.append(diff(table.name, "group.privileges", group, wanted, actual))
         return findings
+
+    def closed_findings(self, relations: Collection[str]) -> list[Finding]:
+        """Report what the groups or ``PUBLIC`` hold on tables that grant them nothing."""
+        names = self.bootstrap.names
+        holders = (
+            (names.readers, "group.privileges"),
+            (names.writers, "group.privileges"),
+            ("PUBLIC", "grant.undeclared"),
+        )
+        return [
+            diff(relname, check, grantee, set(), held)
+            for relname in sorted(relations)
+            for grantee, check in holders
+            if (held := self.acl.get(relname, {}).get(grantee, set()))
+        ]
 
     def undeclared_findings(self, scoped: ScopedTables) -> list[Finding]:
         """Report the grants on scoped tables that no declaration allows.

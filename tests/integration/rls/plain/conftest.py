@@ -19,7 +19,7 @@ from alembic.config import Config
 from alembic.script import ScriptDirectory
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from loom.core.config import ConfigContext
@@ -453,3 +453,21 @@ async def created_ledger(
     await application.create_tables(database.migrator)
     await seed_months(database, application)
     return make(ReviewedSchema, database=database, application=application)
+
+
+@pytest.fixture
+async def granted_by_hand(ledger: MigratedSchema) -> None:
+    """The writers hold ``SELECT`` and ``INSERT`` on January's partition, granted by hand."""
+    database = ledger.reviewed.database
+    await database.superuser_user.execute(
+        f"GRANT SELECT, INSERT ON {database.schema}.payments_p202601 TO {database.schema}_writers"
+    )
+
+
+@pytest.fixture
+async def migrator_connection(ledger: MigratedSchema) -> AsyncIterator[AsyncConnection]:
+    """An open connection of the migrator, with no transaction begun."""
+    engine = create_async_engine(ledger.reviewed.database.migrator, poolclass=NullPool)
+    async with engine.connect() as connection:
+        yield connection
+    await engine.dispose()
