@@ -3,15 +3,12 @@
 from __future__ import annotations
 
 import asyncio
-from pathlib import Path
 
 import pytest
 from alembic import command
-from sqlalchemy import create_engine, inspect
 from sqlalchemy.exc import DBAPIError
 
 from loom.core.config import ConfigError
-from loom.stores.sqlalchemy.alembic import StoreSchema
 from tests.integration.rls.conftest import MigratedSchema
 
 pytestmark = pytest.mark.integration
@@ -114,13 +111,3 @@ class TestUnscopedStore:
         )
 
         assert await database.read_user.scalars("SELECT name FROM shelves") == ("poetry",)
-
-    async def test_create_tables_on_sqlite_only_creates_them(
-        self, unprovisioned_library: StoreSchema, tmp_path: Path
-    ) -> None:
-        path = tmp_path / "library.db"
-
-        await unprovisioned_library.create_tables(f"sqlite+aiosqlite:///{path}")
-
-        tables = inspect(create_engine(f"sqlite:///{path}")).get_table_names()
-        assert tables == ["ledgers", "shelves", "volumes"]

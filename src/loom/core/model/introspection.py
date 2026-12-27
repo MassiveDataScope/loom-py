@@ -807,9 +807,9 @@ class ModelDeclaration:
         return bool(getattr(self.model, "__audited__", False))
 
     @property
-    def declares_privileges(self) -> bool:
-        """Whether the model declares or inherits ``__privileges__``, ``{}`` included."""
-        return getattr(self.model, "__privileges__", None) is not None
+    def lacks_privileges(self) -> bool:
+        """Whether an unscoped model neither declares nor inherits ``__privileges__``."""
+        return not self.is_row_scoped and getattr(self.model, "__privileges__", None) is None
 
     @property
     def privileges(self) -> Mapping[str, frozenset[Privilege]]:

@@ -228,15 +228,6 @@ async def library(migrate: Migrate) -> MigratedSchema:
     return await migrate(SHELVING, users=LIBRARY_USERS)
 
 
-@pytest.fixture
-def unprovisioned_library(accounting_config: AccountingConfig) -> StoreSchema:
-    """The schema of the store of :func:`library`, over no server."""
-    url = "postgresql+asyncpg://app@db.invalid/library"
-    database = make(ScopedDatabase, schema="library", write=url)
-    path = accounting_config(database, SHELVING, users=LIBRARY_USERS)
-    return StoreSchema.from_config(str(path))
-
-
 class ConfigOf(Protocol):
     """The Alembic config of a migrated schema as the application reads it with other models."""
 

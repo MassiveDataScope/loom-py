@@ -614,6 +614,12 @@ class Shelf(BaseModel):
 """
 
 
+class WritePackage(Protocol):
+    """Write the package ``name`` with ``models`` as its models module; its name comes back."""
+
+    def __call__(self, name: str, models: str) -> str: ...
+
+
 class SchemaConfigFile(Protocol):
     """Write ``base.yaml`` with one ``sqlalchemy`` store over *packages*."""
 
@@ -648,27 +654,29 @@ def schema_config(tmp_path: Path) -> SchemaConfigFile:
 
 
 @pytest.fixture
-def notes_package(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
-    """The package ``schema_cli_notes``, holding one row-scoped model."""
-    package = tmp_path / "schema_cli_notes"
-    package.mkdir()
-    (package / "__init__.py").write_text("")
-    (package / "models.py").write_text(_SCOPED_MODELS)
+def write_package(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[WritePackage]:
+    def written(name: str, models: str) -> str:
+        package = tmp_path / name
+        package.mkdir()
+        (package / "__init__.py").write_text("")
+        (package / "models.py").write_text(models)
+        return name
+
     monkeypatch.setattr(sys, "path", list(sys.path))
-    yield package.name
+    yield written
     reset_registry()
 
 
 @pytest.fixture
-def shelves_package(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
+def notes_package(write_package: WritePackage) -> str:
+    """The package ``schema_cli_notes``, holding one row-scoped model."""
+    return write_package("schema_cli_notes", _SCOPED_MODELS)
+
+
+@pytest.fixture
+def shelves_package(write_package: WritePackage) -> str:
     """The package ``schema_cli_shelves``, one unscoped model that declares no privilege."""
-    package = tmp_path / "schema_cli_shelves"
-    package.mkdir()
-    (package / "__init__.py").write_text("")
-    (package / "models.py").write_text(_UNDECLARED_MODELS)
-    monkeypatch.setattr(sys, "path", list(sys.path))
-    yield package.name
-    reset_registry()
+    return write_package("schema_cli_shelves", _UNDECLARED_MODELS)
 
 
 @pytest.fixture

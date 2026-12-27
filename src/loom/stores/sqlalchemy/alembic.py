@@ -194,9 +194,7 @@ class StoreSchema:
             )
             declarations = map(ModelDeclaration, models)
             undeclared = sorted(
-                declared.table_name
-                for declared in declarations
-                if not declared.is_row_scoped and not declared.declares_privileges
+                declared.table_name for declared in declarations if declared.lacks_privileges
             )
             if schema.roles is not None and undeclared:
                 raise ConfigError(

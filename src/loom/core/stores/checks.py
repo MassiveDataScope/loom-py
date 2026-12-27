@@ -67,9 +67,7 @@ def _undeclared_privileges(run: CheckRun) -> Finding | None:
             tables := sorted(
                 declared.table_name
                 for declared in declarations
-                if declared.store == name
-                and not declared.is_row_scoped
-                and not declared.declares_privileges
+                if declared.store == name and declared.lacks_privileges
             )
         )
     ]
