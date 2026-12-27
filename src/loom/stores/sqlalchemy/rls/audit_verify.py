@@ -57,7 +57,17 @@ FOREIGN_KEYS: Final = (
     "JOIN pg_class p ON p.oid = con.confrelid JOIN pg_namespace n ON n.oid = c.relnamespace "
     "WHERE con.contype = 'f' AND n.nspname = :schema"
 )
+COLUMN_ACL: Final = (
+    "SELECT c.relname, coalesce(r.rolname, 'PUBLIC') AS grantee, "
+    "x.privilege_type || '(' || a.attname || ')' AS privilege "
+    "FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid "
+    "JOIN pg_namespace n ON n.oid = c.relnamespace "
+    "CROSS JOIN LATERAL aclexplode(a.attacl) x "
+    "LEFT JOIN pg_roles r ON r.oid = x.grantee "
+    "WHERE n.nspname = :schema AND NOT a.attisdropped"
+)
 _RELATION_ACL: Final = text(RELATION_ACL)
+_COLUMN_ACL: Final = text(COLUMN_ACL)
 _SERIALS: Final = text(SERIALS)
 _FOREIGN_KEYS: Final = text(FOREIGN_KEYS)
 
@@ -77,8 +87,8 @@ class AuditState:
         """The audited tables and exclusions are the model's, and the log can take its rows."""
         declared = {table.name: table.excluded for table in active.values()}
         if not self.is_supported:
-            return _older_guard(declared)
-        findings = _registry_findings(self.registry, declared)
+            return self._older_guard(declared)
+        findings = self._registry_findings(declared)
         if self.relations or declared:
             findings += self.missing_partitions()
         return findings
@@ -107,36 +117,34 @@ class AuditState:
             ]
         return []
 
+    @staticmethod
+    def _older_guard(declared: Mapping[str, frozenset[str]]) -> list[Finding]:
+        """On a guard without the audit log, a finding only when tables must be audited."""
+        if not declared:
+            return []
+        return [
+            Finding(
+                None,
+                "audit.guard_revision",
+                f"revision {GUARD_REVISIONS.audit_revision} or later",
+                "older",
+            )
+        ]
 
-def _older_guard(declared: Mapping[str, frozenset[str]]) -> list[Finding]:
-    """On a guard without the audit log, a finding only when tables must be audited."""
-    if not declared:
-        return []
-    return [
-        Finding(
-            None,
-            "audit.guard_revision",
-            f"revision {GUARD_REVISIONS.audit_revision} or later",
-            "older",
-        )
-    ]
-
-
-def _registry_findings(
-    registry: Mapping[str, frozenset[str]], declared: Mapping[str, frozenset[str]]
-) -> list[Finding]:
-    """The guard audits exactly the declared tables, each leaving out the declared columns."""
-    findings: list[Finding] = []
-    if set(registry) != set(declared):
-        findings.append(
-            diff(None, "audit.registry", "audited tables", set(declared), set(registry))
-        )
-    findings += [
-        diff(name, "audit.excluded", name, declared[name], registry[name])
-        for name in sorted(set(registry) & set(declared))
-        if registry[name] != declared[name]
-    ]
-    return findings
+    def _registry_findings(self, declared: Mapping[str, frozenset[str]]) -> list[Finding]:
+        """The guard audits exactly the declared tables, each leaving out the declared columns."""
+        registry = self.registry
+        findings: list[Finding] = []
+        if set(registry) != set(declared):
+            findings.append(
+                diff(None, "audit.registry", "audited tables", set(declared), set(registry))
+            )
+        findings += [
+            diff(name, "audit.excluded", name, declared[name], registry[name])
+            for name in sorted(set(registry) & set(declared))
+            if registry[name] != declared[name]
+        ]
+        return findings
 
 
 @dataclass(frozen=True, slots=True)
@@ -146,6 +154,7 @@ class SchemaPrivileges:
     acl: Acl
     bootstrap: BootstrapConfig
     sequences: frozenset[str] = frozenset()
+    column_acl: Acl = field(default_factory=dict)
 
     def audit_findings(self, state: AuditState) -> list[Finding]:
         """Only the auditor reads the log and its partitions; its sequence grants nothing."""
@@ -164,7 +173,10 @@ class SchemaPrivileges:
 
     @classmethod
     def read(cls, connection: Connection, bootstrap: BootstrapConfig) -> SchemaPrivileges:
-        """Read the relation grants and identify sequences in the application schema."""
+        """Read the relation grants and identify sequences in the application schema.
+
+        Without a guard the column grants are read too.
+        """
         acl: Acl = defaultdict(lambda: defaultdict(set))
         sequences: set[str] = set()
         rows = connection.execute(_RELATION_ACL, {"schema": bootstrap.schema})
@@ -172,7 +184,11 @@ class SchemaPrivileges:
             acl[str(row.relname)][str(row.grantee)].add(str(row.privilege_type))
             if row.relkind == "S":
                 sequences.add(str(row.relname))
-        return cls(acl, bootstrap, frozenset(sequences))
+        column_acl: Acl = defaultdict(lambda: defaultdict(set))
+        if not bootstrap.is_guarded:
+            for row in connection.execute(_COLUMN_ACL, {"schema": bootstrap.schema}):
+                column_acl[str(row.relname)][str(row.grantee)].add(str(row.privilege))
+        return cls(acl, bootstrap, frozenset(sequences), column_acl)
 
     def group_findings(self, scoped: ScopedTables) -> list[Finding]:
         """Compare reader and writer grants on scoped tables with the declaration."""
@@ -249,7 +265,10 @@ class SchemaPrivileges:
         return "bypass.privileges", {p.value for p in READ_WRITE}, operator.le
 
     def global_findings(self, models: tuple[type, ...]) -> list[Finding]:
-        """Compare reader and writer grants on global tables with the model."""
+        """Compare reader and writer grants on global tables with the model.
+
+        A column grant the groups hold, read without a guard, is a difference too.
+        """
         groups = {"readers": self.bootstrap.names.readers, "writers": self.bootstrap.names.writers}
         findings: list[Finding] = []
         for model in models:
@@ -263,6 +282,9 @@ class SchemaPrivileges:
                 actual = self.acl.get(table, {}).get(role, set())
                 if actual != wanted:
                     findings.append(diff(table, "global.privileges", role, wanted, actual))
+                if columns := self.column_acl.get(table, {}).get(role, set()):
+                    check = "global.column_privileges"
+                    findings.append(diff(table, check, role, set(), columns))
         return findings
 
     async def global_parent_findings(
@@ -275,9 +297,18 @@ class SchemaPrivileges:
         for row in await connection.execute(_FOREIGN_KEYS, {"schema": self.bootstrap.schema}):
             child, parent = str(row.child), str(row.parent)
             if child in scoped_names and parent not in scoped_names:
-                findings.extend(_action_findings(child, (str(row.on_delete), str(row.on_update))))
+                actions = (str(row.on_delete), str(row.on_update))
+                findings.extend(self._action_findings(child, actions))
                 findings.extend(self._parent_write_findings(parent, groups))
         return findings
+
+    @staticmethod
+    def _action_findings(child: str, actions: tuple[str, str]) -> list[Finding]:
+        return [
+            Finding(child, "c9.action", "RESTRICT or NO ACTION", action)
+            for action in actions
+            if action not in ("r", "a")
+        ]
 
     def _parent_write_findings(self, parent: str, groups: tuple[str, str]) -> list[Finding]:
         return [
@@ -285,11 +316,3 @@ class SchemaPrivileges:
             for group in groups
             if (held := self.acl.get(parent, {}).get(group, set()) & {"UPDATE", "DELETE"})
         ]
-
-
-def _action_findings(child: str, actions: tuple[str, str]) -> list[Finding]:
-    return [
-        Finding(child, "c9.action", "RESTRICT or NO ACTION", action)
-        for action in actions
-        if action not in ("r", "a")
-    ]

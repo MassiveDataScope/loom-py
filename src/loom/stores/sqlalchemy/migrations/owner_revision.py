@@ -3,8 +3,9 @@
 The whole revision is wrapped, not each operation. It unprotects every affected
 table that is protected now, keeps Alembic's operations in their order, then
 protects the affected and created tables the models declare scoped and grants
-those they declare unscoped. Protecting last lets Postgres validate a new
-foreign key, which it does with a query that row-level security refuses.
+those they declare unscoped, which sets their group grants. Protecting last
+lets Postgres validate a new foreign key, which it does with a query that
+row-level security refuses.
 """
 
 from __future__ import annotations
@@ -35,14 +36,14 @@ _COLUMN_OPS = (ops.AlterColumnOp, ops.DropColumnOp)
 class OwnerRevision:
     """One revision of ``store``, over what its database holds before it.
 
-    A table is affected when its protection differs from its model, when a
-    scope column changes, or when it is an end of a new foreign key and is or
+    A table is affected when its protection or its grants differ from its model,
+    when a scope column changes, or when it is an end of a new foreign key and is or
     will be protected. A table no model declares is left alone.
 
     Attributes:
         store: The store whose models are the declaration.
         protected: The tables that hold protection.
-        drifted: The model tables whose protection differs from the declaration.
+        drifted: The model tables whose protection or grants differ from the declaration.
     """
 
     store: StoreSchema
@@ -60,7 +61,7 @@ class OwnerRevision:
         """``operations`` between the unprotects and the protects and grants they need."""
         created = self._created(operations)
         affected = self._affected(operations) | created
-        grants = self.store.unscoped_grants()
+        grants = self.store.owner_grants()
         return [
             *self._unprotects((affected & self.protected) - created),
             *operations,
@@ -78,7 +79,7 @@ class OwnerRevision:
         ]
 
     def _affected(self, operations: Sequence[ops.MigrateOperation]) -> frozenset[str]:
-        """The tables whose protection the revision must lift or restore, dropped ones aside."""
+        """The tables whose protection or grants the revision must set, dropped ones aside."""
         modified = [op for op in operations if isinstance(op, ops.ModifyTableOps)]
         changed = {op.table_name for op in modified if self._touches_scope(op)}
         key_ends = {

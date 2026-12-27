@@ -16,7 +16,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import TYPE_CHECKING, Final
@@ -297,12 +297,25 @@ class StoreSchema:
 
     def unscoped_grants(self) -> Mapping[str, tuple[list[str], list[str]]]:
         """The readers' and writers' privileges of each unscoped table that declares any."""
-        declarations = (ModelDeclaration(model) for model in self.models)
         return {
             declared.table_name: GuardProtection.group_privilege_names(declared.privileges)
-            for declared in declarations
-            if not declared.is_row_scoped and declared.privileges
+            for declared in self._unscoped_declarations()
+            if declared.privileges
         }
+
+    def owner_grants(self) -> Mapping[str, tuple[list[str], list[str]]]:
+        """The grants the schema's owner sets on each unscoped model table, without a guard.
+
+        Every such table is listed, with two empty lists when it declares no privilege.
+        """
+        return {
+            declared.table_name: GuardProtection.group_privilege_names(declared.privileges)
+            for declared in self._unscoped_declarations()
+        }
+
+    def _unscoped_declarations(self) -> Iterator[ModelDeclaration]:
+        declarations = (ModelDeclaration(model) for model in self.models)
+        return (declared for declared in declarations if not declared.is_row_scoped)
 
     def require_partitioned(self, model: type | str) -> ScopedTable:
         """The range-partitioned scoped table of ``model``, a model class or its table name.

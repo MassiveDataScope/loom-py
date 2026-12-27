@@ -249,7 +249,7 @@ class OwnerProtection(SchemaProtection):
         declared = {table.name for table in self.store.metadata.tables.values()}
         present = self.present_tables(connection, declared)
         self.store.metadata.create_all(connection)
-        grants = self.store.unscoped_grants()
+        grants = self.store.owner_grants()
         for name in sorted(declared - present):
             if (scoped := self.store.scoped.by_name.get(name)) is not None:
                 protection = GuardProtection.for_owner(scoped)
@@ -275,12 +275,8 @@ class OwnerProtection(SchemaProtection):
         self._revision.expect(connection, self.schema, table)
 
     def unprotect(self, connection: SyncExecutor, table: str) -> None:
-        """Remove the protection :meth:`protect` gave ``table``."""
-        DeclaredTable(self.schema, table).unprotect(
-            connection,
-            readers=self.bootstrap.names.readers,
-            writers=self.bootstrap.names.writers,
-        )
+        """Remove the protection of ``table`` and every grant on it but the owner's."""
+        DeclaredTable(self.schema, table).unprotect(connection)
         self._revision.release(connection, self.schema, table)
 
     def grant(
@@ -290,7 +286,7 @@ class OwnerProtection(SchemaProtection):
         readers_privileges: Sequence[str],
         writers_privileges: Sequence[str],
     ) -> None:
-        """Grant the unscoped table ``table``'s privileges to the two groups."""
+        """Set the two groups' grants on the unscoped table ``table``."""
         DeclaredTable(self.schema, table).grant(
             connection,
             readers_privileges,

@@ -36,13 +36,14 @@ from tests.integration.rls.apps import (
     tickets_team,
 )
 from tests.integration.rls.conftest import (
+    BACKEND_PID,
     MigratedSchema,
     ReviewedSchema,
     ScopedDatabase,
     Trees,
     UserConnection,
 )
-from tests.integration.rls.test_two_stores import BACKEND_PID, Store, _active
+from tests.integration.rls.test_two_stores import Store
 
 APP = accounting.__name__
 DRAFTS = accounting_drafts.__name__
@@ -216,7 +217,7 @@ class Generated:
             if isinstance(node, ast.FunctionDef) and node.name == function
         )
         statements = (ast.unparse(statement) for statement in found.body)
-        return [re.split(r"[ (]", text.removeprefix("op."))[0] for text in statements]
+        return [re.split(r"[ (]", call.removeprefix("op."))[0] for call in statements]
 
     def edit(self, generated: str, written: str) -> None:
         """Replace the ``generated`` line with what a developer writes."""
@@ -295,7 +296,7 @@ class Api:
     async def completes(self) -> None:
         """A unit of work that reads and commits."""
         async with self.store.unit_of_work():
-            await _active(self.store).execute(_COMPANIES)
+            await self.store.session.execute(_COMPANIES)
 
     async def fails(self) -> None:
         """A unit of work whose statement fails."""
@@ -305,9 +306,9 @@ class Api:
 
     async def _divide_by_zero(self) -> None:
         async with self.store.unit_of_work():
-            await _active(self.store).execute(text("SELECT 1 / 0"))
+            await self.store.session.execute(text("SELECT 1 / 0"))
 
-    async def is_cancelled(self) -> None:
+    async def gets_cancelled(self) -> None:
         """A unit of work cancelled after it read."""
         hanging = asyncio.wait_for(self._read_then_wait(), 0.05)
         with pytest.raises(TimeoutError):
@@ -315,13 +316,13 @@ class Api:
 
     async def _read_then_wait(self) -> None:
         async with self.store.unit_of_work():
-            await _active(self.store).execute(_COMPANIES)
+            await self.store.session.execute(_COMPANIES)
             await asyncio.sleep(10)
 
     async def observed(self) -> tuple[int, list[str]]:
         """The backend that served a unit of work, and the invoices it showed."""
         async with self.store.unit_of_work():
-            session = _active(self.store)
+            session = self.store.session
             pid = (await session.execute(BACKEND_PID)).scalar_one()
             return pid, list((await session.execute(_COMPANIES)).scalars())
 

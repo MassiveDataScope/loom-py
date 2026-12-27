@@ -137,7 +137,12 @@ _POLICIES: Final = """
       CASE WHEN command.uses_check THEN format(' WITH CHECK (%s)', writes) ELSE '' END);
   END LOOP;
 """
-_GRANTS: Final = """
+_OWNED_SEQUENCES: Final = """
+    SELECT sq.oid::regclass FROM pg_depend d
+    JOIN pg_class sq ON sq.oid = d.objid AND sq.relkind = 'S'
+    WHERE d.refobjid = rel AND d.deptype = 'a'
+"""
+_GRANT_PRIVILEGES: Final = """
   SELECT string_agg(value, ', ') INTO bad FROM jsonb_array_elements_text(
     (declaration->'readers_privileges') || (declaration->'writers_privileges'))
   WHERE value NOT IN ('SELECT', 'INSERT', 'UPDATE', 'DELETE');
@@ -154,14 +159,24 @@ _GRANTS: Final = """
     EXECUTE format('GRANT %s ON %s TO %I',
       (SELECT string_agg(value, ', ') FROM jsonb_array_elements_text(grantee.privileges)),
       target, grantee.role_name);
-    FOR seq IN SELECT sq.oid::regclass FROM pg_depend d
-               JOIN pg_class sq ON sq.oid = d.objid AND sq.relkind = 'S'
-               WHERE d.refobjid = rel AND d.deptype = 'a' AND grantee.privileges ? 'INSERT'
+    FOR seq IN"""
+_GRANT_USAGE: Final = """      AND grantee.privileges ? 'INSERT'
     LOOP
       EXECUTE format('GRANT USAGE ON SEQUENCE %s TO %I', seq, grantee.role_name);
     END LOOP;
   END LOOP;
 """
+_GRANTS: Final = _GRANT_PRIVILEGES + _OWNED_SEQUENCES + _GRANT_USAGE
+_REVOKE_TABLE: Final = """
+  EXECUTE format('REVOKE ALL ON %s FROM %I, %I',
+                 target, declaration->>'readers', declaration->>'writers');
+  FOR seq IN"""
+_REVOKE_USAGE: Final = """  LOOP
+    EXECUTE format('REVOKE ALL ON SEQUENCE %s FROM %I, %I',
+                   seq, declaration->>'readers', declaration->>'writers');
+  END LOOP;
+"""
+_REVOKE_GROUPS: Final = _REVOKE_TABLE + _OWNED_SEQUENCES + _REVOKE_USAGE
 _TRUNCATE_TRIGGER: Final = """
   EXECUTE format('CREATE OR REPLACE FUNCTION %I.loom_refuse_truncate() RETURNS trigger '
     'LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $body$ BEGIN '
@@ -174,7 +189,7 @@ _TRUNCATE_TRIGGER: Final = """
 PROTECT_TABLE: Final = (
     _DECLARE + _REFUSALS + PREDICATES + _POLICIES + _GRANTS + _TRUNCATE_TRIGGER + _END
 )
-GRANT_UNSCOPED_TABLE: Final = _DECLARE + _GRANTS + _END
+GRANT_UNSCOPED_TABLE: Final = _DECLARE + _REVOKE_GROUPS + _GRANTS + _END
 _UNPROTECT: Final = """
   FOR policy IN SELECT polname FROM pg_policy WHERE polrelid = rel
     AND polname IN ('loom_select', 'loom_insert', 'loom_update', 'loom_delete') ORDER BY polname
@@ -183,8 +198,19 @@ _UNPROTECT: Final = """
   END LOOP;
   EXECUTE format('DROP TRIGGER IF EXISTS loom_refuse_truncate ON %s', target);
   EXECUTE format('ALTER TABLE %s NO FORCE ROW LEVEL SECURITY, DISABLE ROW LEVEL SECURITY', target);
-  EXECUTE format('REVOKE ALL ON %s FROM %I, %I',
-                 target, declaration->>'readers', declaration->>'writers');
+  FOR grantee IN
+    SELECT DISTINCT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE format('%I', r.rolname) END AS name
+    FROM pg_class c
+    CROSS JOIN LATERAL (
+      SELECT (aclexplode(c.relacl)).grantee
+      UNION ALL SELECT (aclexplode(att.attacl)).grantee
+      FROM pg_attribute att WHERE att.attrelid = c.oid
+    ) a
+    LEFT JOIN pg_roles r ON r.oid = a.grantee
+    WHERE c.oid = rel AND a.grantee <> c.relowner
+  LOOP
+    EXECUTE format('REVOKE ALL ON %s FROM %s CASCADE', target, grantee.name);
+  END LOOP;
 """
 UNPROTECT_TABLE: Final = _DECLARE + _UNPROTECT + _END
 _VERSION_TABLE: Final = """
@@ -244,9 +270,12 @@ class DeclaredTable:
         )
         connection.execute(_PROTECT_TABLE)
 
-    def unprotect(self, connection: SyncExecutor, *, readers: str, writers: str) -> None:
-        """Drop loom's policies and trigger, disable row-level security and revoke the groups."""
-        self._declare(connection, readers=readers, writers=writers)
+    def unprotect(self, connection: SyncExecutor) -> None:
+        """Drop loom's policies and trigger, disable row-level security and revoke every grant.
+
+        Only the owner keeps privileges on the table and its columns.
+        """
+        self._declare(connection)
         connection.execute(_UNPROTECT_TABLE)
 
     def grant(
@@ -258,7 +287,10 @@ class DeclaredTable:
         readers: str,
         writers: str,
     ) -> None:
-        """Grant an unscoped table's privileges, and its sequences, to the two groups."""
+        """Set the two groups' grants on an unscoped table and its sequences.
+
+        Whatever the groups held is revoked first; empty lists leave them nothing.
+        """
         self._declare(
             connection,
             readers=readers,

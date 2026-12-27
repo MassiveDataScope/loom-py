@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any, Final
 from sqlalchemy import Connection, text
 
 from loom.core.config import ConfigError
+from loom.core.model.introspection import ModelDeclaration
 from loom.core.model.privilege import Privilege
 from loom.core.model.scoped import ScopedTable, ScopedTables
 from loom.stores.sqlalchemy.rls.audit_verify import SchemaPrivileges
@@ -252,6 +253,8 @@ class SchemaReview:
         privileges: The grants on the schema's tables and sequences.
         truncatable: The scoped tables of a schema without a guard that lack
             their ``TRUNCATE`` trigger. Empty before head and on a guard's.
+        global_models: The unscoped models whose table the database holds. Empty
+            before head and on a guard's.
         at_head: Whether the database holds every revision, so the models apply.
     """
 
@@ -269,6 +272,7 @@ class SchemaReview:
     privileges: SchemaPrivileges
     at_head: bool
     truncatable: frozenset[str] = frozenset()
+    global_models: tuple[type, ...] = ()
 
     @classmethod
     def read(
@@ -312,15 +316,15 @@ class SchemaReview:
             privileges=SchemaPrivileges({}, bootstrap),
             at_head=at_head,
         )
-        return catalogue._with_models(connection, store.scoped) if at_head else catalogue
+        return catalogue._with_models(connection, store) if at_head else catalogue
 
-    def _with_models(self, connection: Connection, declared: ScopedTables) -> SchemaReview:
+    def _with_models(self, connection: Connection, store: StoreSchema) -> SchemaReview:
         """This reading with what the model rules compare."""
         schema = {"schema": self.bootstrap.schema}
         columns: dict[str, dict[str, int]] = {}
         for row in connection.execute(_COLUMNS, schema):
             columns.setdefault(str(row.table_name), {})[str(row.name)] = int(row.number)
-        declarations = self._protected(declared, self.relations)
+        declarations = self._protected(store.scoped, self.relations)
         probe = _PolicyProbe(connection, self.bootstrap.schema, self.bootstrap.is_guarded)
         expected = {
             table.name: probe.expected(table)
@@ -342,7 +346,19 @@ class SchemaReview:
             indexes=tuple(connection.execute(_UNIQUE_INDEXES, schema)),
             foreign_keys=tuple(connection.execute(_SCHEMA_FOREIGN_KEYS, schema)),
             privileges=SchemaPrivileges.read(connection, self.bootstrap),
+            global_models=self._global_models(store.models),
             truncatable=self._truncatable(connection, declarations),
+        )
+
+    def _global_models(self, models: tuple[type, ...]) -> tuple[type, ...]:
+        if self.bootstrap.is_guarded:
+            return ()
+        present = self.table_names
+        declarations = ((model, ModelDeclaration(model)) for model in models)
+        return tuple(
+            model
+            for model, declared in declarations
+            if not declared.is_row_scoped and declared.table_name in present
         )
 
     def _truncatable(self, connection: Connection, scoped: Collection[str]) -> frozenset[str]:
@@ -350,6 +366,11 @@ class SchemaReview:
             return frozenset()
         rows = connection.execute(_TRUNCATE_GUARDED, {"schema": self.bootstrap.schema})
         return frozenset(scoped) - {str(row.relname) for row in rows}
+
+    @property
+    def table_names(self) -> frozenset[str]:
+        """The schema's tables, partitioned ones included; views and sequences aside."""
+        return frozenset(str(row.name) for row in self.relations if row.kind in _TABLE_KINDS)
 
     @property
     def protected_tables(self) -> frozenset[str]:
@@ -361,7 +382,7 @@ class SchemaReview:
         )
 
     def drifted_tables(self) -> frozenset[str]:
-        """The tables whose protection differs from what their models declare; only at head."""
+        """The tables whose protection or grants differ from their models; only at head."""
         findings = self._row_security() + self._protection_findings()
         return frozenset(finding.table for finding in findings if finding.table is not None)
 
@@ -373,6 +394,7 @@ class SchemaReview:
             + self._truncate_triggers()
             + self._undeclared_protection()
             + self.privileges.group_findings(self.scoped)
+            + self.privileges.global_findings(self.global_models)
         )
 
     def findings(self) -> list[Finding]:

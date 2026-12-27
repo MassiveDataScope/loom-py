@@ -17,7 +17,6 @@ from sqlalchemy.exc import DBAPIError
 from tests.integration.rls.apps.accounting import Invoice
 from tests.integration.rls.conftest import MigratedSchema
 from tests.integration.rls.plain.conftest import Api, Serve
-from tests.integration.rls.test_two_stores import _active
 
 pytestmark = pytest.mark.integration
 
@@ -39,7 +38,7 @@ def _invoice(company: str) -> Invoice:
 class TestSharedPool:
     @pytest.mark.parametrize(
         "ending",
-        [Api.completes, Api.fails, Api.is_cancelled],
+        [Api.completes, Api.fails, Api.gets_cancelled],
         ids=["success", "error", "cancellation"],
     )
     async def test_the_next_company_on_the_connection_sees_nothing_of_the_last(
@@ -64,7 +63,7 @@ class TestSharedPool:
 
         async def handled(company: str) -> set[str]:
             async with api.store.unit_of_work():
-                session = _active(api.store)
+                session = api.store.session
                 before = set((await session.execute(_COMPANIES)).scalars())
                 await in_flight.wait()
                 await api.invoices.create(_invoice(company))
@@ -140,7 +139,7 @@ class TestSharedPool:
 
         async def attempt() -> None:
             async with api.store.unit_of_work():
-                await _active(api.store).execute(text(statement))
+                await api.store.session.execute(text(statement))
 
         with pytest.raises(DBAPIError, match="row-level security"):
             await api.request("acme", attempt)
