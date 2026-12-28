@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import traceback
-from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Self
@@ -82,7 +81,6 @@ class _StoreUpgrade:
     schema: StoreSchema
     database: DatabaseConfig
     namespace: str
-    script_locations: Mapping[str, str]
     groups: MigrationGroups
 
     @classmethod
@@ -93,8 +91,7 @@ class _StoreUpgrade:
             ConfigError: As :meth:`StoreSchema.upgrade
                 <loom.stores.sqlalchemy.alembic.StoreSchema.upgrade>`.
         """
-        entries = schema.database.schema.migrations
-        if not entries:
+        if not schema.database.schema.migrations:
             raise ConfigError(
                 f"{schema.path}.schema.migrations declares no tree to upgrade: list the store's "
                 "Alembic trees there, one entry for a single tree"
@@ -102,14 +99,14 @@ class _StoreUpgrade:
         namespace = schema.require_bootstrap(GuardPurpose.MIGRATIONS).schema
         groups = MigrationGroups.declared_by(schema)
         database = schema.database_at(url, source="migrator_url")
-        locations = {entry.name: entry.script_location for entry in entries}
-        return cls(schema, database, namespace, locations, groups)
+        return cls(schema, database, namespace, groups)
 
     async def run(self) -> UpgradeReport:
         """Apply the groups in order, stopping at the first that fails."""
         outcomes: list[GroupUpgrade] = []
-        for name, script_location in self.script_locations.items():
-            outcome = await self._upgraded(name, script_location, self.groups.by_name[name])
+        for entry in self.schema.database.schema.migrations or ():
+            group = self.groups.by_name[entry.name]
+            outcome = await self._upgraded(entry.name, entry.script_location, group)
             outcomes.append(outcome)
             if outcome.error is not None:
                 break

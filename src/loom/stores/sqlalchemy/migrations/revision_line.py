@@ -488,11 +488,10 @@ class DataLine(RevisionLine):
 
         Without ``schema.migrations`` it is the parent script directory.
         """
-        groups = self.groups.by_name or {
-            "structure": MigrationGroup.from_tree(
-                "the structural tree",
-                self._names.version_table,
-                str(Path(context.script.dir).parent),
-            )
-        }
-        MigrationGroups(groups).require_at_head(connection, schema, before="data migrations")
+        groups = self.groups
+        if not groups.by_name:
+            label = "the structural tree"
+            location = str(Path(context.script.dir).parent)
+            tree = MigrationGroup.from_tree(label, self._names.version_table, location)
+            groups = MigrationGroups({label: tree})
+        groups.require_at_head(connection, schema, before="data migrations")
