@@ -87,7 +87,7 @@ class LambdaWorker:
         **options: Any,
     ) -> None:
         island = import_optional(_ISLAND, extra=_EXTRA)
-        project = Project.load(*(() if config is None else (config,)), service=service, **options)
+        project = Project.load(*(() if config is None else (config,)), **options)
         _, trigger = ServicesConfig.declared_in(project.config).served_trigger(
             service, project.app.entry
         )

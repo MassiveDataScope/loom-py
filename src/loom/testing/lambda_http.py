@@ -74,7 +74,7 @@ class LambdaTestClient(ApplicationClient[httpx.Client], httpx.Client):
         if app is None or isinstance(app, str):
             paths = () if app is None else (app,)
             runtime = LambdaRuntime(service=service)
-            self.application = Project.load(*paths, service=service, **options).compose(
+            self.application = Project.load(*paths, **options).compose(
                 OverrideRuntime(runtime, tuple(overrides), aws=aws)
             )
             owned = runtime.mount(self.application)
