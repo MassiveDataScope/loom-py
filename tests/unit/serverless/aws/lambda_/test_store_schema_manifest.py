@@ -32,9 +32,8 @@ class TestStoreSchemaManifest:
         document["stores"]["default"]["schema"].update(
             mode="${app.mode}",
             guard="${app.guard}",
-            migrations=[{"name": "engine", "models": "${app.models}"}, {"name": "${app.group}"}],
+            migrations=[{"name": "engine", "models": "${app.models}"}, {"name": "my-shop"}],
         )
-        document["app"] = {"group": "my-shop"}
 
         published = self._published(document, installed)
 
@@ -57,10 +56,14 @@ class TestStoreSchemaManifest:
             },
         }
 
+    @pytest.mark.parametrize("schema", [{"mode": "external"}, None], ids=["no-roles", "empty"])
     def test_a_store_without_roles_has_no_schema(
-        self, shop_stores: ShopStores, installed: InstalledEntryPoints
+        self,
+        shop_stores: ShopStores,
+        installed: InstalledEntryPoints,
+        schema: dict[str, object] | None,
     ) -> None:
-        document = shop_stores(schema={"mode": "external"})
+        document = shop_stores(schema=schema)
 
         published = self._published(document, installed)
 
@@ -78,7 +81,8 @@ class TestStoreSchemaManifest:
                 {"database_users": {"u": {"login": True, "access": "${app.access}"}}},
                 r"database_users\.u\.access must be a name",
             ),
-            ({"migrations": [{}]}, r"migrations\.0\.name must be a name"),
+            ({"migrations": [{}]}, "migrations"),
+            ({"migrations": [{"name": _URL}]}, r"migrations\.0\.name must be written as a value"),
             ({"migrations": {"name": "shop"}}, r"schema\.migrations must be a list of groups"),
             (
                 {
@@ -98,6 +102,7 @@ class TestStoreSchemaManifest:
             "no-users",
             "unwritten-reference",
             "group-without-name",
+            "group-by-reference",
             "lone-group",
             "service-named-twice-by-reference",
         ],

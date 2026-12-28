@@ -203,7 +203,7 @@ class SchemaManifest(LoomFrozenStruct, frozen=True, kw_only=True):
                 declares ``database_users`` and no ``roles``.
         """
         config, path = spec.config, f"{spec.path}.schema"
-        written = config.raw(path, {})
+        written = config.raw(path) or {}
         if not isinstance(written, Mapping):
             raise ConfigError(f"{path} must be written as a mapping")
         if written.get("roles") is None:
@@ -219,16 +219,12 @@ class SchemaManifest(LoomFrozenStruct, frozen=True, kw_only=True):
         names = _WrittenNames(config)
         published = {key: names.followed(f"{path}.{key}", written[key]) for key in _PUBLISHED_KEYS}
         convert_section(published, path, SchemaConfig, environment=config.environment)
-        migrations = [
-            names.follow(
-                f"{path}.migrations.{position}.name",
-                tree.get("name") if isinstance(tree, Mapping) else None,
-            )
-            for position, tree in enumerate(trees)
-        ]
+        groups = [tree.get("name") if isinstance(tree, Mapping) else None for tree in trees]
         manifest = convert_section(
-            {**published, "migrations": migrations}, path, cls, environment=config.environment
+            {**published, "migrations": groups}, path, cls, environment=config.environment
         )
+        for position, group in enumerate(manifest.migrations):
+            _literal(f"{path}.migrations.{position}.name", group)
         manifest._require_identifiers(path)
         return manifest
 
