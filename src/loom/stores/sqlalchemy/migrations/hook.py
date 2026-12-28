@@ -54,7 +54,7 @@ class ScopeProtectionRewriter:
         self._schema = schema
         self._tables = tables
         self._scoped = schema.scoped.by_name
-        self._grants = schema.unscoped_grants()
+        self._grants = schema.unscoped_grants
 
     def __call__(
         self, context: Any, _revision: Any, directives: Sequence[ops.MigrationScript]

@@ -332,6 +332,7 @@ class StoreSchema:
             return SchemaGuard.from_store(self, purpose=purpose)
         return OwnerProtection.from_store(self, purpose=purpose)
 
+    @property
     def unscoped_grants(self) -> Mapping[str, tuple[list[str], list[str]]]:
         """The readers' and writers' privileges of each unscoped table that declares any."""
         return {
@@ -340,6 +341,7 @@ class StoreSchema:
             if declared.privileges
         }
 
+    @property
     def owner_grants(self) -> Mapping[str, tuple[list[str], list[str]]]:
         """The grants the schema's owner sets on each unscoped model table, without a guard.
 
@@ -419,7 +421,7 @@ class StoreSchema:
         """
         from loom.stores.sqlalchemy.migrations.upgrade import _StoreUpgrade
 
-        return await _StoreUpgrade.run(migrator_url, self)
+        return await _StoreUpgrade.from_store(self, migrator_url).run()
 
     async def verify(self, url: str) -> Report:
         """Compare the database with this schema's declaration.

@@ -225,7 +225,7 @@ class _OwnerVerifier:
         privileges = review.privileges
         inserting = self.schema.scoped.names_granting(Privilege.INSERT) | {
             table
-            for table, (_, writers) in self.schema.unscoped_grants().items()
+            for table, (_, writers) in self.schema.unscoped_grants.items()
             if Privilege.INSERT.value in writers
         }
         findings += await privileges.sequence_findings(self.connection, inserting)

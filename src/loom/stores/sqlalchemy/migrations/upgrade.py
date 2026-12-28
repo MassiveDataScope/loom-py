@@ -11,7 +11,7 @@ import asyncio
 import traceback
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 import msgspec
 from alembic import command
@@ -26,7 +26,7 @@ from loom.stores.sqlalchemy.alembic import AlembicAttribute, StoreSchema
 from loom.stores.sqlalchemy.engine import StoreEngine
 from loom.stores.sqlalchemy.integrity import sqlstate_of
 from loom.stores.sqlalchemy.migrations.alembic_env import alembic_config
-from loom.stores.sqlalchemy.rls._groups import MigrationGroup
+from loom.stores.sqlalchemy.rls._groups import MigrationGroup, MigrationGroups
 from loom.stores.sqlalchemy.rls.schema_guard import GuardPurpose
 
 
@@ -81,23 +81,32 @@ class _StoreUpgrade:
     schema: StoreSchema
     database: DatabaseConfig
     namespace: str
+    groups: MigrationGroups
 
     @classmethod
-    async def run(cls, url: str, schema: StoreSchema) -> UpgradeReport:
-        """As :meth:`StoreSchema.upgrade <loom.stores.sqlalchemy.alembic.StoreSchema.upgrade>`."""
-        entries = schema.database.schema.migrations
-        if not entries:
+    def from_store(cls, schema: StoreSchema, url: str) -> Self:
+        """The upgrade of ``schema``, refused here when it cannot start.
+
+        Raises:
+            ConfigError: As :meth:`StoreSchema.upgrade
+                <loom.stores.sqlalchemy.alembic.StoreSchema.upgrade>`.
+        """
+        if not schema.database.schema.migrations:
             raise ConfigError(
                 f"{schema.path}.schema.migrations declares no tree to upgrade: list the store's "
                 "Alembic trees there, one entry for a single tree"
             )
         namespace = schema.require_bootstrap(GuardPurpose.MIGRATIONS).schema
-        groups = MigrationGroup.declared_by(schema)
+        groups = MigrationGroups.declared_by(schema)
         database = schema.database_at(url, source="migrator_url")
-        upgrade = cls(schema, database, namespace)
+        return cls(schema, database, namespace, groups)
+
+    async def run(self) -> UpgradeReport:
+        """Apply the groups in order, stopping at the first that fails."""
         outcomes: list[GroupUpgrade] = []
-        for entry in entries:
-            outcome = await upgrade._upgraded(entry.name, entry.script_location, groups[entry.name])
+        for entry in self.schema.database.schema.migrations or ():
+            group = self.groups.by_name[entry.name]
+            outcome = await self._upgraded(entry.name, entry.script_location, group)
             outcomes.append(outcome)
             if outcome.error is not None:
                 break

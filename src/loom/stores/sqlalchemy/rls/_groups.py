@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from itertools import takewhile
 from pathlib import Path
 from typing import TYPE_CHECKING, Self
 
@@ -31,30 +32,6 @@ class MigrationGroup:
     tables: frozenset[str] = frozenset()
 
     @classmethod
-    def declared_by(cls, store: StoreSchema) -> Mapping[str, Self]:
-        """The groups ``schema.migrations`` of ``store`` declares, by name, in its order.
-
-        Raises:
-            ConfigError: As :meth:`from_tree`.
-        """
-        entries = store.database.schema.migrations or ()
-        if not entries:
-            return {}
-        packages = {entry.name: entry.models for entry in entries}
-        tables: defaultdict[str | None, set[str]] = defaultdict(set)
-        for declared in map(ModelDeclaration, store.models):
-            tables[declared.group_among(packages)].add(declared.table_name)
-        return {
-            entry.name: cls.from_tree(
-                f"migration group {entry.name}",
-                entry.version_table,
-                entry.script_location,
-                frozenset(tables[entry.name]),
-            )
-            for entry in entries
-        }
-
-    @classmethod
     def from_tree(
         cls,
         label: str,
@@ -78,38 +55,6 @@ class MigrationGroup:
             raise ConfigError(f"{label}: script_location {script_location!r}: {exc}") from exc
         return cls(label, version_table, frozenset(heads), tables)
 
-    @staticmethod
-    def judged_tables(
-        groups: Collection[MigrationGroup], behind: Collection[MigrationGroup]
-    ) -> frozenset[str] | None:
-        """What a schema review judges: ``None``, the whole store, when no group is behind.
-
-        Else the tables of the groups that are not.
-        """
-        if not behind:
-            return None
-        return frozenset().union(*(group.tables for group in groups if group not in behind))
-
-    @staticmethod
-    def require_at_head(
-        groups: Sequence[MigrationGroup], connection: Connection, schema: str, *, before: str
-    ) -> None:
-        """Refuse unless the database holds every revision of each of ``groups``.
-
-        Raises:
-            ConfigError: Naming each group behind, which must be applied ``before``.
-        """
-        behind: list[str] = []
-        for group in groups:
-            applied = group.applied(connection, schema)
-            if applied != group.heads:
-                behind.append(
-                    f"{group.label} must be at head before {before}: "
-                    f"heads {sorted(group.heads)}, applied {sorted(applied)}"
-                )
-        if behind:
-            raise ConfigError("; ".join(behind))
-
     def applied(self, connection: Connection, schema: str) -> frozenset[str]:
         """The revisions the version table records."""
         options = {"version_table": self.version_table, "version_table_schema": schema}
@@ -119,3 +64,80 @@ class MigrationGroup:
     def is_at_head(self, connection: Connection, schema: str) -> bool:
         """Whether the database holds every revision of the group."""
         return self.applied(connection, schema) == self.heads
+
+
+@dataclass(frozen=True, slots=True)
+class MigrationGroups:
+    """Migration groups of one store by name, in the order declared."""
+
+    by_name: Mapping[str, MigrationGroup] = field(default_factory=dict)
+
+    @classmethod
+    def declared_by(cls, store: StoreSchema) -> Self:
+        """The groups ``schema.migrations`` of ``store`` declares.
+
+        Raises:
+            ConfigError: As :meth:`MigrationGroup.from_tree`.
+        """
+        entries = store.database.schema.migrations or ()
+        if not entries:
+            return cls()
+        packages = {entry.name: entry.models for entry in entries}
+        tables: defaultdict[str | None, set[str]] = defaultdict(set)
+        for declared in map(ModelDeclaration, store.models):
+            tables[declared.group_among(packages)].add(declared.table_name)
+        return cls(
+            {
+                entry.name: MigrationGroup.from_tree(
+                    f"migration group {entry.name}",
+                    entry.version_table,
+                    entry.script_location,
+                    frozenset(tables[entry.name]),
+                )
+                for entry in entries
+            }
+        )
+
+    def preceding(self, group: MigrationGroup) -> Self:
+        """The groups declared before ``group``."""
+        return type(self)(dict(takewhile(lambda item: item[1] != group, self.by_name.items())))
+
+    def judged_tables(
+        self,
+        connection: Connection,
+        schema: str,
+        *,
+        running: MigrationGroup | None = None,
+        at_head: bool = False,
+    ) -> frozenset[str] | None:
+        """What a schema review judges: ``None``, the whole store, when no group is behind.
+
+        Else the tables of the groups that are not. ``at_head`` answers for the
+        ``running`` group in place of its version table.
+        """
+        groups = self.by_name.values()
+        behind = [
+            group
+            for group in groups
+            if not (at_head if group == running else group.is_at_head(connection, schema))
+        ]
+        if not behind:
+            return None
+        return frozenset().union(*(group.tables for group in groups if group not in behind))
+
+    def require_at_head(self, connection: Connection, schema: str, *, before: str) -> None:
+        """Refuse unless the database holds every revision of each group.
+
+        Raises:
+            ConfigError: Naming each group behind, which must be applied ``before``.
+        """
+        behind: list[str] = []
+        for group in self.by_name.values():
+            applied = group.applied(connection, schema)
+            if applied != group.heads:
+                behind.append(
+                    f"{group.label} must be at head before {before}: "
+                    f"heads {sorted(group.heads)}, applied {sorted(applied)}"
+                )
+        if behind:
+            raise ConfigError("; ".join(behind))

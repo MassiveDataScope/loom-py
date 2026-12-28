@@ -47,7 +47,7 @@ class GuardOperation(MigrateOperation):
     """A migrate operation that makes one call to the guard, with the guard first.
 
     Each subclass is Alembic's implementation and renderer of itself: defining it
-    registers :meth:`run` and :meth:`rendered` for it. ``minimum_revision`` is the
+    registers :meth:`run` and :attr:`rendered` for it. ``minimum_revision`` is the
     guard revision the call needs, ``None`` when any compatible guard serves.
     """
 
@@ -61,8 +61,9 @@ class GuardOperation(MigrateOperation):
     def rendered_in(self, context: AutogenContext) -> str:
         """The call, after importing this module in the revision ``context`` writes."""
         context.imports.add(_IMPORT)
-        return self.rendered()
+        return self.rendered
 
+    @property
     def rendered(self) -> str:
         """The call a generated revision carries."""
         raise NotImplementedError
@@ -130,6 +131,7 @@ class OpenHatchOp(GuardOperation):
     def reverse(self) -> OpenHatchOp:
         return OpenHatchOp()
 
+    @property
     def rendered(self) -> str:
         """The call a generated revision carries."""
         return "op.open_hatch()"
@@ -164,6 +166,7 @@ class ProtectScopedTableOp(GuardOperation):
     def reverse(self) -> UnprotectScopedTableOp:
         return UnprotectScopedTableOp(self.table, self.scopes, self.privileges)
 
+    @property
     def rendered(self) -> str:
         """The call a generated revision carries."""
         return f"op.protect_scoped_table({self.table!r}, {self.scopes!r}, {self.privileges!r})"
@@ -204,6 +207,7 @@ class UnprotectScopedTableOp(GuardOperation):
     def reverse(self) -> ProtectScopedTableOp:
         return ProtectScopedTableOp(self.table, self.scopes, self.privileges)
 
+    @property
     def rendered(self) -> str:
         """The call a generated revision carries."""
         return f"op.unprotect_scoped_table({self.table!r})"
@@ -241,6 +245,7 @@ class GrantTableOp(GuardOperation):
     def reverse(self) -> GrantTableOp:
         return GrantTableOp(self.table, (), ())
 
+    @property
     def rendered(self) -> str:
         """The call a generated revision carries."""
         return f"op.grant_table({self.table!r}, {self.readers!r}, {self.writers!r})"
@@ -298,6 +303,7 @@ class EnsureRangePartitionsOp(GuardOperation):
             "interval=..., drop=...) by hand"
         )
 
+    @property
     def rendered(self) -> str:
         """The call a generated revision carries."""
         return (
@@ -310,12 +316,13 @@ class EnsureRangePartitionsOp(GuardOperation):
 
     def call_guard(self, connection: SyncExecutor, path: GuardSearchPath) -> None:
         """Create the partitions covering the range."""
-        path.table(self.table).create_partitions(connection, self._partitions())
+        path.table(self.table).create_partitions(connection, self._partitions)
 
     def run_as_owner(self, connection: SyncExecutor, owner: OwnerProtection) -> None:
         """Create the partitions covering the range, each closed."""
-        owner.create_partitions(connection, self.table, self._partitions())
+        owner.create_partitions(connection, self.table, self._partitions)
 
+    @property
     def _partitions(self) -> tuple[PartitionRange, ...]:
         return PartitionRange.from_date_range(self.table, self.start, self.end, self.interval)
 
@@ -357,6 +364,7 @@ class DetachRangePartitionsOp(GuardOperation):
     def reverse(self) -> EnsureRangePartitionsOp:
         return EnsureRangePartitionsOp(self.table, self.start, self.end, self.interval)
 
+    @property
     def rendered(self) -> str:
         """The call a generated revision carries."""
         return (
@@ -369,12 +377,13 @@ class DetachRangePartitionsOp(GuardOperation):
 
     def call_guard(self, connection: SyncExecutor, path: GuardSearchPath) -> None:
         """Detach, and with ``drop`` drop, the partitions covering the range."""
-        path.table(self.table).detach_partitions(connection, self._names(), drop=self.drop)
+        path.table(self.table).detach_partitions(connection, self._names, drop=self.drop)
 
     def run_as_owner(self, connection: SyncExecutor, owner: OwnerProtection) -> None:
         """Detach, and with ``drop`` drop, the partitions covering the range."""
-        owner.detach_partitions(connection, self.table, self._names(), drop=self.drop)
+        owner.detach_partitions(connection, self.table, self._names, drop=self.drop)
 
+    @property
     def _names(self) -> list[str]:
         partitions = PartitionRange.from_date_range(self.table, self.start, self.end, self.interval)
         return [partition.name for partition in partitions]
@@ -393,6 +402,7 @@ class DropPartitionsOp(GuardOperation):
     def drop_partitions(cls, operations: Operations, table: str) -> None:
         operations.invoke(cls(table))
 
+    @property
     def rendered(self) -> str:
         """The call a generated revision carries."""
         return f"op.drop_partitions({self.table!r})"
