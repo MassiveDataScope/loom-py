@@ -121,6 +121,18 @@ class TestCheckDeploy:
         assert "loom.rest.E001" in result.output
         assert "in each section named, configure 'jwt'" in result.output
 
+    def test_two_mechanisms_in_one_section_fail(
+        self, tmp_path: Path, write_config: WriteConfig
+    ) -> None:
+        gateway = {"issuer": "https://idp.example.com", "audience": "shop-api"}
+        rest = {**_SAFE_APP["rest"], "auth": {"api_gateway": gateway, "custom": True}}
+        config = write_config(tmp_path / "app.yaml", {"app": {**_SAFE_APP, "rest": rest}})
+
+        result = runner.invoke(app, ["check", "--deploy", str(config)])
+
+        assert result.exit_code == 1
+        assert "loom.rest.E004" in result.output
+
     def test_warnings_alone_pass(self, tmp_path: Path, write_config: WriteConfig) -> None:
         document = {"app": {**_SAFE_APP, "rest": {**_SAFE_APP["rest"], "docs_url": "/docs"}}}
         config = write_config(tmp_path / "app.yaml", document)

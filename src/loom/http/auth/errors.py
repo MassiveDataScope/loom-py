@@ -8,6 +8,9 @@ from typing import Final, TypeGuard
 from loom.core.errors import InvalidValue, SystemError, Unauthenticated
 from loom.core.errors.codes import ErrorCode
 
+INVALID_TOKEN_CHALLENGE: Final = 'Bearer error="invalid_token"'  # noqa: S105
+"""The challenge answering a bearer token that was presented and refused (RFC 6750 §3.1)."""
+
 _TOKEN: Final = r"[!#$%&'*+.\-^_`|~0-9A-Za-z]+"  # noqa: S105
 _TOKEN68: Final = r"[0-9A-Za-z._~+/\-]+=*"
 _QUOTED_STRING: Final = r'"(?:[\t !\x23-\x5b\x5d-\x7e]|\\[\t \x21-\x7e])*"'

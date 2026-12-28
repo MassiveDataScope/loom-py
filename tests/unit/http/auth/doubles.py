@@ -42,6 +42,16 @@ JWT_LOGGER = "loom.http.auth._jwt"
 OUTAGE = "https://idp.internal/jwks unreachable"
 """The reason an unavailable mechanism gives, which only the operator's log may show."""
 
+GATEWAY_CLAIMS: Mapping[str, Any] = {
+    "iss": "https://idp.example.com",
+    "aud": "shop-api",
+    "sub": "8b1f",
+    "exp": "1798761600",
+    "company": "acme",
+    "role": "buyer",
+}
+"""The claims of one token as API Gateway passes them: every value is text."""
+
 ADA = make(
     Identity,
     subject="ada@example.com",

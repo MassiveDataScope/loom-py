@@ -14,9 +14,11 @@ import pytest
 from loom.core.config import ConfigContext
 from loom.core.config.convert import dump_config
 from loom.core.config.errors import ConfigError
+from loom.core.identity import Identity
 from loom.core.model.redaction import Secret
 from loom.http.auth._jwt import JwtAuthenticator
 from loom.http.auth.config import JwtAuthConfig, RestAuthConfig
+from loom.http.auth.errors import InvalidCredentials
 from loom.http.auth.keys import JwtAlgorithm, Key
 from loom.testing.jwt_auth import TEST_AUDIENCE, JwtTestAuth
 from tests.helpers.extras import without_extra
@@ -255,6 +257,26 @@ class TestJwtClaimsProjection:
         identity = await JwtAuthenticator(hmac_config()).authenticate(bearer(sign(sub="user-7")))
 
         assert getattr(identity, "subject", None) == "user-7"
+
+    async def test_a_configured_subject_claim_replaces_sub(
+        self, hmac_config: HmacConfig, sign: SignToken, bearer: Bearer
+    ) -> None:
+        """The claim names the caller, so it is not repeated as an attribute."""
+        authenticator = JwtAuthenticator(hmac_config(subject_claim="person_id"))
+
+        identity = await authenticator.authenticate(bearer(sign(person_id="person-7")))
+
+        assert identity == Identity(subject="person-7", mechanism="jwt")
+
+    async def test_a_token_without_the_configured_subject_claim_is_refused(
+        self, hmac_config: HmacConfig, sign: SignToken, bearer: Bearer
+    ) -> None:
+        """``sub`` never stands in for the configured claim."""
+        authenticator = JwtAuthenticator(hmac_config(subject_claim="person_id"))
+        credentials = bearer(sign(sub="user-7"))
+
+        with pytest.raises(InvalidCredentials):
+            await authenticator.authenticate(credentials)
 
     async def test_the_mechanism_is_recorded_on_the_identity(
         self, hmac_config: HmacConfig, sign: SignToken, bearer: Bearer

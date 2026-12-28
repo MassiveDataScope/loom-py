@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import importlib
 import time
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -218,11 +219,10 @@ def seen_by(config_path: str) -> list[tuple[asyncio.AbstractEventLoop, object]]:
 
 def bearer(subject: str, *roles: str) -> dict[str, str]:
     """The ``Authorization`` header of a valid token for *subject* holding *roles*."""
-    claims = {
-        "sub": subject,
-        "aud": AUDIENCE,
-        "iss": ISSUER,
-        "roles": list(roles),
-        "exp": int(time.time()) + 600,
-    }
-    return {"authorization": f"Bearer {jwt.encode(claims, SECRET, algorithm='HS256')}"}
+    return bearer_of({"sub": subject, "aud": AUDIENCE, "iss": ISSUER, "roles": list(roles)})
+
+
+def bearer_of(claims: Mapping[str, object]) -> dict[str, str]:
+    """The ``Authorization`` header of a fresh token carrying *claims*."""
+    token = jwt.encode({**claims, "exp": int(time.time()) + 600}, SECRET, algorithm="HS256")
+    return {"authorization": f"Bearer {token}"}
