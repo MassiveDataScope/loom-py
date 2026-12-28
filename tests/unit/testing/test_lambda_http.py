@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from loom.composition import create_app
+from loom.core.errors import InvalidValue
 from loom.serverless.aws.lambda_ import LambdaRuntime
 from loom.serverless.aws.lambda_.triggers.http import LambdaHTTPHandler
 from loom.testing import LambdaTestClient
@@ -144,6 +145,12 @@ class TestLambdaTestClient:
 
     def test_a_stated_caller_is_the_one_the_use_case_sees(self, client: LambdaTestClient) -> None:
         assert client.as_caller("ada").post("/ops/whoami").json() == {"subject": "ada"}
+
+    def test_a_stated_caller_holds_no_attribute_only_loom_sets(
+        self, client: LambdaTestClient
+    ) -> None:
+        with pytest.raises(InvalidValue, match="loom:on_behalf_of"):
+            client.as_caller("ada", attributes={"loom:on_behalf_of": "bob"})
 
     def test_a_public_route_runs_anonymous_for_a_stated_caller(
         self, client: LambdaTestClient

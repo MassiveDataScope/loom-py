@@ -18,7 +18,7 @@ import logging
 from collections.abc import Awaitable, Callable, Generator, MutableMapping
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from http import HTTPStatus
 from typing import Any
 
@@ -44,7 +44,6 @@ _CHALLENGE_HEADER = WWW_AUTHENTICATE_HEADER.lower().encode("ascii")
 _REFUSAL_MESSAGE = "Authentication required: missing or invalid credentials."
 
 _logger = logging.getLogger(__name__)
-_stand_in: ContextVar[Identity | None] = ContextVar("loom_stand_in_caller", default=None)
 
 
 class RequestCaller:
@@ -84,27 +83,6 @@ class RequestCaller:
         """Return the caller the middleware left on *scope*, or one reading the identity acting."""
         caller: RequestCaller | None = scope.get(_CALLER_SCOPE_KEY)
         return caller if caller is not None else cls(None, scope)
-
-    @staticmethod
-    @contextmanager
-    def standing_in(identity: Identity) -> Generator[None]:
-        """Answer the requests served in this block as *identity*, asking no mechanism.
-
-        For the test clients of :mod:`loom.testing`. It replaces only the
-        verification of the credentials: each route still decides whether it
-        needs a caller and which roles it accepts. The identity takes the
-        configured mechanism's name, and keeps its roles only when that
-        mechanism provides them. An application that configures no mechanism
-        verifies no one, so it is not affected.
-
-        Args:
-            identity: The caller of every request served in the block.
-        """
-        token = _stand_in.set(identity)
-        try:
-            yield
-        finally:
-            _stand_in.reset(token)
 
     def add_challenge(self, status: int, headers: list[tuple[bytes, bytes]]) -> None:
         """Fill a missing challenge in the raw ASGI headers, before generated headers."""
@@ -207,10 +185,6 @@ class RequestCaller:
         """Ask the mechanism; an outage is logged at ``WARNING`` and kept as the answer."""
         if self._authenticator is None:
             return IdentityContext.current().effective
-        stand_in = _stand_in.get()
-        if stand_in is not None:
-            roles = stand_in.roles if self._authenticator.provides_roles else ()
-            return replace(stand_in, roles=roles, mechanism=self._authenticator.name)
         try:
             identity = await self._authenticator.authenticate(self._request_credentials())
         except InvalidCredentials as refused:
@@ -247,6 +221,38 @@ class RequestCaller:
                 client_host=client[0] if client else None,
             )
         return self._credentials
+
+
+@dataclass(frozen=True)
+class _StatedCaller:
+    """Answers *identity* as *mechanism* would have verified it, reading no credential.
+
+    It takes the mechanism's name, and keeps its roles only when the mechanism
+    provides them.
+    """
+
+    mechanism: Authenticator
+    identity: Identity
+
+    @property
+    def name(self) -> str:
+        return self.mechanism.name
+
+    @property
+    def provides_roles(self) -> bool:
+        return self.mechanism.provides_roles
+
+    @property
+    def www_authenticate(self) -> str:
+        return self.mechanism.www_authenticate
+
+    async def authenticate(self, credentials: RequestCredentials) -> Identity:
+        del credentials
+        roles = self.identity.roles if self.provides_roles else ()
+        return replace(self.identity, roles=roles, mechanism=self.name)
+
+
+_stated_identity: ContextVar[Identity | None] = ContextVar("loom_stated_identity", default=None)
 
 
 class AuthenticationMiddleware:
@@ -304,10 +310,32 @@ class AuthenticationMiddleware:
             raise InvalidValue("Authenticator.www_authenticate must be one RFC 9110 challenge")
         return value
 
+    @staticmethod
+    @contextmanager
+    def stating(identity: Identity) -> Generator[None]:
+        """Serve the one request sent in this block as *identity*, asking no mechanism.
+
+        For the test clients of :mod:`loom.testing`, never for application
+        code. The request takes the identity, so nothing it starts inherits it.
+        """
+        token = _stated_identity.set(identity)
+        try:
+            yield
+        finally:
+            _stated_identity.reset(token)
+
     async def __call__(self, scope: _Scope, receive: _Receive, send: _Send) -> None:
         """Leave the request's caller on *scope*, then delegate to the wrapped application."""
         if scope["type"] == _HTTP_SCOPE:
             scope[_CALLER_SCOPE_KEY] = RequestCaller(
-                self._authenticator, scope, self._www_authenticate
+                self._request_authenticator(), scope, self._www_authenticate
             )
         await self._app(scope, receive, send)
+
+    def _request_authenticator(self) -> Authenticator:
+        """The mechanism, or the caller a test stated for this request, taken only once."""
+        identity = _stated_identity.get()
+        if identity is None:
+            return self._authenticator
+        _stated_identity.set(None)
+        return _StatedCaller(self._authenticator, identity)

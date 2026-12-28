@@ -204,23 +204,6 @@ class TestRequestCaller:
         with pytest.raises(InvalidCredentials):
             await caller.optional_identity(LOCKED_PATH)
 
-    @pytest.mark.parametrize(
-        ("mechanism", "expected"),
-        [
-            (HeaderAuthenticator(), Identity("ada", roles=("buyer",), mechanism="test-header")),
-            (RefusingAuthenticator(), Identity("ada", mechanism="never")),
-        ],
-        ids=["provides-roles", "provides-none"],
-    )
-    async def test_a_stand_in_is_what_the_mechanism_could_have_answered(
-        self, mechanism: Authenticator, expected: Identity, caller_of: CallerOf
-    ) -> None:
-        """A test must not pass on roles the configured mechanism never gives."""
-        with RequestCaller.standing_in(Identity("ada", roles=("buyer",), mechanism="stated")):
-            identity = await caller_of(mechanism).identity()
-
-        assert identity == expected
-
     async def test_without_the_middleware_the_caller_is_the_identity_acting(self) -> None:
         """No mechanism on the request: the lock reads what the transport installed."""
         caller = RequestCaller.from_scope(http_scope())
@@ -236,6 +219,30 @@ class TestRequestCaller:
         await AsgiRecorder().call(middleware, {"type": "lifespan"})
 
         assert recording.scopes == [{"type": "lifespan"}]
+
+
+class TestStatedCaller:
+    @pytest.mark.parametrize(
+        ("mechanism", "expected"),
+        [
+            (HeaderAuthenticator(), Identity("ada", roles=("buyer",), mechanism="test-header")),
+            (RefusingAuthenticator(), Identity("ada", mechanism="never")),
+        ],
+        ids=["provides-roles", "provides-none"],
+    )
+    async def test_only_one_request_takes_it_with_the_roles_the_mechanism_provides(
+        self, mechanism: Authenticator, expected: Identity
+    ) -> None:
+        """A second request, as one its code sends, is verified like any other."""
+        served = RecordingApp()
+        middleware = AuthenticationMiddleware(served, authenticator=mechanism)
+
+        with AuthenticationMiddleware.stating(Identity("ada", roles=("buyer",))):
+            await AsgiRecorder().call(middleware, http_scope())
+            await AsgiRecorder().call(middleware, http_scope())
+
+        callers = [await RequestCaller.from_scope(scope).identity() for scope in served.scopes]
+        assert callers == [expected, ANONYMOUS]
 
 
 class TestRequestCredentials:

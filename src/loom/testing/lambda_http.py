@@ -92,9 +92,9 @@ class LambdaTestClient(httpx.Client):
     ) -> httpx.Client:
         """Return a client of the same application whose requests come from *subject*.
 
-        It stands in for the verification of the credentials, whatever mechanism
-        ``app.rest.auth`` selects, so a test needs no token. Everything after it
-        is the application's own: a role the route requires and the caller lacks
+        The mechanism ``app.rest.auth`` selects does not run, so a test needs no
+        token and one it sends is ignored. Everything after it is the
+        application's own: a role the route requires and the caller lacks
         still answers ``403``. Roles are dropped, as deployed, when the mechanism
         provides none (``jwt`` without ``roles_claim``). A public route runs
         anonymous, and so does an application that configures no mechanism.
@@ -105,7 +105,12 @@ class LambdaTestClient(httpx.Client):
             attributes: Verified facts about the caller, such as its e-mail.
 
         Returns:
-            A client that lives as long as this one; closing it closes nothing else.
+            A client to use while this one, or the handler given to it, is open;
+            closing it closes neither.
+
+        Raises:
+            InvalidValue: When an attribute starts with ``loom:``, which only
+                loom sets.
         """
         identity = Identity(subject=subject, roles=tuple(roles), attributes=attributes or {})
         return httpx.Client(

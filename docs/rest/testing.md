@@ -364,15 +364,16 @@ def test_only_a_buyer_reads_an_order() -> None:
 ```
 
 `as_caller(subject, roles=, attributes=)` returns a client of the same application
-whose requests come from that caller, with no token, key or event to build. It stands
-in only for the verification of the credentials, so it reads the same whether
-`app.rest.auth` selects `jwt`, `custom` or any other mechanism. The rest is the deployed application: routes check
+whose requests come from that caller, with no token, key or event to build. It reads the
+same whether `app.rest.auth` selects `jwt`, `custom` or any other mechanism. The rest is the deployed application: routes check
 their roles, a public route runs anonymous, and roles are dropped when the mechanism
 provides none (`jwt` without `roles_claim`). It has no effect on an application that
 configures no mechanism.
 
-It says nothing about the mechanism's own settings. Cover those with one test per
-service that sends a real credential, such as a token, through the first client.
+The mechanism itself does not run, so nothing it does is covered: checking the token
+(key, `aud`, `iss`, expiry), turning claims into roles and attributes, or answering that
+it is unavailable. Cover it with one test per service that sends a real credential
+through the first client.
 
 It also takes the handler `create_app` returned, which the test then closes
 itself.
