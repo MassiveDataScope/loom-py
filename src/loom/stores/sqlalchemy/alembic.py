@@ -407,8 +407,10 @@ class StoreSchema:
         """Apply every group of ``schema.migrations`` to head, in the order declared.
 
         Each group runs through its own ``env.py`` in a thread, with this schema;
-        cancelling the call does not stop the running group. A group that fails is
-        reported, not raised, and no later one runs.
+        cancelling the call does not stop the running group. A group that fails,
+        the connection included, is reported, not raised, and no later one runs:
+        check the report's ``ok``. Run one upgrade at a time per process, because
+        Alembic's context is process-wide.
 
         Raises:
             ConfigError: Before connecting, when the store declares no

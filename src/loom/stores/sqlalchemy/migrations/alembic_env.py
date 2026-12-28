@@ -26,10 +26,10 @@ _SCRIPT_LOCATION: Final = "script_location"
 def alembic_config(script_location: str, url: str) -> Config:
     """Build a programmatic Alembic configuration for one script directory.
 
-    The URL may be ``postgresql+asyncpg``; its ``%`` signs are escaped for
-    Alembic's ``ConfigParser``.
+    The URL may be ``postgresql+asyncpg``. The ``%`` signs of both are escaped
+    for Alembic's ``ConfigParser``.
     """
     config = Config()
-    config.set_main_option(_SCRIPT_LOCATION, script_location)
+    config.set_main_option(_SCRIPT_LOCATION, script_location.replace("%", "%%"))
     config.set_main_option(SQLALCHEMY_URL, url.replace("%", "%%"))
     return config

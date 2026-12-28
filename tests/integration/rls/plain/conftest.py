@@ -30,6 +30,7 @@ from loom.core.config import ConfigContext
 from loom.core.identity import Identity, IdentityContext
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.stores.sqlalchemy.alembic import StoreSchema
+from loom.stores.sqlalchemy.migrations import UpgradeReport
 from loom.stores.sqlalchemy.rls import PartitionRun
 from loom.testing import make
 from tests.integration.rls.apps import (
@@ -569,6 +570,10 @@ class GroupedStore:
 
     async def upgrades(self, group: str, revision: str = "head") -> None:
         await asyncio.to_thread(command.upgrade, self.groups[group].config, revision)
+
+    async def releases(self) -> UpgradeReport:
+        """Upgrade every group in one call, as the migrator."""
+        return await self.application.upgrade(self.database.migrator)
 
     async def history(self, group: str) -> tuple[str, ...]:
         """The revisions the version table of ``group`` records."""

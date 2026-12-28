@@ -763,15 +763,24 @@ loom schema upgrade --config config --format json   # or --format text, one line
 ]}
 ```
 
-`before` and `after` are the revisions each version table records. A group that fails stops the
-call: it carries `error`, without row values, later groups are not listed, `ok` is false and the
-command exits 1. Cancelling the coroutine does not stop the running group.
+`before` and `after` are the revisions each version table records, `null` when it could not be
+read. A group that fails, an unreachable database included, stops the call: it carries `error`,
+later groups are not listed, `ok` is false and the command exits 1. A failed upgrade is returned,
+not raised, so a Lambda must check `ok`. Run one upgrade at a time per process, because Alembic's
+context is process-wide. Cancelling the coroutine does not stop the running group.
+
+`error` holds no row value. A database error gives its SQLSTATE, the driver's exception class and
+the schema, table, column or constraint it names, never its message; any other error gives its
+class. Both end with the file and line of the script tree they came through, such as
+`at e3.py:14`. Loom's and Alembic's own messages are whole.
 
 A process killed in the middle of a revision leaves nothing of it: Postgres rolls it back. The
-exception is an operation outside the transaction, such as `CREATE INDEX CONCURRENTLY`: Postgres
-goes on building the index, holding the migration lock, and the revision is not recorded, so a
-repeat fails because the index exists. Drop the index and repeat. Run a revision that may outlast
-the process limit (15 minutes in Lambda) from somewhere without one.
+exception is an operation outside the transaction, such as `CREATE INDEX CONCURRENTLY`. On
+Postgres 17 we observed that the server goes on building the index, holding the migration lock,
+and the revision is not recorded. While it is still building, a repeat waits for the lock and
+times out. Once it ends, check the recorded revision and the index before dropping the index or
+repeating. Run a revision that may outlast the process limit (15 minutes in Lambda) from
+somewhere without one.
 
 ## `sqlalchemy` connection pool
 

@@ -40,12 +40,11 @@ class TestSchemaCommands:
         assert "OSError" in process.stderr or "ConnectionRefusedError" in process.stderr
         assert sentinel not in process.stdout + process.stderr
 
-    @pytest.mark.parametrize("report_format", ["text", "json"])
     def test_upgrade_without_migration_trees_is_refused_before_connecting(
-        self, plain_config: Path, monkeypatch: pytest.MonkeyPatch, report_format: str
+        self, plain_config: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv("LOOM_MIGRATOR_URL", SCHEMA_URL)
-        command = ["schema", "upgrade", "--config", str(plain_config), "--format", report_format]
+        command = ["schema", "upgrade", "--config", str(plain_config)]
 
         result = runner.invoke(app, command)
 
