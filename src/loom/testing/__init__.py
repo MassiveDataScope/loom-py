@@ -23,6 +23,7 @@ from loom.testing.runner import (
 from loom.testing.serverless import TEST_QUEUE, LambdaEvent
 
 if TYPE_CHECKING:
+    from loom.testing.api_client import ApiTestClient
     from loom.testing.application import TestApp
     from loom.testing.data import SampleFactory, make
     from loom.testing.http_harness import HttpTestHarness
@@ -34,6 +35,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "AgentHandleDouble",
+    "ApiTestClient",
     "ContractScenario",
     "DispatchedJob",
     "FakeAgentEngine",
@@ -126,6 +128,12 @@ _SCOPED_POSTGRES = _LazyExport(
     "{name} requires loom-kernel[testing,sqlalchemy] and asyncpg to run on Postgres.",
 )
 _LAZY_EXPORTS: Final = {
+    "ApiTestClient": _LazyExport(
+        ("loom.testing.api_client",),
+        ("fastapi", "starlette", "httpx", "prometheus_client"),
+        "{name} requires the 'rest' and 'testing' extras (fastapi, httpx). "
+        "Install loom-kernel[rest,testing] to test an HTTP application.",
+    ),
     "HttpTestHarness": _LazyExport(
         ("loom.testing.http_harness",),
         ("fastapi", "starlette", "pydantic", "uvicorn", "httpx"),

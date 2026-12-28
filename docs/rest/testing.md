@@ -1,9 +1,14 @@
 # REST Testing
 
 `loom.testing` provides lightweight, deterministic test utilities for the REST
-stack. You can test use cases in isolation, run full HTTP-level assertions
-against a FastAPI `TestClient`, or seed real SQLAlchemy repositories for
-integration tests.
+stack. Pick the smallest one that shows what the test claims:
+
+| The test is about | Use |
+|---|---|
+| One use case | `UseCaseTest` |
+| Use cases over the real store | `TestApp` |
+| The API as deployed: routes, `401`, `403`, middleware, errors | `ApiTestClient`, or `LambdaTestClient` for a Lambda service |
+| One interface with fake repositories, before the project configures it | `HttpTestHarness` |
 
 ## Host isolation
 
@@ -167,9 +172,57 @@ class BackoffFactory(SampleFactory[Backoff]):
 A test passes explicitly every value it asserts on: generated values are valid,
 not stable, and must never decide the outcome.
 
-## HTTP-level testing
+## Test the API as deployed
 
-`HttpTestHarness` builds a `TestClient` from `RestInterface` declarations with
+`ApiTestClient` is FastAPI's `TestClient` over the application `create_app` builds
+from your own configuration, so the test and the deployment share one source of
+truth. The test states only what it replaces and who calls:
+
+```python
+import pytest
+
+from loom.testing import ApiTestClient, InMemoryRepository, Override
+
+
+@pytest.fixture
+def api():
+    orders = InMemoryRepository(Order)
+    orders.seed(Order(id=7))
+    overrides = [Override.repository(Order, orders)]
+    with ApiTestClient("config/", environment="test", overrides=overrides) as client:
+        yield client
+
+
+def test_only_a_buyer_reads_an_order(api):
+    assert api.get("/orders/7").status_code == 401
+    assert api.as_caller("bob").get("/orders/7").status_code == 403
+    assert api.as_caller("ada", roles=["buyer"]).get("/orders/7").status_code == 200
+```
+
+Use it with `with`: entering opens the application, with its start-up checks. Besides a
+configuration path it takes any `create_app` option, `aws=` (see
+[below](#supplying-the-aws-clients)), or an application your own code already built. An
+error no route handles answers `500`, as deployed.
+
+### Who calls
+
+`as_caller(subject, roles=, attributes=)` returns a client of the same application whose
+requests come from that caller, with no token, key or event to build. It reads the same
+whether `app.rest.auth` selects `jwt`, `custom` or any other mechanism. The rest is the
+deployed application: routes check their roles, a public route runs anonymous, and roles
+are dropped when the mechanism provides none (`jwt` without `roles_claim`). It has no
+effect on an application that configures no mechanism.
+
+The mechanism itself does not run, and a credential the request carries is ignored. So
+nothing the mechanism does is covered: checking the token (key, `aud`, `iss`, expiry),
+turning claims into roles and attributes, or answering that it is unavailable. Cover it
+with one test per service that sends a real credential through the first client.
+
+## Test one interface with fake repositories
+
+`HttpTestHarness` reads no project configuration and authenticates no one: a private
+route answers a request without a caller, so a green test says nothing about `401`. It
+builds a `TestClient` from `RestInterface` declarations with
 fake repositories injected by model type.
 
 ```python
@@ -363,17 +416,7 @@ def test_only_a_buyer_reads_an_order() -> None:
         assert buyer.get("/orders/7").json()["id"] == 7
 ```
 
-`as_caller(subject, roles=, attributes=)` returns a client of the same application
-whose requests come from that caller, with no token, key or event to build. It reads the
-same whether `app.rest.auth` selects `jwt`, `custom` or any other mechanism. The rest is the deployed application: routes check
-their roles, a public route runs anonymous, and roles are dropped when the mechanism
-provides none (`jwt` without `roles_claim`). It has no effect on an application that
-configures no mechanism.
-
-The mechanism itself does not run, so nothing it does is covered: checking the token
-(key, `aud`, `iss`, expiry), turning claims into roles and attributes, or answering that
-it is unavailable. Cover it with one test per service that sends a real credential
-through the first client.
+It has the same [`as_caller`](#who-calls) and `overriding` as `ApiTestClient`.
 
 It also takes the handler `create_app` returned, which the test then closes
 itself.
