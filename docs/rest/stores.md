@@ -816,6 +816,9 @@ failure is returned, not raised, so a Lambda must check `ok`; a configuration er
 connecting. Run one upgrade at a time per process, because Alembic's
 context is process-wide. Cancelling the coroutine does not stop the running group.
 
+Two processes may upgrade at once: the migration lock applies each revision once. `before` is read
+ahead of that lock, so both reports can show the same move; they do not say which one made it.
+
 `error` holds no row value. A database error gives its SQLSTATE, the driver's exception class and
 the schema, table, column or constraint it names, never its message; any other error gives its
 class. When it came through the script tree, both end with the file and line, such as
