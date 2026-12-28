@@ -15,7 +15,10 @@ without touching a single authorization rule.
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable, MutableMapping
+from collections.abc import Awaitable, Callable, Generator, MutableMapping
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import replace
 from http import HTTPStatus
 from typing import Any
 
@@ -41,6 +44,7 @@ _CHALLENGE_HEADER = WWW_AUTHENTICATE_HEADER.lower().encode("ascii")
 _REFUSAL_MESSAGE = "Authentication required: missing or invalid credentials."
 
 _logger = logging.getLogger(__name__)
+_stand_in: ContextVar[Identity | None] = ContextVar("loom_stand_in_caller", default=None)
 
 
 class RequestCaller:
@@ -80,6 +84,27 @@ class RequestCaller:
         """Return the caller the middleware left on *scope*, or one reading the identity acting."""
         caller: RequestCaller | None = scope.get(_CALLER_SCOPE_KEY)
         return caller if caller is not None else cls(None, scope)
+
+    @staticmethod
+    @contextmanager
+    def standing_in(identity: Identity) -> Generator[None]:
+        """Answer the requests served in this block as *identity*, asking no mechanism.
+
+        For the test clients of :mod:`loom.testing`. It replaces only the
+        verification of the credentials: each route still decides whether it
+        needs a caller and which roles it accepts. The identity takes the
+        configured mechanism's name, and keeps its roles only when that
+        mechanism provides them. An application that configures no mechanism
+        verifies no one, so it is not affected.
+
+        Args:
+            identity: The caller of every request served in the block.
+        """
+        token = _stand_in.set(identity)
+        try:
+            yield
+        finally:
+            _stand_in.reset(token)
 
     def add_challenge(self, status: int, headers: list[tuple[bytes, bytes]]) -> None:
         """Fill a missing challenge in the raw ASGI headers, before generated headers."""
@@ -182,6 +207,10 @@ class RequestCaller:
         """Ask the mechanism; an outage is logged at ``WARNING`` and kept as the answer."""
         if self._authenticator is None:
             return IdentityContext.current().effective
+        stand_in = _stand_in.get()
+        if stand_in is not None:
+            roles = stand_in.roles if self._authenticator.provides_roles else ()
+            return replace(stand_in, roles=roles, mechanism=self._authenticator.name)
         try:
             identity = await self._authenticator.authenticate(self._request_credentials())
         except InvalidCredentials as refused:

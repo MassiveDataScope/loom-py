@@ -9,14 +9,14 @@ and ``testing`` extras.
 Usage::
 
     with LambdaTestClient("config.yaml", service="orders", environment="test") as client:
-        response = client.get("/orders/7", headers={"authorization": "Bearer ..."})
-        assert response.status_code == 200
+        assert client.get("/orders/7").status_code == 401
+        assert client.as_caller("ada").get("/orders/7").status_code == 200
 """
 
 from __future__ import annotations
 
 import base64
-from collections.abc import Callable, Generator, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from typing import Any, cast
 
@@ -25,7 +25,9 @@ import httpx
 from loom.composition import Application, Project
 from loom.connections.aws import AwsClients
 from loom.core.errors import InvalidUse, InvalidValue
+from loom.core.identity import Identity
 from loom.serverless.aws.lambda_.handler import LambdaHandler, LambdaRuntime
+from loom.testing._callers import CallerTransport
 from loom.testing.overrides import Override, OverrideRuntime
 from loom.testing.serverless import EventFormat, LambdaEvent
 
@@ -78,8 +80,37 @@ class LambdaTestClient(httpx.Client):
             app = cast(HttpHandler, owned)
         elif service is not None or options or aws is not None:
             raise InvalidValue("service, aws and create_app options need a configuration path")
-        transport = _LambdaTransport(app, event_format, owned)
-        super().__init__(transport=transport, base_url="http://testserver")
+        self._served = _LambdaTransport(app, event_format, owned)
+        super().__init__(transport=self._served, base_url="http://testserver")
+
+    def as_caller(
+        self,
+        subject: str,
+        *,
+        roles: Sequence[str] = (),
+        attributes: Mapping[str, str] | None = None,
+    ) -> httpx.Client:
+        """Return a client of the same application whose requests come from *subject*.
+
+        It stands in for the verification of the credentials, whatever mechanism
+        ``app.rest.auth`` selects, so a test needs no token. Everything after it
+        is the application's own: a role the route requires and the caller lacks
+        still answers ``403``. Roles are dropped, as deployed, when the mechanism
+        provides none (``jwt`` without ``roles_claim``). A public route runs
+        anonymous, and so does an application that configures no mechanism.
+
+        Args:
+            subject: Stable identifier of the caller.
+            roles: Roles the caller holds.
+            attributes: Verified facts about the caller, such as its e-mail.
+
+        Returns:
+            A client that lives as long as this one; closing it closes nothing else.
+        """
+        identity = Identity(subject=subject, roles=tuple(roles), attributes=attributes or {})
+        return httpx.Client(
+            transport=CallerTransport(self._served, identity), base_url=self.base_url
+        )
 
     @contextmanager
     def overriding(self, *overrides: Override) -> Generator[LambdaTestClient]:

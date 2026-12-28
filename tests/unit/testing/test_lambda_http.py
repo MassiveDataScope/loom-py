@@ -134,6 +134,30 @@ class TestLambdaTestClient:
 
         assert (response.status_code, response.json()["detail"]["code"]) == (403, "forbidden")
 
+    @pytest.mark.parametrize(
+        ("roles", "status"), [(["admin"], 200), ([], 403)], ids=["holds-role", "lacks-role"]
+    )
+    def test_a_stated_caller_needs_no_token_but_still_needs_the_role(
+        self, client: LambdaTestClient, roles: list[str], status: int
+    ) -> None:
+        assert client.as_caller("ada", roles=roles).get("/ops/admin").status_code == status
+
+    def test_a_stated_caller_is_the_one_the_use_case_sees(self, client: LambdaTestClient) -> None:
+        assert client.as_caller("ada").post("/ops/whoami").json() == {"subject": "ada"}
+
+    def test_a_public_route_runs_anonymous_for_a_stated_caller(
+        self, client: LambdaTestClient
+    ) -> None:
+        assert client.as_caller("ada").post("/public/whoami").json() == {"subject": ""}
+
+    def test_the_first_client_still_verifies_after_stating_a_caller(
+        self, client: LambdaTestClient
+    ) -> None:
+        with client.as_caller("ada") as ada:
+            ada.get("/items/7")
+
+        assert client.get("/items/7").status_code == 401
+
     def test_a_client_built_from_the_configuration_serves_only_its_service(
         self, config: str
     ) -> None:

@@ -354,13 +354,25 @@ services:
 from loom.testing import LambdaTestClient
 
 
-def test_get_order(token: str) -> None:
+def test_only_a_buyer_reads_an_order() -> None:
     with LambdaTestClient("config.yaml", service="orders", environment="test") as client:
-        response = client.get("/orders/7", headers={"authorization": f"Bearer {token}"})
+        buyer = client.as_caller("ada", roles=["buyer"])
 
-    assert response.status_code == 200
-    assert response.json()["id"] == 7
+        assert client.get("/orders/7").status_code == 401
+        assert client.as_caller("bob").get("/orders/7").status_code == 403
+        assert buyer.get("/orders/7").json()["id"] == 7
 ```
+
+`as_caller(subject, roles=, attributes=)` returns a client of the same application
+whose requests come from that caller, with no token, key or event to build. It stands
+in only for the verification of the credentials, so it reads the same whether
+`app.rest.auth` selects `jwt`, `custom` or any other mechanism. The rest is the deployed application: routes check
+their roles, a public route runs anonymous, and roles are dropped when the mechanism
+provides none (`jwt` without `roles_claim`). It has no effect on an application that
+configures no mechanism.
+
+It says nothing about the mechanism's own settings. Cover those with one test per
+service that sends a real credential, such as a token, through the first client.
 
 It also takes the handler `create_app` returned, which the test then closes
 itself.

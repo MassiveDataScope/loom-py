@@ -15,10 +15,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from loom.core.errors import SystemError, Unauthenticated
-from loom.core.identity import ANONYMOUS
+from loom.core.identity import ANONYMOUS, Identity
 from loom.core.log_names import LogField
 from loom.http._asgi import TraceIdMiddleware
-from loom.http.auth.abc import RequestCredentials
+from loom.http.auth.abc import Authenticator, RequestCredentials
 from loom.http.auth.errors import AuthenticationUnavailable, InvalidCredentials
 from loom.http.auth.middleware import AuthenticationMiddleware, RequestCaller
 from loom.http.event import HttpEvent
@@ -31,6 +31,7 @@ from tests.helpers.authenticators import (
     SUBJECT_HEADER,
     FailingAuthenticator,
     HeaderAuthenticator,
+    RefusingAuthenticator,
 )
 from tests.helpers.composition import NO_DOCS, ProjectFactory
 from tests.helpers.loggers import CapturedLog
@@ -202,6 +203,23 @@ class TestRequestCaller:
 
         with pytest.raises(InvalidCredentials):
             await caller.optional_identity(LOCKED_PATH)
+
+    @pytest.mark.parametrize(
+        ("mechanism", "expected"),
+        [
+            (HeaderAuthenticator(), Identity("ada", roles=("buyer",), mechanism="test-header")),
+            (RefusingAuthenticator(), Identity("ada", mechanism="never")),
+        ],
+        ids=["provides-roles", "provides-none"],
+    )
+    async def test_a_stand_in_is_what_the_mechanism_could_have_answered(
+        self, mechanism: Authenticator, expected: Identity, caller_of: CallerOf
+    ) -> None:
+        """A test must not pass on roles the configured mechanism never gives."""
+        with RequestCaller.standing_in(Identity("ada", roles=("buyer",), mechanism="stated")):
+            identity = await caller_of(mechanism).identity()
+
+        assert identity == expected
 
     async def test_without_the_middleware_the_caller_is_the_identity_acting(self) -> None:
         """No mechanism on the request: the lock reads what the transport installed."""
