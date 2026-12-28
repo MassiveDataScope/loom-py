@@ -16,25 +16,26 @@ Usage::
 from __future__ import annotations
 
 import base64
-from collections.abc import Callable, Generator, Mapping, Sequence
-from contextlib import contextmanager
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from typing import Any, cast
 
 import httpx
 
-from loom.composition import Application, Project
+from loom.composition import Project
 from loom.connections.aws import AwsClients
-from loom.core.errors import InvalidUse, InvalidValue
+from loom.core.errors import InvalidValue
 from loom.core.identity import Identity
+from loom.http.auth.middleware import AuthenticationMiddleware
 from loom.serverless.aws.lambda_.handler import LambdaHandler, LambdaRuntime
-from loom.testing._callers import CallerTransport
+from loom.testing._clients import ApplicationClient
 from loom.testing.overrides import Override, OverrideRuntime
 from loom.testing.serverless import EventFormat, LambdaEvent
 
 HttpHandler = Callable[[dict[str, Any], Any], dict[str, Any]]
 
 
-class LambdaTestClient(httpx.Client):
+class LambdaTestClient(ApplicationClient[httpx.Client], httpx.Client):
     """An ``httpx.Client`` served by a Lambda HTTP service, like Starlette's ``TestClient``.
 
     Args:
@@ -55,7 +56,7 @@ class LambdaTestClient(httpx.Client):
             reach its container; ``None`` for a handler built elsewhere.
 
     Raises:
-        ValueError: When *service*, *aws* or *options* come with a handler.
+        InvalidValue: When *service*, *aws* or *options* come with a handler.
     """
 
     def __init__(
@@ -68,7 +69,7 @@ class LambdaTestClient(httpx.Client):
         aws: AwsClients | None = None,
         **options: Any,
     ) -> None:
-        self.application: Application | None = None
+        self.application = None
         owned: LambdaHandler | None = None
         if app is None or isinstance(app, str):
             paths = () if app is None else (app,)
@@ -83,58 +84,9 @@ class LambdaTestClient(httpx.Client):
         self._served = _LambdaTransport(app, event_format, owned)
         super().__init__(transport=self._served, base_url="http://testserver")
 
-    def as_caller(
-        self,
-        subject: str,
-        *,
-        roles: Sequence[str] = (),
-        attributes: Mapping[str, str] | None = None,
-    ) -> httpx.Client:
-        """Return a client of the same application whose requests come from *subject*.
-
-        The mechanism ``app.rest.auth`` selects does not run, so a test needs no
-        token and one it sends is ignored. Everything after it is the
-        application's own: a role the route requires and the caller lacks
-        still answers ``403``. Roles are dropped, as deployed, when the mechanism
-        provides none (``jwt`` without ``roles_claim``). A public route runs
-        anonymous, and so does an application that configures no mechanism.
-
-        Args:
-            subject: Stable identifier of the caller.
-            roles: Roles the caller holds.
-            attributes: Verified facts about the caller, such as its e-mail.
-
-        Returns:
-            A client to use while this one, or the handler given to it, is open;
-            closing it closes neither.
-
-        Raises:
-            InvalidValue: When an attribute starts with ``loom:``, which only
-                loom sets.
-        """
-        identity = Identity(subject=subject, roles=tuple(roles), attributes=attributes or {})
-        return httpx.Client(
-            transport=CallerTransport(self._served, identity), base_url=self.base_url
-        )
-
-    @contextmanager
-    def overriding(self, *overrides: Override) -> Generator[LambdaTestClient]:
-        """Apply substitutions to the composed application until the block exits.
-
-        Args:
-            *overrides: The substitutions; they exit in reverse order.
-
-        Yields:
-            This client.
-
-        Raises:
-            RuntimeError: When the client was built over a handler, not composed here.
-            ResolutionError: As :meth:`Override.apply` raises it.
-        """
-        if self.application is None:
-            raise InvalidUse("A composed application is required for overrides")
-        with Override.apply_all(self.application.kernel.container, overrides):
-            yield self
+    def _client_of(self, identity: Identity) -> httpx.Client:
+        transport = _CallerTransport(self._served, identity)
+        return httpx.Client(transport=transport, base_url=self.base_url)
 
 
 class _LambdaTransport(httpx.BaseTransport):
@@ -160,6 +112,18 @@ class _LambdaTransport(httpx.BaseTransport):
         body: str = result.get("body") or ""
         content = base64.b64decode(body) if result.get("isBase64Encoded") else body.encode()
         return httpx.Response(result["statusCode"], headers=headers, content=content)
+
+
+@dataclass(frozen=True)
+class _CallerTransport(httpx.BaseTransport):
+    """Sends each request through *served* as *identity*; closing it leaves *served* open."""
+
+    served: httpx.BaseTransport
+    identity: Identity
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        with AuthenticationMiddleware.stating(self.identity):
+            return self.served.handle_request(request)
 
 
 def _event(request: httpx.Request, event_format: EventFormat) -> dict[str, Any]:

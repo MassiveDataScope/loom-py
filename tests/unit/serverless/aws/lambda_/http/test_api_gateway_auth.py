@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 
 from loom.core.config import ConfigError
 from loom.http.fastapi.app import create_app
+from loom.testing import LambdaTestClient
 from loom.testing.gateway import api_gateway_event
 from tests.unit.serverless.aws.lambda_.http._clients import LambdaProject
 from tests.unit.serverless.aws.lambda_.http._contract_app import (
@@ -77,6 +78,16 @@ class TestApiGatewayAuth:
         reply = call("POST", "/ops/whoami", headers=bearer("alice", "admin"))
 
         assert (reply.status, reply.headers["www-authenticate"]) == (401, "Bearer")
+
+    def test_a_test_states_the_caller_without_the_claims(self, gateway_config: str) -> None:
+        with LambdaTestClient(gateway_config, environment="local") as client:
+            replies = [
+                client.get("/ops/admin"),
+                client.as_caller("person-7").get("/ops/admin"),
+                client.as_caller("person-7", roles=["admin"]).get("/ops/admin"),
+            ]
+
+        assert [reply.status_code for reply in replies] == [401, 403, 200]
 
     @pytest.mark.parametrize(
         ("event", "status_key"),

@@ -289,7 +289,11 @@ class TestFrameworkImporters:
             pytest.param(
                 ("fastapi", "starlette"),
                 "loom.http.fastapi",
-                ["loom.serverless.aws.lambda_.triggers.http", "loom.testing.http_harness"],
+                [
+                    "loom.serverless.aws.lambda_.triggers.http",
+                    "loom.testing.api_client",
+                    "loom.testing.http_harness",
+                ],
                 id="fastapi",
             ),
             pytest.param(("fasta2a",), "loom.http.fastapi._a2a", [], id="fasta2a"),

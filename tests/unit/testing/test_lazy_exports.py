@@ -35,6 +35,7 @@ from loom.testing import (  # noqa: F401
 
 _OPTIONAL_EXPORTS = [
     ("HttpTestHarness", "loom.testing.http_harness", "fastapi", "'rest' extra"),
+    ("ApiTestClient", "loom.testing.api_client", "fastapi", "loom-kernel[rest,testing]"),
     ("LambdaTestClient", "loom.testing.lambda_http", "httpx", "loom-kernel[lambda,testing]"),
     ("make", "loom.testing.data", "polyfactory", "loom-kernel[testing]"),
     ("SampleFactory", "loom.testing.data", "polyfactory", "loom-kernel[testing]"),
