@@ -23,7 +23,9 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 from sqlalchemy.pool import NullPool
+from typer.testing import CliRunner, Result
 
+from loom.cli.app import app
 from loom.core.config import ConfigContext
 from loom.core.identity import Identity, IdentityContext
 from loom.core.stores.catalog import DEFAULT_STORE
@@ -541,6 +543,21 @@ class GroupedStore:
             groups[group] = make(MigratedSchema, reviewed=reviewed, trees=trees)
         return GroupedStore(groups, path)
 
+    def with_tree_moved(self, group: str, folder: str) -> StoreSchema:
+        """The application once the tree of ``group`` is a sibling ``folder``."""
+        tree = self.groups[group].trees.structural
+        moved = tree.rename(tree.with_name(folder))
+        document = yaml.safe_load(self.config_path.read_text())
+        (entry,) = (
+            entry
+            for entry in document["stores"]["default"]["schema"]["migrations"]
+            if entry["name"] == group
+        )
+        entry["script_location"] = str(moved)
+        path = self.config_path.with_name("moved.yaml")
+        path.write_text(yaml.safe_dump(document))
+        return StoreSchema.from_config(str(path))
+
     def generated(self, group: str) -> Generated:
         return Generated(self.groups[group], self.groups[group].config)
 
@@ -632,3 +649,31 @@ async def migrated_groups(grouped: GroupedStore) -> GroupedStore:
     for group in ("engine", "shop"):
         await grouped.migrates(group)
     return grouped
+
+
+@pytest.fixture
+async def released_groups(grouped: GroupedStore) -> GroupedStore:
+    """Both groups with their revisions generated and none applied; heads ``e2`` and ``s2``."""
+    for group, head in (("engine", "e2"), ("shop", "s2")):
+        await grouped.generated(group).generate_next()
+        grouped.groups[group].add_revision(head)
+    return grouped
+
+
+class UpgradeCommand(Protocol):
+    """Run ``loom schema upgrade`` over the grouped store as its migrator."""
+
+    async def __call__(self, report_format: str) -> Result: ...
+
+
+@pytest.fixture
+def upgrade_command(
+    released_groups: GroupedStore, monkeypatch: pytest.MonkeyPatch
+) -> UpgradeCommand:
+    monkeypatch.setenv("LOOM_MIGRATOR_URL", released_groups.database.migrator)
+    arguments = ["schema", "upgrade", "--config", str(released_groups.config_path), "--format"]
+
+    async def run(report_format: str) -> Result:
+        return await asyncio.to_thread(CliRunner().invoke, app, [*arguments, report_format])
+
+    return run

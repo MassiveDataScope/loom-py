@@ -14,6 +14,7 @@ from loom.core.stores.migrations import RevisionKind
 from loom.stores.sqlalchemy.migrations.alembic_env import alembic_config
 from loom.stores.sqlalchemy.migrations.hook import ScopeProtectionRewriter
 from loom.stores.sqlalchemy.migrations.revision_line import RevisionLine
+from loom.stores.sqlalchemy.migrations.upgrade import UpgradeReport
 
 ENV_TEMPLATE_PATH = Path(__file__).with_name("env_template.py.txt")
 
@@ -22,5 +23,6 @@ __all__ = [
     "RevisionKind",
     "RevisionLine",
     "ScopeProtectionRewriter",
+    "UpgradeReport",
     "alembic_config",
 ]

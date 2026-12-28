@@ -738,6 +738,41 @@ it reaches head, and those of every other group that is at head; the tables of a
 keep only the rules the database decides alone. Data migrations stay one tree per store and
 run once every group is at head.
 
+### Every group in one call
+
+`StoreSchema.upgrade` applies all of `schema.migrations` to head, in the order written, each tree
+through its own `env.py`; a store with a single tree declares one entry to use it. A project's
+Lambda is this call (loom ships no handler):
+
+```python
+schema = StoreSchema.from_config("config")
+report = asyncio.run(schema.upgrade(migrator_url))
+return report.to_dict()
+```
+
+The command does the same with the URL of `LOOM_MIGRATOR_URL`:
+
+```bash
+loom schema upgrade --config config --format json   # or --format text, one line per group
+```
+
+```json
+{"ok": true, "groups": [
+  {"name": "engine", "before": ["e4"], "after": ["e5"]},
+  {"name": "shop", "before": ["s2"], "after": ["s2"]}
+]}
+```
+
+`before` and `after` are the revisions each version table records. A group that fails stops the
+call: it carries `error`, without row values, later groups are not listed, `ok` is false and the
+command exits 1. Cancelling the coroutine does not stop the running group.
+
+A process killed in the middle of a revision leaves nothing of it: Postgres rolls it back. The
+exception is an operation outside the transaction, such as `CREATE INDEX CONCURRENTLY`: Postgres
+goes on building the index, holding the migration lock, and the revision is not recorded, so a
+repeat fails because the index exists. Drop the index and repeat. Run a revision that may outlast
+the process limit (15 minutes in Lambda) from somewhere without one.
+
 ## `sqlalchemy` connection pool
 
 The API, the Celery worker and the streaming SQLAlchemy sinks read the same

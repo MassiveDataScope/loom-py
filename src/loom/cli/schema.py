@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 from collections.abc import Awaitable, Callable
+from contextlib import nullcontext, redirect_stdout
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, TypeVar
 
+import msgspec
 import typer
 import yaml
 
+from loom.cli.check import FormatOption, ReportFormat
 from loom.core.config import ConfigError
 from loom.core.config._includes import parse_failure_detail
 from loom.core.config.keys import ConfigSection
@@ -186,6 +190,30 @@ def bootstrap(config: _ConfigOption = None) -> None:
         typer.echo(str(exc), err=True)
         raise typer.Exit(1) from exc
     typer.echo("the schema is bootstrapped")
+
+
+@schema_app.command("upgrade")
+def upgrade(config: _ConfigOption = None, report_format: FormatOption = ReportFormat.TEXT) -> None:
+    """Apply every group of ``schema.migrations``, as the migrator; exit 1 when one fails.
+
+    The URL comes from ``LOOM_MIGRATOR_URL``.
+    """
+    as_json = report_format is ReportFormat.JSON
+    try:
+        with redirect_stdout(sys.stderr) if as_json else nullcontext():
+            command = _SchemaCommand.from_config(config)
+            migrator = command.login(MIGRATOR_URL_VARIABLE)
+            report = asyncio.run(command.schema.upgrade(migrator.url.reveal()))
+    except ConfigError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from exc
+    if as_json:
+        typer.echo(msgspec.json.encode(report).decode())
+    else:
+        for group in report.groups:
+            typer.echo(str(group))
+    if not report.ok:
+        raise typer.Exit(1)
 
 
 @schema_app.command("verify")

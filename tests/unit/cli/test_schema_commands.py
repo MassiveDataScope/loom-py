@@ -1,4 +1,4 @@
-"""``loom schema bootstrap``, ``verify`` and ``audit``: what they read before connecting.
+"""``loom schema bootstrap``, ``upgrade``, ``verify`` and ``audit`` before connecting.
 
 The connected paths run against Postgres in ``tests/integration/rls``.
 """
@@ -39,6 +39,22 @@ class TestSchemaCommands:
         assert process.returncode == 1
         assert "OSError" in process.stderr or "ConnectionRefusedError" in process.stderr
         assert sentinel not in process.stdout + process.stderr
+
+    @pytest.mark.parametrize("report_format", ["text", "json"])
+    def test_upgrade_without_migration_trees_is_refused_before_connecting(
+        self, plain_config: Path, monkeypatch: pytest.MonkeyPatch, report_format: str
+    ) -> None:
+        monkeypatch.setenv("LOOM_MIGRATOR_URL", SCHEMA_URL)
+        command = ["schema", "upgrade", "--config", str(plain_config), "--format", report_format]
+
+        result = runner.invoke(app, command)
+
+        assert (result.exit_code, result.stdout, result.stderr) == (
+            1,
+            "",
+            "stores.default.schema.migrations declares no tree to upgrade: list the store's "
+            "Alembic trees there, one entry for a single tree\n",
+        )
 
     def test_bootstrap_names_the_missing_password_variable(
         self, guarded_config: Path, monkeypatch: pytest.MonkeyPatch
