@@ -16,6 +16,7 @@ from loom.core.config.keys import ConfigSection
 from loom.core.di.graph import KeyNode
 from loom.core.di.scope import Scope
 from loom.core.errors import InvalidValue
+from loom.http.auth._api_gateway import ApiGatewayAuthenticator
 from loom.http.auth._jwt import JwtAuthenticator
 from loom.http.auth.abc import Authenticator
 from loom.http.auth.config import JwtAuthConfig, RestAuthConfig
@@ -66,7 +67,7 @@ class ResolvedAuth:
     def from_config(
         cls, auth_cfg: RestAuthConfig, container: LoomContainer, *, auth_section: str | None = None
     ) -> ResolvedAuth:
-        """Pick JWT, the bound Authenticator, or no mechanism as configured.
+        """Pick the built-in mechanism, the bound Authenticator, or none as configured.
 
         Args:
             auth_cfg: The selectors declared for the HTTP application.
@@ -80,6 +81,8 @@ class ResolvedAuth:
         jwt_cfg = auth_cfg.jwt
         if jwt_cfg is not None:
             authenticator: Authenticator | None = JwtAuthenticator(jwt_cfg)
+        elif auth_cfg.api_gateway is not None:
+            authenticator = ApiGatewayAuthenticator(auth_cfg.api_gateway)
         elif auth_cfg.custom:
             authenticator = cls._bound_in(container)
         else:

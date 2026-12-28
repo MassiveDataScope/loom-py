@@ -18,13 +18,34 @@ from typing import Any
 
 from mangum import Mangum
 from starlette.applications import Starlette
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from loom.composition import Application, LoopHost, Project, Recipe
 from loom.core.logger import LogRuntime
 from loom.core.stores import LAMBDA_PROFILE
+from loom.http.auth.middleware import VERIFIED_CLAIMS_SCOPE_KEY
 from loom.http.fastapi.runtime import RestDeclaration
 from loom.serverless.aws.lambda_._refusals import COMPONENT, LambdaUnservedConfigError
 from loom.serverless.aws.lambda_.interfaces import HttpService
+
+
+class _AuthorizerClaims:
+    """Leaves on each request the claims API Gateway's JWT authorizer verified.
+
+    Reads ``requestContext.authorizer.jwt.claims``, where an HTTP API payload
+    2.0 carries them; a request without them reaches the application with none.
+
+    Args:
+        app: The application serving the requests.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self._app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        authorizer = scope["aws.event"]["requestContext"].get("authorizer") or {}
+        scope[VERIFIED_CLAIMS_SCOPE_KEY] = (authorizer.get("jwt") or {}).get("claims")
+        await self._app(scope, receive, send)
 
 
 class LambdaHTTPHandler:
@@ -47,7 +68,7 @@ class LambdaHTTPHandler:
 
     def __init__(self, app: Starlette, application: Application) -> None:
         host = LoopHost(application)
-        self._mangum = Mangum(app, lifespan="off")
+        self._mangum = Mangum(_AuthorizerClaims(app), lifespan="off")
         host.start()
         self._host = host
 

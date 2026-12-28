@@ -33,6 +33,7 @@ from loom.http.auth.middleware import RequestCaller
 from loom.http.middleware import RequestMiddleware
 from loom.serverless.aws.lambda_ import LambdaRuntime
 from loom.serverless.aws.lambda_.triggers.http import LambdaHTTPHandler
+from loom.testing import LambdaTestClient
 from tests.helpers.auth_installer import CUSTOM_AUTH, AuthInstaller
 from tests.helpers.authenticators import SUBJECT_HEADER
 from tests.helpers.lambda_jobs import jobs_queue as jobs_queue_section
@@ -40,11 +41,17 @@ from tests.helpers.lambda_services import lambda_service
 from tests.helpers.package_writer import ScanPackage
 from tests.unit.serverless.aws.lambda_.http._clients import (
     Client,
+    JwtAuthorizer,
     LambdaProject,
     driven_by,
     lambda_client,
 )
-from tests.unit.serverless.aws.lambda_.http._contract_app import ListItems, write_contract_project
+from tests.unit.serverless.aws.lambda_.http._contract_app import (
+    AUDIENCE,
+    ISSUER,
+    ListItems,
+    write_contract_project,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -508,6 +515,33 @@ PUBLIC_AND_ADMIN = {
 }
 ITEM_ONLY = {"public_api": ITEM_HTTP}
 OK_HEADERS = {SUBJECT_HEADER: "tester"}
+
+GATEWAY_AUTH = {
+    "api_gateway": {
+        "issuer": ISSUER,
+        "audience": AUDIENCE,
+        "subject_claim": "person_id",
+        "roles_claim": "role",
+    }
+}
+
+
+@dataclass(frozen=True, slots=True)
+class ServeBehindAuthorizer:
+    """Serve *config* in production behind an authorizer that verified a token with *claims*.
+
+    ``None`` stands for a route without an authorizer.
+    """
+
+    serve: Serve
+    config: str
+
+    def __call__(self, claims: Mapping[str, str] | None) -> Client:
+        handler = cast(LambdaHTTPHandler, self.serve(self.config, environment="production"))
+        if claims is None:
+            return lambda_client(handler)
+        verified = {"iss": ISSUER, "aud": AUDIENCE, "person_id": "person-1", **claims}
+        return driven_by(LambdaTestClient(JwtAuthorizer(handler, verified)))
 
 
 REST_DEFAULTS = {

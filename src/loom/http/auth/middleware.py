@@ -37,6 +37,9 @@ _ASGIApp = Callable[[_Scope, _Receive, _Send], Awaitable[None]]
 
 _HTTP_SCOPE = "http"
 _CALLER_SCOPE_KEY = "loom.caller"
+VERIFIED_CLAIMS_SCOPE_KEY = "loom.verified_claims"
+"""Scope key under which a transport leaves the claims its platform verified."""
+
 _CHALLENGE_HEADER = WWW_AUTHENTICATE_HEADER.lower().encode("ascii")
 _REFUSAL_MESSAGE = "Authentication required: missing or invalid credentials."
 
@@ -206,7 +209,7 @@ class RequestCaller:
         )
 
     def _request_credentials(self) -> RequestCredentials:
-        """Adapt the request's headers, path and peer once to the transport-free credentials."""
+        """Adapt what the scope says of the caller once to the transport-free credentials."""
         if self._credentials is None:
             client = self._scope.get("client")
             self._credentials = RequestCredentials(
@@ -216,6 +219,7 @@ class RequestCaller:
                 },
                 path=self._scope.get("path", ""),
                 client_host=client[0] if client else None,
+                verified_claims=self._scope.get(VERIFIED_CLAIMS_SCOPE_KEY),
             )
         return self._credentials
 

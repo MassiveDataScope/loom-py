@@ -12,9 +12,10 @@ from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
 from loom.core.model.redaction import Secret
+from loom.http.auth._api_gateway import ApiGatewayAuthenticator
 from loom.http.auth._jwt import JwtAuthenticator
 from loom.http.auth.abc import Authenticator, RequestCredentials
-from loom.http.auth.config import JwtAuthConfig, JwtIssuerConfig
+from loom.http.auth.config import ApiGatewayAuthConfig, JwtAuthConfig, JwtIssuerConfig
 from loom.http.auth.errors import AuthenticationUnavailable, InvalidCredentials
 from loom.http.auth.issuer import JwtIssuer
 from loom.http.auth.keys import JwtAlgorithm, JwtPublicKey, Key
@@ -33,6 +34,7 @@ from tests.helpers.authenticators import (
 from tests.helpers.loggers import CapturedLog
 from tests.unit.http.auth.doubles import (
     AUTH_LOGGER,
+    GATEWAY_CLAIMS,
     JWT_LOGGER,
     KID,
     LOCKED_PATH,
@@ -73,6 +75,19 @@ def identity_app() -> IdentityApp:
         return app
 
     return build
+
+
+@pytest.fixture
+def gateway_authenticator() -> ApiGatewayAuthenticator:
+    """The mechanism of a service whose authorizer verified :data:`GATEWAY_CLAIMS`."""
+    return ApiGatewayAuthenticator(
+        ApiGatewayAuthConfig(
+            issuer=GATEWAY_CLAIMS["iss"],
+            audience=GATEWAY_CLAIMS["aud"],
+            subject_claim="person_id",
+            roles_claim="role",
+        )
+    )
 
 
 @pytest.fixture

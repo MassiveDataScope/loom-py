@@ -524,6 +524,7 @@ app:
         issuer: https://idp.example.com  # required in a deployed environment (loom.rest.E003)
         leeway_seconds: 0             # at most 300
         accepted_types: []            # e.g. [at+jwt] for an RFC 9068 identity provider
+        subject_claim: sub            # the claim that names the caller
         roles_claim: loom_sql_roles
 ```
 
@@ -537,10 +538,11 @@ app:
 For RS*/PS*/ES*/EdDSA the alternative is one public key per key id, each with its own
 algorithm and no `algorithms` list: `public_keys: {"2026-08": {alg: EdDSA, pem: "${secrets:jwt_2026_08}"}}`.
 
-- **Stateless** — signature, `exp` and `sub` (both required) plus `nbf`, and `aud`/`iss`
+- **Stateless** — signature, `exp` and the subject claim (both required) plus `nbf`, and `aud`/`iss`
   when configured, are verified per request. No Redis or server-side session store is
   needed; early token revocation is out of scope.
-- **`sub` is mandatory.** A token without a subject carries no identity to authorize
+- **The subject claim is mandatory** (`sub`, unless `subject_claim` names another). A token
+  without a subject carries no identity to authorize
   against, nor to audit afterwards, so it is rejected with 401.
 - Exactly one of `secret` (HS*) or `public_keys` (RS*/PS*/ES*/EdDSA,
   keyed by key id) must be set, and each algorithm must fit its key — validated

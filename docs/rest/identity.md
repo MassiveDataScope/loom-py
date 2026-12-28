@@ -231,14 +231,66 @@ app:
         roles_claim: loom_roles
 ```
 
-Claims are projected onto the identity: `sub` becomes the subject, `roles_claim`
-becomes the roles, and every other **string** claim becomes an attribute. Registered
+Claims are projected onto the identity: `subject_claim` (`sub` by default) becomes the
+subject, `roles_claim` becomes the roles, and every other **string** claim becomes an attribute. Registered
 claims (`iss`, `aud`, `exp`, `nbf`, `iat`, `jti`) describe the token rather than the
 caller and never cross. A malformed roles claim — a number, an object, a list holding
 anything but non-empty strings — grants **no** role at all rather than a filtered
 subset.
 
+A token without the subject claim is refused. Name another claim when `sub` is the identity
+provider's own id and the token also carries yours; `sub` never stands in for it.
+
 See {doc}`sql` for the full JWT reference and the SQL endpoint startup gates.
+
+### Behind an API Gateway JWT authorizer
+
+A Lambda service can leave the signature to the JWT authorizer of its API Gateway HTTP
+API, and then needs no key and no network access to the identity provider:
+
+```yaml
+app:
+  rest:
+    auth:
+      api_gateway:
+        issuer: https://idp.example.com
+        audience: shop-api
+        subject_claim: person_id
+        roles_claim: role
+```
+
+The mechanism reads the claims the authorizer verified, which arrive in the event
+(`requestContext.authorizer.jwt.claims`, payload format 2.0), and projects them as `jwt`
+does. It never reads the `Authorization` header.
+
+- A private route whose event carries no verified claims answers 401. Attach the
+  authorizer to every route the application does not declare `public`.
+- `issuer` and `audience` are required and compared again with `iss` and `aud`. The `aud`
+  claim holds that one value.
+- API Gateway passes every claim as text: a list arrives as `[a b]`, which is no role.
+  Put one role in `roles_claim`, as a plain string.
+- Whoever may invoke the function directly can write any claims in the event. Grant
+  `lambda:InvokeFunction` to that API only.
+- Only Lambda serves it. `FastAPIRuntime` refuses to start with it.
+
+On a developer's machine, `local.yaml` replaces the mechanism with a local secret and
+the rest of the application does not change:
+
+```yaml
+secrets:
+  local_jwt: {file: .secrets/local-jwt}
+app:
+  rest:
+    auth:
+      api_gateway: null
+      jwt:
+        secret: ${secrets:local_jwt}
+        algorithms: [HS256]
+        audience: local
+        issuer: local
+        subject_claim: person_id
+        roles_claim: role
+```
 
 ### Hardening rules
 
@@ -249,7 +301,7 @@ only where developers need it:
 |---|---|---|
 | `audience` declared (`loom.rest.E002`) | deployed environments | without it a token minted for another service on the same identity provider is accepted |
 | `issuer` declared (`loom.rest.E003`) | deployed environments | without it a token from any issuer holding the key is accepted |
-| One mechanism selected per `auth` section (`loom.rest.E004`) | deployed environments; the configuration decode refuses it always | `jwt` and `custom: true` together leave unclear which mechanism verifies callers |
+| One mechanism selected per `auth` section (`loom.rest.E004`) | deployed environments; the configuration decode refuses it always | two of `jwt`, `api_gateway` and `custom: true` leave unclear which mechanism verifies callers |
 | `leeway_seconds` at most 300 | always | a larger leeway silently extends every token's lifetime |
 | HS secret of at least the hash size (32, 48 or 64 bytes for HS256, HS384, HS512), one algorithm per secret | always, verifier and issuer | RFC 7518 §3.2 and RFC 8725 §3.1; the check is on length, not strength, so generate the secret randomly, and a hex or base64 secret needs twice or a third more characters for the same strength |
 | RSA key of at least 2048 bits, signing and published keys | always, verifier and issuer | RFC 7518 §3.3 |

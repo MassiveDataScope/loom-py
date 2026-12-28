@@ -61,7 +61,8 @@ from loom.core.model.redaction import Dsn
 from loom.core.observability.event import Scope
 from loom.core.observability.observability import Observability
 from loom.http._asgi import BodyTooLarge
-from loom.http.auth._jwt import INVALID_TOKEN_CHALLENGE, JwtAuthenticator
+from loom.http.auth._jwt import JwtAuthenticator
+from loom.http.auth.errors import INVALID_TOKEN_CHALLENGE
 from loom.http.auth.middleware import AuthenticationMiddleware
 from loom.http.fastapi._a2a.server import A2AExposure
 from loom.http.fastapi._agents.transport import TransportError

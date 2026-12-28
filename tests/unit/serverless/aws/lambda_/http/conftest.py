@@ -23,6 +23,7 @@ from tests.helpers.lambda_services import lambda_service
 from tests.helpers.package_writer import ScanPackage
 from tests.unit.serverless.aws.lambda_.http._clients import Client, LambdaProject, driven_by
 from tests.unit.serverless.aws.lambda_.http.doubles import (
+    GATEWAY_AUTH,
     REST_DEFAULTS,
     ContractProject,
     DefaultsCase,
@@ -31,11 +32,13 @@ from tests.unit.serverless.aws.lambda_.http.doubles import (
     MiddlewareB,
     MiddlewareCheck,
     MiddlewareConfig,
+    NamedProject,
     OpenHTTP,
     OpenLambda,
     OpenNamedProject,
     RecordingMiddleware,
     Serve,
+    ServeBehindAuthorizer,
 )
 
 
@@ -93,6 +96,20 @@ def project(contract_project: ContractProject) -> OpenNamedProject:
 def serve() -> Iterator[Serve]:
     with ExitStack() as stack:
         yield Serve(stack)
+
+
+@pytest.fixture
+def gateway_config(project: OpenNamedProject) -> str:
+    """The contract project with ``api_gateway`` as the application's mechanism."""
+    service = {**NamedProject.http("OpsInterface"), "stores": ["default"]}
+    named = project("orders", {"orders": service})
+    named.config["app"]["rest"]["auth"] = GATEWAY_AUTH
+    return named.silence_cursor_check().save()
+
+
+@pytest.fixture
+def behind_authorizer(serve: Serve, gateway_config: str) -> ServeBehindAuthorizer:
+    return ServeBehindAuthorizer(serve, gateway_config)
 
 
 @pytest.fixture(
