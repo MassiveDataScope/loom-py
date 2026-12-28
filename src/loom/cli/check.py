@@ -79,7 +79,7 @@ SkipOption = Annotated[
 
 
 class ReportFormat(StrEnum):
-    """How ``loom check`` writes its report."""
+    """How a command writes its report."""
 
     TEXT = "text"
     JSON = "json"

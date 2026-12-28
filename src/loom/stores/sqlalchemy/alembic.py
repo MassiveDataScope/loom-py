@@ -67,6 +67,8 @@ from loom.stores.sqlalchemy.scoped_ddl import (
 if TYPE_CHECKING:
     from alembic.config import Config
 
+    from loom.stores.sqlalchemy.migrations.upgrade import UpgradeReport
+
 SQLALCHEMY_URL: Final = "sqlalchemy.url"
 _CONFIG_ARGUMENT: Final = "config="
 
@@ -400,6 +402,24 @@ class StoreSchema:
         finally:
             del config.attributes[AlembicAttribute.READ_ONLY]
         asyncio.run(protection.require_matching_models_at(self.migration_database(config)))
+
+    async def upgrade(self, migrator_url: str) -> UpgradeReport:
+        """Apply every group of ``schema.migrations`` to head, in the order declared.
+
+        Each group runs through its own ``env.py`` in a thread, with this schema;
+        cancelling the call does not stop the running group. A group that fails,
+        the connection included, is reported, not raised, and no later one runs:
+        check the report's ``ok``. Run one upgrade at a time per process, because
+        Alembic's context is process-wide.
+
+        Raises:
+            ConfigError: Before connecting, when the store declares no
+                ``schema.migrations``, a group's ``script_location`` holds no script
+                tree or *migrator_url* does not fit the store section.
+        """
+        from loom.stores.sqlalchemy.migrations.upgrade import _StoreUpgrade
+
+        return await _StoreUpgrade.run(migrator_url, self)
 
     async def verify(self, url: str) -> Report:
         """Compare the database with this schema's declaration.

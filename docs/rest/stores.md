@@ -738,6 +738,53 @@ it reaches head, and those of every other group that is at head; the tables of a
 keep only the rules the database decides alone. Data migrations stay one tree per store and
 run once every group is at head.
 
+### Every group in one call
+
+`StoreSchema.upgrade` applies all of `schema.migrations` to head, in the order written, each tree
+through its own `env.py`; a store with a single tree declares one entry to use it. A project's
+Lambda is this call (loom ships no handler):
+
+```python
+schema = StoreSchema.from_config("config")
+report = asyncio.run(schema.upgrade(migrator_url))
+if not report.ok:
+    raise RuntimeError("\n".join(map(str, report.groups)))
+return report.to_dict()
+```
+
+The command does the same with the URL of `LOOM_MIGRATOR_URL`:
+
+```bash
+loom schema upgrade --config config --format json   # or --format text, one line per group
+```
+
+```json
+{"ok": true, "groups": [
+  {"name": "engine", "before": ["e4"], "after": ["e5"]},
+  {"name": "shop", "before": ["s2"], "after": ["s2"]}
+]}
+```
+
+`before` and `after` are the revisions each version table records, `null` when it could not be
+read. A group that fails, an unreachable database included, stops the call: it carries `error`,
+later groups are not listed, `ok` is false and the command exits 1. Once the first group starts, a
+failure is returned, not raised, so a Lambda must check `ok`; a configuration error raises before
+connecting. Run one upgrade at a time per process, because Alembic's
+context is process-wide. Cancelling the coroutine does not stop the running group.
+
+`error` holds no row value. A database error gives its SQLSTATE, the driver's exception class and
+the schema, table, column or constraint it names, never its message; any other error gives its
+class. When it came through the script tree, both end with the file and line, such as
+`at e3.py:14`. Loom's and Alembic's own messages are whole.
+
+A process killed in the middle of a revision leaves nothing of it: Postgres rolls it back. The
+exception is an operation outside the transaction, such as `CREATE INDEX CONCURRENTLY`. On
+Postgres 17 we observed that the server goes on building the index, holding the migration lock,
+and the revision is not recorded. While it is still building, a repeat waits for the lock and
+times out. Once it ends, check the recorded revision and the index before dropping the index or
+repeating. Run a revision that may outlast the process limit (15 minutes in Lambda) from
+somewhere without one.
+
 ## `sqlalchemy` connection pool
 
 The API, the Celery worker and the streaming SQLAlchemy sinks read the same

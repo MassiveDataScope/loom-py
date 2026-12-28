@@ -143,16 +143,18 @@ class MigrationSession:
 
     @staticmethod
     def _require_reviewable(conn: Connection, _cursor: Any, statement: str, *_args: Any) -> None:
+        """Refuse a statement the review would miss, naming its verb: its text may hold values."""
+        verb = "".join(statement.split(maxsplit=1)[:1]).upper()
         if _TRANSACTION_END.match(statement):
             raise ConfigError(
-                f"{statement.strip()!r} ends the transaction before its review: remove it; "
+                f"{verb} ends the transaction before its review: remove it; "
                 "CONCURRENTLY index statements run inside autocommit_block()"
             )
         if not MigrationSession._is_autocommit(conn) or _CONCURRENT_INDEX.match(statement):
             return
         raise ConfigError(
             "only CREATE INDEX, DROP INDEX and REINDEX ... CONCURRENTLY run inside "
-            f"autocommit_block(): move {statement.strip()!r} out of the block"
+            f"autocommit_block(): move {verb} out of the block"
         )
 
     @staticmethod
