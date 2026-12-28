@@ -75,7 +75,7 @@ class ApplicationClient[Client](ABC):
             This client.
 
         Raises:
-            RuntimeError: When the client was built over an application composed elsewhere.
+            InvalidUse: When the client was built over an application composed elsewhere.
             ResolutionError: As :meth:`Override.apply` raises it.
         """
         if self.application is None:

@@ -189,7 +189,7 @@ def api():
     orders = InMemoryRepository(Order)
     orders.seed(Order(id=7))
     overrides = [Override.repository(Order, orders)]
-    with ApiTestClient("config/", environment="test", overrides=overrides) as client:
+    with ApiTestClient("config.yaml", environment="test", overrides=overrides) as client:
         yield client
 
 
@@ -199,10 +199,16 @@ def test_only_a_buyer_reads_an_order(api):
     assert api.as_caller("ada", roles=["buyer"]).get("/orders/7").status_code == 200
 ```
 
-Use it with `with`: entering opens the application, with its start-up checks. Besides a
-configuration path it takes any `create_app` option, `aws=` (see
-[below](#supplying-the-aws-clients)), or an application your own code already built. An
-error no route handles answers `500`, as deployed.
+Use it with `with`: entering opens the application, with its start-up checks, and a
+request outside the block raises `InvalidUse`. Besides a configuration path it takes any
+`create_app` option and `aws=` (see [below](#supplying-the-aws-clients)), or an
+application your own code already built. Its metrics go to a new registry unless
+`metrics_registry=` names one. An error no route handles answers `500` when the response
+has not started, as deployed.
+
+`client.overriding(...)` swaps a repository for part of a test (see
+[below](#substituting-dependencies)), and `client.application` reaches the
+composed application and its container.
 
 ### Who calls
 
@@ -211,7 +217,8 @@ requests come from that caller, with no token, key or event to build. It reads t
 whether `app.rest.auth` selects `jwt`, `custom` or any other mechanism. The rest is the
 deployed application: routes check their roles, a public route runs anonymous, and roles
 are dropped when the mechanism provides none (`jwt` without `roles_claim`). It has no
-effect on an application that configures no mechanism.
+effect on an application that configures no mechanism. The returned client starts with no
+cookies or headers of the first one.
 
 The mechanism itself does not run, and a credential the request carries is ignored. So
 nothing the mechanism does is covered: checking the token (key, `aud`, `iss`, expiry),
@@ -312,9 +319,8 @@ override: `overriding` swaps what is bound and binds nothing new.
 injection, `RepoFor[Model]` and every other capability key,
 `catalog[Model]` and `catalog.for_table(...)` all see the double.
 `Override.instance(Key, value)` replaces any `APPLICATION` binding.
-Both are accepted by `overrides=` at build time and by `harness.overriding(...)`
-(also `LambdaTestClient(..., overrides=[...])` and `client.overriding(...)`)
-at any later time. Swapping and restoring never compose the application
+Both are accepted by `overrides=` at build time and by `overriding(...)` at any
+later time, on the harness, `ApiTestClient` and `LambdaTestClient` alike. Swapping and restoring never compose the application
 again. Overrides of one key must exit in reverse order. On an exit out of
 order the exiting override is removed and a `ResolutionError` is raised; the
 overrides still open stay active, and the original comes back only when all
@@ -346,9 +352,10 @@ harness = HttpTestHarness(aws=aws)
 client = harness.build_app(interfaces=[ProductRestInterface])
 ```
 
-`LambdaTestClient(..., aws=aws)` and `OverrideRuntime(runtime, overrides, aws=aws)`
-take it the same way. An installer or an override binding `AwsClients` fails
-the composition with `ReservedBindingError`.
+`ApiTestClient(..., aws=aws)`, `LambdaTestClient(..., aws=aws)` and
+`OverrideRuntime(runtime, overrides, aws=aws)` take it the same way. An installer
+or an override binding `AwsClients` fails the composition with
+`ReservedBindingError`.
 
 A unit test with no composed application builds a catalog directly:
 

@@ -6,10 +6,13 @@ import importlib
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
+from prometheus_client import CollectorRegistry
 
-from loom.core.errors import InvalidValue
+from loom.connections.aws import AwsClients
+from loom.core.errors import InvalidUse, InvalidValue
 from loom.http.fastapi.app import create_app
 from loom.testing import ApiTestClient, LambdaTestClient, Override
 from tests.unit.serverless.aws.lambda_.http._contract_app import (
@@ -89,11 +92,12 @@ class TestSubstitution:
     def test_a_repository_is_substituted_in_an_open_application(
         self, client: ClientOfTheApplication, config: str, items: Override
     ) -> None:
+        before = len(seen_by(config))
         with client.overriding(items):
             client.as_caller("ada").post("/ops/whoami")
         client.as_caller("ada").post("/ops/whoami")
 
-        (_, during), (_, after) = seen_by(config)[-2:]
+        (_, during), (_, after) = seen_by(config)[before:]
         assert (during, after == "double") == ("double", False)
 
 
@@ -102,12 +106,65 @@ class TestApiTestClient:
         with ApiTestClient(config, environment="test") as client:
             reply = client.as_caller("ada").get("/ops/explode")
 
-        assert (reply.status_code, "on fire" in reply.text) == (500, False)
+        assert (reply.status_code, reply.json()["code"]) == (500, "internal_error")
 
     def test_it_calls_an_application_built_elsewhere(self, config: str) -> None:
         with ApiTestClient(create_app(config, environment="test")) as client:
             assert client.as_caller("ada").get("/items/7").status_code == 200
 
-    def test_a_built_application_takes_no_create_app_options(self, config: str) -> None:
+    @pytest.mark.parametrize(
+        "option",
+        [
+            {"environment": "test"},
+            {"overrides": [Override.instance(str, "double")]},
+            {"aws": AwsClients()},
+            {"metrics_registry": CollectorRegistry()},
+        ],
+        ids=lambda option: next(iter(option)),
+    )
+    def test_a_built_application_takes_no_composition_argument(
+        self, config: str, option: dict[str, Any]
+    ) -> None:
         with pytest.raises(InvalidValue, match="need a configuration path"):
-            ApiTestClient(create_app(config, environment="test"), environment="test")
+            ApiTestClient(create_app(config, environment="test"), **option)
+
+    def test_the_metrics_go_to_the_registry_it_is_given(self, tmp_path: Path) -> None:
+        registry = CollectorRegistry()
+        metered = write_contract_project(tmp_path, observability={"prometheus": {"enabled": True}})
+
+        with ApiTestClient(metered, environment="test", metrics_registry=registry) as client:
+            client.get("/items/7")
+
+        assert list(registry.collect())
+
+
+class TestLifecycle:
+    @pytest.fixture
+    def unopened(self, config: str) -> ApiTestClient:
+        return ApiTestClient(config, environment="test")
+
+    @pytest.mark.parametrize("moment", ["before", "after"])
+    @pytest.mark.parametrize("stated", [False, True], ids=["first-client", "caller"])
+    def test_a_request_while_the_application_is_closed_is_refused(
+        self, unopened: ApiTestClient, moment: str, stated: bool
+    ) -> None:
+        client = unopened.as_caller("ada") if stated else unopened
+        if moment == "after":
+            with unopened:
+                client.get("/items/7")
+
+        with pytest.raises(InvalidUse, match="not open"):
+            client.get("/items/7")
+
+    def test_a_caller_stated_before_opening_runs_on_the_loop_of_the_application(
+        self, unopened: ApiTestClient, config: str
+    ) -> None:
+        ada = unopened.as_caller("ada")
+        before = len(seen_by(config))
+
+        with unopened:
+            ada.post("/ops/whoami")
+            unopened.post("/public/whoami")
+
+        (stated, _), (first, _) = seen_by(config)[before:]
+        assert stated is first

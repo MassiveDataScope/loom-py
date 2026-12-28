@@ -56,7 +56,7 @@ class LambdaTestClient(ApplicationClient[httpx.Client], httpx.Client):
             reach its container; ``None`` for a handler built elsewhere.
 
     Raises:
-        ValueError: When *service*, *aws* or *options* come with a handler.
+        InvalidValue: When *service*, *aws* or *options* come with a handler.
     """
 
     def __init__(

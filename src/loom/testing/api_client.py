@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any, Self
+from typing import Any, Self, override
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -25,7 +25,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from loom.composition import Project
 from loom.connections.aws import AwsClients
-from loom.core.errors import InvalidValue
+from loom.core.errors import InvalidUse, InvalidValue
 from loom.core.identity import Identity
 from loom.http.auth.middleware import AuthenticationMiddleware
 from loom.http.fastapi.runtime import FastAPIRuntime
@@ -33,29 +33,45 @@ from loom.testing._clients import ApplicationClient
 from loom.testing.overrides import Override, OverrideRuntime
 
 
-class ApiTestClient(ApplicationClient[TestClient], TestClient):
+class _OpenAppClient(TestClient):
+    """A ``TestClient`` that calls its application only while it is open.
+
+    Starlette's own serves without the lifespan: the start-up checks never run
+    and each request gets an event loop of its own.
+    """
+
+    @override
+    def send(self, *args: Any, **kwargs: Any) -> Any:
+        """Send a request, or raise ``InvalidUse`` when the application is not open."""
+        if self.portal is None:
+            raise InvalidUse("the application is not open: use `with ApiTestClient(...) as client`")
+        return super().send(*args, **kwargs)
+
+
+class ApiTestClient(ApplicationClient[TestClient], _OpenAppClient):
     """A ``TestClient`` of the application a configuration declares, served as a server would.
 
     Use it as a context manager: entering it opens the application, with its
-    start-up checks, and leaving it closes it. An error no route handles
-    answers ``500``, as deployed, instead of being raised in the test.
+    start-up checks, and leaving it closes it; a request outside the block raises
+    ``InvalidUse``. An error no route handles answers ``500``, as deployed, instead
+    of being raised in the test.
 
     Args:
         app: The application ``create_app`` returned; or a configuration path, or
             none for the default config directory, composed here as ``create_app``
-            would, with a metrics registry of its own.
+            would.
         overrides: Repositories and instances to substitute while composing; with a
             configuration path only.
         aws: Recording or fake AWS clients that the composition shares between its
             stores, job transports and container; with a configuration path only.
-        **options: Keyword arguments of ``create_app`` (``environment``,
+        metrics_registry: Prometheus registry of the metrics; a new one when omitted, so
+            several applications fit in one process; with a configuration path only.
+        **options: The other keyword arguments of ``create_app`` (``environment``,
             ``config_dir``, ...); with a configuration path only.
 
     Raises:
-        InvalidValue: When *overrides*, *aws* or *options* come with an application.
+        InvalidValue: When any of them comes with an application.
     """
-
-    __test__ = False
 
     def __init__(
         self,
@@ -63,17 +79,18 @@ class ApiTestClient(ApplicationClient[TestClient], TestClient):
         *,
         overrides: Sequence[Override] = (),
         aws: AwsClients | None = None,
+        metrics_registry: CollectorRegistry | None = None,
         **options: Any,
     ) -> None:
         self.application = None
         if app is None or isinstance(app, str):
             paths = () if app is None else (app,)
-            runtime = FastAPIRuntime(metrics_registry=CollectorRegistry())
+            runtime = FastAPIRuntime(metrics_registry=metrics_registry or CollectorRegistry())
             self.application = Project.load(*paths, **options).compose(
                 OverrideRuntime(runtime, tuple(overrides), aws=aws)
             )
             app = runtime.mount(self.application)
-        elif overrides or options or aws is not None:
+        elif overrides or options or aws is not None or metrics_registry is not None:
             raise InvalidValue("overrides, aws and create_app options need a configuration path")
         super().__init__(app, raise_server_exceptions=False)
 
@@ -93,13 +110,19 @@ class _CallerApp:
             await self.app(scope, receive, send)
 
 
-class _CallerTestClient(TestClient):
+class _CallerTestClient(_OpenAppClient):
     """Calls the application *opened* keeps open, on its event loop, as *identity*."""
 
     def __init__(self, opened: TestClient, identity: Identity) -> None:
         super().__init__(_CallerApp(opened.app, identity), raise_server_exceptions=False)
-        self.portal = opened.portal
-        self.app_state.update(opened.app_state)
+        self._opened = opened
+
+    @override
+    def send(self, *args: Any, **kwargs: Any) -> Any:
+        """Send a request on the event loop and lifespan state *opened* has now."""
+        self.portal = self._opened.portal
+        self.app_state.update(self._opened.app_state)
+        return super().send(*args, **kwargs)
 
     def __enter__(self) -> Self:
         """Open nothing: the application belongs to the client that opened it."""
