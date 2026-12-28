@@ -1,5 +1,25 @@
 # Changelog
 
+## [12.4.0](https://github.com/MassiveDataScope/loom-py/compare/v12.3.0...v12.4.0) (2026-12-28)
+
+
+### Features
+
+* **stores:** a database user per service, and the schema in the deploy manifest ([#1000](https://github.com/MassiveDataScope/loom-py/issues/1000)) ([9a8f12f](https://github.com/MassiveDataScope/loom-py/commit/9a8f12f4157f32e38db604985cad6f3a8cbb3180))
+* **stores:** a migration checks the schema against the models before it commits ([#985](https://github.com/MassiveDataScope/loom-py/issues/985)) ([2cbe344](https://github.com/MassiveDataScope/loom-py/commit/2cbe344f8867ecaa819bf144dc3785a653005d83))
+* **stores:** a migration refuses changes its review cannot undo ([#986](https://github.com/MassiveDataScope/loom-py/issues/986)) ([350068b](https://github.com/MassiveDataScope/loom-py/commit/350068bb0641326e668bf0c473a35a051928a3ee))
+* **stores:** a Postgres store logs in to RDS with an IAM token ([#983](https://github.com/MassiveDataScope/loom-py/issues/983)) ([450b0fd](https://github.com/MassiveDataScope/loom-py/commit/450b0fdee447656e3b8955d6c02398c47c5bf2f8))
+* **stores:** apply every migration group in one call ([#999](https://github.com/MassiveDataScope/loom-py/issues/999)) ([2550482](https://github.com/MassiveDataScope/loom-py/commit/2550482723ab8014eaaecce1e545fcd1f76e2494))
+* **stores:** autogenerate protects tables that already hold data ([#988](https://github.com/MassiveDataScope/loom-py/issues/988)) ([dacfd23](https://github.com/MassiveDataScope/loom-py/commit/dacfd23a49d5de14999e5060734d8ac60465602e))
+* **stores:** database users that reach every row without a guard ([#991](https://github.com/MassiveDataScope/loom-py/issues/991)) ([e525912](https://github.com/MassiveDataScope/loom-py/commit/e52591274a418654e9eafb1ce59ea4e4fbb2678e))
+* **stores:** encrypt marked model fields at rest ([#990](https://github.com/MassiveDataScope/loom-py/issues/990)) ([17b7335](https://github.com/MassiveDataScope/loom-py/commit/17b7335f3cbffe1450a2a5b8abf5fbbff31f73ac))
+* **stores:** grants on unscoped tables follow the model ([#989](https://github.com/MassiveDataScope/loom-py/issues/989)) ([50a78c8](https://github.com/MassiveDataScope/loom-py/commit/50a78c876e8901b767d968e299987ef38ef6dd8d))
+* **stores:** loom schema bootstrap prepares a store without a guard ([#994](https://github.com/MassiveDataScope/loom-py/issues/994)) ([a341201](https://github.com/MassiveDataScope/loom-py/commit/a341201c7bc7143b889a45251f9211d22df8198c))
+* **stores:** migrate a store without scoped tables ([#997](https://github.com/MassiveDataScope/loom-py/issues/997)) ([27f92f1](https://github.com/MassiveDataScope/loom-py/commit/27f92f170191ced827982d45fa0a0683e164b8bc))
+* **stores:** protect scoped tables without a guard ([#987](https://github.com/MassiveDataScope/loom-py/issues/987)) ([5c3134d](https://github.com/MassiveDataScope/loom-py/commit/5c3134d106ab023785fb529d68b75a94a721708f))
+* **stores:** range-partitioned scoped tables without a guard ([#996](https://github.com/MassiveDataScope/loom-py/issues/996)) ([9a74f54](https://github.com/MassiveDataScope/loom-py/commit/9a74f5460b82695aacb84aed7dbce8e0502e9268))
+* **stores:** several migration trees on one store ([#998](https://github.com/MassiveDataScope/loom-py/issues/998)) ([205f824](https://github.com/MassiveDataScope/loom-py/commit/205f824a933b3535430be53c964a8c5090ccabe1))
+
 ## [12.3.0](https://github.com/MassiveDataScope/loom-py/compare/v12.2.0...v12.3.0) (2026-12-26)
 
 
