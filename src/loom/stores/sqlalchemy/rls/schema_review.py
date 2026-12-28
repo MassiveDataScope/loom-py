@@ -370,7 +370,7 @@ class SchemaReview:
         judged, unjudged = self.judged, frozenset[str]()
         if judged is not None:
             judged |= {name for name, table in declarations.items() if table.name in judged}
-            unjudged = self._partitions_of_protected_tables() - judged
+            unjudged = self._partitions_of_protected_tables - judged
         return replace(
             self,
             columns=columns,
@@ -400,7 +400,7 @@ class SchemaReview:
 
     def _with_partitions(self, connection: Connection) -> SchemaReview:
         """This reading with what each partition of a protected table holds, without a guard."""
-        partitions = self._partitions_of_protected_tables()
+        partitions = self._partitions_of_protected_tables
         if not partitions:
             return self
         actual = _PolicyProbe(connection, self.bootstrap.schema, is_guarded=False).actual()
@@ -485,7 +485,7 @@ class SchemaReview:
             + self.privileges.undeclared_findings(self.scoped)
         )
         if self.judged is not None:
-            unjudged = self._partitions_of_protected_tables() - self.judged
+            unjudged = self._partitions_of_protected_tables - self.judged
             modeled = [finding for finding in modeled if finding.table in self.judged]
             if unjudged:
                 modeled += [f for f in self._open_partitions() if f.table in unjudged]
@@ -502,7 +502,7 @@ class SchemaReview:
         return (
             self._policy_drift()
             + self._truncate_triggers()
-            + self.privileges.closed_findings(self._partitions_of_protected_tables())
+            + self.privileges.closed_findings(self._partitions_of_protected_tables)
         )
 
     def require_clean(self) -> None:
@@ -577,7 +577,7 @@ class SchemaReview:
 
     def _row_security(self) -> list[Finding]:
         """Forced row-level security wherever there is any of it, or the models require it."""
-        partitions = self._partitions_of_protected_tables()
+        partitions = self._partitions_of_protected_tables
         modeled = self.scoped.names if self.judged is None else self.scoped.names & self.judged
         required = self.protected_tables | modeled | partitions
         return [
@@ -593,6 +593,7 @@ class SchemaReview:
             and not (row.has_rls and row.is_forced)
         ]
 
+    @property
     def _partitions_of_protected_tables(self) -> frozenset[str]:
         """Without a guard, the partitions of protected tables, which the catalogue decides."""
         if self.bootstrap.is_guarded:

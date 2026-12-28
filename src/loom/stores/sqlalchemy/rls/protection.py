@@ -138,6 +138,7 @@ class SchemaProtection(ABC):
         ``revision`` does not.
         """
 
+    @property
     @abstractmethod
     def operation_options(self) -> Mapping[str, Any]:
         """The options ``context.configure`` adds for loom's operations."""

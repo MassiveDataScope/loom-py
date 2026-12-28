@@ -69,7 +69,7 @@ class OwnerRevision:
         """``operations`` between the unprotects and the protects and grants they need."""
         created = self._created(operations)
         affected = self._affected(operations) | created
-        grants = self.store.owner_grants()
+        grants = self.store.owner_grants
         return [
             *self._unprotects((affected & self.protected) - created),
             *operations,

@@ -15,7 +15,7 @@ import asyncio
 from abc import ABC, abstractmethod
 from collections.abc import Collection, Generator, Mapping
 from contextlib import AbstractContextManager, contextmanager, nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, assert_never
@@ -32,7 +32,7 @@ from loom.stores.sqlalchemy.encrypted import EncryptedText
 from loom.stores.sqlalchemy.engine import StoreEngine
 from loom.stores.sqlalchemy.migrations.hook import ScopeProtectionRewriter
 from loom.stores.sqlalchemy.migrations.session import MigrationSession
-from loom.stores.sqlalchemy.rls._groups import MigrationGroup
+from loom.stores.sqlalchemy.rls._groups import MigrationGroup, MigrationGroups
 from loom.stores.sqlalchemy.rls.protection import SchemaProtection
 from loom.stores.sqlalchemy.rls.schema_guard import GuardPurpose
 from loom.stores.sqlalchemy.rls.schema_review import SchemaReview
@@ -74,7 +74,7 @@ class RevisionLine(ABC):
 
     store: StoreSchema
     read_only: bool
-    groups: tuple[MigrationGroup, ...] = ()
+    groups: MigrationGroups = field(default_factory=MigrationGroups)
     revision_marking: ClassVar[_RevisionMarking]
 
     @classmethod
@@ -88,23 +88,22 @@ class RevisionLine(ABC):
                 names none of its groups, any other line names one, or a group's
                 ``script_location`` holds no script tree.
         """
-        declared = MigrationGroup.declared_by(store)
+        declared = MigrationGroups.declared_by(store)
         allowed: Collection[str | None] = (
-            declared if kind is RevisionKind.STRUCTURE and declared else (None,)
+            declared.by_name if kind is RevisionKind.STRUCTURE and declared.by_name else (None,)
         )
         if group not in allowed:
             raise ConfigError(
                 f"group={group!r} does not fit a {kind.value} run of {store.path}, whose "
-                f"schema.migrations declares {', '.join(declared) or 'none'}: a structure "
+                f"schema.migrations declares {', '.join(declared.by_name) or 'none'}: a structure "
                 "run of declared groups names one, any other run none"
             )
-        groups = tuple(declared.values())
         match kind:
             case RevisionKind.STRUCTURE:
-                running = None if group is None else declared[group]
-                return StructureLine(store, read_only, groups, running)
+                running = None if group is None else declared.by_name[group]
+                return StructureLine(store, read_only, declared, running)
             case RevisionKind.DATA:
-                return DataLine(store, read_only, groups)
+                return DataLine(store, read_only, declared)
             case _:
                 assert_never(kind)
 
@@ -297,8 +296,8 @@ class StructureLine(RevisionLine):
     def _require_order(self, session: MigrationSession, schema: str) -> None:
         if self.group is None or "destination_rev" not in context.get_context().opts:
             return
-        earlier = self.groups[: self.groups.index(self.group)]
-        MigrationGroup.require_at_head(earlier, session.connection, schema, before=self.group.label)
+        earlier = self.groups.preceding(self.group)
+        earlier.require_at_head(session.connection, schema, before=self.group.label)
         session.commit()
 
     def _require_login(self, protection: SchemaProtection, connection: Connection) -> None:
@@ -317,7 +316,7 @@ class StructureLine(RevisionLine):
                 "render_item": self.render_item,
                 "process_revision_directives": self._revision_rewriter(),
                 "on_version_apply": partial(self.close_revision, protection, session, started),
-                **protection.operation_options(),
+                **protection.operation_options,
             }
 
     @contextmanager
@@ -397,12 +396,7 @@ class StructureLine(RevisionLine):
         """
         if self.group is None:
             return None if at_head else frozenset()
-        behind = [
-            group
-            for group in self.groups
-            if not (at_head if group == self.group else group.is_at_head(connection, schema))
-        ]
-        return MigrationGroup.judged_tables(self.groups, behind)
+        return self.groups.judged_tables(connection, schema, running=self.group, at_head=at_head)
 
     def close_revision(
         self,
@@ -494,11 +488,11 @@ class DataLine(RevisionLine):
 
         Without ``schema.migrations`` it is the parent script directory.
         """
-        groups = self.groups or (
-            MigrationGroup.from_tree(
+        groups = self.groups.by_name or {
+            "structure": MigrationGroup.from_tree(
                 "the structural tree",
                 self._names.version_table,
                 str(Path(context.script.dir).parent),
-            ),
-        )
-        MigrationGroup.require_at_head(groups, connection, schema, before="data migrations")
+            )
+        }
+        MigrationGroups(groups).require_at_head(connection, schema, before="data migrations")

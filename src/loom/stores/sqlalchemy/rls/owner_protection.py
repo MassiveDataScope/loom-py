@@ -16,7 +16,7 @@ from loom.core.model.partition import PartitionRange
 from loom.core.model.scoped import ScopedTables
 from loom.core.stores.database import SchemaUser
 from loom.stores.sqlalchemy.engine import StoreEngine
-from loom.stores.sqlalchemy.rls._groups import MigrationGroup
+from loom.stores.sqlalchemy.rls._groups import MigrationGroups
 from loom.stores.sqlalchemy.rls.config import ALL_ROWS_GRANTS
 from loom.stores.sqlalchemy.rls.protection import SchemaProtection
 from loom.stores.sqlalchemy.rls.schema_review import SchemaReview
@@ -337,6 +337,7 @@ class OwnerProtection(SchemaProtection):
         connection.execute(SET_DECLARATION_CLAUSE, {"declaration": json.dumps(declaration)})
         connection.execute(_GRANT_ALL_ROWS)
 
+    @property
     def operation_options(self) -> Mapping[str, Any]:
         """This protection, which the table operations call."""
         return {OWNER_OPTION: self}
@@ -353,9 +354,8 @@ class OwnerProtection(SchemaProtection):
             await connection.run_sync(self._require_reviewed)
 
     def _require_reviewed(self, connection: Connection) -> None:
-        groups = MigrationGroup.declared_by(self.store).values()
-        behind = [group for group in groups if not group.is_at_head(connection, self.schema)]
-        judged = MigrationGroup.judged_tables(groups, behind)
+        groups = MigrationGroups.declared_by(self.store)
+        judged = groups.judged_tables(connection, self.schema)
         SchemaReview.read(connection, self.store, judged=judged).require_clean()
 
     def create_tables(self, connection: Connection, lock_timeout: str) -> None:
@@ -370,7 +370,7 @@ class OwnerProtection(SchemaProtection):
         declared = {table.name for table in self.store.metadata.tables.values()}
         present = self.present_tables(connection, declared)
         self.store.metadata.create_all(connection)
-        grants = self.store.owner_grants()
+        grants = self.store.owner_grants
         for name in sorted(declared - present):
             if (scoped := self.store.scoped.by_name.get(name)) is not None:
                 protection = GuardProtection.for_owner(scoped)

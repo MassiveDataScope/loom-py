@@ -238,6 +238,7 @@ class SchemaGuard(SchemaProtection):
         self.reconcile_present(connection)
         self.path.assert_schema(connection)
 
+    @property
     def operation_options(self) -> Mapping[str, Any]:
         """The guard's schema, which the guard operations call."""
         return {GUARD_OPTION: self.name}
