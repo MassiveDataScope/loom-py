@@ -84,10 +84,11 @@ class TestSubstitution:
     def test_a_repository_is_substituted_while_composing(
         self, kind: type[ClientOfTheApplication], config: str, items: Override
     ) -> None:
+        before = len(seen_by(config))
         with kind(config, environment="test", overrides=[items]) as client:
             client.as_caller("ada").post("/ops/whoami")
 
-        assert seen_by(config)[-1][1] == "double"
+        assert [session for _, session in seen_by(config)[before:]] == ["double"]
 
     def test_a_repository_is_substituted_in_an_open_application(
         self, client: ClientOfTheApplication, config: str, items: Override
@@ -128,9 +129,13 @@ class TestApiTestClient:
         with pytest.raises(InvalidValue, match="need a configuration path"):
             ApiTestClient(create_app(config, environment="test"), **option)
 
-    def test_the_metrics_go_to_the_registry_it_is_given(self, tmp_path: Path) -> None:
+    def test_each_application_has_its_own_metrics_registry_or_the_one_given(
+        self, tmp_path: Path
+    ) -> None:
         registry = CollectorRegistry()
         metered = write_contract_project(tmp_path, observability={"prometheus": {"enabled": True}})
+        ApiTestClient(metered, environment="test")
+        ApiTestClient(metered, environment="test")
 
         with ApiTestClient(metered, environment="test", metrics_registry=registry) as client:
             client.get("/items/7")
@@ -156,15 +161,17 @@ class TestLifecycle:
         with pytest.raises(InvalidUse, match="not open"):
             client.get("/items/7")
 
-    def test_a_caller_stated_before_opening_runs_on_the_loop_of_the_application(
+    def test_a_caller_follows_the_application_each_time_it_opens(
         self, unopened: ApiTestClient, config: str
     ) -> None:
         ada = unopened.as_caller("ada")
         before = len(seen_by(config))
 
-        with unopened:
-            ada.post("/ops/whoami")
-            unopened.post("/public/whoami")
+        for _ in range(2):
+            with unopened:
+                ada.post("/ops/whoami")
+                unopened.post("/public/whoami")
 
-        (stated, _), (first, _) = seen_by(config)[before:]
-        assert stated is first
+        stated, first, stated_again, first_again = (loop for loop, _ in seen_by(config)[before:])
+        assert (stated is first, stated_again is first_again) == (True, True)
+        assert stated is not stated_again

@@ -217,8 +217,8 @@ requests come from that caller, with no token, key or event to build. It reads t
 whether `app.rest.auth` selects `jwt`, `custom` or any other mechanism. The rest is the
 deployed application: routes check their roles, a public route runs anonymous, and roles
 are dropped when the mechanism provides none (`jwt` without `roles_claim`). It has no
-effect on an application that configures no mechanism. The returned client starts with no
-cookies or headers of the first one.
+effect on an application that configures no mechanism, nor on a WebSocket. The returned
+client has settings of its own: no header, cookie or redirect setting of the first one.
 
 The mechanism itself does not run, and a credential the request carries is ignored. So
 nothing the mechanism does is covered: checking the token (key, `aud`, `iss`, expiry),

@@ -91,7 +91,9 @@ class ApiTestClient(ApplicationClient[TestClient], _OpenAppClient):
             )
             app = runtime.mount(self.application)
         elif overrides or options or aws is not None or metrics_registry is not None:
-            raise InvalidValue("overrides, aws and create_app options need a configuration path")
+            raise InvalidValue(
+                "overrides, aws, metrics_registry and create_app options need a configuration path"
+            )
         super().__init__(app, raise_server_exceptions=False)
 
     def _client_of(self, identity: Identity) -> TestClient:
