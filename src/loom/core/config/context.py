@@ -313,19 +313,24 @@ class ConfigContext:
                 secret *service* lists.
         """
         services = ServiceSecrets(self.document())
-        grant = services.serving(service)
-        self.secrets.require_declared(grant)
         name = services.served(service)
-        if grant == self._secrets.grant and name == self._service:
+        grant = services.serving(name)
+        self.secrets.require_declared(grant)
+        unchanged = grant == self._secrets.grant
+        if unchanged and name == self._service:
             return self
         served = ConfigContext(
             self._config,
             binder=self._binder,
-            secrets=self._secrets.serving(grant),
+            secrets=self._secrets if unchanged else self._secrets.serving(grant),
             environment=self.environment,
         )
         served._service = name
         return served
+
+    def opens_as(self, other: ConfigContext) -> bool:
+        """Whether this context opens its secrets exactly as *other* does."""
+        return self._secrets is other._secrets
 
     def open_granted_secrets(self) -> None:
         """Open now every secret the service names, so a missing permission fails at start-up.

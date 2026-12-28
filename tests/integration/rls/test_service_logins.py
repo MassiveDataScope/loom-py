@@ -6,7 +6,7 @@ import secrets
 
 import pytest
 from sqlalchemy import text
-from sqlalchemy.engine import make_url
+from sqlalchemy.engine import URL, make_url
 
 from loom.core.config import ConfigContext
 from loom.stores.sqlalchemy.session_manager import SessionManager
@@ -27,7 +27,13 @@ class TestServiceLogin:
             f"CREATE ROLE {user} LOGIN PASSWORD 'worker-pw'"
         )
         address = make_url(database_uri)
-        url = address.set(drivername="postgresql+asyncpg", username=url_user, password=None)
+        url = URL.create(
+            "postgresql+asyncpg",
+            username=url_user,
+            host=address.host,
+            port=address.port,
+            database=address.database,
+        ).render_as_string()
         ctx = ConfigContext.from_dict(
             {
                 "app": {"name": "shop"},
@@ -35,7 +41,7 @@ class TestServiceLogin:
                 "stores": {
                     "default": {
                         "backend": "sqlalchemy",
-                        "url": url.render_as_string(hide_password=False),
+                        "url": url,
                         "password": "worker-pw",
                         "schema": {
                             "mode": "external",
@@ -55,4 +61,4 @@ class TestServiceLogin:
             session_user = await session.scalar(text("SELECT session_user"))
         await manager.close()
 
-        assert session_user == user
+        assert (make_url(url).username, session_user) == (url_user, user)

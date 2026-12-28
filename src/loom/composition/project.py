@@ -468,11 +468,11 @@ class Project:
         return application
 
     def _serving(self, service: str | None) -> Project:
-        """This project with the configuration *service* opens its secrets in; one scan for both.
+        """This project with the configuration that serves *service*; one scan for both.
 
-        ``app`` and ``observability`` decode again from the served
-        configuration, and the observers and tracer are built again from it
-        (:meth:`Observability.serving`), so no value read under another grant
+        Under another grant, ``app`` and ``observability`` decode again from the
+        served configuration and the observers and tracer are built again
+        (:meth:`Observability.serving`), so no value read under the old grant
         stays behind. In a deployed environment every secret the service
         names opens now, so a missing permission fails at start-up.
 
@@ -487,14 +487,15 @@ class Project:
             config.open_granted_secrets()
         if config is self.config:
             return self
-        observability_config = ObservabilityConfig.from_context(config)
-        served = dataclasses.replace(
-            self,
-            config=config,
-            app=AppConfig.from_config(config),
-            observability=self.observability.serving(observability_config),
-            observability_config=observability_config,
-        )
+        served = dataclasses.replace(self, config=config)
+        if not config.opens_as(self.config):
+            observability_config = ObservabilityConfig.from_context(config)
+            served = dataclasses.replace(
+                served,
+                app=AppConfig.from_config(config),
+                observability=self.observability.serving(observability_config),
+                observability_config=observability_config,
+            )
         vars(served)["discovered"] = self.discovered
         return served
 

@@ -128,7 +128,7 @@ def _service_logins(config: ConfigContext) -> Finding | None:
     stores = config.raw(_STORES, {})
     services = ServiceSecrets(config.document())
     found: list[str] = []
-    for name in _stores_whose_schema(stores, _names_services):
+    for name in _stores_whose_schema(stores, _named_services):
         if stores[name].get(BACKEND_KEY) != SQLALCHEMY_BACKEND:
             continue
         named = _named_services(stores[name]["schema"])
@@ -160,10 +160,6 @@ def _named_services(schema: Mapping[str, Any]) -> set[str]:
     }
 
 
-def _names_services(schema: Mapping[str, Any]) -> bool:
-    return bool(_named_services(schema))
-
-
 def _packages_by_group(schema: Mapping[str, Any]) -> dict[str, list[str]]:
     """The ``models`` of each written group, by position; a misshapen one holds none."""
     return {
@@ -173,7 +169,7 @@ def _packages_by_group(schema: Mapping[str, Any]) -> dict[str, list[str]]:
     }
 
 
-def _stores_whose_schema(stores: object, holds: Callable[[Mapping[str, Any]], bool]) -> list[str]:
+def _stores_whose_schema(stores: object, holds: Callable[[Mapping[str, Any]], object]) -> list[str]:
     """The stores whose written ``schema`` *holds*, sorted, ``stores.settings`` excluded."""
     if not isinstance(stores, dict):
         return []

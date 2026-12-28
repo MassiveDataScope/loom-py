@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any, Final, Literal
 
 import msgspec
@@ -22,9 +23,10 @@ from loom.core.config.loader import convert_section
 from loom.core.config.resolver import fetched_name
 from loom.core.config.secret_reads import SecretOrigin
 from loom.core.config.secrets import SecretSource, ServiceSecrets
-from loom.core.errors import InternalError
+from loom.core.errors import InternalError, InvalidValue
 from loom.core.model import BaseModel, LoomFrozenStruct
 from loom.core.model.introspection import ModelDeclaration
+from loom.core.schema_names import schema_identifier, sql_identifier
 from loom.core.stores.catalog import (
     BACKEND_KEY,
     BUCKET_KEY,
@@ -57,7 +59,7 @@ _HANDLER: Final = re.compile(r"[A-Za-z_][\w.]*\.\w+", re.ASCII)
 _CONFIG_REFERENCE: Final = re.compile(r"\$\{\s*([A-Za-z_][\w-]*(?:\.[\w-]+)*)\s*\}", re.ASCII)
 _MAPPING_KEYS: Final = ("batch_size", "batching_window_s", "max_concurrency")
 _S3_SCHEME: Final = "s3://"
-_SCHEMA_STRUCTS: Final = ("roles", "groups", "database_users")
+_PUBLISHED_KEYS: Final = ("name", "roles", "groups", "database_users")
 
 
 class RuntimeManifest(LoomFrozenStruct, frozen=True, kw_only=True):
@@ -137,6 +139,49 @@ class TableShapeManifest(LoomFrozenStruct, frozen=True, kw_only=True, omit_defau
         )
 
 
+@dataclass(frozen=True, slots=True)
+class _WrittenNames:
+    """The names ``config`` holds as written, following references to other keys.
+
+    No resolver is called, so the manifest needs no AWS access.
+    """
+
+    config: ConfigContext
+
+    def at(self, key: str) -> str:
+        """The name *key* holds.
+
+        Raises:
+            ConfigError: As :meth:`follow`.
+        """
+        return self.follow(key, self.config.raw(key))
+
+    def follow(self, key: str, value: object) -> str:
+        """The name *value*, written at *key*, is or refers to.
+
+        Raises:
+            ConfigError: When it is missing, no string, circular or a placeholder.
+        """
+        path, followed = key, {key}
+        while True:
+            if not isinstance(value, str) or not value:
+                raise ConfigError(f"{key} must be a name, and {path} holds none")
+            reference = _CONFIG_REFERENCE.fullmatch(value)
+            if reference is None:
+                return _literal(key, value)
+            path = reference[1]
+            if path in followed:
+                raise ConfigError(f"{key} refers to itself through {path}")
+            followed.add(path)
+            value = self.config.raw(path)
+
+    def followed(self, key: str, value: object) -> object:
+        """*value*, written at *key*, with each string in it as :meth:`follow` reads it."""
+        if isinstance(value, Mapping):
+            return {name: self.followed(f"{key}.{name}", held) for name, held in value.items()}
+        return self.follow(key, value) if isinstance(value, str) else value
+
+
 class SchemaManifest(LoomFrozenStruct, frozen=True, kw_only=True):
     """The schema a deployment creates in a store, with its roles, groups and users."""
 
@@ -153,50 +198,55 @@ class SchemaManifest(LoomFrozenStruct, frozen=True, kw_only=True):
         Only the published keys are read, so no placeholder elsewhere matters.
 
         Raises:
-            ConfigError: When a published name is missing, is no value or
-                reference to one, or the users are refused as at start-up.
+            ConfigError: When a published value is missing, or is no name Postgres
+                keeps or reference to one; also when a store with ``rds_iam``
+                declares ``database_users`` and no ``roles``.
         """
         config, path = spec.config, f"{spec.path}.schema"
-        written = config.raw(path)
-        if written is None:
-            return None
+        written = config.raw(path, {})
         if not isinstance(written, Mapping):
             raise ConfigError(f"{path} must be written as a mapping")
         if written.get("roles") is None:
+            if written.get("database_users") and config.raw(f"{spec.path}.rds_iam") is not None:
+                raise ConfigError(f"{path}.roles is missing: it publishes the rds_iam users")
             return None
-        structs = {key: written[key] for key in _SCHEMA_STRUCTS if key in written}
-        schema = convert_section(structs, path, SchemaConfig, environment=config.environment)
-        if schema.database_users is None:
-            raise ConfigError(f"{path}.database_users is missing")
-
-        def name(key: str) -> str:
-            return StoreManifest._written_name(config, f"{path}.{key}")
-
-        return cls(
-            name=name("name"),
-            roles=SchemaRoles(owner=name("roles.owner"), migrator=name("roles.migrator")),
-            groups=SchemaGroups(readers=name("groups.readers"), writers=name("groups.writers")),
-            database_users={
-                user: SchemaUser(
-                    login=declared.login,
-                    access=name(f"database_users.{user}.access"),
-                    service=None
-                    if declared.service is None
-                    else name(f"database_users.{user}.service"),
-                )
-                for user, declared in schema.database_users.items()
-            },
-            migrations=cls._group_names(written.get("migrations", []), f"{path}.migrations"),
+        for key in _PUBLISHED_KEYS:
+            if written.get(key) is None:
+                raise ConfigError(f"{path}.{key} is missing")
+        trees = written.get("migrations") or []
+        if not isinstance(trees, list):
+            raise ConfigError(f"{path}.migrations must be a list of groups")
+        names = _WrittenNames(config)
+        published = {key: names.followed(f"{path}.{key}", written[key]) for key in _PUBLISHED_KEYS}
+        convert_section(published, path, SchemaConfig, environment=config.environment)
+        migrations = [
+            names.follow(
+                f"{path}.migrations.{position}.name",
+                tree.get("name") if isinstance(tree, Mapping) else None,
+            )
+            for position, tree in enumerate(trees)
+        ]
+        manifest = convert_section(
+            {**published, "migrations": migrations}, path, cls, environment=config.environment
         )
+        manifest._require_identifiers(path)
+        return manifest
 
-    @staticmethod
-    def _group_names(written: object, path: str) -> tuple[str, ...]:
-        """The name of each migration group written at *path*, in order."""
-        groups = written if isinstance(written, list) else [written]
-        names = [group.get("name") if isinstance(group, Mapping) else None for group in groups]
-        if not all(isinstance(name, str) and name for name in names):
-            raise ConfigError(f"{path} must be a list of groups, each with its name")
-        return tuple(_literal(f"{path}.name", str(name)) for name in names)
+    def _require_identifiers(self, path: str) -> None:
+        """Refuse a name Postgres would not keep as written, without repeating it."""
+        names = (
+            ("name", schema_identifier, self.name),
+            ("roles.owner", sql_identifier, self.roles.owner),
+            ("roles.migrator", sql_identifier, self.roles.migrator),
+            ("groups.readers", sql_identifier, self.groups.readers),
+            ("groups.writers", sql_identifier, self.groups.writers),
+            *(("database_users", sql_identifier, user) for user in self.database_users),
+        )
+        for key, require, name in names:
+            try:
+                require(name)
+            except InvalidValue as exc:
+                raise ConfigError(f"{path}.{key}: {exc}") from None
 
 
 class StoreManifest(LoomFrozenStruct, frozen=True, kw_only=True):
@@ -227,7 +277,7 @@ class StoreManifest(LoomFrozenStruct, frozen=True, kw_only=True):
         written = project.config.raw(ConfigSection.STORES)
         for key in written if isinstance(written, Mapping) else ():
             if key != SETTINGS_KEY:
-                cls._written_name(project.config, f"{ConfigSection.STORES}.{key}.{BACKEND_KEY}")
+                _WrittenNames(project.config).at(f"{ConfigSection.STORES}.{key}.{BACKEND_KEY}")
         return {
             key: cls.from_spec(spec, models) for key, spec in sorted(project.catalog.specs.items())
         }
@@ -250,11 +300,11 @@ class StoreManifest(LoomFrozenStruct, frozen=True, kw_only=True):
             served = tuple(m for m in models if ModelDeclaration(m).store == spec.key)
             return cls(
                 backend=spec.backend,
-                table=cls._written_name(spec.config, f"{spec.path}.table"),
+                table=_WrittenNames(spec.config).at(f"{spec.path}.table"),
                 table_shape=TableShapeManifest.declared_by(served),
             )
         if spec.backend == S3_BACKEND:
-            bucket = cls._written_name(spec.config, f"{spec.path}.{BUCKET_KEY}")
+            bucket = _WrittenNames(spec.config).at(f"{spec.path}.{BUCKET_KEY}")
             return cls(backend=spec.backend, bucket=bucket)
         if spec.backend == SQLALCHEMY_BACKEND:
             return cls(
@@ -263,28 +313,6 @@ class StoreManifest(LoomFrozenStruct, frozen=True, kw_only=True):
                 schema=SchemaManifest.declared_by(spec),
             )
         return cls(backend=spec.backend)
-
-    @staticmethod
-    def _written_name(config: ConfigContext, key: str) -> str:
-        """The name *key* holds, following references to other keys.
-
-        No resolver is called, so the manifest needs no AWS access.
-
-        Raises:
-            ConfigError: When the value is missing, no string, circular or a placeholder.
-        """
-        path, followed = key, {key}
-        while True:
-            value = config.raw(path)
-            if not isinstance(value, str) or not value:
-                raise ConfigError(f"{key} must be a name, and {path} holds none")
-            reference = _CONFIG_REFERENCE.fullmatch(value)
-            if reference is None:
-                return _literal(key, value)
-            path = reference[1]
-            if path in followed:
-                raise ConfigError(f"{key} refers to itself through {path}")
-            followed.add(path)
 
 
 class DeployManifest(LoomFrozenStruct, frozen=True, kw_only=True):

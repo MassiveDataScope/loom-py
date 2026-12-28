@@ -240,25 +240,14 @@ class ServiceSecrets:
     def serving(self, service: str | None) -> SecretGrant:
         """The secrets a process serving *service* opens.
 
-        Those of the :meth:`served` service (:meth:`grant`); every secret when
-        it serves none.
+        Those of the :meth:`served` service (:meth:`grant`), none when it is not
+        declared; every secret when the process serves none.
 
         Raises:
             ConfigError: As :meth:`served`.
         """
         name = self.served(service)
         return SecretGrant() if name is None else self.grant(name)
-
-    def entry_grant(self) -> SecretGrant:
-        """The secrets of the service ``app.entry`` names, as a deployment sets it.
-
-        When it names no served service, every secret opens. An ``app.entry``
-        that names no declared service opens none.
-
-        Raises:
-            ConfigError: As :meth:`served`.
-        """
-        return self.serving(None)
 
     def served(self, service: str | None) -> str | None:
         """The service a process serving *service* is: that one, else ``app.entry``'s.

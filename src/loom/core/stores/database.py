@@ -25,6 +25,7 @@ import msgspec
 from loom.core.config import ConfigContext, ConfigError
 from loom.core.config.loader import convert_section
 from loom.core.connections import AwsClientConfig, ConnectionPool, ConnectionSettings
+from loom.core.connections.aws.config import RDS_IAM_USER
 from loom.core.errors import InvalidValue
 from loom.core.model.redaction import Dsn, RedactedMap, Secret
 from loom.core.model.types import NonNegativeInt, PositiveInt
@@ -43,7 +44,6 @@ _ASYNCPG_TIMEOUTS: Final = {"connect_timeout": "timeout", "read_timeout": "comma
 """The standard timeouts, mapped to the asyncpg ``connect()`` argument each one sets."""
 _LOGIN: Final = "the login is the URL's, or username and password"
 _ISOLATION: Final = "stores.<name>.isolation_level decides the isolation"
-_RDS_IAM_USER: Final = "rds_iam needs the database user: set it in the URL or in username"
 _SECTION_ARGUMENTS: Final = MappingProxyType(
     {"user": _LOGIN, "password": _LOGIN, "isolation_level": _ISOLATION, "autocommit": _ISOLATION}
 )
@@ -170,11 +170,11 @@ class SchemaConfig(msgspec.Struct, kw_only=True, frozen=True, forbid_unknown_fie
                     f"database_users.{user} names a service, so it needs login: true"
                 )
             if declared.service in seen:
-                raise InvalidValue(f"database_users repeats a service: {declared.service}")
+                raise InvalidValue(f"database_users repeats the service of another user: {user}")
             seen.add(declared.service)
 
     @property
-    def _user_by_service(self) -> dict[str, str]:
+    def user_by_service(self) -> dict[str, str]:
         """The database user each service logs in as."""
         return {
             declared.service: user
@@ -337,8 +337,8 @@ class DatabaseConfig(ConnectionSettings, frozen=True, kw_only=True, forbid_unkno
             raise InvalidValue(
                 "rds_iam signs the password: remove password from the section and the URL"
             )
-        if not (self.username or self.url.has_userinfo() or self.schema._user_by_service):
-            raise InvalidValue(_RDS_IAM_USER)
+        if not (self.username or self.url.has_userinfo() or self.schema.user_by_service):
+            raise InvalidValue(RDS_IAM_USER)
         written = _RDS_IAM_ARGUMENTS & (set(self.connect_args) | self.url.query_names())
         if written:
             raise InvalidValue(
@@ -412,7 +412,7 @@ class DatabaseConfig(ConnectionSettings, frozen=True, kw_only=True, forbid_unkno
         """
         section = msgspec.structs.replace(self, url=Dsn(url), username=None, password=None)
         if section.rds_iam is not None and not section.url.has_userinfo():
-            raise InvalidValue(_RDS_IAM_USER)
+            raise InvalidValue(RDS_IAM_USER)
         return section
 
     def as_served(self, service: str | None, path: str) -> Self:
@@ -422,10 +422,10 @@ class DatabaseConfig(ConnectionSettings, frozen=True, kw_only=True, forbid_unkno
         names a service.
 
         Raises:
-            ConfigError: When ``username`` is also written, or no user names
-                *service*, naming *path*.
+            ConfigError: When ``username`` or a URL query ``user`` or ``password``
+                is also written, or no user names *service*, naming *path*.
         """
-        users = self.schema._user_by_service
+        users = self.schema.user_by_service
         if service is None or not users:
             return self
         if self.username is not None:
@@ -433,6 +433,8 @@ class DatabaseConfig(ConnectionSettings, frozen=True, kw_only=True, forbid_unkno
                 f"{path}.username and {path}.schema.database_users both decide the login: "
                 "remove username"
             )
+        if {"user", "password"} & self.url.query_names():
+            raise ConfigError(f"{path}.url sets user or password in its query: remove them")
         if service not in users:
             raise ConfigError(
                 f"{path}.schema.database_users declares no user for service {service!r}"
