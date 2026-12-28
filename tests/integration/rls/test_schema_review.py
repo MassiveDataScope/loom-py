@@ -568,14 +568,14 @@ class TestSchemaReviewInMigrations:
     @pytest.mark.parametrize(
         ("before", "outside", "refusal"),
         [
-            pytest.param((), (SNEAKY,), "move 'CREATE TABLE .* out of the block", id="inside"),
+            pytest.param((), (SNEAKY,), "move CREATE out of the block", id="inside"),
             pytest.param(
                 (SNEAKY,),
                 ("DROP INDEX CONCURRENTLY IF EXISTS {s}.bodies",),
                 "to a revision of their own",
                 id="before",
             ),
-            pytest.param((SNEAKY, "COMMIT"), (), "'COMMIT' ends the transaction", id="commit"),
+            pytest.param((SNEAKY, "COMMIT"), (), "COMMIT ends the transaction", id="commit"),
         ],
     )
     async def test_a_change_the_review_would_not_precede_is_refused(

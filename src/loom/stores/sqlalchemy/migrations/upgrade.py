@@ -137,7 +137,7 @@ class _StoreUpgrade:
         Only loom's and Alembic's own messages are repeated. A database error
         gives its SQLSTATE, the driver's exception class and the names the driver
         reports, never its message; any other error gives its class name. Both
-        end with the line of the script ``tree`` they came through.
+        end with the line of the script ``tree``, when they came through it.
         """
         if isinstance(error, ConfigError | CommandError):
             return str(error)

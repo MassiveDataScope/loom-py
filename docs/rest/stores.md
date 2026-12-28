@@ -747,6 +747,8 @@ Lambda is this call (loom ships no handler):
 ```python
 schema = StoreSchema.from_config("config")
 report = asyncio.run(schema.upgrade(migrator_url))
+if not report.ok:
+    raise RuntimeError("\n".join(map(str, report.groups)))
 return report.to_dict()
 ```
 
@@ -765,13 +767,14 @@ loom schema upgrade --config config --format json   # or --format text, one line
 
 `before` and `after` are the revisions each version table records, `null` when it could not be
 read. A group that fails, an unreachable database included, stops the call: it carries `error`,
-later groups are not listed, `ok` is false and the command exits 1. A failed upgrade is returned,
-not raised, so a Lambda must check `ok`. Run one upgrade at a time per process, because Alembic's
+later groups are not listed, `ok` is false and the command exits 1. Once the first group starts, a
+failure is returned, not raised, so a Lambda must check `ok`; a configuration error raises before
+connecting. Run one upgrade at a time per process, because Alembic's
 context is process-wide. Cancelling the coroutine does not stop the running group.
 
 `error` holds no row value. A database error gives its SQLSTATE, the driver's exception class and
 the schema, table, column or constraint it names, never its message; any other error gives its
-class. Both end with the file and line of the script tree they came through, such as
+class. When it came through the script tree, both end with the file and line, such as
 `at e3.py:14`. Loom's and Alembic's own messages are whole.
 
 A process killed in the middle of a revision leaves nothing of it: Postgres rolls it back. The
