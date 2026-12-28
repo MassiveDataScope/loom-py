@@ -43,7 +43,8 @@ class _AuthorizerClaims:
         self._app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        authorizer = scope["aws.event"]["requestContext"].get("authorizer") or {}
+        context = scope["aws.event"].get("requestContext") or {}
+        authorizer = context.get("authorizer") or {}
         scope[VERIFIED_CLAIMS_SCOPE_KEY] = (authorizer.get("jwt") or {}).get("claims")
         await self._app(scope, receive, send)
 

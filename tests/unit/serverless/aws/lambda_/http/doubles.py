@@ -10,7 +10,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
-from typing import Any, ClassVar, Self, TypedDict, Unpack, cast
+from typing import Any, ClassVar, Protocol, Self, TypedDict, Unpack, cast
 
 import msgspec
 import pytest
@@ -33,7 +33,6 @@ from loom.http.auth.middleware import RequestCaller
 from loom.http.middleware import RequestMiddleware
 from loom.serverless.aws.lambda_ import LambdaRuntime
 from loom.serverless.aws.lambda_.triggers.http import LambdaHTTPHandler
-from loom.testing import LambdaTestClient
 from tests.helpers.auth_installer import CUSTOM_AUTH, AuthInstaller
 from tests.helpers.authenticators import SUBJECT_HEADER
 from tests.helpers.lambda_jobs import jobs_queue as jobs_queue_section
@@ -41,7 +40,6 @@ from tests.helpers.lambda_services import lambda_service
 from tests.helpers.package_writer import ScanPackage
 from tests.unit.serverless.aws.lambda_.http._clients import (
     Client,
-    JwtAuthorizer,
     LambdaProject,
     driven_by,
     lambda_client,
@@ -526,22 +524,10 @@ GATEWAY_AUTH = {
 }
 
 
-@dataclass(frozen=True, slots=True)
-class ServeBehindAuthorizer:
-    """Serve *config* in production behind an authorizer that verified a token with *claims*.
+class ServeBehindAuthorizer(Protocol):
+    """Serve the gateway project in production behind an authorizer leaving *authorizer*."""
 
-    ``None`` stands for a route without an authorizer.
-    """
-
-    serve: Serve
-    config: str
-
-    def __call__(self, claims: Mapping[str, str] | None) -> Client:
-        handler = cast(LambdaHTTPHandler, self.serve(self.config, environment="production"))
-        if claims is None:
-            return lambda_client(handler)
-        verified = {"iss": ISSUER, "aud": AUDIENCE, "person_id": "person-1", **claims}
-        return driven_by(LambdaTestClient(JwtAuthorizer(handler, verified)))
+    def __call__(self, authorizer: Mapping[str, object] | None) -> Client: ...
 
 
 REST_DEFAULTS = {

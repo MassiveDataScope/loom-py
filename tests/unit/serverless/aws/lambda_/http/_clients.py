@@ -63,14 +63,14 @@ def driven_by(test_client: TestClient | LambdaTestClient) -> Client:
 
 
 @dataclass(frozen=True)
-class JwtAuthorizer:
-    """API Gateway's JWT authorizer in front of *handler*, which verified *claims*."""
+class AuthorizedHandler:
+    """*handler* behind an API Gateway authorizer that leaves *authorizer* on each event."""
 
     handler: LambdaHTTPHandler
-    claims: Mapping[str, str]
+    authorizer: Mapping[str, object] | None
 
     def __call__(self, event: dict[str, Any], context: Any) -> dict[str, Any]:
-        event["requestContext"]["authorizer"] = {"jwt": {"claims": self.claims, "scopes": None}}
+        event["requestContext"]["authorizer"] = self.authorizer
         return self.handler(event, context)
 
 

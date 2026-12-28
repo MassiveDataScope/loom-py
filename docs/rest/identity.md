@@ -266,9 +266,14 @@ does. It never reads the `Authorization` header.
 - A private route whose event carries no verified claims answers 401. Attach the
   authorizer to every route the application does not declare `public`.
 - `issuer` and `audience` are required and compared again with `iss` and `aud`. The `aud`
-  claim holds that one value.
-- API Gateway passes every claim as text: a list arrives as `[a b]`, which is no role.
-  Put one role in `roles_claim`, as a plain string.
+  claim holds that one value. API Gateway also accepts a token with `client_id` and no
+  `aud`, as Cognito's access tokens are by default; here it answers 401, so have the
+  provider add `aud` to the access token.
+- Require a scope of your own on every private route: without one, the authorizer lets an
+  ID token of the same client through.
+- API Gateway passes every claim as text. A list of roles arrives as the single text
+  `[a b]`, which matches no role: put one role in `roles_claim`, as a plain string. Numbers
+  and booleans become attributes too, so compare with `"true"` instead of testing truth.
 - Whoever may invoke the function directly can write any claims in the event. Grant
   `lambda:InvokeFunction` to that API only.
 - Only Lambda serves it. `FastAPIRuntime` refuses to start with it.

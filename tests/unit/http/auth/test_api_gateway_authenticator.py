@@ -27,7 +27,7 @@ class TestVerifiedClaims:
         identity = await gateway_authenticator.authenticate(credentials)
 
         assert identity == Identity(
-            subject="person-7",
+            subject="8b1f",
             roles=("buyer",),
             attributes={"company": "acme"},
             mechanism="api_gateway",
@@ -48,8 +48,8 @@ class TestVerifiedClaims:
             {"iss": "https://other.example.com"},
             {"aud": "other-api"},
             {"aud": None},
-            {"person_id": None},
-            {"person_id": ""},
+            {"sub": None},
+            {"sub": ""},
         ],
         ids=["issuer", "audience", "no-audience", "no-subject", "empty-subject"],
     )

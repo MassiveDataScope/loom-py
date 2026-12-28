@@ -47,7 +47,6 @@ GATEWAY_CLAIMS: Mapping[str, Any] = {
     "aud": "shop-api",
     "sub": "8b1f",
     "exp": "1798761600",
-    "person_id": "person-7",
     "company": "acme",
     "role": "buyer",
 }

@@ -84,7 +84,6 @@ def gateway_authenticator() -> ApiGatewayAuthenticator:
         ApiGatewayAuthConfig(
             issuer=GATEWAY_CLAIMS["iss"],
             audience=GATEWAY_CLAIMS["aud"],
-            subject_claim="person_id",
             roles_claim="role",
         )
     )

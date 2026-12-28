@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import ExitStack
 from pathlib import Path
 from typing import cast
@@ -14,14 +14,20 @@ from typer.testing import CliRunner
 
 from loom.composition import Project, Recipe
 from loom.serverless.aws.lambda_ import LambdaRuntime
-from loom.testing import HttpTestHarness, make
+from loom.serverless.aws.lambda_.triggers.http import LambdaHTTPHandler
+from loom.testing import HttpTestHarness, LambdaTestClient, make
 from tests.helpers.auth_installer import AuthInstaller
 from tests.helpers.authenticators import HeaderAuthenticator
 from tests.helpers.aws import REGION, build_moto_client
 from tests.helpers.dynamodb import MotoTable
 from tests.helpers.lambda_services import lambda_service
 from tests.helpers.package_writer import ScanPackage
-from tests.unit.serverless.aws.lambda_.http._clients import Client, LambdaProject, driven_by
+from tests.unit.serverless.aws.lambda_.http._clients import (
+    AuthorizedHandler,
+    Client,
+    LambdaProject,
+    driven_by,
+)
 from tests.unit.serverless.aws.lambda_.http.doubles import (
     GATEWAY_AUTH,
     REST_DEFAULTS,
@@ -109,7 +115,11 @@ def gateway_config(project: OpenNamedProject) -> str:
 
 @pytest.fixture
 def behind_authorizer(serve: Serve, gateway_config: str) -> ServeBehindAuthorizer:
-    return ServeBehindAuthorizer(serve, gateway_config)
+    def behind(authorizer: Mapping[str, object] | None) -> Client:
+        handler = cast(LambdaHTTPHandler, serve(gateway_config, environment="production"))
+        return driven_by(LambdaTestClient(AuthorizedHandler(handler, authorizer)))
+
+    return behind
 
 
 @pytest.fixture(
