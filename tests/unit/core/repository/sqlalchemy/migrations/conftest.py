@@ -216,6 +216,7 @@ def grouped_store(build_store: StoreBuilder, tmp_path: Path) -> StoreSchema:
     store = build_store()
     for name in ("engine", "shop"):
         (tmp_path / name).mkdir()
+        (tmp_path / name / "env.py").touch()
     groups = [
         {
             "name": name,

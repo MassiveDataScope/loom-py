@@ -34,6 +34,9 @@ from tests.integration.rls.apps import (
     accounting,
     accounting_drafts,
     crawl_engine,
+    crawl_engine_scoped,
+    crawl_engine_shared,
+    crawl_pins,
     crawl_shop,
     linked_drafts,
     payments,
@@ -68,6 +71,9 @@ TICKETS_COMPANY = tickets_company.__name__
 SHELVING = shelving.__name__
 ENGINE = crawl_engine.__name__
 SHOP = crawl_shop.__name__
+SHARED_ENGINE = crawl_engine_shared.__name__
+SCOPED_ENGINE = crawl_engine_scoped.__name__
+PINS = crawl_pins.__name__
 _GROUP_ENV = """from loom.stores.sqlalchemy.migrations import RevisionKind, RevisionLine
 
 RevisionLine.run_alembic_env(kind=RevisionKind.STRUCTURE, group="{group}")
@@ -514,10 +520,16 @@ class GroupedStore:
     def application(self) -> StoreSchema:
         return next(iter(self.groups.values())).reviewed.application
 
-    def reading(self, *packages: str) -> GroupedStore:
-        """The same database and trees, for an application that scans ``packages``."""
+    def reading(self, *packages: str, **models: str) -> GroupedStore:
+        """The same database and trees, for an application that scans ``packages``.
+
+        ``models`` is the package each group it names holds from now on.
+        """
         document = yaml.safe_load(self.config_path.read_text())
         document["app"]["packages"] = list(packages)
+        for entry in document["stores"]["default"]["schema"]["migrations"]:
+            name = entry["name"]
+            entry["models"] = [models[name]] if name in models else entry["models"]
         path = self.config_path.with_name("reading.yaml")
         path.write_text(yaml.safe_dump(document))
         application = StoreSchema.from_config(str(path))

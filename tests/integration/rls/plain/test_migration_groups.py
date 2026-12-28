@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 
 import pytest
 from alembic import command
+from alembic.config import Config
 from sqlalchemy.exc import DBAPIError
 
 from loom.core.config import ConfigError
@@ -15,6 +17,9 @@ from tests.integration.rls.plain.conftest import (
     ENGINE,
     JANUARY,
     MARCH,
+    PINS,
+    SCOPED_ENGINE,
+    SHARED_ENGINE,
     SHOP,
     DeclareGroups,
     GroupedStore,
@@ -87,22 +92,36 @@ class TestMigrationGroups:
 
         assert (await store.application.verify(store.database.superuser)).findings == ()
 
+    @pytest.mark.parametrize(
+        ("move", "target"),
+        [(command.upgrade, "head"), (command.downgrade, "base"), (command.stamp, "base")],
+        ids=["upgrade", "downgrade", "stamp"],
+    )
     async def test_a_later_group_is_refused_while_an_earlier_one_is_behind(
+        self, migrated_groups: GroupedStore, move: Callable[[Config, str], None], target: str
+    ) -> None:
+        migrated_groups.groups["engine"].add_revision("p1")
+        migrated_groups.groups["shop"].add_revision("s1")
+        applied = await migrated_groups.history("shop")
+        refused = asyncio.to_thread(move, migrated_groups.groups["shop"].config, target)
+
+        with pytest.raises(
+            ConfigError, match="^migration group engine must be at head before migration group shop"
+        ):
+            await refused
+
+        assert await migrated_groups.history("shop") == applied
+
+    async def test_a_later_group_is_compared_while_an_earlier_one_is_behind(
         self, migrated_groups: GroupedStore
     ) -> None:
         migrated_groups.groups["engine"].add_revision("p1")
         await migrated_groups.break_by_hand(*_ENGINE_DRIFT)
         await migrated_groups.generated("shop").check()
-        await migrated_groups.generated("shop").generate_next()
-        applied = await migrated_groups.history("shop")
-        upgrade = migrated_groups.upgrades("shop")
 
-        with pytest.raises(
-            ConfigError, match="^migration group engine must be at head before migration group shop"
-        ):
-            await upgrade
+        generated = await migrated_groups.generated("shop").generate_next()
 
-        assert await migrated_groups.history("shop") == applied
+        assert generated.operations("upgrade") == ["pass"]
 
     async def test_an_earlier_group_skips_the_tables_of_one_behind(
         self, migrated_groups: GroupedStore
@@ -147,6 +166,25 @@ class TestMigrationGroups:
         await migrated_groups.upgrades("engine")
 
         assert await migrated_groups.history("engine") == ("r1",)
+
+    async def test_a_key_to_a_table_its_group_has_yet_to_scope_waits_for_that_group(
+        self, declare_groups: DeclareGroups
+    ) -> None:
+        store = await declare_groups(engine=SHARED_ENGINE, shop=PINS)
+        for group in ("engine", "shop"):
+            await store.migrates(group)
+        release = store.reading(SCOPED_ENGINE, PINS, engine=SCOPED_ENGINE)
+        release.groups["engine"].add_revision("r1")
+        release.groups["engine"].add_revision(
+            "r2", "ALTER TABLE {s}.sources ADD COLUMN company text NOT NULL"
+        )
+        await release.upgrades("engine", "r1")
+        upgrade = release.upgrades("engine")
+
+        with pytest.raises(ConfigError, match="table pins, check fk.boundary"):
+            await upgrade
+
+        assert await release.history("engine") == ("r1",)
 
     @pytest.mark.parametrize(
         ("opened", "check"),
@@ -194,12 +232,23 @@ class TestMigrationGroups:
         with pytest.raises(ConfigError, match="table watches_p202601, check grant.undeclared"):
             await upgrade
 
-    async def test_a_revision_that_grants_too_much_on_an_earlier_table_is_not_committed(
-        self, migrated_groups: GroupedStore
+    @pytest.mark.parametrize(
+        ("running", "pending"),
+        [("shop", ()), ("shop", (("shop", "r2"),)), ("engine", (("shop", "p1"),))],
+        ids=["shop-at-head", "shop-before-head", "engine-while-shop-behind"],
+    )
+    async def test_a_revision_that_grants_too_much_is_not_committed(
+        self,
+        migrated_groups: GroupedStore,
+        running: str,
+        pending: tuple[tuple[str, str], ...],
     ) -> None:
-        migrated_groups.groups["shop"].add_revision("r1", "GRANT DELETE ON {s}.jobs TO {s}_readers")
-        applied = await migrated_groups.history("shop")
-        upgrade = migrated_groups.upgrades("shop")
+        grant = "GRANT DELETE ON {s}.jobs TO {s}_readers"
+        migrated_groups.groups[running].add_revision("r1", grant)
+        for group, revision in pending:
+            migrated_groups.groups[group].add_revision(revision)
+        applied = await migrated_groups.history(running)
+        upgrade = migrated_groups.upgrades(running)
 
         with pytest.raises(ConfigError, match="table jobs, check group.privileges"):
             await upgrade
@@ -211,7 +260,7 @@ class TestMigrationGroups:
             table="jobs",
             grantee=f"{database.schema}_readers",
         )
-        assert (held, await migrated_groups.history("shop")) == (("SELECT",), applied)
+        assert (held, await migrated_groups.history(running)) == (("SELECT",), applied)
 
     @pytest.mark.parametrize(
         ("running", "target", "table"),

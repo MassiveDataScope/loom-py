@@ -729,7 +729,8 @@ loom schema verify
 
 Groups are applied in the order written: an `upgrade`, `downgrade` or `stamp` of a group is
 refused while one declared before it is behind its head. A group that fails leaves the earlier
-ones applied, and running it again finishes.
+ones applied, and running it again finishes. Before an earlier group retires a table, a
+previous release drops the foreign keys later groups have to it.
 
 `autogenerate` and `check` of a group compare its tables alone; `check` then reviews the models
 of every group at head. The review of a revision judges the models of the running group when

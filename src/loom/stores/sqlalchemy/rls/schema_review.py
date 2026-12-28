@@ -726,6 +726,9 @@ class SchemaReview:
     def _foreign_key_boundaries(self) -> list[Finding]:
         findings: list[Finding] = []
         for row in self.foreign_keys:
+            ends = {str(row.child), str(row.parent)}
+            if self.judged is not None and not ends <= self.judged:
+                continue
             child = self.scoped.by_name.get(str(row.child))
             parent = self.scoped.by_name.get(str(row.parent))
             if parent is None:

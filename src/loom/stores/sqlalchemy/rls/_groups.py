@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, Self
 
 from alembic.config import Config
@@ -69,7 +70,10 @@ class MigrationGroup:
         config = Config()
         config.set_main_option("script_location", script_location.replace("%", "%%"))
         try:
-            heads = ScriptDirectory.from_config(config).get_heads()
+            script = ScriptDirectory.from_config(config)
+            if not Path(script.env_py_location).is_file():
+                raise CommandError("it holds no env.py")
+            heads = script.get_heads()
         except (CommandError, ImportError) as exc:
             raise ConfigError(f"{label}: script_location {script_location!r}: {exc}") from exc
         return cls(label, version_table, frozenset(heads), tables)

@@ -211,7 +211,7 @@ class RevisionLine(ABC):
         return nullcontext()
 
     def _require_order(self, session: MigrationSession, schema: str) -> None:
-        """Refuse, before any revision runs, a command whose turn it is not: none is, by default.
+        """Refuse a command that must wait for another tree; the base line waits for none.
 
         Raises:
             ConfigError: Naming what must be applied first.

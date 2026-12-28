@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import shutil
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -41,12 +43,25 @@ class TestGroupArgument:
 
         assert line.version_table == "v_shop"
 
-    @pytest.mark.parametrize("kind", [RevisionKind.STRUCTURE, RevisionKind.DATA], ids=str)
+    @pytest.mark.parametrize(
+        ("kind", "group"),
+        [(RevisionKind.STRUCTURE, "engine"), (RevisionKind.DATA, None)],
+        ids=["structure", "data"],
+    )
+    @pytest.mark.parametrize(
+        "removed",
+        [lambda tree: (tree / "env.py").unlink(), shutil.rmtree],
+        ids=["no-env", "no-folder"],
+    )
     def test_a_script_location_that_is_no_tree_is_refused_before_connecting(
-        self, grouped_store: StoreSchema, tmp_path: Path, kind: RevisionKind
+        self,
+        grouped_store: StoreSchema,
+        tmp_path: Path,
+        kind: RevisionKind,
+        group: str | None,
+        removed: Callable[[Path], None],
     ) -> None:
-        (tmp_path / "shop").rmdir()
-        group = "engine" if kind is RevisionKind.STRUCTURE else None
+        removed(tmp_path / "shop")
 
         with pytest.raises(ConfigError, match="^migration group shop: script_location .*shop"):
             RevisionLine.from_store(grouped_store, kind, read_only=False, group=group)
