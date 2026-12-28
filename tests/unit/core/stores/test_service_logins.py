@@ -81,8 +81,10 @@ class TestServiceLogin:
         service: str,
         message: str,
     ) -> None:
+        document = shop_stores(**section)
+
         with pytest.raises(ConfigError, match=message):
-            self._served(shop_stores(**section), service)
+            self._served(document, service)
 
     @pytest.mark.parametrize(
         ("users", "message"),
@@ -104,16 +106,19 @@ class TestServiceLogin:
     def test_a_service_no_user_can_log_in_for_is_refused(
         self, shop_stores: ShopStores, users: dict[str, Any], message: str
     ) -> None:
+        document = shop_stores(users=users)
+
         with pytest.raises(ConfigError, match=message):
-            self._served(shop_stores(users=users), None)
+            self._served(document, None)
 
 
 class TestIamLoginWithoutAUser:
     def test_the_engine_signs_no_token(self, shop_stores: ShopStores) -> None:
         database = DatabaseConfig.load(ConfigContext.from_dict(shop_stores(rds_iam={})), "default")
+        engine = StoreEngine(database)
 
         with pytest.raises(InvalidValue, match="needs the database user"):
-            StoreEngine(database).create()
+            engine.create()
 
     def test_the_etl_signs_no_token(
         self, shop_stores: ShopStores, installed: InstalledEntryPoints
