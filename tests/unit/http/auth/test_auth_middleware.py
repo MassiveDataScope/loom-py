@@ -15,10 +15,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from loom.core.errors import SystemError, Unauthenticated
-from loom.core.identity import ANONYMOUS
+from loom.core.identity import ANONYMOUS, Identity
 from loom.core.log_names import LogField
 from loom.http._asgi import TraceIdMiddleware
-from loom.http.auth.abc import RequestCredentials
+from loom.http.auth.abc import Authenticator, RequestCredentials
 from loom.http.auth.errors import AuthenticationUnavailable, InvalidCredentials
 from loom.http.auth.middleware import AuthenticationMiddleware, RequestCaller
 from loom.http.event import HttpEvent
@@ -31,6 +31,7 @@ from tests.helpers.authenticators import (
     SUBJECT_HEADER,
     FailingAuthenticator,
     HeaderAuthenticator,
+    RefusingAuthenticator,
 )
 from tests.helpers.composition import NO_DOCS, ProjectFactory
 from tests.helpers.loggers import CapturedLog
@@ -218,6 +219,30 @@ class TestRequestCaller:
         await AsgiRecorder().call(middleware, {"type": "lifespan"})
 
         assert recording.scopes == [{"type": "lifespan"}]
+
+
+class TestStatedCaller:
+    @pytest.mark.parametrize(
+        ("mechanism", "expected"),
+        [
+            (HeaderAuthenticator(), Identity("ada", roles=("buyer",), mechanism="test-header")),
+            (RefusingAuthenticator(), Identity("ada", mechanism="never")),
+        ],
+        ids=["provides-roles", "provides-none"],
+    )
+    async def test_only_one_request_takes_it_with_the_roles_the_mechanism_provides(
+        self, mechanism: Authenticator, expected: Identity
+    ) -> None:
+        """A second request, as one its code sends, is verified like any other."""
+        served = RecordingApp()
+        middleware = AuthenticationMiddleware(served, authenticator=mechanism)
+
+        with AuthenticationMiddleware.stating(Identity("ada", roles=("buyer",))):
+            await AsgiRecorder().call(middleware, http_scope())
+            await AsgiRecorder().call(middleware, http_scope())
+
+        callers = [await RequestCaller.from_scope(scope).identity() for scope in served.scopes]
+        assert callers == [expected, ANONYMOUS]
 
 
 class TestRequestCredentials:

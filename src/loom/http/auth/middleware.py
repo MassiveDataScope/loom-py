@@ -15,7 +15,10 @@ without touching a single authorization rule.
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable, MutableMapping
+from collections.abc import Awaitable, Callable, Generator, MutableMapping
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, replace
 from http import HTTPStatus
 from typing import Any
 
@@ -224,6 +227,38 @@ class RequestCaller:
         return self._credentials
 
 
+@dataclass(frozen=True)
+class _StatedCaller:
+    """Answers *identity* as *mechanism* would have verified it, reading no credential.
+
+    It takes the mechanism's name, and keeps its roles only when the mechanism
+    provides them.
+    """
+
+    mechanism: Authenticator
+    identity: Identity
+
+    @property
+    def name(self) -> str:
+        return self.mechanism.name
+
+    @property
+    def provides_roles(self) -> bool:
+        return self.mechanism.provides_roles
+
+    @property
+    def www_authenticate(self) -> str:
+        return self.mechanism.www_authenticate
+
+    async def authenticate(self, credentials: RequestCredentials) -> Identity:
+        del credentials
+        roles = self.identity.roles if self.provides_roles else ()
+        return replace(self.identity, roles=roles, mechanism=self.name)
+
+
+_stated_identity: ContextVar[Identity | None] = ContextVar("loom_stated_identity", default=None)
+
+
 class AuthenticationMiddleware:
     """Leaves a :class:`RequestCaller` on every HTTP request; never verifies, never refuses.
 
@@ -279,10 +314,32 @@ class AuthenticationMiddleware:
             raise InvalidValue("Authenticator.www_authenticate must be one RFC 9110 challenge")
         return value
 
+    @staticmethod
+    @contextmanager
+    def stating(identity: Identity) -> Generator[None]:
+        """Serve the one request sent in this block as *identity*, asking no mechanism.
+
+        For the test clients of :mod:`loom.testing`, never for application
+        code. The request takes the identity, so nothing it starts inherits it.
+        """
+        token = _stated_identity.set(identity)
+        try:
+            yield
+        finally:
+            _stated_identity.reset(token)
+
     async def __call__(self, scope: _Scope, receive: _Receive, send: _Send) -> None:
         """Leave the request's caller on *scope*, then delegate to the wrapped application."""
         if scope["type"] == _HTTP_SCOPE:
             scope[_CALLER_SCOPE_KEY] = RequestCaller(
-                self._authenticator, scope, self._www_authenticate
+                self._request_authenticator(), scope, self._www_authenticate
             )
         await self._app(scope, receive, send)
+
+    def _request_authenticator(self) -> Authenticator:
+        """The mechanism, or the caller a test stated for this request, taken only once."""
+        identity = _stated_identity.get()
+        if identity is None:
+            return self._authenticator
+        _stated_identity.set(None)
+        return _StatedCaller(self._authenticator, identity)
