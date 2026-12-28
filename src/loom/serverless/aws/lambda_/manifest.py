@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any, Final, Literal
 
 import msgspec
@@ -18,20 +19,24 @@ from loom.composition.project import Project
 from loom.core.config import ConfigContext, ConfigError, ConfigSection
 from loom.core.config.convert import dump_config
 from loom.core.config.keys import INTERPOLATION
+from loom.core.config.loader import convert_section
 from loom.core.config.resolver import fetched_name
 from loom.core.config.secret_reads import SecretOrigin
 from loom.core.config.secrets import SecretSource, ServiceSecrets
-from loom.core.errors import InternalError
+from loom.core.errors import InternalError, InvalidValue
 from loom.core.model import BaseModel, LoomFrozenStruct
 from loom.core.model.introspection import ModelDeclaration
+from loom.core.schema_names import schema_identifier, sql_identifier
 from loom.core.stores.catalog import (
     BACKEND_KEY,
     BUCKET_KEY,
     DYNAMODB_BACKEND,
     S3_BACKEND,
     SETTINGS_KEY,
+    SQLALCHEMY_BACKEND,
     StoreSpec,
 )
+from loom.core.stores.database import SchemaConfig, SchemaGroups, SchemaRoles, SchemaUser
 from loom.jobs.aws.queue import QueueConfig
 from loom.rest._selection import UncomposableDeclaration
 from loom.serverless.aws.lambda_.interfaces import HttpService
@@ -54,6 +59,7 @@ _HANDLER: Final = re.compile(r"[A-Za-z_][\w.]*\.\w+", re.ASCII)
 _CONFIG_REFERENCE: Final = re.compile(r"\$\{\s*([A-Za-z_][\w-]*(?:\.[\w-]+)*)\s*\}", re.ASCII)
 _MAPPING_KEYS: Final = ("batch_size", "batching_window_s", "max_concurrency")
 _S3_SCHEME: Final = "s3://"
+_PUBLISHED_KEYS: Final = ("name", "roles", "groups", "database_users")
 
 
 class RuntimeManifest(LoomFrozenStruct, frozen=True, kw_only=True):
@@ -133,6 +139,112 @@ class TableShapeManifest(LoomFrozenStruct, frozen=True, kw_only=True, omit_defau
         )
 
 
+@dataclass(frozen=True, slots=True)
+class _WrittenNames:
+    """The names ``config`` holds as written, following references to other keys.
+
+    No resolver is called, so the manifest needs no AWS access.
+    """
+
+    config: ConfigContext
+
+    def at(self, key: str) -> str:
+        """The name *key* holds.
+
+        Raises:
+            ConfigError: As :meth:`follow`.
+        """
+        return self.follow(key, self.config.raw(key))
+
+    def follow(self, key: str, value: object) -> str:
+        """The name *value*, written at *key*, is or refers to.
+
+        Raises:
+            ConfigError: When it is missing, no string, circular or a placeholder.
+        """
+        path, followed = key, {key}
+        while True:
+            if not isinstance(value, str) or not value:
+                raise ConfigError(f"{key} must be a name, and {path} holds none")
+            reference = _CONFIG_REFERENCE.fullmatch(value)
+            if reference is None:
+                return _literal(key, value)
+            path = reference[1]
+            if path in followed:
+                raise ConfigError(f"{key} refers to itself through {path}")
+            followed.add(path)
+            value = self.config.raw(path)
+
+    def followed(self, key: str, value: object) -> object:
+        """*value*, written at *key*, with each string in it as :meth:`follow` reads it."""
+        if isinstance(value, Mapping):
+            return {name: self.followed(f"{key}.{name}", held) for name, held in value.items()}
+        return self.follow(key, value) if isinstance(value, str) else value
+
+
+class SchemaManifest(LoomFrozenStruct, frozen=True, kw_only=True):
+    """The schema a deployment creates in a store, with its roles, groups and users."""
+
+    name: str
+    roles: SchemaRoles
+    groups: SchemaGroups
+    database_users: dict[str, SchemaUser]
+    migrations: tuple[str, ...]
+
+    @classmethod
+    def declared_by(cls, spec: StoreSpec) -> SchemaManifest | None:
+        """Describe the schema of *spec* as written; ``None`` without ``schema.roles``.
+
+        Only the published keys are read, so no placeholder elsewhere matters.
+
+        Raises:
+            ConfigError: When a published value is missing, or is no name Postgres
+                keeps or reference to one; also when a store with ``rds_iam``
+                declares ``database_users`` and no ``roles``.
+        """
+        config, path = spec.config, f"{spec.path}.schema"
+        written = config.raw(path) or {}
+        if not isinstance(written, Mapping):
+            raise ConfigError(f"{path} must be written as a mapping")
+        if written.get("roles") is None:
+            if written.get("database_users") and config.raw(f"{spec.path}.rds_iam") is not None:
+                raise ConfigError(f"{path}.roles is missing: it publishes the rds_iam users")
+            return None
+        for key in _PUBLISHED_KEYS:
+            if written.get(key) is None:
+                raise ConfigError(f"{path}.{key} is missing")
+        trees = written.get("migrations") or []
+        if not isinstance(trees, list):
+            raise ConfigError(f"{path}.migrations must be a list of groups")
+        names = _WrittenNames(config)
+        published = {key: names.followed(f"{path}.{key}", written[key]) for key in _PUBLISHED_KEYS}
+        convert_section(published, path, SchemaConfig, environment=config.environment)
+        groups = [tree.get("name") if isinstance(tree, Mapping) else None for tree in trees]
+        manifest = convert_section(
+            {**published, "migrations": groups}, path, cls, environment=config.environment
+        )
+        for position, group in enumerate(manifest.migrations):
+            _literal(f"{path}.migrations.{position}.name", group)
+        manifest._require_identifiers(path)
+        return manifest
+
+    def _require_identifiers(self, path: str) -> None:
+        """Refuse a name Postgres would not keep as written, without repeating it."""
+        names = (
+            ("name", schema_identifier, self.name),
+            ("roles.owner", sql_identifier, self.roles.owner),
+            ("roles.migrator", sql_identifier, self.roles.migrator),
+            ("groups.readers", sql_identifier, self.groups.readers),
+            ("groups.writers", sql_identifier, self.groups.writers),
+            *(("database_users", sql_identifier, user) for user in self.database_users),
+        )
+        for key, require, name in names:
+            try:
+                require(name)
+            except InvalidValue as exc:
+                raise ConfigError(f"{path}.{key}: {exc}") from None
+
+
 class StoreManifest(LoomFrozenStruct, frozen=True, kw_only=True):
     """What one store is, so a deployment can give a service access to it."""
 
@@ -140,6 +252,8 @@ class StoreManifest(LoomFrozenStruct, frozen=True, kw_only=True):
     table: str | None = None
     bucket: str | None = None
     table_shape: TableShapeManifest | None = None
+    rds_iam: bool | None = None
+    schema: SchemaManifest | None = None
 
     @classmethod
     def declared_in(
@@ -159,14 +273,14 @@ class StoreManifest(LoomFrozenStruct, frozen=True, kw_only=True):
         written = project.config.raw(ConfigSection.STORES)
         for key in written if isinstance(written, Mapping) else ():
             if key != SETTINGS_KEY:
-                cls._written_name(project.config, f"{ConfigSection.STORES}.{key}.{BACKEND_KEY}")
+                _WrittenNames(project.config).at(f"{ConfigSection.STORES}.{key}.{BACKEND_KEY}")
         return {
             key: cls.from_spec(spec, models) for key, spec in sorted(project.catalog.specs.items())
         }
 
     @classmethod
     def from_spec(cls, spec: StoreSpec, models: Sequence[type[BaseModel]] = ()) -> StoreManifest:
-        """Describe *spec*: its backend, and its DynamoDB table or S3 bucket.
+        """Describe *spec*: its backend, its table or bucket, its login and schema.
 
         Args:
             spec: The declared store.
@@ -174,49 +288,33 @@ class StoreManifest(LoomFrozenStruct, frozen=True, kw_only=True):
                 shape from those whose ``__store__`` names it.
 
         Raises:
-            ConfigError: When the table or the bucket is missing, or is not a
-                value or a reference to one, or a ``dynamodb`` store's models
-                are refused as at start-up.
+            ConfigError: When the table, the bucket or a name of the schema is
+                missing, or is not a value or a reference to one, or a
+                ``dynamodb`` store's models are refused as at start-up.
         """
         if spec.backend == DYNAMODB_BACKEND:
             served = tuple(m for m in models if ModelDeclaration(m).store == spec.key)
             return cls(
                 backend=spec.backend,
-                table=cls._written_name(spec.config, f"{spec.path}.table"),
+                table=_WrittenNames(spec.config).at(f"{spec.path}.table"),
                 table_shape=TableShapeManifest.declared_by(served),
             )
         if spec.backend == S3_BACKEND:
-            bucket = cls._written_name(spec.config, f"{spec.path}.{BUCKET_KEY}")
+            bucket = _WrittenNames(spec.config).at(f"{spec.path}.{BUCKET_KEY}")
             return cls(backend=spec.backend, bucket=bucket)
+        if spec.backend == SQLALCHEMY_BACKEND:
+            return cls(
+                backend=spec.backend,
+                rds_iam=spec.config.raw(f"{spec.path}.rds_iam") is not None,
+                schema=SchemaManifest.declared_by(spec),
+            )
         return cls(backend=spec.backend)
-
-    @staticmethod
-    def _written_name(config: ConfigContext, key: str) -> str:
-        """The name *key* holds, following references to other keys.
-
-        No resolver is called, so the manifest needs no AWS access.
-
-        Raises:
-            ConfigError: When the value is missing, no string, circular or a placeholder.
-        """
-        path, followed = key, {key}
-        while True:
-            value = config.raw(path)
-            if not isinstance(value, str) or not value:
-                raise ConfigError(f"{key} must be a name, and {path} holds none")
-            reference = _CONFIG_REFERENCE.fullmatch(value)
-            if reference is None:
-                return _literal(key, value)
-            path = reference[1]
-            if path in followed:
-                raise ConfigError(f"{key} refers to itself through {path}")
-            followed.add(path)
 
 
 class DeployManifest(LoomFrozenStruct, frozen=True, kw_only=True):
     """Every service a configuration deploys, for one environment."""
 
-    manifest_version: Literal[5]
+    manifest_version: Literal[6]
     environment: str
     code_path: str
     queues: dict[str, QueueConfig]
@@ -263,7 +361,7 @@ class DeployManifest(LoomFrozenStruct, frozen=True, kw_only=True):
         jobs = ServiceJobs.resolve(ctx, declared, discovered, queues)
         builder = _ManifestBuilder(project, declared, queues, jobs)
         return cls(
-            manifest_version=5,
+            manifest_version=6,
             environment=str(project.environment),
             code_path=project.app.code_path,
             queues=queues,
@@ -446,6 +544,7 @@ __all__ = [
     "DeployManifest",
     "KeyAttributeManifest",
     "RuntimeManifest",
+    "SchemaManifest",
     "ServiceManifest",
     "StoreManifest",
     "TableShapeManifest",

@@ -8,7 +8,7 @@ import logging
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import TYPE_CHECKING, Unpack
+from typing import TYPE_CHECKING, Any, Protocol, Unpack
 
 import pytest
 
@@ -42,6 +42,55 @@ if TYPE_CHECKING:
     from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
     from tests.helpers.elevation import EditorPolicy
+
+
+class ShopStores(Protocol):
+    """Write a configuration of one store whose database users name their services."""
+
+    def __call__(
+        self,
+        *,
+        users: dict[str, Any] | None = None,
+        opening: tuple[str, ...] = ("worker", "api"),
+        **section: object,
+    ) -> dict[str, Any]: ...
+
+
+@pytest.fixture
+def shop_stores() -> ShopStores:
+    """A ``shop`` store: ``worker`` and ``api`` open it, each with its own user."""
+
+    def write(
+        *,
+        users: dict[str, Any] | None = None,
+        opening: tuple[str, ...] = ("worker", "api"),
+        **section: object,
+    ) -> dict[str, Any]:
+        declared = users
+        if declared is None:
+            declared = {
+                "shop__worker": {"login": True, "access": "write", "service": "worker"},
+                "shop__api": {"login": True, "access": "read", "service": "api"},
+                "operator_reader": {"login": True, "access": "read_all"},
+            }
+        schema = {
+            "name": "shop",
+            "roles": {"owner": "shop__owner", "migrator": "shop__migrator"},
+            "groups": {"readers": "shop__read_access", "writers": "shop__write_access"},
+            "database_users": declared,
+        }
+        store = {
+            "backend": "sqlalchemy",
+            "url": "postgresql+asyncpg://db.internal:5432/shop",
+            "schema": schema,
+            **section,
+        }
+        return {
+            "services": {name: {"stores": ["default"]} for name in opening},
+            "stores": {"default": store},
+        }
+
+    return write
 
 
 @pytest.fixture

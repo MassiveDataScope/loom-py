@@ -321,16 +321,21 @@ class StoreSpec:
 
         A connection type's retired keys fail first, naming their replacement. A
         field typed ``AwsClientConfig``, at any depth, takes the keys it does not set
-        from the top-level ``aws:`` section.
+        from the top-level ``aws:`` section. A connection type takes the login of the
+        service the configuration serves (``ConnectionSettings.as_served``).
 
         Raises:
             ConfigError: When the section holds a retired key, does not
-                resolve or fails validation, naming the store's path.
+                resolve or fails validation, or names no login for the served
+                service, naming the store's path.
         """
         if isinstance(target, type) and issubclass(target, ConnectionSettings):
             target.reject_retired(self._resolved, self.path)
         written = AwsInheritance.resolved(self.config).apply(target, self._resolved, self.path)
-        return convert_section(written, self.path, target, environment=self.config.environment)
+        decoded = convert_section(written, self.path, target, environment=self.config.environment)
+        if isinstance(decoded, ConnectionSettings):
+            return cast("T", decoded.as_served(self.config.service, self.path))
+        return decoded
 
 
 @dataclass(frozen=True, slots=True)

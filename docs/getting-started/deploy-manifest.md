@@ -140,11 +140,11 @@ A consumed queue's `visibility_timeout_s` must be at least its service's
 the timeout up is kept as written. Under six times the timeout, a message may
 be delivered again while it still runs.
 
-## Schema (`manifest_version: 5`)
+## Schema (`manifest_version: 6`)
 
 ```json
 {
-  "manifest_version": 5,
+  "manifest_version": 6,
   "environment": "production",
   "code_path": "src",
   "queues": {
@@ -166,7 +166,23 @@ be delivered again while it still runs.
     }
   },
   "stores": {
-    "default": {"backend": "sqlalchemy", "table": null, "bucket": null, "table_shape": null},
+    "default": {
+      "backend": "sqlalchemy",
+      "table": null,
+      "bucket": null,
+      "table_shape": null,
+      "rds_iam": true,
+      "schema": {
+        "name": "shop",
+        "roles": {"owner": "shop__owner", "migrator": "shop__migrator"},
+        "groups": {"readers": "shop__read_access", "writers": "shop__write_access"},
+        "database_users": {
+          "shop__worker": {"login": true, "access": "write", "service": "worker"},
+          "operator_reader": {"login": true, "access": "read_all", "service": null}
+        },
+        "migrations": ["engine", "shop"]
+      }
+    },
     "request": {
       "backend": "dynamodb",
       "table": "shop-request",
@@ -176,7 +192,9 @@ be delivered again while it still runs.
         "range_key": "sk",
         "attributes": [{"name": "pk", "type": "S"}, {"name": "sk", "type": "S"}],
         "ttl": {"attribute_name": "delete_after", "enabled": true}
-      }
+      },
+      "rds_iam": null,
+      "schema": null
     }
   },
   "services": {
@@ -298,6 +316,7 @@ be delivered again while it still runs.
 | `code_path` | `app.code_path` (`src` by default), relative to the configuration. |
 | `queues` | `sqs.queues`, each as `{url, abandoned}` (`dead_letter` by default) plus `visibility_timeout_s`, `message_retention_s`, `max_receive_count` and `dead_letter_retention_s`, `sqs.queue_defaults` applied, `null` when undeclared: the queues the application may send jobs to. A `dead_letter` queue needs a dead-letter queue, whose `RedrivePolicy` a consuming service reads at Init; `max_receive_count` and `dead_letter_retention_s` are what the deployment gives that policy and that queue. |
 | `stores` (top level) | Each store of the configuration: its `backend`, the `table` of a `dynamodb` one and the `bucket` of an `s3` one, else `null`. Either may be a reference to another key, such as `${shop.cart.table}`, but not a placeholder loom would have to resolve. No URL or credential is listed. `table_shape` is the key and TTL the models of a `dynamodb` store declare with [`__table__`](../rest/stores.md#dynamodb-table-shape), without `range_key` or `ttl` when the table has none; it is `null` when they declare none and for every other store. |
+| `rds_iam`, `schema` (of a store) | Both `null` unless the backend is `sqlalchemy`. `rds_iam` is whether the store has the `rds_iam` key. `schema` is `null` without `schema.roles`; else `name`, `roles`, `groups` and `database_users`, under the names of the YAML, and `migrations`, the group names in order (empty without the key). A user's `service` is the service that [logs in as it](../rest/stores.md#a-database-user-for-each-service), `null` when none. These names are written values or references to other keys, never placeholders (a migration group's is always the value), and the first four keys are required. A schema, role, group or user name Postgres would not keep as written is refused, and so is a store with `rds_iam` and `database_users` but no `roles`. No URL, password, scope, version table, guard or privilege is listed. |
 | `runtime.kind` | The `kind` of the service's `runtime`. |
 | `runtime.handler` | `services.defaults.lambda.handler`, or `entry.app`: the same for every service. |
 | `runtime.memory_mb`, `timeout_s`, `architecture`, `ephemeral_storage_mb`, `log_retention_days` | The service's `runtime` keys, `services.defaults.lambda` applied; `null` when neither declares one. |
@@ -332,8 +351,8 @@ The keys and lists come out sorted, so the same configuration always produces
 the same bytes and CI can diff the output.
 
 Each loom release that changes the manifest states the version it emits. Loom
-11.1.0 emits version 2, loom 12.0.0 emits version 4 and loom 12.3.0 emits
-version 5. `DeployManifest` requires the `manifest_version` field and refuses
+11.1.0 emits version 2, loom 12.0.0 emits version 4, loom 12.3.0 emits version 5
+and loom 12.4.0 emits version 6. `DeployManifest` requires the `manifest_version` field and refuses
 older versions. Regenerate stored manifests when upgrading to a release that
 emits a new version.
 
@@ -363,6 +382,8 @@ construct that takes one manifest entry:
   `LambdaRuntime(service=...)`;
 - access to each of the service's `stores`, whose `backend`, `table` and `bucket`
   the top-level `stores` give;
+- the schema, roles, groups and database users of each store with a `schema`, and for a
+  store with `rds_iam`, each service's permission to connect as its user;
 - each `dynamodb` table from its `table_shape`, whose names are the arguments of
   Pulumi's `aws.dynamodb.Table`. A `null` shape means loom does not know the key:
   do not create the table from it. The billing mode and capacity are the tool's

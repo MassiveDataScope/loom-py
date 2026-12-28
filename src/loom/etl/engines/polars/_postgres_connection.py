@@ -110,7 +110,7 @@ class PostgresAccess:
                 config.rds_iam,
                 host=url.host,
                 port=url.port,
-                username=str(parameters["user"]),
+                username=config.username or url.username,
             )
             parameters["port"] = self._token.port
         self._conninfo = " ".join(

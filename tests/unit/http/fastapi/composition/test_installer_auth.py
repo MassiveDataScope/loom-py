@@ -240,6 +240,6 @@ class TestInstallerAuthDeployment:
         document = json.loads(manifest.stdout)
 
         assert (document["manifest_version"], document["services"]["api"]["event"]["auth"]) == (
-            5,
+            6,
             CUSTOM_AUTH,
         )

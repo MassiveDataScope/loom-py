@@ -81,7 +81,7 @@ class ConfigContext:
         dep   = ctx.resolve(MyDep.from_config("services.dep", label="prod"))
     """
 
-    __slots__ = ("_binder", "_config", "_secrets", "environment")
+    __slots__ = ("_binder", "_config", "_secrets", "_service", "environment")
 
     def __init__(
         self,
@@ -97,6 +97,7 @@ class ConfigContext:
         self._config = config
         self._binder = binder or StructBinder()
         self._secrets = secrets or GrantedSecrets.for_service(config, None)
+        self._service: str | None = None
         self.environment = Environment.resolve(environment)
 
     @classmethod
@@ -291,10 +292,15 @@ class ConfigContext:
         """
         return self._secrets.catalog
 
-    def serving(self, service: str | None) -> ConfigContext:
-        """This configuration as *service* opens its secrets.
+    @property
+    def service(self) -> str | None:
+        """The service :meth:`serving` gave this context to; ``None`` for a context none did."""
+        return self._service
 
-        Itself when it already opens those; otherwise a context over the same
+    def serving(self, service: str | None) -> ConfigContext:
+        """This configuration as *service* runs it: its secrets and its store logins.
+
+        Itself when it already serves that one; otherwise a context over the same
         configuration whose secrets open under *service*'s grant. This
         context's grant is kept.
 
@@ -306,16 +312,25 @@ class ConfigContext:
             ConfigError: When ``secrets`` is invalid or does not declare a
                 secret *service* lists.
         """
-        grant = ServiceSecrets(self.document()).serving(service)
+        services = ServiceSecrets(self.document())
+        name = services.served(service)
+        grant = services.serving(name)
         self.secrets.require_declared(grant)
-        if grant == self._secrets.grant:
+        unchanged = grant == self._secrets.grant
+        if unchanged and name == self._service:
             return self
-        return ConfigContext(
+        served = ConfigContext(
             self._config,
             binder=self._binder,
-            secrets=self._secrets.serving(grant),
+            secrets=self._secrets if unchanged else self._secrets.serving(grant),
             environment=self.environment,
         )
+        served._service = name
+        return served
+
+    def opens_as(self, other: ConfigContext) -> bool:
+        """Whether this context opens its secrets exactly as *other* does."""
+        return self._secrets is other._secrets
 
     def open_granted_secrets(self) -> None:
         """Open now every secret the service names, so a missing permission fails at start-up.

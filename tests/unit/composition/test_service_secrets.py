@@ -7,13 +7,14 @@ from collections.abc import Callable
 import pytest
 
 from loom.composition.project import Project
-from loom.core.config import ConfigError
+from loom.core.config import ConfigContext, ConfigError
 from loom.core.config.errors import SecretFieldError
 from loom.core.errors import SecretNotGranted
 from loom.core.model import LoomFrozenStruct
 from loom.core.model.redaction import Secret
 from loom.prometheus.lifecycle import PrometheusLifecycleObserver
 from loom.serverless.aws.lambda_ import LambdaRuntime
+from tests.helpers.composition import composition_project
 from tests.unit.composition.conftest import DeployedPayments, PaymentsApp, PaymentsProject
 from tests.unit.composition.doubles import ServiceServing
 
@@ -45,6 +46,16 @@ class TestServiceSecrets:
 
         with pytest.raises(SecretNotGranted, match="'payment_api_key'"):
             payments.api_key.reveal()
+
+    def test_a_service_opening_what_was_already_open_keeps_the_observability(self) -> None:
+        ctx = ConfigContext.from_dict(
+            {"app": {"name": "shop", "entry": "worker"}, "services": {"worker": {}}}
+        )
+        project = composition_project(ctx)
+
+        application = project.compose(ServiceServing("worker"))
+
+        assert application.observability is project.observability
 
     def test_without_a_service_every_secret_opens(self, payments_project: PaymentsProject) -> None:
         application = payments_project().compose(LambdaRuntime())

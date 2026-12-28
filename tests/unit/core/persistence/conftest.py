@@ -26,12 +26,13 @@ def run_check() -> RunCheck:
         stores: dict[str, object],
         *models: type[BaseModel],
         is_scanning: bool = True,
+        **document: object,
     ) -> Finding | None:
         components = make(AppComponents, models=models, use_cases=())
         return dict(CHECKS.items())[check_id](
             make(
                 CheckRun,
-                config=ConfigContext.from_dict({"stores": stores}),
+                config=ConfigContext.from_dict({**document, "stores": stores}),
                 installed=make(InstalledEntryPoints, entries=[]),
                 scan=(lambda: components) if is_scanning else None,
             )

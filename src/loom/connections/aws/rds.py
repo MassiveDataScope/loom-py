@@ -8,6 +8,7 @@ from typing import Final
 
 from loom.connections.aws.clients import AwsClients
 from loom.core.connections.aws import AwsClientConfig
+from loom.core.connections.aws.config import RDS_IAM_USER
 from loom.core.errors import InvalidValue
 
 _REUSE_SECONDS: Final = 600
@@ -28,7 +29,7 @@ class RdsAuthToken:
         username: The database user the token logs in.
 
     Raises:
-        InvalidValue: When there is no host to sign for.
+        InvalidValue: When there is no host or no user to sign for.
         MissingExtraError: When boto3 is not installed, naming the ``aws`` extra.
     """
 
@@ -38,10 +39,12 @@ class RdsAuthToken:
         *,
         host: str | None,
         port: int | None,
-        username: str,
+        username: str | None,
     ) -> None:
         if not host:
             raise InvalidValue("rds_iam needs the database host in the URL")
+        if not username:
+            raise InvalidValue(RDS_IAM_USER)
         self._signer = AwsClients().client("rds", config)
         self._host = host
         self._port = port or _POSTGRES_PORT

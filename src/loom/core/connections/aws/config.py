@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from collections.abc import Hashable, Mapping
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self
+from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, Self
 
 import msgspec
 
@@ -24,6 +24,8 @@ from loom.core.model.types import PositiveInt
 
 if TYPE_CHECKING:
     from loom.core.config.context import ConfigContext
+
+RDS_IAM_USER: Final = "rds_iam needs the database user: set it in the URL"
 
 RetryMode = Literal["standard", "adaptive"]
 """botocore retry strategies loom accepts; ``legacy`` retries five times by default."""

@@ -240,36 +240,39 @@ class ServiceSecrets:
     def serving(self, service: str | None) -> SecretGrant:
         """The secrets a process serving *service* opens.
 
-        With *service*, as :meth:`grant`; without, as :meth:`entry_grant`.
+        Those of the :meth:`served` service (:meth:`grant`), none when it is not
+        declared; every secret when the process serves none.
 
         Raises:
-            ConfigError: When ``app.entry`` is a placeholder.
+            ConfigError: As :meth:`served`.
         """
-        return self.entry_grant() if service is None else self.grant(service)
+        name = self.served(service)
+        return SecretGrant() if name is None else self.grant(name)
 
-    def entry_grant(self) -> SecretGrant:
-        """The secrets of the service ``app.entry`` names, as a deployment sets it.
+    def served(self, service: str | None) -> str | None:
+        """The service a process serving *service* is: that one, else ``app.entry``'s.
 
-        Without ``app.entry``, without services, or with the FastAPI entry,
-        which serves no service, every secret opens. An ``app.entry`` that
-        names no declared service opens none.
+        ``None`` without ``app.entry``, without services, or with the FastAPI
+        entry, which serves no service.
 
         Raises:
             ConfigError: When ``app.entry`` is a placeholder, whose service no
                 reading as written can know.
         """
+        if service is not None:
+            return service
         app = self.document.get(ConfigSection.APP)
         entry = app.get("entry") if isinstance(app, Mapping) else None
         if not isinstance(entry, str):
-            return SecretGrant()
+            return None
         if INTERPOLATION in entry:
             raise ConfigError(
                 f"app.entry is {entry!r}: write the service it names, or set it with "
                 "LOOM__APP__ENTRY"
             )
         if not self.declared or entry == FASTAPI_ENTRY:
-            return SecretGrant()
-        return self.grant(entry)
+            return None
+        return entry
 
 
 class SecretReader(Protocol):

@@ -25,6 +25,7 @@ import msgspec
 from loom.core.config import ConfigContext, ConfigError
 from loom.core.config.loader import convert_section
 from loom.core.connections import AwsClientConfig, ConnectionPool, ConnectionSettings
+from loom.core.connections.aws.config import RDS_IAM_USER
 from loom.core.errors import InvalidValue
 from loom.core.model.redaction import Dsn, RedactedMap, Secret
 from loom.core.model.types import NonNegativeInt, PositiveInt
@@ -76,10 +77,14 @@ class SchemaRoles(msgspec.Struct, kw_only=True, frozen=True, forbid_unknown_fiel
 
 
 class SchemaUser(msgspec.Struct, kw_only=True, frozen=True, forbid_unknown_fields=True):
-    """One entry of ``stores.<name>.schema.database_users``."""
+    """One entry of ``stores.<name>.schema.database_users``.
+
+    ``service`` names the service of ``services`` that logs in as this user.
+    """
 
     login: bool
     access: str
+    service: str | None = None
 
 
 class SchemaGroups(msgspec.Struct, kw_only=True, frozen=True, forbid_unknown_fields=True):
@@ -150,8 +155,32 @@ class SchemaConfig(msgspec.Struct, kw_only=True, frozen=True, forbid_unknown_fie
     migrations: tuple[_SchemaMigration, ...] | None = None
 
     def __post_init__(self) -> None:
+        self._check_service_logins()
         if self.migrations is not None:
             self._check_migrations(self.migrations)
+
+    def _check_service_logins(self) -> None:
+        """Refuse a ``service`` two users name, or one on a user that cannot log in."""
+        seen: set[str] = set()
+        for user, declared in (self.database_users or {}).items():
+            if declared.service is None:
+                continue
+            if not declared.login:
+                raise InvalidValue(
+                    f"database_users.{user} names a service, so it needs login: true"
+                )
+            if declared.service in seen:
+                raise InvalidValue(f"database_users repeats the service of another user: {user}")
+            seen.add(declared.service)
+
+    @property
+    def user_by_service(self) -> dict[str, str]:
+        """The database user each service logs in as."""
+        return {
+            declared.service: user
+            for user, declared in (self.database_users or {}).items()
+            if declared.service is not None
+        }
 
     def _check_migrations(self, migrations: tuple[_SchemaMigration, ...]) -> None:
         """Refuse groups that are none, share a name or a history, or sit next to a guard."""
@@ -223,7 +252,9 @@ class DatabaseConfig(ConnectionSettings, frozen=True, kw_only=True, forbid_unkno
     and ``schema``: a store section holds one database, so a misspelt key
     fails at startup instead of being ignored. The address
     hides its password, and ``connect_args`` hides its secret-named values.
-    ``username`` and ``password``, when set, win over credentials in the URL.
+    ``username`` and ``password``, when set, win over credentials in the URL. In a
+    served process, the user ``schema.database_users`` gives the service is the
+    ``username`` (:meth:`as_served`).
 
     Args:
         url: SQLAlchemy async URL; never empty.
@@ -256,8 +287,9 @@ class DatabaseConfig(ConnectionSettings, frozen=True, kw_only=True, forbid_unkno
             not ``postgresql+asyncpg``, ``isolation_level`` is not an
             :class:`IsolationLevel`, ``connect_args`` sets an argument
             another key decides, or ``rds_iam`` is set with a password, without a
-            username, with a URL that is not ``postgresql+asyncpg``, or with an
-            address, a user or a TLS setting in ``connect_args`` or the URL query.
+            username or a ``service`` in ``schema.database_users``, with a URL that is
+            not ``postgresql+asyncpg``, or with an address, a user or a TLS setting in
+            ``connect_args`` or the URL query.
             Surfaced as ``ConfigError``, naming the section, through :meth:`decode`.
     """
 
@@ -305,8 +337,8 @@ class DatabaseConfig(ConnectionSettings, frozen=True, kw_only=True, forbid_unkno
             raise InvalidValue(
                 "rds_iam signs the password: remove password from the section and the URL"
             )
-        if self.username is None and not self.url.has_userinfo():
-            raise InvalidValue("rds_iam needs the database user: set it in the URL or in username")
+        if not (self.username or self.url.has_userinfo() or self.schema.user_by_service):
+            raise InvalidValue(RDS_IAM_USER)
         written = _RDS_IAM_ARGUMENTS & (set(self.connect_args) | self.url.query_names())
         if written:
             raise InvalidValue(
@@ -378,7 +410,36 @@ class DatabaseConfig(ConnectionSettings, frozen=True, kw_only=True, forbid_unkno
         Raises:
             InvalidValue: As the constructor, for the new URL.
         """
-        return msgspec.structs.replace(self, url=Dsn(url), username=None, password=None)
+        section = msgspec.structs.replace(self, url=Dsn(url), username=None, password=None)
+        if section.rds_iam is not None and not section.url.has_userinfo():
+            raise InvalidValue(RDS_IAM_USER)
+        return section
+
+    def as_served(self, service: str | None, path: str) -> Self:
+        """This section with the ``username`` *service* logs in as.
+
+        Itself without *service*, or when no user of ``schema.database_users``
+        names a service.
+
+        Raises:
+            ConfigError: When ``username`` or a URL query ``user`` or ``password``
+                is also written, or no user names *service*, naming *path*.
+        """
+        users = self.schema.user_by_service
+        if service is None or not users:
+            return self
+        if self.username is not None:
+            raise ConfigError(
+                f"{path}.username and {path}.schema.database_users both decide the login: "
+                "remove username"
+            )
+        if {"user", "password"} & self.url.query_names():
+            raise ConfigError(f"{path}.url sets user or password in its query: remove them")
+        if service not in users:
+            raise ConfigError(
+                f"{path}.schema.database_users declares no user for service {service!r}"
+            )
+        return msgspec.structs.replace(self, username=users[service])
 
     @property
     def _uses_asyncpg(self) -> bool:

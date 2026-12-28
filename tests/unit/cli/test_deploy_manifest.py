@@ -138,6 +138,7 @@ _RECEIPTS_QUEUE = SetKey(
 
 
 _CARTS_STORE = {"backend": "dynamodb", "table": "shop-carts"}
+_NO_DATABASE = {"rds_iam": None, "schema": None}
 _CART_SOURCE = """\
 from loom.core.model import BaseModel, ColumnField
 from loom.stores.dynamodb import DynamoDBTable
@@ -228,7 +229,7 @@ class TestDeployManifest:
             }
         }
         return {
-            "manifest_version": 5,
+            "manifest_version": 6,
             "environment": "production",
             "code_path": "src",
             "queues": {
@@ -241,12 +242,16 @@ class TestDeployManifest:
                     "table": None,
                     "bucket": None,
                     "table_shape": None,
+                    "rds_iam": False,
+                    "schema": None,
                 },
                 "reports": {
                     "backend": "none",
                     "table": None,
                     "bucket": None,
                     "table_shape": None,
+                    "rds_iam": None,
+                    "schema": None,
                 },
             },
             "services": {
@@ -626,8 +631,14 @@ class TestDeployManifest:
         assert result.exit_code == 0, result.stderr
         assert json.loads(result.stdout)["stores"] == {
             **self._expected()["stores"],
-            "carts": {**_CARTS_STORE, "bucket": None, "table_shape": None},
-            "raw": {"backend": "s3", "table": None, "bucket": "shop-raw", "table_shape": None},
+            "carts": {**_CARTS_STORE, "bucket": None, "table_shape": None, **_NO_DATABASE},
+            "raw": {
+                "backend": "s3",
+                "table": None,
+                "bucket": "shop-raw",
+                "table_shape": None,
+                **_NO_DATABASE,
+            },
         }
 
     @pytest.mark.parametrize(
