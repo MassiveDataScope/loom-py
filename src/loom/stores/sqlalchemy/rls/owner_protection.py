@@ -16,6 +16,7 @@ from loom.core.model.partition import PartitionRange
 from loom.core.model.scoped import ScopedTables
 from loom.core.stores.database import SchemaUser
 from loom.stores.sqlalchemy.engine import StoreEngine
+from loom.stores.sqlalchemy.rls._groups import MigrationGroup
 from loom.stores.sqlalchemy.rls.config import ALL_ROWS_GRANTS
 from loom.stores.sqlalchemy.rls.protection import SchemaProtection
 from loom.stores.sqlalchemy.rls.schema_review import SchemaReview
@@ -62,7 +63,7 @@ BEGIN
     FOR relation IN
       SELECT c.relname AS name,
              CASE WHEN c.relkind = 'S' THEN 'sequences'
-                  WHEN c.relname = declaration->>'version_table' THEN 'version_table'
+                  WHEN declaration->'version_tables' ? c.relname THEN 'version_table'
                   ELSE 'tables' END AS kind
       FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
       WHERE n.nspname = app AND c.relkind IN ('r', 'p', 'S')
@@ -289,9 +290,9 @@ class OwnerProtection(SchemaProtection):
             )
 
     def prepare_run(self, connection: Connection) -> None:
-        """Create both version tables when absent, and read what protects the tables."""
-        names = self.bootstrap.names
-        for table in (names.version_table, names.data_version_table):
+        """Create every version table when absent, and read what protects the tables."""
+        data = self.bootstrap.names.data_version_table
+        for table in (*self.bootstrap.structure_version_tables, data):
             DeclaredTable(self.schema, table).create_version_table(connection)
         self._revision.begin(connection, self.schema)
 
@@ -329,7 +330,7 @@ class OwnerProtection(SchemaProtection):
             return
         declaration = {
             "schema": self.schema,
-            "version_table": self.bootstrap.names.version_table,
+            "version_tables": self.bootstrap.structure_version_tables,
             "users": {name: asdict(ALL_ROWS_GRANTS[access]) for name, access in users.items()},
             "relations": relations,
         }
@@ -352,7 +353,10 @@ class OwnerProtection(SchemaProtection):
             await connection.run_sync(self._require_reviewed)
 
     def _require_reviewed(self, connection: Connection) -> None:
-        SchemaReview.read(connection, self.store).require_clean()
+        groups = MigrationGroup.declared_by(self.store).values()
+        behind = [group for group in groups if not group.is_at_head(connection, self.schema)]
+        judged = MigrationGroup.judged_tables(groups, behind)
+        SchemaReview.read(connection, self.store, judged=judged).require_clean()
 
     def create_tables(self, connection: Connection, lock_timeout: str) -> None:
         """Create the store's tables, protect or grant those this call created, and review.

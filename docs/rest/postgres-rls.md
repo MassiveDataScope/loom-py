@@ -211,7 +211,8 @@ A Postgres store that declares no `schema.guard` has its scoped tables protected
 run by the schema's owner, as the migrator. With `schema.roles` it is migrated, bootstrapped and
 verified the same way even when no model is scoped. Every unscoped model of such a store declares or
 inherits `__privileges__` (`{}` for none). Before the first `upgrade head` the database needs the
-roles and the empty schema.
+roles and the empty schema. To migrate one such schema from several Alembic trees, see
+[migrations in groups](stores.md#sqlalchemy-migrations-in-groups).
 
 `loom schema bootstrap` creates them; an administrator can create them with SQL instead, and then
 the command is not run. The command follows the store's login method, and so does the

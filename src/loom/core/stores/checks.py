@@ -11,6 +11,9 @@ or secret column in a primary key at startup and in ``StoreSchema.create_tables`
 so the groups would hold nothing on its table. ``{}`` declares that on purpose.
 The keys are read as written and the models are those of the run's scan; a
 process that scans no package is not judged.
+
+``loom.schema.E002``: a ``sqlalchemy`` store with ``schema.migrations`` serves a
+model that no group's ``models`` holds, or two do. Read and judged as E001 is.
 """
 
 from __future__ import annotations
@@ -30,6 +33,8 @@ if TYPE_CHECKING:
 AUDIT_DISABLED_CHECK: Final = "loom.audit.W001"
 UNDECLARED_PRIVILEGES_CHECK: Final = "loom.schema.E001"
 """The id of the check of the unscoped tables that declare no privilege."""
+UNGROUPED_TABLES_CHECK: Final = "loom.schema.E002"
+"""The id of the check of the tables that no migration group, or two, hold."""
 CHECKS: Final = CheckSet()
 """Checks of ``stores``, run when the process uses that path."""
 
@@ -79,6 +84,47 @@ def _undeclared_privileges(run: CheckRun) -> Finding | None:
     )
 
 
+@CHECKS.register_run_check(UNGROUPED_TABLES_CHECK)
+def _ungrouped_tables(run: CheckRun) -> Finding | None:
+    stores = run.config.raw(_STORES, {})
+    grouped = [
+        name
+        for name in _stores_whose_schema(stores, _has_migrations)
+        if stores[name].get(BACKEND_KEY) == SQLALCHEMY_BACKEND
+    ]
+    if not grouped or run.scan is None:
+        return None
+    declarations = [ModelDeclaration(model) for model in run.discovered.models]
+    found: list[str] = []
+    for name in grouped:
+        packages = _packages_by_group(stores[name]["schema"])
+        tables = sorted(
+            declared.table_name
+            for declared in declarations
+            if declared.store == name and declared.group_among(packages) is None
+        )
+        if tables:
+            found.append(
+                f"{_STORES}.{name}.schema.migrations holds these tables in no group or in two: "
+                f"{', '.join(tables)}."
+            )
+    if not found:
+        return None
+    return Finding(
+        message=" ".join(found),
+        hint="write in each group's models the packages of its models, each table in one.",
+    )
+
+
+def _packages_by_group(schema: Mapping[str, Any]) -> dict[str, list[str]]:
+    """The ``models`` of each written group, by position; a misshapen one holds none."""
+    return {
+        str(position): models
+        for position, entry in enumerate(schema["migrations"])
+        if isinstance(entry, dict) and isinstance(models := entry.get("models"), list)
+    }
+
+
 def _stores_whose_schema(stores: object, holds: Callable[[Mapping[str, Any]], bool]) -> list[str]:
     """The stores whose written ``schema`` *holds*, sorted, ``stores.settings`` excluded."""
     if not isinstance(stores, dict):
@@ -97,9 +143,18 @@ def _is_unguarded(schema: Mapping[str, Any]) -> bool:
     return schema.get("roles") is not None and schema.get("guard") is None
 
 
+def _has_migrations(schema: Mapping[str, Any]) -> bool:
+    return isinstance(schema.get("migrations"), list)
+
+
 def _is_audit_off(schema: Mapping[str, Any]) -> bool:
     audit = schema.get("audit")
     return isinstance(audit, dict) and audit.get("enabled") is False
 
 
-__all__ = ["AUDIT_DISABLED_CHECK", "CHECKS", "UNDECLARED_PRIVILEGES_CHECK"]
+__all__ = [
+    "AUDIT_DISABLED_CHECK",
+    "CHECKS",
+    "UNDECLARED_PRIVILEGES_CHECK",
+    "UNGROUPED_TABLES_CHECK",
+]

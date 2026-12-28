@@ -329,3 +329,47 @@ class TestIsolationLevel:
             make(DatabaseConfig, isolation_level=written)
 
         assert ("transactional" in str(refused.value)) is explains_autocommit
+
+
+_ENGINE = {"name": "engine", "script_location": "e", "version_table": "v_e", "models": ["e"]}
+_SHOP = {"name": "shop", "script_location": "s", "version_table": "v_s", "models": ["s"]}
+
+
+class TestMigrationGroupsSection:
+    @pytest.mark.parametrize(
+        ("schema", "refusal"),
+        [
+            ({"migrations": []}, "migrations is empty"),
+            ({"migrations": [_ENGINE, _SHOP | {"name": "engine"}]}, "repeats a name: engine"),
+            (
+                {"migrations": [_ENGINE, _SHOP | {"version_table": "v_e"}]},
+                "repeats a version table: v_e",
+            ),
+            (
+                {"migrations": [_ENGINE], "version_tables": {"data": "v_e"}},
+                "repeats a version table: v_e",
+            ),
+            (
+                {"migrations": [_ENGINE], "version_tables": {"structure": "v", "data": "d"}},
+                "remove version_tables.structure",
+            ),
+            ({"migrations": [_ENGINE], "guard": "g"}, "applies to a store without guard"),
+            ({"migrations": [_ENGINE | {"packages": []}]}, "unknown field `packages`"),
+        ],
+        ids=[
+            "empty",
+            "same-name",
+            "same-history",
+            "the-data-history",
+            "structure-declared-twice",
+            "guard",
+            "unknown-key",
+        ],
+    )
+    def test_a_section_that_cannot_be_migrated_is_refused(
+        self, schema: dict[str, object], refusal: str
+    ) -> None:
+        with pytest.raises(ConfigError, match=refusal):
+            DatabaseConfig.decode(
+                {"url": _URL, "schema": schema}, path="stores.default", environment=None
+            )

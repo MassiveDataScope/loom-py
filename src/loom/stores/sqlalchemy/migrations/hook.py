@@ -46,11 +46,13 @@ class ScopeProtectionRewriter:
 
     Reads the compiled metadata and, without a guard, what the database holds,
     through the context Alembic passes. Callers pass the instance as
-    ``process_revision_directives``.
+    ``process_revision_directives``. ``tables`` are those of the running
+    migration group; all the store's when omitted.
     """
 
-    def __init__(self, schema: StoreSchema) -> None:
+    def __init__(self, schema: StoreSchema, *, tables: frozenset[str] | None = None) -> None:
         self._schema = schema
+        self._tables = tables
         self._scoped = schema.scoped.by_name
         self._grants = schema.unscoped_grants()
 
@@ -60,7 +62,7 @@ class ScopeProtectionRewriter:
         upgrade: _Rewrite = self.rewrite
         downgrade: _Rewrite = partial(self.rewrite, downgrade=True)
         if self._schema.is_protected_by_owner:
-            revision = OwnerRevision.read(context.connection, self._schema)
+            revision = OwnerRevision.read(context.connection, self._schema, self._tables)
             upgrade, downgrade = revision.upgrade, revision.downgrade
         for script in directives:
             if script.upgrade_ops is not None:

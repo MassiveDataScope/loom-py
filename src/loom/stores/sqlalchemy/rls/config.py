@@ -92,6 +92,8 @@ class BootstrapConfig:
     only be raised. ``auditor`` names the role that reads the audit log
     (``<schema>_auditor`` when not declared) and ``audit_retention_months`` is
     how long its partitions are kept; without one nothing is ever dropped.
+    ``group_version_tables`` are the structure version tables of ``schema.migrations``,
+    empty without it; ``names.version_table`` is then the first group's.
     """
 
     schema: str
@@ -102,6 +104,7 @@ class BootstrapConfig:
     scram_iterations: int = POSTGRES_SCRAM_ITERATIONS
     auditor: str | None = None
     audit_retention_months: int | None = None
+    group_version_tables: tuple[str, ...] = ()
 
     @classmethod
     def from_schema_config(cls, schema: SchemaConfig, path: str) -> BootstrapConfig:
@@ -115,6 +118,12 @@ class BootstrapConfig:
         users = require_schema_key(schema.database_users, path, "database_users")
         groups = require_schema_key(schema.groups, path, "groups")
         version_tables = require_schema_key(schema.version_tables, path, "version_tables")
+        grouped = tuple(entry.version_table for entry in schema.migrations or ())
+        structure = version_tables.structure or next(iter(grouped), None)
+        if structure is None:
+            raise ConfigError(
+                f"{path}.schema declares neither migrations nor version_tables.structure: write one"
+            )
         config = cls(
             schema=name,
             roles=DatabaseRoles(owner=roles.owner, migrator=roles.migrator),
@@ -126,16 +135,22 @@ class BootstrapConfig:
                 guard=schema.guard,
                 readers=groups.readers,
                 writers=groups.writers,
-                version_table=version_tables.structure,
+                version_table=structure,
                 data_version_table=version_tables.data,
             ),
             auditor=schema.audit.reader,
             audit_retention_months=schema.audit.retention_months,
+            group_version_tables=grouped,
         )
         try:
             return config.validated()
         except ValueError as exc:
             raise ConfigError(f"{path}.schema: {exc}") from exc
+
+    @property
+    def structure_version_tables(self) -> tuple[str, ...]:
+        """The version table of each structure tree: one per migration group, else one."""
+        return self.group_version_tables or (self.names.version_table,)
 
     @property
     def is_guarded(self) -> bool:
@@ -227,7 +242,7 @@ class BootstrapConfig:
         schema_identifier(self.schema)
         if self.names.guard is not None:
             sql_identifier(self.names.guard, max_length=MAX_GUARD_LENGTH)
-        for table in (self.names.version_table, self.names.data_version_table):
+        for table in (*self.structure_version_tables, self.names.data_version_table):
             sql_identifier(table, max_length=MAX_VERSION_TABLE_LENGTH)
         roles = self.role_names
         for name in roles:

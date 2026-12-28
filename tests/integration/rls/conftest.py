@@ -948,7 +948,7 @@ class ReviewedSchema:
         try:
             async with engine.connect() as connection:
                 review = await connection.run_sync(
-                    SchemaReview.read, self.application, at_head=at_head
+                    SchemaReview.read, self.application, judged=None if at_head else frozenset()
                 )
         finally:
             await engine.dispose()

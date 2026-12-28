@@ -679,6 +679,65 @@ row-level security: see [CI and production with Alembic](postgres-rls.md#ci-and-
 What the bootstrap creates, the `read_all` and `write_all` users and how grants follow the
 models are in [Stores without a guard](postgres-rls.md#stores-without-a-guard).
 
+## `sqlalchemy` migrations in groups
+
+A package that ships tables with their migrations, and an application that adds its own with
+foreign keys to them, keep one Alembic tree each over the same schema, owner and migrator.
+`schema.migrations` lists the trees in the order they are applied. Only a store without
+`schema.guard` takes it.
+
+```yaml
+stores:
+  default:
+    schema:
+      migrations:
+        - name: engine
+          script_location: "engine_migrations:structure"   # inside an installed package
+          version_table: alembic_version_engine
+          models: [engine]                                  # `engine` and `engine.*`
+        - name: shop
+          script_location: migrations                       # a folder of the repository
+          version_table: alembic_version_shop
+          models: [shop]
+      version_tables: {data: alembic_version_data}          # no `structure` with `migrations`
+```
+
+`script_location` is Alembic's, a path or `package:folder`, with its revisions in `versions`
+(`version_locations` is not read). Each model is in exactly one
+group, the one whose `models` holds a package that contains its module; a table in none or
+two is refused before connecting and by `loom check --deploy` (`loom.schema.E002`). To keep
+the history a tree already has, give its group that `version_table`.
+
+Each tree's `env.py` names its group:
+
+```python
+# migrations/env.py; the engine's is the same with group="engine"
+from loom.stores.sqlalchemy.migrations import RevisionKind, RevisionLine
+
+RevisionLine.run_alembic_env(kind=RevisionKind.STRUCTURE, group="shop")
+```
+
+With one section per tree in `alembic.ini`, each with its `script_location` and the
+migrator's `sqlalchemy.url`, apply the groups in order:
+
+```bash
+alembic -n engine -x config=config/base.yaml upgrade head
+alembic -n shop -x config=config/base.yaml revision --autogenerate -m initial   # once per change
+alembic -n shop -x config=config/base.yaml upgrade head
+loom schema verify
+```
+
+Groups are applied in the order written: an `upgrade`, `downgrade` or `stamp` of a group is
+refused while one declared before it is behind its head. A group that fails leaves the earlier
+ones applied, and running it again finishes. Before an earlier group retires a table, a
+previous release drops the foreign keys later groups have to it.
+
+`autogenerate` and `check` of a group compare its tables alone; `check` then reviews the models
+of every group at head. The review of a revision judges the models of the running group when
+it reaches head, and those of every other group that is at head; the tables of a group behind
+keep only the rules the database decides alone. Data migrations stay one tree per store and
+run once every group is at head.
+
 ## `sqlalchemy` connection pool
 
 The API, the Celery worker and the streaming SQLAlchemy sinks read the same

@@ -10,7 +10,7 @@ row-level security refuses.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Self
 
@@ -51,10 +51,18 @@ class OwnerRevision:
     drifted: frozenset[str]
 
     @classmethod
-    def read(cls, connection: Connection, store: StoreSchema) -> Self:
-        """The revision of ``store`` over what ``connection``'s database holds."""
+    def read(
+        cls, connection: Connection, store: StoreSchema, tables: Collection[str] | None = None
+    ) -> Self:
+        """The revision of ``store`` over what ``connection``'s database holds.
+
+        ``tables`` are those the revision's migration group may set; all the
+        model's when omitted.
+        """
         review = SchemaReview.read(connection, store)
         modeled = {table.name for table in store.metadata.tables.values()}
+        if tables is not None:
+            modeled &= set(tables)
         return cls(store, review.protected_tables, review.drifted_tables() & modeled)
 
     def upgrade(self, operations: Sequence[ops.MigrateOperation]) -> list[ops.MigrateOperation]:

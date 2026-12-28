@@ -3,7 +3,10 @@ from __future__ import annotations
 import datetime as dt
 import sqlite3
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import replace
+from pathlib import Path
 
+import msgspec
 import pytest
 from alembic.operations import ops
 from sqlalchemy import Column, Connection, Engine, MetaData, event
@@ -205,3 +208,23 @@ def scope_change(rewrite: Callable[..., ops.MigrationScript]) -> ops.MigrationSc
     add = ops.AddColumnOp("notes", Column("editor", SqlText(), nullable=False))
     drop = ops.DropColumnOp("notes", "editor")
     return rewrite([ops.ModifyTableOps("notes", [add])], [ops.ModifyTableOps("notes", [drop])])
+
+
+@pytest.fixture
+def grouped_store(build_store: StoreBuilder, tmp_path: Path) -> StoreSchema:
+    """The store ``s1`` whose structure the ``engine`` and ``shop`` trees migrate."""
+    store = build_store()
+    for name in ("engine", "shop"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "env.py").touch()
+    groups = [
+        {
+            "name": name,
+            "script_location": str(tmp_path / name),
+            "version_table": f"v_{name}",
+            "models": [name],
+        }
+        for name in ("engine", "shop")
+    ]
+    schema = msgspec.convert({"name": SCHEMA, "migrations": groups}, SchemaConfig)
+    return replace(store, database=msgspec.structs.replace(store.database, schema=schema))

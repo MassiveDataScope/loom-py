@@ -4,14 +4,11 @@ from __future__ import annotations
 
 import pytest
 
-from loom.core.checks import CheckRun, Finding
-from loom.core.config import ConfigContext
-from loom.core.discovery.base import AppComponents
+from loom.core.checks import Finding
 from loom.core.model import BaseModel, ColumnField, RowScoped, ScopedField
 from loom.core.model.types import Integer, String
-from loom.core.plugins.entrypoints import InstalledEntryPoints
-from loom.core.stores.checks import CHECKS, UNDECLARED_PRIVILEGES_CHECK
-from loom.testing import make
+from loom.core.stores.checks import UNDECLARED_PRIVILEGES_CHECK
+from tests.unit.core.persistence.conftest import RunCheck
 
 
 class Undeclared(BaseModel):
@@ -45,25 +42,10 @@ _UNGUARDED = {"default": _SQLALCHEMY | {"schema": {"roles": {"owner": "o"}}}}
 
 
 class TestPrivilegesCheck:
-    def _run(
-        self,
-        stores: dict[str, object],
-        *models: type[BaseModel],
-        is_scanning: bool = True,
-    ) -> Finding | None:
-        check = dict(CHECKS.items())[UNDECLARED_PRIVILEGES_CHECK]
-        components = make(AppComponents, models=models, use_cases=())
-        return check(
-            make(
-                CheckRun,
-                config=ConfigContext.from_dict({"stores": stores}),
-                installed=make(InstalledEntryPoints, entries=[]),
-                scan=(lambda: components) if is_scanning else None,
-            )
+    def test_every_undeclared_table_is_reported_sorted(self, run_check: RunCheck) -> None:
+        finding = run_check(
+            UNDECLARED_PRIVILEGES_CHECK, _UNGUARDED, Undeclared, Closed, AlsoUndeclared
         )
-
-    def test_every_undeclared_table_is_reported_sorted(self) -> None:
-        finding = self._run(_UNGUARDED, Undeclared, Closed, AlsoUndeclared)
 
         assert finding == Finding(
             message="stores.default declares no schema.guard and these tables have no "
@@ -95,8 +77,12 @@ class TestPrivilegesCheck:
             "another-backend",
         ],
     )
-    def test_nothing_is_reported(self, stores: dict[str, object], model: type[BaseModel]) -> None:
-        assert self._run(stores, model) is None
+    def test_nothing_is_reported(
+        self, run_check: RunCheck, stores: dict[str, object], model: type[BaseModel]
+    ) -> None:
+        assert run_check(UNDECLARED_PRIVILEGES_CHECK, stores, model) is None
 
-    def test_a_process_that_scans_no_package_reports_nothing(self) -> None:
-        assert self._run(_UNGUARDED, Undeclared, is_scanning=False) is None
+    def test_a_process_that_scans_no_package_reports_nothing(self, run_check: RunCheck) -> None:
+        finding = run_check(UNDECLARED_PRIVILEGES_CHECK, _UNGUARDED, Undeclared, is_scanning=False)
+
+        assert finding is None

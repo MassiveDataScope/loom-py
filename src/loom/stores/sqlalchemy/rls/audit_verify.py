@@ -304,7 +304,7 @@ class SchemaPrivileges:
         grants = ALL_ROWS_GRANTS[access]
         if kind == "S":
             return set(grants.sequences)
-        if relname == self.bootstrap.names.version_table:
+        if relname in self.bootstrap.structure_version_tables:
             return set(grants.version_table)
         return set(grants.tables)
 
