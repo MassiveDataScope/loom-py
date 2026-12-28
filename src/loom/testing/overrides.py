@@ -9,6 +9,7 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, Any, cast
 
 from loom.composition.errors import ReservedBindingError
+from loom.composition.recipe import ServiceRuntime
 from loom.connections.aws import AwsClients
 from loom.core.di.container import LoomContainer, ResolutionError
 from loom.core.model import LoomStruct
@@ -102,6 +103,10 @@ class OverrideRuntime:
         aws: The recording or fake AWS clients the stores, the job transports and
             the container all use; the recipe's own without it. ``AwsClients``
             is not an :class:`Override` key: composition owns it once.
+
+    Attributes:
+        service: The service *runtime* serves, whose secrets alone open. Only over a
+            :class:`~loom.composition.ServiceRuntime`: having it is what makes this one too.
     """
 
     def __init__(
@@ -114,6 +119,8 @@ class OverrideRuntime:
         self._runtime = runtime
         self._overrides = overrides
         self._aws = aws
+        if isinstance(runtime, ServiceRuntime):
+            self.service = runtime.service
 
     def recipe(self, project: Project) -> Recipe:
         """Return the wrapped recipe with the test overrides and AWS clients."""
