@@ -2,21 +2,48 @@
 
 from __future__ import annotations
 
-import time
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
-import jwt
 import pytest
 import yaml
 from fastapi.testclient import TestClient
 
 from loom.core.config import ConfigError
 from loom.http.fastapi.app import create_app
+from loom.testing.gateway import api_gateway_event
 from tests.unit.serverless.aws.lambda_.http._clients import LambdaProject
-from tests.unit.serverless.aws.lambda_.http._contract_app import AUDIENCE, ISSUER, SECRET, bearer
+from tests.unit.serverless.aws.lambda_.http._contract_app import (
+    AUDIENCE,
+    ISSUER,
+    bearer,
+    bearer_of,
+)
 from tests.unit.serverless.aws.lambda_.http.doubles import ServeBehindAuthorizer
 
+type BuildEvent = Callable[[dict[str, str]], dict[str, Any]]
+
 _CLAIMS = {"iss": ISSUER, "aud": AUDIENCE, "person_id": "person-7", "role": "buyer"}
+
+
+def _rest_api_event(headers: dict[str, str]) -> dict[str, Any]:
+    """A REST API event whose Lambda authorizer named one of its context keys ``jwt``."""
+    event = api_gateway_event("GET", "/items/12", "", headers, b"", "v1")
+    event["requestContext"]["authorizer"] = {"principalId": "alice", "jwt": "verified"}
+    return event
+
+
+def _edge_event(headers: dict[str, str]) -> dict[str, Any]:
+    """A Lambda@Edge event, which has no ``requestContext``."""
+    request = {
+        "method": "GET",
+        "uri": "/items/12",
+        "querystring": "",
+        "clientIp": "127.0.0.1",
+        "headers": {name: [{"key": name, "value": value}] for name, value in headers.items()},
+    }
+    return {"Records": [{"cf": {"request": request}}]}
 
 
 class TestApiGatewayAuth:
@@ -51,22 +78,17 @@ class TestApiGatewayAuth:
 
         assert (reply.status, reply.headers["www-authenticate"]) == (401, "Bearer")
 
-    def test_an_event_without_a_request_context_is_still_served(
-        self, lambda_project: LambdaProject
+    @pytest.mark.parametrize(
+        ("event", "status_key"),
+        [(_rest_api_event, "statusCode"), (_edge_event, "status")],
+        ids=["rest-api", "edge"],
+    )
+    def test_an_event_of_another_format_is_still_served(
+        self, event: BuildEvent, status_key: str, lambda_project: LambdaProject
     ) -> None:
-        """A Lambda@Edge event has none, whatever mechanism the service uses."""
-        token = bearer("alice")["authorization"]
-        request = {
-            "method": "GET",
-            "uri": "/items/12",
-            "querystring": "",
-            "clientIp": "127.0.0.1",
-            "headers": {"authorization": [{"key": "Authorization", "value": token}]},
-        }
+        reply = lambda_project.handler(event(bearer("alice")), None)
 
-        reply = lambda_project.handler({"Records": [{"cf": {"request": request}}]}, None)
-
-        assert reply["status"] == 200
+        assert reply[status_key] == 200
 
 
 class TestOutsideLambda:
@@ -89,9 +111,8 @@ class TestOutsideLambda:
         overlay.write_text(
             yaml.safe_dump({"app": {"rest": {"auth": {"api_gateway": None, "jwt": verifier}}}})
         )
-        token = jwt.encode({**_CLAIMS, "exp": int(time.time()) + 600}, SECRET, algorithm="HS256")
 
         with TestClient(create_app(gateway_config, str(overlay), environment="local")) as client:
-            reply = client.post("/ops/whoami", headers={"authorization": f"Bearer {token}"})
+            reply = client.post("/ops/whoami", headers=bearer_of(_CLAIMS))
 
         assert reply.json() == {"subject": "person-7"}

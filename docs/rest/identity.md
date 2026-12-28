@@ -239,7 +239,8 @@ anything but non-empty strings — grants **no** role at all rather than a filte
 subset.
 
 A token without the subject claim is refused. Name another claim when `sub` is the identity
-provider's own id and the token also carries yours; `sub` never stands in for it.
+provider's own id and the token also carries yours; `sub` then neither stands in for it nor
+becomes an attribute.
 
 See {doc}`sql` for the full JWT reference and the SQL endpoint startup gates.
 

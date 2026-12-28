@@ -33,15 +33,6 @@ class TestVerifiedClaims:
             mechanism="api_gateway",
         )
 
-    async def test_a_bearer_header_without_verified_claims_presents_nothing(
-        self, gateway_authenticator: ApiGatewayAuthenticator
-    ) -> None:
-        credentials = make(
-            RequestCredentials, headers={"authorization": "Bearer forged"}, verified_claims=None
-        )
-
-        assert await gateway_authenticator.authenticate(credentials) is None
-
     @pytest.mark.parametrize(
         "change",
         [

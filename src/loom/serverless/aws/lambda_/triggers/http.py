@@ -32,8 +32,10 @@ from loom.serverless.aws.lambda_.interfaces import HttpService
 class _AuthorizerClaims:
     """Leaves on each request the claims API Gateway's JWT authorizer verified.
 
-    Reads ``requestContext.authorizer.jwt.claims``, where an HTTP API payload
-    2.0 carries them; a request without them reaches the application with none.
+    Reads ``requestContext.authorizer.jwt.claims`` of an HTTP API payload 2.0;
+    any other event reaches the application with none. In a REST API event
+    ``authorizer`` holds whatever names a Lambda authorizer chose, ``jwt``
+    among them.
 
     Args:
         app: The application serving the requests.
@@ -43,9 +45,10 @@ class _AuthorizerClaims:
         self._app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        context = scope["aws.event"].get("requestContext") or {}
-        authorizer = context.get("authorizer") or {}
-        scope[VERIFIED_CLAIMS_SCOPE_KEY] = (authorizer.get("jwt") or {}).get("claims")
+        event = scope["aws.event"]
+        if event.get("version") == "2.0":
+            authorizer = event["requestContext"].get("authorizer") or {}
+            scope[VERIFIED_CLAIMS_SCOPE_KEY] = authorizer.get("jwt", {}).get("claims")
         await self._app(scope, receive, send)
 
 
