@@ -679,6 +679,46 @@ row-level security: see [CI and production with Alembic](postgres-rls.md#ci-and-
 What the bootstrap creates, the `read_all` and `write_all` users and how grants follow the
 models are in [Stores without a guard](postgres-rls.md#stores-without-a-guard).
 
+## A database user for each service
+
+`service` in a user of `schema.database_users` names the service of `services` that logs
+in as that user. The URL then names no user:
+
+```yaml
+services:
+  api: {stores: [default], ...}
+  worker: {stores: [default], ...}
+
+stores:
+  default:
+    backend: sqlalchemy
+    url: postgresql+asyncpg://db.internal:5432/shop
+    rds_iam: {}
+    schema:
+      name: shop
+      roles: {owner: shop__owner, migrator: shop__migrator}
+      groups: {readers: shop__read_access, writers: shop__write_access}
+      database_users:
+        shop__api: {login: true, access: read, service: api}
+        shop__worker: {login: true, access: write, service: worker}
+        operator_reader: {login: true, access: read_all}   # a person: no service
+```
+
+A process served as `worker` (the service its runtime names, or `app.entry`) logs in as
+`shop__worker`, in place of any user in the URL. The password is still `password`, the
+URL's or the `rds_iam` token. It works with and without `schema.guard`.
+
+- Writing `username` in a store where a user names a `service` is a `ConfigError`.
+- A served service that no user of such a store names is a `ConfigError` when the store is
+  read.
+- A process that serves no service, such as a local run, a test, the FastAPI entry, a
+  migration or a bootstrap, logs in with `username` or the URL's user, as does every store
+  where no user names a service. With `rds_iam`, such a process needs one of the two.
+- Two users cannot name the same service, and a user with `service` needs `login: true`.
+
+`loom check --deploy` reports `loom.schema.E003` when, in a store where some user names a
+`service`, the services that list the store and the services its users name differ.
+
 ## `sqlalchemy` migrations in groups
 
 A package that ships tables with their migrations, and an application that adds its own with

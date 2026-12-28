@@ -18,6 +18,7 @@ from loom.composition.project import Project
 from loom.core.config import ConfigContext, ConfigError, ConfigSection
 from loom.core.config.convert import dump_config
 from loom.core.config.keys import INTERPOLATION
+from loom.core.config.loader import convert_section
 from loom.core.config.resolver import fetched_name
 from loom.core.config.secret_reads import SecretOrigin
 from loom.core.config.secrets import SecretSource, ServiceSecrets
@@ -30,8 +31,10 @@ from loom.core.stores.catalog import (
     DYNAMODB_BACKEND,
     S3_BACKEND,
     SETTINGS_KEY,
+    SQLALCHEMY_BACKEND,
     StoreSpec,
 )
+from loom.core.stores.database import SchemaConfig, SchemaGroups, SchemaRoles, SchemaUser
 from loom.jobs.aws.queue import QueueConfig
 from loom.rest._selection import UncomposableDeclaration
 from loom.serverless.aws.lambda_.interfaces import HttpService
@@ -54,6 +57,7 @@ _HANDLER: Final = re.compile(r"[A-Za-z_][\w.]*\.\w+", re.ASCII)
 _CONFIG_REFERENCE: Final = re.compile(r"\$\{\s*([A-Za-z_][\w-]*(?:\.[\w-]+)*)\s*\}", re.ASCII)
 _MAPPING_KEYS: Final = ("batch_size", "batching_window_s", "max_concurrency")
 _S3_SCHEME: Final = "s3://"
+_SCHEMA_STRUCTS: Final = ("roles", "groups", "database_users")
 
 
 class RuntimeManifest(LoomFrozenStruct, frozen=True, kw_only=True):
@@ -133,6 +137,68 @@ class TableShapeManifest(LoomFrozenStruct, frozen=True, kw_only=True, omit_defau
         )
 
 
+class SchemaManifest(LoomFrozenStruct, frozen=True, kw_only=True):
+    """The schema a deployment creates in a store, with its roles, groups and users."""
+
+    name: str
+    roles: SchemaRoles
+    groups: SchemaGroups
+    database_users: dict[str, SchemaUser]
+    migrations: tuple[str, ...]
+
+    @classmethod
+    def declared_by(cls, spec: StoreSpec) -> SchemaManifest | None:
+        """Describe the schema of *spec* as written; ``None`` without ``schema.roles``.
+
+        Only the published keys are read, so no placeholder elsewhere matters.
+
+        Raises:
+            ConfigError: When a published name is missing, is no value or
+                reference to one, or the users are refused as at start-up.
+        """
+        config, path = spec.config, f"{spec.path}.schema"
+        written = config.raw(path)
+        if written is None:
+            return None
+        if not isinstance(written, Mapping):
+            raise ConfigError(f"{path} must be written as a mapping")
+        if written.get("roles") is None:
+            return None
+        structs = {key: written[key] for key in _SCHEMA_STRUCTS if key in written}
+        schema = convert_section(structs, path, SchemaConfig, environment=config.environment)
+        if schema.database_users is None:
+            raise ConfigError(f"{path}.database_users is missing")
+
+        def name(key: str) -> str:
+            return StoreManifest._written_name(config, f"{path}.{key}")
+
+        return cls(
+            name=name("name"),
+            roles=SchemaRoles(owner=name("roles.owner"), migrator=name("roles.migrator")),
+            groups=SchemaGroups(readers=name("groups.readers"), writers=name("groups.writers")),
+            database_users={
+                user: SchemaUser(
+                    login=declared.login,
+                    access=name(f"database_users.{user}.access"),
+                    service=None
+                    if declared.service is None
+                    else name(f"database_users.{user}.service"),
+                )
+                for user, declared in schema.database_users.items()
+            },
+            migrations=cls._group_names(written.get("migrations", []), f"{path}.migrations"),
+        )
+
+    @staticmethod
+    def _group_names(written: object, path: str) -> tuple[str, ...]:
+        """The name of each migration group written at *path*, in order."""
+        groups = written if isinstance(written, list) else [written]
+        names = [group.get("name") if isinstance(group, Mapping) else None for group in groups]
+        if not all(isinstance(name, str) and name for name in names):
+            raise ConfigError(f"{path} must be a list of groups, each with its name")
+        return tuple(_literal(f"{path}.name", str(name)) for name in names)
+
+
 class StoreManifest(LoomFrozenStruct, frozen=True, kw_only=True):
     """What one store is, so a deployment can give a service access to it."""
 
@@ -140,6 +206,8 @@ class StoreManifest(LoomFrozenStruct, frozen=True, kw_only=True):
     table: str | None = None
     bucket: str | None = None
     table_shape: TableShapeManifest | None = None
+    rds_iam: bool | None = None
+    schema: SchemaManifest | None = None
 
     @classmethod
     def declared_in(
@@ -166,7 +234,7 @@ class StoreManifest(LoomFrozenStruct, frozen=True, kw_only=True):
 
     @classmethod
     def from_spec(cls, spec: StoreSpec, models: Sequence[type[BaseModel]] = ()) -> StoreManifest:
-        """Describe *spec*: its backend, and its DynamoDB table or S3 bucket.
+        """Describe *spec*: its backend, its table or bucket, its login and schema.
 
         Args:
             spec: The declared store.
@@ -174,9 +242,9 @@ class StoreManifest(LoomFrozenStruct, frozen=True, kw_only=True):
                 shape from those whose ``__store__`` names it.
 
         Raises:
-            ConfigError: When the table or the bucket is missing, or is not a
-                value or a reference to one, or a ``dynamodb`` store's models
-                are refused as at start-up.
+            ConfigError: When the table, the bucket or a name of the schema is
+                missing, or is not a value or a reference to one, or a
+                ``dynamodb`` store's models are refused as at start-up.
         """
         if spec.backend == DYNAMODB_BACKEND:
             served = tuple(m for m in models if ModelDeclaration(m).store == spec.key)
@@ -188,6 +256,12 @@ class StoreManifest(LoomFrozenStruct, frozen=True, kw_only=True):
         if spec.backend == S3_BACKEND:
             bucket = cls._written_name(spec.config, f"{spec.path}.{BUCKET_KEY}")
             return cls(backend=spec.backend, bucket=bucket)
+        if spec.backend == SQLALCHEMY_BACKEND:
+            return cls(
+                backend=spec.backend,
+                rds_iam=spec.config.raw(f"{spec.path}.rds_iam") is not None,
+                schema=SchemaManifest.declared_by(spec),
+            )
         return cls(backend=spec.backend)
 
     @staticmethod
@@ -216,7 +290,7 @@ class StoreManifest(LoomFrozenStruct, frozen=True, kw_only=True):
 class DeployManifest(LoomFrozenStruct, frozen=True, kw_only=True):
     """Every service a configuration deploys, for one environment."""
 
-    manifest_version: Literal[5]
+    manifest_version: Literal[6]
     environment: str
     code_path: str
     queues: dict[str, QueueConfig]
@@ -263,7 +337,7 @@ class DeployManifest(LoomFrozenStruct, frozen=True, kw_only=True):
         jobs = ServiceJobs.resolve(ctx, declared, discovered, queues)
         builder = _ManifestBuilder(project, declared, queues, jobs)
         return cls(
-            manifest_version=5,
+            manifest_version=6,
             environment=str(project.environment),
             code_path=project.app.code_path,
             queues=queues,
@@ -446,6 +520,7 @@ __all__ = [
     "DeployManifest",
     "KeyAttributeManifest",
     "RuntimeManifest",
+    "SchemaManifest",
     "ServiceManifest",
     "StoreManifest",
     "TableShapeManifest",

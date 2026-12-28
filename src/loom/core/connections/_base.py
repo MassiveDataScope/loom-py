@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Collection, Mapping
 from types import MappingProxyType
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Self
 
 from loom.core.errors import InvalidValue
 from loom.core.model import LoomFrozenStruct
@@ -77,6 +77,13 @@ class ConnectionSettings(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unk
             if retired in data:
                 hint = f" ({hints[retired]})" if retired in hints else ""
                 raise ConfigError(f"{path}.{retired} was removed; use {path}.{replacement}{hint}")
+
+    def as_served(self, service: str | None, path: str) -> Self:
+        """This connection with the login *service* takes from the section read at *path*.
+
+        Itself: an engine whose section names a login per service overrides it.
+        """
+        return self
 
     def reserved_option_names(
         self, built: Mapping[str, Any], reserved: Collection[str] = ()

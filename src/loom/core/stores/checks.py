@@ -14,6 +14,10 @@ process that scans no package is not judged.
 
 ``loom.schema.E002``: a ``sqlalchemy`` store with ``schema.migrations`` serves a
 model that no group's ``models`` holds, or two do. Read and judged as E001 is.
+
+``loom.schema.E003``: in a ``sqlalchemy`` store where some database user names a
+``service``, the services that list the store and the services its users name are
+not the same. Read as written.
 """
 
 from __future__ import annotations
@@ -23,6 +27,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 from loom.core.checks import CheckSet, Finding
 from loom.core.config.keys import ConfigSection
+from loom.core.config.secrets import ServiceSecrets
 from loom.core.model.introspection import ModelDeclaration
 from loom.core.stores.catalog import BACKEND_KEY, SETTINGS_KEY, SQLALCHEMY_BACKEND
 
@@ -35,6 +40,8 @@ UNDECLARED_PRIVILEGES_CHECK: Final = "loom.schema.E001"
 """The id of the check of the unscoped tables that declare no privilege."""
 UNGROUPED_TABLES_CHECK: Final = "loom.schema.E002"
 """The id of the check of the tables that no migration group, or two, hold."""
+SERVICE_LOGINS_CHECK: Final = "loom.schema.E003"
+"""The id of the check of the services and the database users that name them."""
 CHECKS: Final = CheckSet()
 """Checks of ``stores``, run when the process uses that path."""
 
@@ -116,6 +123,47 @@ def _ungrouped_tables(run: CheckRun) -> Finding | None:
     )
 
 
+@CHECKS.register(SERVICE_LOGINS_CHECK)
+def _service_logins(config: ConfigContext) -> Finding | None:
+    stores = config.raw(_STORES, {})
+    services = ServiceSecrets(config.document())
+    found: list[str] = []
+    for name in _stores_whose_schema(stores, _names_services):
+        if stores[name].get(BACKEND_KEY) != SQLALCHEMY_BACKEND:
+            continue
+        named = _named_services(stores[name]["schema"])
+        opening = {service for service in services.declared if name in services.stores(service)}
+        users = f"{_STORES}.{name}.schema.database_users"
+        if missing := sorted(opening - named):
+            found.append(f"{users} declares no user for these services: {', '.join(missing)}.")
+        if unknown := sorted(named - opening):
+            found.append(
+                f"{users} names services that do not open the store: {', '.join(unknown)}."
+            )
+    if not found:
+        return None
+    return Finding(
+        message=" ".join(found),
+        hint="give each service that lists the store one user with its name in service.",
+    )
+
+
+def _named_services(schema: Mapping[str, Any]) -> set[str]:
+    """The ``service`` values the written ``database_users`` hold."""
+    users = schema.get("database_users")
+    if not isinstance(users, dict):
+        return set()
+    return {
+        service
+        for user in users.values()
+        if isinstance(user, dict) and isinstance(service := user.get("service"), str)
+    }
+
+
+def _names_services(schema: Mapping[str, Any]) -> bool:
+    return bool(_named_services(schema))
+
+
 def _packages_by_group(schema: Mapping[str, Any]) -> dict[str, list[str]]:
     """The ``models`` of each written group, by position; a misshapen one holds none."""
     return {
@@ -155,6 +203,7 @@ def _is_audit_off(schema: Mapping[str, Any]) -> bool:
 __all__ = [
     "AUDIT_DISABLED_CHECK",
     "CHECKS",
+    "SERVICE_LOGINS_CHECK",
     "UNDECLARED_PRIVILEGES_CHECK",
     "UNGROUPED_TABLES_CHECK",
 ]

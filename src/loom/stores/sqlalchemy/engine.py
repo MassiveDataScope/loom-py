@@ -79,7 +79,7 @@ class StoreEngine:
             self.database.rds_iam,
             host=url.host,
             port=url.port,
-            username=cast("str", url.username),
+            username=url.username,
         )
         return {
             "port": token.port,
