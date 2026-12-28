@@ -1,8 +1,8 @@
 """Deploy checks of the REST layer.
 
 ``loom.rest.E001``: the API authenticates no caller. The configuration names
-the mechanism: ``app.rest.auth.jwt`` for the built-in one, or
-``app.rest.auth.custom: true`` for an ``Authenticator`` an installer
+the mechanism: ``app.rest.auth.jwt`` or ``app.rest.auth.api_gateway`` for a
+built-in one, or ``app.rest.auth.custom: true`` for an ``Authenticator`` an installer
 binds in the container. The ``auth`` of an http service, under its ``trigger``,
 replaces ``app.rest.auth`` for that service, so it must name a mechanism too.
 
@@ -15,7 +15,7 @@ no ``audience`` or no ``issuer``. Without them a token the same key signed for
 another service is accepted here (RFC 8725 §3.8-3.9; ISO/IEC 27001:2022 A.8.5).
 Each ``auth`` that ``E001`` reads is judged.
 
-``loom.rest.E004``: an ``auth`` section selects both mechanisms.
+``loom.rest.E004``: an ``auth`` section selects more than one mechanism.
 
 ``loom.rest.E005``: a literal request middleware name has no unique scanned provider.
 
@@ -43,8 +43,8 @@ a writable connection. Only an omitted flag or its safe YAML boolean
 
 All but ``E006`` read the keys as written and resolve no placeholder, so
 ``loom check --deploy`` runs them in CI without the application's secrets. A
-value given by a placeholder is judged as written: ``jwt`` must be a literal
-mapping and ``custom`` the literal ``true``, since a placeholder may resolve
+value given by a placeholder is judged as written: ``jwt`` or ``api_gateway``
+must be a literal mapping and ``custom`` the literal ``true``, since a placeholder may resolve
 to null; a placeholder URL counts as published.
 """
 
@@ -84,7 +84,7 @@ ISSUER_CHECK: Final = f"{_AREA}.E003"
 """Id of the check refusing a deployed jwt section that names no issuer."""
 
 SELECTOR_CONFLICT_CHECK: Final = f"{_AREA}.E004"
-"""Id of the check refusing two mechanisms selected in the same auth section."""
+"""Id of the check refusing several mechanisms selected in the same auth section."""
 
 MIDDLEWARE_NAME_CHECK: Final = f"{_AREA}.E005"
 """Id of the check refusing a name with no unique scanned request middleware provider."""
@@ -208,13 +208,15 @@ def _authentication_configured(config: ConfigContext) -> Finding | None:
         return None
     return Finding(
         message=(
-            "the API authenticates no caller: neither jwt nor 'custom: true' is set in "
+            "the API authenticates no caller: none of 'jwt', 'api_gateway' and 'custom: true' "
+            "is set in "
             f"{', '.join(unauthenticated)}."
         ),
         hint=(
-            "in each section named, configure 'jwt', or set 'custom: true' and bind an "
-            f"Authenticator in an installer; list {AUTHENTICATION_CHECK} under checks.silenced "
-            "only when a gateway in front authenticates every request of every API named."
+            "in each section named, configure 'jwt' or 'api_gateway', or set 'custom: true' "
+            f"and bind an Authenticator in an installer; list {AUTHENTICATION_CHECK} under "
+            "checks.silenced only when a gateway in front authenticates every request of "
+            "every API named."
         ),
     )
 
@@ -225,17 +227,28 @@ class _AuthSection:
 
     key: str
     jwt: Mapping[str, Any] | None
+    api_gateway: bool
     custom: bool
 
     @classmethod
     def read(cls, key: str, written: object) -> _AuthSection:
         auth = written if isinstance(written, dict) else {}
         jwt = auth.get("jwt")
-        return cls(key, jwt if isinstance(jwt, dict) else None, auth.get("custom") is True)
+        return cls(
+            key,
+            jwt=jwt if isinstance(jwt, dict) else None,
+            api_gateway=isinstance(auth.get("api_gateway"), dict),
+            custom=auth.get("custom") is True,
+        )
+
+    @property
+    def _selected(self) -> int:
+        """How many mechanisms the written section selects."""
+        return [self.jwt is not None, self.api_gateway, self.custom].count(True)
 
     @property
     def authenticates(self) -> bool:
-        return self.jwt is not None or self.custom
+        return self._selected > 0
 
     @classmethod
     def declared_in(cls, config: ConfigContext) -> list[_AuthSection]:
@@ -255,9 +268,9 @@ class _AuthSection:
         ]
 
     @property
-    def selects_both(self) -> bool:
-        """Whether the written section selects JWT and a custom authenticator."""
-        return self.jwt is not None and self.custom
+    def selects_several(self) -> bool:
+        """Whether the written section selects more than one mechanism."""
+        return self._selected > 1
 
     def names(self, setting: str) -> bool:
         """Whether the built-in ``jwt`` section names *setting*; true without one."""
@@ -328,7 +341,7 @@ def _jwt_issuer_named(config: ConfigContext) -> Finding | None:
 
 @CHECKS.register(SELECTOR_CONFLICT_CHECK)
 def _auth_selectors_exclusive(config: ConfigContext) -> Finding | None:
-    conflicting = [auth.key for auth in _AuthSection.declared_in(config) if auth.selects_both]
+    conflicting = [auth.key for auth in _AuthSection.declared_in(config) if auth.selects_several]
     if not conflicting:
         return None
     return Finding(

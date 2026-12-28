@@ -8,8 +8,7 @@ from fastapi.testclient import TestClient
 
 from loom.core.config.errors import ConfigError
 from loom.core.errors import InvalidValue
-from loom.http.auth._jwt import INVALID_TOKEN_CHALLENGE
-from loom.http.auth.errors import InvalidCredentials
+from loom.http.auth.errors import INVALID_TOKEN_CHALLENGE, InvalidCredentials
 from loom.http.fastapi._auth.wiring import ResolvedAuth
 from loom.http.fastapi._error_handlers import register_error_handlers
 from loom.testing import make

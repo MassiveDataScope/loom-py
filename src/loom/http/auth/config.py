@@ -36,6 +36,9 @@ MAX_ISSUER_TTL_SECONDS = 3600
 """Ceiling for a minted token: signing is reading, so a long-lived token is a
 standing grant that stateless verification cannot revoke."""
 
+DEFAULT_SUBJECT_CLAIM: Final = "sub"
+"""The claim naming the caller unless the settings name another one."""
+
 RESERVED_CLAIMS: frozenset[str] = frozenset({"iss", "sub", "aud", "exp", "nbf", "iat", "jti"})
 
 ATTRIBUTE_CLAIM_PREFIX = "attr_"
@@ -157,6 +160,8 @@ class JwtAuthConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_
             case-insensitively and without an ``application/`` prefix; empty
             accepts any. Set ``("at+jwt",)`` for an RFC 9068 access-token IdP,
             so an ID token cannot pass as an access token.
+        subject_claim: Name of the verified claim that becomes the identity's
+            subject. A token without it is refused.
         roles_claim: Name of the verified claim carrying the roles the caller
             is authorized to use.  Consumed by the SQL endpoint: the effective
             roles are the claim values intersected with the connection
@@ -186,6 +191,7 @@ class JwtAuthConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_
     issuer: str | None = None
     leeway_seconds: int = 0
     accepted_types: tuple[str, ...] = ()
+    subject_claim: str = DEFAULT_SUBJECT_CLAIM
     roles_claim: str | None = None
 
     def __repr__(self) -> str:
@@ -197,6 +203,7 @@ class JwtAuthConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_
             f" issuer={self.issuer!r},"
             f" leeway_seconds={self.leeway_seconds!r},"
             f" accepted_types={self.accepted_types!r},"
+            f" subject_claim={self.subject_claim!r},"
             f" roles_claim={self.roles_claim!r})"
         )
 
@@ -255,7 +262,11 @@ class JwtAuthConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_
         if any(not kind.strip() for kind in self.accepted_types):
             raise ConfigError("JWT auth 'accepted_types' entries must not be blank.")
         _require_not_blank(
-            "JWT auth", roles_claim=self.roles_claim, audience=self.audience, issuer=self.issuer
+            "JWT auth",
+            subject_claim=self.subject_claim,
+            roles_claim=self.roles_claim,
+            audience=self.audience,
+            issuer=self.issuer,
         )
 
     def _validate_keys(self) -> None:
@@ -389,26 +400,74 @@ class JwtIssuerConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknow
             raise ConfigError(f"JWT issuer 'ttl_seconds' must be in 1..{MAX_ISSUER_TTL_SECONDS}.")
 
 
+class ApiGatewayAuthConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fields=True):
+    """Settings of a service whose tokens an API Gateway JWT authorizer verifies.
+
+    Binds from the ``app.rest.auth.api_gateway`` config section. Only the
+    Lambda runtime serves it.
+
+    Attributes:
+        issuer: The ``iss`` the authorizer accepts, compared again here.
+        audience: The ``aud`` the authorizer accepts, compared again here.
+        subject_claim: Name of the claim that becomes the identity's subject.
+            A caller without it is refused.
+        roles_claim: Name of the claim carrying the caller's role. The gateway
+            passes every claim as text, so it holds one role, never a list.
+
+    Raises:
+        ConfigError: If a setting is blank.
+
+    Example YAML::
+
+        app:
+          rest:
+            auth:
+              api_gateway:
+                issuer: https://idp.example.com
+                audience: my-api
+                subject_claim: person_id
+                roles_claim: role
+    """
+
+    issuer: str
+    audience: str
+    subject_claim: str = DEFAULT_SUBJECT_CLAIM
+    roles_claim: str | None = None
+
+    def __post_init__(self) -> None:
+        _require_not_blank(
+            "API Gateway auth",
+            issuer=self.issuer,
+            audience=self.audience,
+            subject_claim=self.subject_claim,
+            roles_claim=self.roles_claim,
+        )
+
+
 class RestAuthConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fields=True):
-    """The ``app.rest.auth`` section: a JWT verifier, a custom authenticator, or neither.
+    """The ``app.rest.auth`` section: at most one authentication mechanism.
 
     Attributes:
         jwt: The built-in JWT verifier's settings.
+        api_gateway: The settings for claims an API Gateway authorizer verified.
         custom: Whether to use the Authenticator bound by an installer.
     """
 
-    SELECTOR_CONFLICT: ClassVar[str] = "'custom: true' and 'jwt' are both configured."
+    SELECTOR_CONFLICT: ClassVar[str] = (
+        "more than one of 'jwt', 'api_gateway' and 'custom: true' is configured."
+    )
     SELECTOR_HINT: ClassVar[str] = (
-        "Exactly one authentication mechanism may be active: drop one of them."
+        "Exactly one authentication mechanism may be active: keep only one."
     )
 
     jwt: JwtAuthConfig | None = None
+    api_gateway: ApiGatewayAuthConfig | None = None
     custom: bool = False
 
     def __post_init__(self) -> None:
-        """Refuse a section that selects both authentication mechanisms."""
-        if self.custom and self.jwt is not None:
+        """Refuse a section that selects more than one authentication mechanism."""
+        if [self.jwt is not None, self.api_gateway is not None, self.custom].count(True) > 1:
             raise InvalidValue(f"{self.SELECTOR_CONFLICT} {self.SELECTOR_HINT}")
 
 
-__all__ = ["JwtAuthConfig", "JwtIssuerConfig"]
+__all__ = ["ApiGatewayAuthConfig", "JwtAuthConfig", "JwtIssuerConfig"]

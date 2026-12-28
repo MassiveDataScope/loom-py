@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import ExitStack
 from pathlib import Path
 from typing import cast
@@ -14,15 +14,22 @@ from typer.testing import CliRunner
 
 from loom.composition import Project, Recipe
 from loom.serverless.aws.lambda_ import LambdaRuntime
-from loom.testing import HttpTestHarness, make
+from loom.serverless.aws.lambda_.triggers.http import LambdaHTTPHandler
+from loom.testing import HttpTestHarness, LambdaTestClient, make
 from tests.helpers.auth_installer import AuthInstaller
 from tests.helpers.authenticators import HeaderAuthenticator
 from tests.helpers.aws import REGION, build_moto_client
 from tests.helpers.dynamodb import MotoTable
 from tests.helpers.lambda_services import lambda_service
 from tests.helpers.package_writer import ScanPackage
-from tests.unit.serverless.aws.lambda_.http._clients import Client, LambdaProject, driven_by
+from tests.unit.serverless.aws.lambda_.http._clients import (
+    AuthorizedHandler,
+    Client,
+    LambdaProject,
+    driven_by,
+)
 from tests.unit.serverless.aws.lambda_.http.doubles import (
+    GATEWAY_AUTH,
     REST_DEFAULTS,
     ContractProject,
     DefaultsCase,
@@ -31,11 +38,13 @@ from tests.unit.serverless.aws.lambda_.http.doubles import (
     MiddlewareB,
     MiddlewareCheck,
     MiddlewareConfig,
+    NamedProject,
     OpenHTTP,
     OpenLambda,
     OpenNamedProject,
     RecordingMiddleware,
     Serve,
+    ServeBehindAuthorizer,
 )
 
 
@@ -93,6 +102,24 @@ def project(contract_project: ContractProject) -> OpenNamedProject:
 def serve() -> Iterator[Serve]:
     with ExitStack() as stack:
         yield Serve(stack)
+
+
+@pytest.fixture
+def gateway_config(project: OpenNamedProject) -> str:
+    """The contract project with ``api_gateway`` as the application's mechanism."""
+    service = {**NamedProject.http("OpsInterface"), "stores": ["default"]}
+    named = project("orders", {"orders": service})
+    named.config["app"]["rest"]["auth"] = GATEWAY_AUTH
+    return named.silence_cursor_check().save()
+
+
+@pytest.fixture
+def behind_authorizer(serve: Serve, gateway_config: str) -> ServeBehindAuthorizer:
+    def behind(authorizer: Mapping[str, object] | None) -> Client:
+        handler = cast(LambdaHTTPHandler, serve(gateway_config, environment="production"))
+        return driven_by(LambdaTestClient(AuthorizedHandler(handler, authorizer)))
+
+    return behind
 
 
 @pytest.fixture(

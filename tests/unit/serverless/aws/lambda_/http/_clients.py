@@ -62,6 +62,18 @@ def driven_by(test_client: TestClient | LambdaTestClient) -> Client:
     return call
 
 
+@dataclass(frozen=True)
+class AuthorizedHandler:
+    """*handler* behind an API Gateway authorizer that leaves *authorizer* on each event."""
+
+    handler: LambdaHTTPHandler
+    authorizer: Mapping[str, object] | None
+
+    def __call__(self, event: dict[str, Any], context: Any) -> dict[str, Any]:
+        event["requestContext"]["authorizer"] = self.authorizer
+        return self.handler(event, context)
+
+
 def lambda_client(handler: LambdaHTTPHandler) -> Client:
     """Drive a Lambda handler with API Gateway HTTP API events."""
     return driven_by(LambdaTestClient(handler))

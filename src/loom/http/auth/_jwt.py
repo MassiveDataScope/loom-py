@@ -15,13 +15,14 @@ from __future__ import annotations
 import logging
 from collections.abc import Mapping
 from types import ModuleType
-from typing import Any, Final
+from typing import Any
 
 from loom.core.errors.summary import ErrorSummary
-from loom.core.identity import RESERVED_ATTRIBUTE_PREFIX, Identity
+from loom.core.identity import Identity
+from loom.http.auth._claims import IdentityClaims
 from loom.http.auth.abc import RequestCredentials
-from loom.http.auth.config import ATTRIBUTE_CLAIM_PREFIX, RESERVED_CLAIMS, JwtAuthConfig
-from loom.http.auth.errors import InvalidCredentials
+from loom.http.auth.config import JwtAuthConfig
+from loom.http.auth.errors import INVALID_TOKEN_CHALLENGE, InvalidCredentials
 from loom.http.auth.keys import FixedKey, Key, load_pyjwt
 from loom.http.event import HttpEvent
 
@@ -30,16 +31,13 @@ _logger = logging.getLogger(__name__)
 MECHANISM_NAME = "jwt"
 """Label recorded on every identity this mechanism issues."""
 
-_SUBJECT_CLAIM = "sub"
-INVALID_TOKEN_CHALLENGE: Final = 'Bearer error="invalid_token"'  # noqa: S105
-
 
 class JwtAuthenticator:
     """Authenticates callers from a stateless JWT bearer token.
 
     Verification is fully stateless: no server-side session storage and no
     remote JWKS fetch, and each key verifies only its own algorithms.
-    Signature, ``exp`` and ``sub`` are always required (a token without a
+    Signature, ``exp`` and the subject claim are always required (a token without a
     subject carries no identity to bind an authorization decision to, nor to
     audit afterwards); ``aud``/``iss`` are validated only when configured.
 
@@ -70,14 +68,12 @@ class JwtAuthenticator:
     def __init__(self, config: JwtAuthConfig, *, codec: ModuleType | None = None) -> None:
         self._config = config
         self._jwt = codec or load_pyjwt()
-        self._roles_claim = config.roles_claim
+        self._claims = IdentityClaims(MECHANISM_NAME, config.subject_claim, config.roles_claim)
         self._keys = config.keyring()
         self._accepted_types = frozenset(_media_type(kind) for kind in config.accepted_types)
         self._reads_header = bool(self._accepted_types) or not isinstance(self._keys, FixedKey)
-        roles = {config.roles_claim} if config.roles_claim else set()
-        self._excluded_claims = RESERVED_CLAIMS | roles
         self._decode_options: dict[str, Any] = {
-            "require": ["exp", _SUBJECT_CLAIM],
+            "require": ["exp", config.subject_claim],
             "verify_aud": config.audience is not None,
         }
 
@@ -89,7 +85,7 @@ class JwtAuthenticator:
     @property
     def provides_roles(self) -> bool:
         """Whether a verified claim binds roles to the caller identity."""
-        return self._roles_claim is not None
+        return self._config.roles_claim is not None
 
     async def authenticate(self, credentials: RequestCredentials) -> Identity | None:
         """Verify the bearer token and project its claims onto an identity.
@@ -109,7 +105,7 @@ class JwtAuthenticator:
         if token is None:
             return None
         claims = self._decode(token)
-        identity = None if claims is None else self._to_identity(claims)
+        identity = None if claims is None else self._claims.identity_from(claims)
         if identity is None:
             raise InvalidCredentials(www_authenticate=INVALID_TOKEN_CHALLENGE)
         return identity
@@ -170,53 +166,6 @@ class JwtAuthenticator:
         kind = header.get("typ")
         return isinstance(kind, str) and _media_type(kind) in self._accepted_types
 
-    def _to_identity(self, claims: Mapping[str, Any]) -> Identity | None:
-        subject = claims.get(_SUBJECT_CLAIM)
-        if not isinstance(subject, str) or not subject:
-            return None
-        return Identity(
-            subject=subject,
-            roles=self._roles(claims),
-            attributes=self._attributes(claims),
-            mechanism=MECHANISM_NAME,
-        )
-
-    def _attributes(self, claims: Mapping[str, Any]) -> dict[str, str]:
-        """Project the caller-describing claims onto identity attributes.
-
-        Only string-valued custom claims cross. Namespaced claims take
-        precedence over plain claims, and neither can set Loom attributes.
-        """
-        crossing = {
-            name: value
-            for name, value in claims.items()
-            if name not in self._excluded_claims and isinstance(value, str)
-        }
-        namespaced = {
-            name.removeprefix(ATTRIBUTE_CLAIM_PREFIX): value
-            for name, value in crossing.items()
-            if name.startswith(ATTRIBUTE_CLAIM_PREFIX)
-        }
-        plain = {
-            name: value
-            for name, value in crossing.items()
-            if not name.startswith(ATTRIBUTE_CLAIM_PREFIX)
-        }
-        return {
-            name: value
-            for name, value in {**plain, **namespaced}.items()
-            if not name.startswith(RESERVED_ATTRIBUTE_PREFIX)
-        }
-
-    def _roles(self, claims: Mapping[str, Any]) -> tuple[str, ...]:
-        """The roles the configured claim grants; none when no roles claim is configured."""
-        if self._roles_claim is None:
-            return ()
-        if self._roles_claim not in claims:
-            _logger.debug(HttpEvent.TOKEN_ROLES_CLAIM_MISSING)
-            return ()
-        return _roles_from_claim(claims[self._roles_claim])
-
 
 def _media_type(kind: str) -> str:
     """Normalise a ``typ`` value as RFC 7515 §4.1.9 compares it.
@@ -227,21 +176,3 @@ def _media_type(kind: str) -> str:
     lowered = kind.lower()
     rest = lowered.removeprefix("application/")
     return rest if "/" not in rest else lowered
-
-
-def _roles_from_claim(value: Any) -> tuple[str, ...]:
-    """Read the roles claim as ``str`` or ``list[str]``, refusing anything else.
-
-    Values are never coerced and a malformed claim yields no role at all: a
-    list holding one valid role and one number is a broken token, not a
-    partially authorized caller.
-    """
-    roles = [value] if isinstance(value, str) else value
-    if isinstance(roles, (list, tuple)) and all(map(_is_role, roles)):
-        return tuple(dict.fromkeys(roles))
-    return ()
-
-
-def _is_role(item: Any) -> bool:
-    """A non-empty string: the only shape a role takes."""
-    return isinstance(item, str) and bool(item)

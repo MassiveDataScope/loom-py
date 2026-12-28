@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
 from loom.core.identity import AuthenticationMechanism, Identity
 
@@ -34,6 +34,9 @@ class RequestCredentials:
         headers: Request headers keyed by lowercase name.
         path: Request path, so a mechanism can scope itself per route.
         client_host: Peer address when the server exposes one, else ``None``.
+        verified_claims: Token claims the transport's platform verified before
+            calling the application, never read from a header; ``None`` when it
+            verified no token.
 
     Example::
 
@@ -46,6 +49,7 @@ class RequestCredentials:
     headers: Mapping[str, str]
     path: str
     client_host: str | None = None
+    verified_claims: Mapping[str, Any] | None = None
 
     def __post_init__(self) -> None:
         """Freeze the header mapping so an authenticator cannot rewrite it."""

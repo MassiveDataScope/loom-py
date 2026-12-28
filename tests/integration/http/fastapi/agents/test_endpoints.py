@@ -50,9 +50,9 @@ from loom.core.model import loom_type
 from loom.core.observability.event import EventKind, Scope
 from loom.core.observability.observability import Observability
 from loom.http._asgi import BodyTooLarge
-from loom.http.auth._jwt import INVALID_TOKEN_CHALLENGE, JwtAuthenticator
+from loom.http.auth._jwt import JwtAuthenticator
 from loom.http.auth.abc import Authenticator
-from loom.http.auth.errors import AuthenticationUnavailable
+from loom.http.auth.errors import INVALID_TOKEN_CHALLENGE, AuthenticationUnavailable
 from loom.http.auth.middleware import AuthenticationMiddleware
 from loom.http.fastapi._agents.endpoints import AgentExposure
 from loom.http.fastapi._auth.wiring import ResolvedAuth

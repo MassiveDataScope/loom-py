@@ -24,10 +24,7 @@ from loom.composition import (
 )
 from loom.core.bootstrap.kernel import Kernel
 from loom.core.checks import CheckRun, CheckScope
-from loom.core.config import (
-    ConfigContext,
-    ConfigSection,
-)
+from loom.core.config import ConfigContext, ConfigError, ConfigSection
 from loom.core.di.container import LoomContainer
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.errors import InvalidType, InvalidValue
@@ -543,7 +540,8 @@ class FastAPIRuntime:
         """Validate ``app.rest`` and discover the served routes and their use cases.
 
         Raises:
-            ConfigError: When the REST, authentication or SQL configuration cannot be decoded.
+            ConfigError: When the REST, authentication or SQL configuration cannot be decoded,
+                or ``app.rest.auth`` selects ``api_gateway``, which only Lambda serves.
             RestInterfaceConfigError: When a YAML interface or disabled route
                 is malformed.
             InvalidUse: When discovery finds nothing to serve or a generated
@@ -559,6 +557,11 @@ class FastAPIRuntime:
             project,
             metrics_registry=self._metrics_registry,
         )
+        if self._declared.auth_config.api_gateway is not None:
+            raise ConfigError(
+                f"'{ConfigSection.APP_REST_AUTH}.api_gateway' reads the claims API Gateway passes "
+                "to a Lambda, and this process receives none: select 'jwt' in this environment."
+            )
         return recipe
 
     def mount(self, application: Application) -> FastAPI:

@@ -10,7 +10,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
-from typing import Any, ClassVar, Self, TypedDict, Unpack, cast
+from typing import Any, ClassVar, Protocol, Self, TypedDict, Unpack, cast
 
 import msgspec
 import pytest
@@ -44,7 +44,12 @@ from tests.unit.serverless.aws.lambda_.http._clients import (
     driven_by,
     lambda_client,
 )
-from tests.unit.serverless.aws.lambda_.http._contract_app import ListItems, write_contract_project
+from tests.unit.serverless.aws.lambda_.http._contract_app import (
+    AUDIENCE,
+    ISSUER,
+    ListItems,
+    write_contract_project,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -508,6 +513,21 @@ PUBLIC_AND_ADMIN = {
 }
 ITEM_ONLY = {"public_api": ITEM_HTTP}
 OK_HEADERS = {SUBJECT_HEADER: "tester"}
+
+GATEWAY_AUTH = {
+    "api_gateway": {
+        "issuer": ISSUER,
+        "audience": AUDIENCE,
+        "subject_claim": "person_id",
+        "roles_claim": "role",
+    }
+}
+
+
+class ServeBehindAuthorizer(Protocol):
+    """Serve the gateway project in production behind an authorizer leaving *authorizer*."""
+
+    def __call__(self, authorizer: Mapping[str, object] | None) -> Client: ...
 
 
 REST_DEFAULTS = {

@@ -456,7 +456,7 @@ check fails startup, a `W` check logs a warning.
 
 | Id | What it finds |
 |---|---|
-| `loom.rest.E001` | The API authenticates no caller: neither a literal `app.rest.auth.jwt` mapping nor the literal `app.rest.auth.custom: true` is set, or the trigger `auth` of an http service, which replaces it for that service, sets neither. A `jwt` given by a placeholder fails, since it may resolve to null. |
+| `loom.rest.E001` | The API authenticates no caller: none of a literal `app.rest.auth.jwt` or `app.rest.auth.api_gateway` mapping and the literal `app.rest.auth.custom: true` is set, or the trigger `auth` of an http service, which replaces it for that service, sets none. A `jwt` or `api_gateway` given by a placeholder fails, since it may resolve to null. |
 | `loom.rest.W001` | The API publishes its documentation or schema: one of `app.rest.docs_url`, `redoc_url`, `openapi_url` is not `null`. |
 | `loom.rest.W002` | A served route is `public` and changes state (`POST`, `PUT`, `PATCH`, `DELETE`): every served API's at `loom check`, the starting process's at startup. |
 | `loom.rest.W003` | A FastAPI API serves Prometheus metrics without credentials. As written, `observability.prometheus.enabled` is set and is not the boolean `false`, and `observability.prometheus.public` is omitted or is not the boolean `false`. |
