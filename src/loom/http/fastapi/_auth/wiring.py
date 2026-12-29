@@ -182,7 +182,7 @@ class ResolvedAuth:
         if jwt_cfg is None:
             return
         for check, name, value in (
-            (AUDIENCE_CHECK, "audience", jwt_cfg.audience),
+            (AUDIENCE_CHECK, "audience", jwt_cfg.audience or jwt_cfg.client),
             (ISSUER_CHECK, "issuer", jwt_cfg.issuer),
         ):
             if checks.enforces(check) and value is None:
@@ -200,8 +200,8 @@ class ResolvedAuth:
 
         Raises:
             ConfigError: When the effective auth section selects no mechanism,
-                or when the JWT mechanism is in use and sets no audience:
-                without a validated ``aud`` any token signed by the same key
+                or when the JWT mechanism is in use and names neither an
+                audience nor a client: without one any token signed by the same key
                 would be accepted as that verified caller.
         """
         section = self.auth_section or ConfigSection.APP_REST_AUTH
@@ -211,7 +211,7 @@ class ResolvedAuth:
                 f"selects no authentication mechanism. Add the '{section}.jwt' section "
                 f"or set '{section}.custom: true' and bind an Authenticator in an installer."
             )
-        if self.jwt_config is not None and self.jwt_config.audience is None:
+        if self.jwt_config is not None and not self.jwt_config.names_recipient:
             raise ConfigError(
                 f"{subject}: the endpoint requires a verified caller but "
                 f"'{section}.jwt.audience' is not set. Without a validated 'aud' any "

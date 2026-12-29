@@ -17,7 +17,7 @@ class ApiGatewayAuthenticator:
 
     The gateway checks the signature and the expiry. This mechanism reads
     only :attr:`RequestCredentials.verified_claims`, never a header, and
-    compares ``iss`` and ``aud`` with the configured ones.
+    compares ``iss`` and, when configured, ``aud``.
 
     Args:
         config: Validated settings of the gateway's authorizer.
@@ -55,4 +55,5 @@ class ApiGatewayAuthenticator:
 
     def _is_addressed_here(self, claims: Mapping[str, Any]) -> bool:
         config = self._config
-        return claims.get("iss") == config.issuer and claims.get("aud") == config.audience
+        is_audience = config.audience is None or claims.get("aud") == config.audience
+        return claims.get("iss") == config.issuer and is_audience

@@ -588,6 +588,13 @@ class TestAudienceAndIssuerChecks:
 
         assert rest_check_ids({"name": "d", "rest": {**NO_DOCS, "auth": {"jwt": jwt}}}) == []
 
+    def test_the_client_of_a_provider_stands_for_the_audience(
+        self, rest_check_ids: RestCheckIds
+    ) -> None:
+        jwt = {"provider": "cognito", "client": "shop-web", "issuer": "${oc.env:ISSUER}"}
+
+        assert rest_check_ids({"name": "d", "rest": {**NO_DOCS, "auth": {"jwt": jwt}}}) == []
+
     def test_a_custom_authenticator_is_not_judged(self, rest_check_ids: RestCheckIds) -> None:
         assert rest_check_ids({"name": "d", "rest": {**NO_DOCS, "auth": {"custom": True}}}) == []
 

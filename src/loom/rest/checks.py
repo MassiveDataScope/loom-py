@@ -11,8 +11,9 @@ which maps every route, parameter and field. The three URLs are on by
 default; an explicit ``null`` switches each off.
 
 ``loom.rest.E002`` and ``loom.rest.E003``: a built-in ``jwt`` section names
-no ``audience`` or no ``issuer``. Without them a token the same key signed for
-another service is accepted here (RFC 8725 §3.8-3.9; ISO/IEC 27001:2022 A.8.5).
+no ``audience``, nor the ``client`` of its ``provider``, or no ``issuer``.
+Without them a token the same key signed for another service is accepted here
+(RFC 8725 §3.8-3.9; ISO/IEC 27001:2022 A.8.5).
 Each ``auth`` that ``E001`` reads is judged.
 
 ``loom.rest.E004``: an ``auth`` section selects more than one mechanism.
@@ -272,20 +273,26 @@ class _AuthSection:
         """Whether the written section selects more than one mechanism."""
         return self._selected > 1
 
-    def names(self, setting: str) -> bool:
-        """Whether the built-in ``jwt`` section names *setting*; true without one."""
+    def names(self, *settings: str) -> bool:
+        """Whether the built-in ``jwt`` section names one of *settings*; true without one."""
         if self.jwt is None:
             return True
-        value = self.jwt.get(setting)
-        return isinstance(value, str) and bool(value.strip())
+        written = [self.jwt.get(setting) for setting in settings]
+        return any(isinstance(value, str) and value.strip() for value in written)
 
     @classmethod
-    def missing_claim(cls, config: ConfigContext, setting: str, claim: str) -> Finding | None:
-        """Refuse each built-in ``jwt`` section that does not name *setting*.
+    def missing_claim(
+        cls, config: ConfigContext, setting: str, claim: str, *instead: str
+    ) -> Finding | None:
+        """Refuse each built-in ``jwt`` section that names neither *setting* nor one *instead*.
 
         A placeholder counts as named: the check runs in CI without the secrets.
         """
-        unnamed = [f"{auth.key}.jwt" for auth in cls.declared_in(config) if not auth.names(setting)]
+        unnamed = [
+            f"{auth.key}.jwt"
+            for auth in cls.declared_in(config)
+            if not auth.names(setting, *instead)
+        ]
         if not unnamed:
             return None
         return Finding(
@@ -331,7 +338,7 @@ def _metrics_published(config: ConfigContext) -> Finding | None:
 
 @CHECKS.register(AUDIENCE_CHECK)
 def _jwt_audience_named(config: ConfigContext) -> Finding | None:
-    return _AuthSection.missing_claim(config, "audience", "aud")
+    return _AuthSection.missing_claim(config, "audience", "aud", "client")
 
 
 @CHECKS.register(ISSUER_CHECK)
