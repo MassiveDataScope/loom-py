@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import json
@@ -29,7 +30,8 @@ class FakeProvider:
         claims: What replaces the claims of the identity token; ``None`` leaves one out.
         is_forged: Whether a key it does not publish signs the identity token.
         answer: What replaces the answer of the token endpoint: a status and a body.
-        keeps_refresh_token: Whether it leaves the refresh token out of its answer.
+        refresh_token: The refresh token it gives; ``None`` gives none.
+        delay: Seconds it takes to answer each request.
         issuer: The issuer its discovery document names.
     """
 
@@ -38,7 +40,8 @@ class FakeProvider:
         self.claims: dict[str, Any] = {}
         self.is_forged = False
         self.answer: tuple[int, dict[str, Any]] | None = None
-        self.keeps_refresh_token = False
+        self.refresh_token: str | None = "refresh-ada"
+        self.delay = 0.0
         self.issuer = ISSUER
         self._asked: dict[str, dict[str, str]] = {}
 
@@ -49,7 +52,8 @@ class FakeProvider:
         self._asked[code] = asked
         return {"code": code, "state": asked["state"]}
 
-    def handle(self, request: httpx2.Request) -> httpx2.Response:
+    async def handle(self, request: httpx2.Request) -> httpx2.Response:
+        await asyncio.sleep(self.delay)
         if self.is_down:
             raise httpx2.ConnectError("connection refused", request=request)
         match request.url.path:
@@ -87,7 +91,7 @@ class FakeProvider:
                 "token_type": "Bearer",
                 "expires_in": 600,
                 "access_token": "access",
-                **({} if self.keeps_refresh_token else {"refresh_token": "refresh-ada"}),
+                **({} if self.refresh_token is None else {"refresh_token": self.refresh_token}),
                 "id_token": self._identity_token(asked["nonce"]),
             },
         )

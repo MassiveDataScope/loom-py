@@ -12,7 +12,7 @@ import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from http import HTTPStatus
-from typing import Final, Generic, Literal, Self, TypeVar
+from typing import Final, Literal, Self
 
 import msgspec
 from cryptography.fernet import Fernet, InvalidToken
@@ -22,7 +22,6 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import RedirectResponse, Response
 from fastapi.routing import APIRoute
 
-from loom.core.errors.summary import ErrorSummary
 from loom.http.auth.errors import AuthenticationUnavailable, InvalidCredentials
 from loom.http.event import HttpEvent
 from loom.http.login._authlib import AuthlibProvider
@@ -35,11 +34,12 @@ _logger = logging.getLogger(__name__)
 
 _ATTEMPT_SECONDS: Final = 600
 
-T = TypeVar("T", bound=msgspec.Struct)
+_COOKIE_BYTES: Final = 4096
+"""The largest name and value a browser must keep (RFC 6265 §6.1); a larger one is dropped."""
 
 
 @dataclass(frozen=True, slots=True)
-class EncryptedCookie(Generic[T]):
+class EncryptedCookie[T: msgspec.Struct]:
     """A value only this application can read, kept by the browser.
 
     The ``__Host-`` prefix makes the browser refuse one written by another
@@ -59,7 +59,7 @@ class EncryptedCookie(Generic[T]):
     _cipher: Fernet = field(repr=False)
 
     @classmethod
-    def keyed(
+    def from_secret(
         cls,
         secret: str,
         name: str,
@@ -90,8 +90,14 @@ class EncryptedCookie(Generic[T]):
             return None
 
     def write(self, response: Response, value: T) -> None:
-        """Leave *value* in the browser that receives *response*."""
+        """Leave *value* in the browser that receives *response*.
+
+        Raises:
+            AuthenticationUnavailable: When it is too large for a browser to keep.
+        """
         text = self._cipher.encrypt(msgspec.json.encode(value)).decode()
+        if len(self.name) + len(text) > _COOKIE_BYTES:
+            raise AuthenticationUnavailable(f"the cookie {self.name} is over {_COOKIE_BYTES} bytes")
         self._set(response, text, self.seconds)
 
     def clear(self, response: Response) -> None:
@@ -122,13 +128,13 @@ class LoginRoutes:
         self._config = config
         self._login = login
         secret, expiry = config.client.secret.reveal(), config.expiry
-        self._attempt = EncryptedCookie.keyed(
+        self._attempt = EncryptedCookie.from_secret(
             secret, "login", Attempt, seconds=_ATTEMPT_SECONDS, same_site="lax"
         )
-        self._session = EncryptedCookie.keyed(
+        self._session = EncryptedCookie.from_secret(
             secret, "session", Session, seconds=expiry.total, same_site="strict"
         )
-        self._activity = EncryptedCookie.keyed(
+        self._activity = EncryptedCookie.from_secret(
             secret, "activity", Activity, seconds=expiry.idle, same_site="strict"
         )
 
@@ -174,44 +180,44 @@ class LoginRoutes:
             raise HTTPException(HTTPStatus.BAD_REQUEST, "'back' must be a page of this site.")
         attempt = Attempt.begin(page)
         try:
-            address = await self._login.start(attempt, prompt=prompt)
+            response = self._redirect_to(await self._login.start(attempt, prompt=prompt))
+            self._attempt.write(response, attempt)
         except AuthenticationUnavailable as outage:
-            return self._failed(outage)
-        response = self._sent_to(address)
-        self._attempt.write(response, attempt)
+            return self._report_outage(outage)
         return response
 
     async def callback(self, request: Request) -> Response:
         """Open the session of the person the provider sends back."""
-        attempt = self._attempt.read(request)
         try:
-            session = await self._login.callback(
-                attempt, request.query_params, now=int(time.time())
-            )
-        except (InvalidCredentials, AuthenticationUnavailable) as failure:
-            response = self._failed(failure)
-        else:
-            response = self._sent_to(attempt.page if attempt else self._config.origin)
-            self._session.write(response, session)
-            self._activity.write(response, session.first_use)
+            response = await self._open_session(request)
+        except InvalidCredentials:
+            _logger.info(HttpEvent.LOGIN_REFUSED)
+            response = self._return_to_site("refused")
+        except AuthenticationUnavailable as outage:
+            response = self._report_outage(outage)
         self._attempt.clear(response)
         return response
 
-    def _failed(self, failure: InvalidCredentials | AuthenticationUnavailable) -> Response:
+    async def _open_session(self, request: Request) -> Response:
+        attempt = self._attempt.read(request)
+        if attempt is None:
+            raise InvalidCredentials()
+        session = await self._login.callback(attempt, request.query_params, now=int(time.time()))
+        response = self._redirect_to(attempt.page)
+        self._session.write(response, session)
+        self._activity.write(response, session.first_use)
+        return response
+
+    def _report_outage(self, outage: AuthenticationUnavailable) -> Response:
+        _logger.warning(HttpEvent.LOGIN_UNAVAILABLE, exc_info=outage)
+        return self._return_to_site("unavailable")
+
+    def _return_to_site(self, outcome: str) -> Response:
         """Back to the web application, which tells the person what happened."""
-        is_outage = isinstance(failure, AuthenticationUnavailable)
-        event = HttpEvent.LOGIN_UNAVAILABLE if is_outage else HttpEvent.LOGIN_REFUSED
-        _logger.log(
-            logging.WARNING if is_outage else logging.INFO,
-            event,
-            extra=ErrorSummary.of(failure).fields(),
-            exc_info=failure if is_outage else None,
-        )
-        reason = "unavailable" if is_outage else "refused"
-        return self._sent_to(f"{self._config.origin}/?login={reason}")
+        return self._redirect_to(f"{self._config.origin}/?login={outcome}")
 
     @staticmethod
-    def _sent_to(address: str) -> Response:
+    def _redirect_to(address: str) -> Response:
         return RedirectResponse(
             address, HTTPStatus.SEE_OTHER, headers={"Cache-Control": "no-store"}
         )

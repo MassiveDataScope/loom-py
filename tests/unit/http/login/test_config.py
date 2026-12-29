@@ -22,6 +22,9 @@ def test_the_callback_is_the_address_to_register_at_the_provider(config: LoginCo
     ("settings", "match"),
     [
         ({"issuer": "http://idp.example.com"}, "issuer"),
+        ({"issuer": "https://["}, "issuer"),
+        ({"issuer": "https://idp.example.com/pool?a=1"}, "issuer"),
+        ({"issuer": "https://idp.example.com/pool#a"}, "issuer"),
         ({"url": Dsn("http://shop.example.com")}, "url"),
         ({"url": Dsn("https://shop.example.com/app")}, "url"),
         ({"url": Dsn("https://shop.example.com?a=1")}, "url"),

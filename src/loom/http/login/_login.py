@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import secrets
 from collections.abc import Mapping
-from typing import Protocol, Self
+from typing import Any, Final, Protocol, Self
 
 from loom.core.model.struct import StrictStruct
-from loom.http.auth.errors import InvalidCredentials
+from loom.http.auth.errors import AuthenticationUnavailable, InvalidCredentials
 from loom.http.login._session import Session
+
+_OUTAGES: Final = frozenset({"server_error", "temporarily_unavailable"})
+"""The ``error`` values with which a provider says it could not answer (RFC 6749 §4.1.2.1)."""
 
 
 class Attempt(StrictStruct, frozen=True):
@@ -36,13 +39,14 @@ class Attempt(StrictStruct, frozen=True):
             verifier=secrets.token_urlsafe(48),
         )
 
-    def accepts(self, answer: Mapping[str, str]) -> bool:
-        """Whether *answer* carries a code and answers this attempt."""
+    def is_answered_by(self, answer: Mapping[str, str]) -> bool:
+        """Whether *answer* carries the state of this attempt."""
         state = answer.get("state", "").encode()
-        return "code" in answer and secrets.compare_digest(state, self.state.encode())
+        return secrets.compare_digest(state, self.state.encode())
 
-    def __repr__(self) -> str:
-        return f"Attempt(page={self.page!r})"
+    def __rich_repr__(self) -> list[tuple[str, Any]]:
+        """The page alone, for the rest is secret; ``repr`` shows the same."""
+        return [("page", self.page)]
 
 
 class Provider(Protocol):
@@ -84,9 +88,7 @@ class Login:
         """
         return await self._provider.authorize(attempt, prompt=prompt)
 
-    async def callback(
-        self, attempt: Attempt | None, answer: Mapping[str, str], *, now: int
-    ) -> Session:
+    async def callback(self, attempt: Attempt, answer: Mapping[str, str], *, now: int) -> Session:
         """Open the session of the person the provider sent back with *answer*.
 
         Raises:
@@ -94,7 +96,12 @@ class Login:
                 or the provider refuses its code.
             AuthenticationUnavailable: When the provider cannot answer.
         """
-        if attempt is None or not attempt.accepts(answer):
-            raise InvalidCredentials("The login was refused.")
-        token = await self._provider.exchange(answer["code"], attempt)
+        if not attempt.is_answered_by(answer):
+            raise InvalidCredentials()
+        if answer.get("error") in _OUTAGES:
+            raise AuthenticationUnavailable("the identity provider could not sign the person in")
+        code = answer.get("code")
+        if not code:
+            raise InvalidCredentials()
+        token = await self._provider.exchange(code, attempt)
         return Session.begin(token, now=now)

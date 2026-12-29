@@ -24,12 +24,15 @@ app:
 ```
 
 - `issuer` is written exactly as the provider names itself; its addresses are read from its
-  discovery document.
+  discovery document on the first login and kept until the process restarts.
 - `client` is a client with a secret. Register `<url><path>/callback` as its callback, here
   `https://shop.example.com/auth/callback`. The cookies are encrypted with keys derived from
   the secret, so changing it signs everyone out.
 - `url` is the address people open, and the one that must route `path` to loom. It is
   `https`; only `localhost` may be `http`.
+- `scopes` must make the provider give a refresh token: Auth0, Okta and Entra ask for
+  `offline_access`; Cognito gives one without it. Without a refresh token the login ends as
+  `unavailable`.
 - `expiry` ends a session after `idle` seconds without use, and after `total` in any case.
   Make the refresh token of the client last as long as `total`.
 
@@ -65,7 +68,9 @@ failure becomes a loop.
 | `__Host-activity` | The last use | `expiry.idle` |
 
 All are encrypted, `HttpOnly` and `Secure`. The session ones are `SameSite=Strict`, so a
-browser sends them only to `url`. No session is kept on the server: a stolen copy of both
+browser sends them only to `url`. It does not send them with the first page after the login
+either, because that navigation started at the provider: a page that asks loom from a script
+does get its session, one rendered on a server does not see it until the next request. No session is kept on the server: a stolen copy of both
 cookies is valid until they expire.
 
 ## In a deployment of several services

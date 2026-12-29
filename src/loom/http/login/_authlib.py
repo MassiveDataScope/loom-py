@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Generator
-from contextlib import contextmanager
+import asyncio
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from typing import Any, Final
 
 from authlib.common.errors import AuthlibBaseError
@@ -13,12 +14,14 @@ from authlib.integrations.base_client.async_openid import AsyncOpenIDMixin
 from authlib.integrations.httpx_client import AsyncOAuth2Client
 from joserfc.errors import JoseError
 
+from loom.core.errors.summary import ErrorSummary
 from loom.http.auth.errors import AuthenticationUnavailable, InvalidCredentials
 from loom.http.login._login import Attempt
 from loom.http.login.config import LoginConfig
 
 _TIMEOUT_SECONDS: Final = 25
-"""Over the 20 s Cognito takes to give up on its own triggers, under the 29 s of API Gateway."""
+"""The most a login waits: over the 20 s in which Cognito gives up on its own triggers,
+under the 29 s of API Gateway."""
 
 
 class _OpenIdClient(AsyncOAuth2Mixin, AsyncOpenIDMixin, BaseApp):
@@ -43,6 +46,7 @@ class AuthlibProvider:
             framework=FrameworkIntegration("loom"),
             client_id=config.client.id,
             client_secret=config.client.secret.reveal(),
+            issuer=config.issuer,
             server_metadata_url=f"{issuer}/.well-known/openid-configuration",
             client_kwargs={
                 "scope": " ".join(config.scopes),
@@ -55,8 +59,7 @@ class AuthlibProvider:
     async def authorize(self, attempt: Attempt, *, prompt: str | None) -> str:
         """The address where the person signs in, for *attempt*."""
         asked = {} if prompt is None else {"prompt": prompt}
-        with self._reached():
-            await self._check_issuer()
+        async with self._provider_errors():
             address: dict[str, Any] = await self._client.create_authorization_url(
                 self._config.callback,
                 state=attempt.state,
@@ -68,8 +71,7 @@ class AuthlibProvider:
 
     async def exchange(self, code: str, attempt: Attempt) -> str:
         """The refresh token *code* is worth, once its identity token is verified."""
-        with self._reached():
-            await self._check_issuer()
+        async with self._provider_errors():
             answer = await self._client.fetch_access_token(
                 self._config.callback, code=code, code_verifier=attempt.verifier
             )
@@ -84,26 +86,24 @@ class AuthlibProvider:
         try:
             person = await self._client.parse_id_token(answer, nonce=attempt.nonce)
         except (JoseError, AuthlibBaseError) as exc:
-            raise InvalidCredentials("The login was refused.") from exc
+            raise InvalidCredentials() from exc
         if person is None:
-            raise InvalidCredentials("The login was refused.")
+            raise InvalidCredentials()
 
-    async def _check_issuer(self) -> None:
-        """Refuse a discovery document that speaks for another issuer (OpenID Discovery §4.3)."""
-        metadata = await self._client.load_server_metadata()
-        if metadata.get("issuer") != self._config.issuer:
-            raise AuthenticationUnavailable("the discovery document names another issuer")
+    @asynccontextmanager
+    async def _provider_errors(self) -> AsyncGenerator[None]:
+        """Tell what the provider refused from what it could not answer in time.
 
-    @contextmanager
-    def _reached(self) -> Generator[None]:
-        """Tell what the provider refused from what it could not answer."""
+        An outage names the class of its cause, never its text: a provider may
+        repeat in it what it was sent.
+        """
         try:
-            yield
+            async with asyncio.timeout(_TIMEOUT_SECONDS):
+                yield
         except (AuthenticationUnavailable, InvalidCredentials):
             raise
-        except AuthlibBaseError as exc:
-            if exc.error == "invalid_grant":
-                raise InvalidCredentials("The login was refused.") from exc
-            raise AuthenticationUnavailable("the identity provider failed") from exc
         except Exception as exc:
-            raise AuthenticationUnavailable("the identity provider cannot be reached") from exc
+            if isinstance(exc, AuthlibBaseError) and exc.error == "invalid_grant":
+                raise InvalidCredentials() from exc
+            cause = ErrorSummary.message_for(exc)
+            raise AuthenticationUnavailable(f"the identity provider failed: {cause}") from None

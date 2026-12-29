@@ -14,9 +14,12 @@ from fastapi.testclient import TestClient
 
 from loom.http.event import HttpEvent
 from loom.http.fastapi._login import LoginRoutes
+from loom.http.login import _authlib
+from loom.http.login._login import Attempt
+from loom.http.login._session import Session
 from loom.http.login.config import LoginConfig
 from loom.rest._selection import InterfaceCompilationError
-from tests.unit.http.login.provider import FakeProvider
+from tests.unit.http.login.provider import ISSUER, FakeProvider
 
 _SESSION = {"__Host-session", "__Host-activity"}
 _REFUSED = "https://shop.example.com/?login=refused"
@@ -103,8 +106,9 @@ class TestRefusal:
             lambda answer: {"code": answer["code"]},
             lambda answer: {"state": answer["state"], "error": "access_denied"},
             lambda answer: {**answer, "code": "stolen"},
+            lambda answer: {**answer, "code": ""},
         ],
-        ids=["state", "no-state", "denied", "code"],
+        ids=["state", "no-state", "denied", "code", "no-code"],
     )
     def test_an_answer_that_is_not_the_expected_one_opens_no_session(
         self, alter: Callable[[dict[str, str]], dict[str, str]], journey: Journey
@@ -229,13 +233,50 @@ class TestOutage:
 
         assert journey.sign_in().headers["location"] == _UNAVAILABLE
 
+    @pytest.mark.parametrize("error", ["server_error", "temporarily_unavailable"])
+    def test_a_provider_that_sends_the_person_back_with_its_own_failure_is_reported(
+        self, error: str, journey: Journey
+    ) -> None:
+        expected = journey.provider.sign_in(journey.leave().headers["location"])
+
+        answer = journey.come_back({"state": expected["state"], "error": error})
+
+        assert answer.headers["location"] == _UNAVAILABLE
+
+    def test_what_the_provider_says_of_its_failure_stays_out_of_the_log(
+        self, journey: Journey, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        journey.provider.answer = (400, {"error": "echo", "error_description": "refresh-ada"})
+
+        journey.sign_in()
+
+        assert "OAuthError" in caplog.text
+        assert "refresh-ada" not in caplog.text
+
+    def test_a_slow_provider_is_not_waited_for_longer_than_the_limit(
+        self, journey: Journey, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        answer = journey.provider.sign_in(journey.leave().headers["location"])
+        monkeypatch.setattr(_authlib, "_TIMEOUT_SECONDS", 0.2)
+        journey.provider.delay = 0.15
+
+        assert journey.come_back(answer).headers["location"] == _UNAVAILABLE
+
+    def test_a_session_too_large_for_a_cookie_is_reported(self, journey: Journey) -> None:
+        journey.provider.refresh_token = "x" * 3000
+
+        assert (journey.sign_in().headers["location"], journey.cookies) == (_UNAVAILABLE, set())
+
     def test_a_provider_that_gives_no_refresh_token_is_reported(self, journey: Journey) -> None:
-        journey.provider.keeps_refresh_token = True
+        journey.provider.refresh_token = None
 
         assert journey.sign_in().headers["location"] == _UNAVAILABLE
 
-    def test_a_discovery_document_of_another_issuer_is_not_trusted(self, journey: Journey) -> None:
-        journey.provider.issuer = "https://other.example.com"
+    @pytest.mark.parametrize("issuer", ["https://other.example.com", f"{ISSUER}/"])
+    def test_a_discovery_document_of_another_issuer_is_not_trusted(
+        self, issuer: str, journey: Journey
+    ) -> None:
+        journey.provider.issuer = issuer
 
         assert journey.leave().headers["location"] == _UNAVAILABLE
 
@@ -258,3 +299,15 @@ class TestMounting:
 
         with TestClient(app, base_url=config.origin, follow_redirects=False) as browser:
             assert browser.get("/auth/login").status_code == 303
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        Attempt(page="/", state="secret-1", nonce="secret-2", verifier="secret-3"),
+        Session(id="1", token="secret-4", started=0),
+    ],
+    ids=["attempt", "session"],
+)
+def test_no_display_shows_what_must_stay_secret(value: Attempt | Session) -> None:
+    assert "secret" not in repr(value) + repr(value.__rich_repr__())

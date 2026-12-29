@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import secrets
-from typing import Self
+from typing import Any, Self
 
 from loom.core.model.struct import StrictStruct
 
@@ -43,8 +43,9 @@ class Session(StrictStruct, frozen=True):
         """The activity of a session that was just opened."""
         return Activity(session=self.id, used=self.started)
 
-    def __repr__(self) -> str:
-        return f"Session(started={self.started})"
+    def __rich_repr__(self) -> list[tuple[str, Any]]:
+        """Everything but the refresh token; ``repr`` shows the same."""
+        return [("id", self.id), ("started", self.started)]
 
 
 __all__ = ["Activity", "Session"]

@@ -99,8 +99,11 @@ class LoginConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fi
     expiry: LoginExpiry = LoginExpiry()
 
     def __post_init__(self) -> None:
-        if not _is_safe_address(self.issuer):
-            raise ConfigError("login.issuer must be an https URL; only localhost may be http")
+        if not _is_safe_address(self.issuer) or any(urlsplit(self.issuer)[3:]):
+            raise ConfigError(
+                "login.issuer must be an https URL without query or fragment; "
+                "only localhost may be http"
+            )
         if not _is_safe_address(self.origin) or any(urlsplit(self.origin)[2:]):
             raise ConfigError("login.url must be an https origin, such as https://shop.example.com")
         if not self.path.startswith("/") or self.path.endswith("/") or set(self.path) & set("{}?#"):
