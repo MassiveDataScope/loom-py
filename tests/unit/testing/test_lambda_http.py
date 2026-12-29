@@ -23,9 +23,11 @@ pytestmark = pytest.mark.timeout(60)
 @pytest.fixture(scope="module")
 def config(tmp_path_factory: pytest.TempPathFactory) -> str:
     services: dict[str, Any] = {
-        "items": lambda_service({"source": "http", "interfaces": ["ItemInterface"]}),
+        "items": lambda_service(
+            {"source": "http", "interfaces": ["ItemInterface"]}, secrets=["jwt"]
+        ),
         "ops": lambda_service(
-            {"source": "http", "interfaces": ["OpsInterface", "PublicInterface"]}
+            {"source": "http", "interfaces": ["OpsInterface", "PublicInterface"]}, secrets=["jwt"]
         ),
     }
     return write_contract_project(tmp_path_factory.mktemp("lambda-client"), services=services)

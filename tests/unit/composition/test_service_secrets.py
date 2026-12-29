@@ -6,6 +6,7 @@ from collections.abc import Callable
 
 import pytest
 
+from loom.celery.runtime import CeleryRuntime
 from loom.composition.project import Project
 from loom.core.config import ConfigContext, ConfigError
 from loom.core.config.errors import SecretFieldError
@@ -14,6 +15,7 @@ from loom.core.model import LoomFrozenStruct
 from loom.core.model.redaction import Secret
 from loom.prometheus.lifecycle import PrometheusLifecycleObserver
 from loom.serverless.aws.lambda_ import LambdaRuntime
+from loom.testing.overrides import OverrideRuntime
 from tests.helpers.composition import composition_project
 from tests.unit.composition.conftest import DeployedPayments, PaymentsApp, PaymentsProject
 from tests.unit.composition.doubles import ServiceServing
@@ -43,6 +45,15 @@ class TestServiceSecrets:
     ) -> None:
         application = payments_project().compose(LambdaRuntime(service="notify"))
         payments = application.config.section("payments", PaymentsConfig)
+
+        with pytest.raises(SecretNotGranted, match="'payment_api_key'"):
+            payments.api_key.reveal()
+
+    def test_a_service_under_test_overrides_reveals_no_secret_it_does_not_list(
+        self, payments_project: PaymentsProject
+    ) -> None:
+        runtime = OverrideRuntime(LambdaRuntime(service="notify"), ())
+        payments = payments_project().compose(runtime).config.section("payments", PaymentsConfig)
 
         with pytest.raises(SecretNotGranted, match="'payment_api_key'"):
             payments.api_key.reveal()
@@ -131,6 +142,15 @@ class TestStartUpOpening:
         self, deployed_payments: DeployedPayments
     ) -> None:
         deployed_payments.load().compose(ServiceServing("notify"))
+
+        assert deployed_payments.island.built == []
+
+    def test_a_runtime_that_serves_no_service_opens_no_secret_under_test_overrides(
+        self, deployed_payments: DeployedPayments, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("LOOM__APP__ENTRY", "worker")
+
+        deployed_payments.load().compose(OverrideRuntime(CeleryRuntime(), ()))
 
         assert deployed_payments.island.built == []
 
