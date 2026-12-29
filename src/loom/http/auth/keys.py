@@ -139,13 +139,11 @@ class Key:
         Raises:
             ConfigError: When it is not a public key for verifying signatures,
                 fits none of *algorithms*, or is a weak RSA key.
+            PyJWKError: When it does not parse as a key.
         """
         setting = f"The published key {jwk.get('kid')!r}"
         operations = jwk.get("key_ops", ("verify",))
-        try:
-            parsed = load_pyjwt().PyJWK.from_dict(jwk).key
-        except Exception:  # noqa: BLE001
-            parsed = None
+        parsed = load_pyjwt().PyJWK.from_dict(jwk).key
         is_public = hasattr(parsed, "public_bytes")
         if not is_public or jwk.get("use", "sig") != "sig" or "verify" not in operations:
             raise ConfigError(f"{setting} is not a public key for verifying signatures.")

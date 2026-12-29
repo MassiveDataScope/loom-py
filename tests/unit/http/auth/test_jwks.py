@@ -15,6 +15,7 @@ from loom.http.auth._jwt import JwtAuthenticator
 from loom.http.auth.config import JwtAuthConfig
 from loom.http.auth.errors import AuthenticationUnavailable
 from loom.http.auth.keys import JwtAlgorithm
+from loom.http.event import HttpEvent
 from tests.unit.http.auth.doubles import Bearer, KeyMaterial
 from tests.unit.http.doubles import SignToken
 
@@ -116,13 +117,18 @@ class TestRotation:
         assert await keys.pick("old") is None
 
     async def test_withdrawing_the_last_key_is_not_an_outage(
-        self, keys: RemoteKeySet, provider: Provider, minutes_pass: MinutesPass
+        self,
+        keys: RemoteKeySet,
+        provider: Provider,
+        minutes_pass: MinutesPass,
+        caplog: pytest.LogCaptureFixture,
     ) -> None:
         await keys.pick("old")
         provider.publish()
         minutes_pass(5)
 
         assert await keys.pick("old") is None
+        assert HttpEvent.KEY_SET_UNUSABLE in caplog.messages
 
     async def test_a_clock_set_back_does_not_keep_a_withdrawn_key(
         self, keys: RemoteKeySet, provider: Provider, minutes_pass: MinutesPass
@@ -168,6 +174,16 @@ class TestOutage:
         with pytest.raises(AuthenticationUnavailable):
             await keys.pick("new")
 
+    async def test_a_clock_set_back_does_not_hide_the_outage(
+        self, keys: RemoteKeySet, provider: Provider, minutes_pass: MinutesPass
+    ) -> None:
+        await keys.pick("old")
+        provider.is_down = True
+        minutes_pass(-120)
+
+        with pytest.raises(AuthenticationUnavailable):
+            await keys.pick("old")
+
     async def test_the_provider_is_tried_again_after_the_cooldown(
         self, keys: RemoteKeySet, provider: Provider, minutes_pass: MinutesPass
     ) -> None:
@@ -206,6 +222,31 @@ class TestPublishedKeys:
 
         assert await keys.pick("old") is None
 
+    @pytest.mark.parametrize(
+        "malformed",
+        [
+            "text",
+            {"kty": "RSA"},
+            {**_OLD.public_jwk, "key_ops": None},
+            {**_OLD.public_jwk, "kid": []},
+        ],
+        ids=["not-an-object", "incomplete", "operations", "key-id"],
+    )
+    async def test_a_malformed_entry_does_not_hide_the_others(
+        self, malformed: Any, keys: RemoteKeySet, provider: Provider
+    ) -> None:
+        provider.publish(new=_NEW)
+        provider.keys.insert(0, malformed)
+
+        assert await keys.pick("new") is not None
+
+    async def test_two_keys_without_a_key_id_are_not_a_single_key(
+        self, keys: RemoteKeySet, provider: Provider
+    ) -> None:
+        provider.keys = [_OLD.public_jwk, _NEW.public_jwk]
+
+        assert await keys.pick(None) is None
+
     async def test_a_key_verifies_only_the_algorithm_it_is_published_for(
         self, provider: Provider
     ) -> None:
@@ -233,6 +274,7 @@ class TestSettings:
             ({"jwks_url": "https://"}, "must be an https URL"),
             ({"jwks_url": "https://user:key@idp.example.com"}, "without credentials"),
             ({"jwks_url": "https://idp.example.com:99999"}, "must be an https URL"),
+            ({"jwks_url": "https://idp.example.com:0"}, "must be an https URL"),
             ({"algorithms": ()}, "non-empty 'algorithms'"),
             ({"algorithms": (JwtAlgorithm.HS256,)}, "'HS256' needs 'secret', not 'jwks_url'"),
             ({"public_keys": {"k1": "pem"}}, "exactly one of"),
@@ -242,6 +284,7 @@ class TestSettings:
             "no-host",
             "credentials",
             "port",
+            "port-zero",
             "no-algorithms",
             "symmetric",
             "two-key-sources",

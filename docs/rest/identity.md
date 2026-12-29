@@ -274,8 +274,9 @@ app:
 - Each key verifies only the algorithm it is published for, and only if `algorithms` lists
   it. When no published key fits, every token answers `401` and
   `loom.http.key_set_unusable` is logged.
-- `audience` is compared with the token's `aud`. Cognito's access tokens carry `client_id`
-  and no `aud` by default, so have the provider add it.
+- `audience` is compared with the token's `aud`. Cognito's access tokens carry no `aud` by
+  default. Either its pre token generation trigger (event `V2_0` or later) adds one, which
+  must be the app client id, or the login asks for one with `resource`, the URL of the API.
 - The URL must be `https` and is always the configured one; a token cannot name another.
   Redirects are not followed.
 - The process needs network access to that URL. A Lambda behind an API Gateway authorizer

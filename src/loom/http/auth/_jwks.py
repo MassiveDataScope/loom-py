@@ -9,7 +9,6 @@ import time
 from collections.abc import Iterable, Mapping
 from typing import Any, Final
 
-from loom.core.config.errors import ConfigError
 from loom.core.errors.summary import ErrorSummary
 from loom.core.single_flight import SingleFlight
 from loom.http.auth.errors import AuthenticationUnavailable
@@ -73,7 +72,7 @@ class RemoteKeySet:
         if key is None or _seconds_since(self._tried_at) >= REFRESH_SECONDS:
             await self._reads.run(self._url, self._read)
             key = await self._current(key_id)
-        if key is None and self._read_at < self._tried_at:
+        if key is None and self._read_at != self._tried_at:
             raise AuthenticationUnavailable(f"the key set at {self._url} cannot be read")
         return key
 
@@ -98,12 +97,16 @@ class RemoteKeySet:
         self._read_at = tried_at
 
     def _usable(self, published: Iterable[Mapping[str, Any]]) -> KeySet:
-        """The published keys that verify with the configured algorithms; warns when none does."""
+        """The published keys that verify with the configured algorithms; warns when none does.
+
+        An entry that is unfit or malformed is skipped alone. Each key without a
+        ``kid`` keeps its own place, so two of them never pass for a single key.
+        """
         keys: dict[str, Key] = {}
-        for jwk in published:
+        for position, jwk in enumerate(published):
             try:
-                keys[jwk.get("kid", "")] = Key.from_jwk(jwk, self._algorithms)
-            except ConfigError as unfit:
+                keys[jwk.get("kid") or f"#{position}"] = Key.from_jwk(jwk, self._algorithms)
+            except Exception as unfit:  # noqa: BLE001
                 _logger.debug(HttpEvent.KEY_SKIPPED, extra=ErrorSummary.of(unfit).fields())
         if not keys:
             _logger.warning(HttpEvent.KEY_SET_UNUSABLE)
