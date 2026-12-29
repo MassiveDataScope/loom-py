@@ -27,11 +27,16 @@ class LoginRoute(StrEnum):
 
     LOGIN = "login"
     CALLBACK = "callback"
+    TOKEN = "token"  # noqa: S105
+    TIME = "time"
+    EXTEND = "extend"
+    LOGOUT = "logout"
 
     @property
     def method(self) -> str:
         """The HTTP method it answers."""
-        return "GET"
+        changes = {LoginRoute.TOKEN, LoginRoute.EXTEND, LoginRoute.LOGOUT}
+        return "POST" if self in changes else "GET"
 
     def under(self, path: str) -> str:
         """Its full path when the login hangs from *path*."""

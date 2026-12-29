@@ -7,49 +7,23 @@ from collections.abc import Callable
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from loom.http.event import HttpEvent
-from loom.http.fastapi._login import LoginRoutes
+from loom.http.fastapi._login import LoginInterface
 from loom.http.login import _authlib
 from loom.http.login._login import Attempt
 from loom.http.login._session import Session
 from loom.http.login.config import LoginConfig
 from loom.rest._selection import InterfaceCompilationError
+from tests.unit.http.login.journey import Journey
 from tests.unit.http.login.provider import ISSUER, FakeProvider
 
 _SESSION = {"__Host-session", "__Host-activity"}
 _REFUSED = "https://shop.example.com/?login=refused"
 _UNAVAILABLE = "https://shop.example.com/?login=unavailable"
-
-
-class Journey:
-    """One person signing in with *browser* at *provider*."""
-
-    def __init__(self, browser: TestClient, provider: FakeProvider) -> None:
-        self.browser = browser
-        self.provider = provider
-
-    def leave(self, **query: str) -> httpx.Response:
-        return self.browser.get("/auth/login", params=query)
-
-    def come_back(self, answer: dict[str, str]) -> httpx.Response:
-        return self.browser.get("/auth/callback", params=answer)
-
-    def sign_in(self, **query: str) -> httpx.Response:
-        return self.come_back(self.provider.sign_in(self.leave(**query).headers["location"]))
-
-    @property
-    def cookies(self) -> set[str]:
-        return set(self.browser.cookies.keys())
-
-
-@pytest.fixture
-def journey(browser: TestClient, provider: FakeProvider) -> Journey:
-    return Journey(browser, provider)
 
 
 class TestSignIn:
@@ -285,7 +259,7 @@ class TestMounting:
     def test_an_interface_on_the_same_route_is_refused(self, config: LoginConfig) -> None:
         app = FastAPI()
         app.add_api_route("/auth/login", lambda: None, methods=["GET"])
-        routes = LoginRoutes.from_config(config)
+        routes = LoginInterface.from_config(config)
 
         with pytest.raises(InterfaceCompilationError, match="reserved for the login"):
             routes.mount_on(app)
@@ -296,7 +270,7 @@ class TestMounting:
         del provider
         app = FastAPI()
         app.add_api_route("/{anything:path}", lambda: None, methods=["GET"])
-        LoginRoutes.from_config(config).mount_on(app)
+        LoginInterface.from_config(config).mount_on(app)
 
         with TestClient(app, base_url=config.origin, follow_redirects=False) as browser:
             assert browser.get("/auth/login").status_code == 303

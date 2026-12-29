@@ -426,11 +426,12 @@ class RestDeclaration:
         Raises:
             MissingExtraError: When the ``login`` extra is not installed.
             InterfaceCompilationError: When an interface declares one of the routes.
+            ConfigError: When CORS allows origins it does not name one by one.
         """
         if self.rest.login is None or not self.serves_login:
             return
         island = import_optional("loom.http.fastapi._login", extra="login")
-        island.LoginRoutes.from_config(self.rest.login).mount_on(app)
+        island.LoginInterface.from_config(self.rest.login, self.rest.cors).mount_on(app)
 
     def mount_request_stack(
         self,

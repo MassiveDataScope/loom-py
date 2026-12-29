@@ -42,6 +42,10 @@ app:
 |---|---|
 | `GET /auth/login` | Sends the person to the provider |
 | `GET /auth/callback` | Receives them back, checks the answer and opens the session |
+| `POST /auth/token` | `{"token", "seconds"}`: a new access token and how long it lasts |
+| `GET /auth/time` | `{"idle", "total"}`: the seconds the session has left |
+| `POST /auth/extend` | Counts a use of the session, and answers the same |
+| `POST /auth/logout` | Closes the session. `{"address"}`: where to send the person next |
 
 `/auth/login` takes two optional parameters:
 
@@ -58,6 +62,34 @@ When the login fails the person returns to the site, never to a page of JSON:
 
 Show a message there. Do not send the person back to `/auth/login` by yourself, or a
 failure becomes a loop.
+
+## Using the session
+
+```js
+const { token, seconds } = await (await fetch("/auth/token", { method: "POST" })).json();
+await fetch("/orders", { headers: { Authorization: `Bearer ${token}` } });
+```
+
+- Keep the token in the memory of the page, never in `localStorage`, and ask for another
+  before `seconds` run out. After a reload the page asks again: the cookies are still there.
+- Asking for a token does not count as a use of the session. Call `/auth/extend` when the
+  person does something, or the session ends after `expiry.idle`.
+- `401` means that there is no open session: send the person to
+  `/auth/login?prompt=login&back=<page>`. `503` means that the provider could not answer:
+  the session is kept, so try again.
+- To sign out, call `/auth/logout` and go to the `address` it answers. That page of the
+  provider removes its own cookie; without it the next login asks for no credentials.
+  Register `url` there as an allowed sign-out address. An access token already given keeps
+  working until it expires. `loom.http.logout_incomplete` is logged when the provider did not
+  confirm the end of the session.
+
+### Requests from other sites
+
+The three `POST` routes act with the cookies of the person, so they answer
+`403 csrf_rejected` unless the browser says that the request comes from `url` or from an
+origin in `app.rest.cors.allow_origins`. That list has to name each origin: with a login,
+`*` and `allow_origin_regex` stop the application at startup. The rest of the API needs no
+such check: a browser never sends a `Bearer` token on its own.
 
 ## Cookies
 

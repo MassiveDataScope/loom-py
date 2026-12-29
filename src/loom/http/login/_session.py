@@ -5,7 +5,10 @@ from __future__ import annotations
 import secrets
 from typing import Any, Self
 
+import msgspec
+
 from loom.core.model.struct import StrictStruct
+from loom.http.login.config import LoginExpiry
 
 
 class Activity(StrictStruct, frozen=True):
@@ -18,6 +21,18 @@ class Activity(StrictStruct, frozen=True):
 
     session: str
     used: int
+
+
+class Remaining(StrictStruct, frozen=True):
+    """The seconds a session has left.
+
+    Attributes:
+        idle: Until it ends for lack of use.
+        total: Until it ends in any case.
+    """
+
+    idle: int
+    total: int
 
 
 class Session(StrictStruct, frozen=True):
@@ -43,9 +58,24 @@ class Session(StrictStruct, frozen=True):
         """The activity of a session that was just opened."""
         return Activity(session=self.id, used=self.started)
 
+    def remaining(self, activity: Activity, expiry: LoginExpiry, *, now: int) -> Remaining | None:
+        """What is left of it after *activity*, or ``None`` when it has ended.
+
+        The activity of another session does not keep this one open.
+        """
+        left = Remaining(
+            idle=activity.used + expiry.idle - now, total=self.started + expiry.total - now
+        )
+        is_open = activity.session == self.id and min(left.idle, left.total) > 0
+        return left if is_open else None
+
+    def with_token(self, token: str) -> Self:
+        """The same session with the refresh *token* that replaces its own."""
+        return msgspec.structs.replace(self, token=token)
+
     def __rich_repr__(self) -> list[tuple[str, Any]]:
         """Everything but the refresh token; ``repr`` shows the same."""
         return [("id", self.id), ("started", self.started)]
 
 
-__all__ = ["Activity", "Session"]
+__all__ = ["Activity", "Remaining", "Session"]

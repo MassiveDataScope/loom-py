@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import base64
 import logging
-import time
+import time as clock
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from http import HTTPStatus
@@ -22,11 +22,16 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import RedirectResponse, Response
 from fastapi.routing import APIRoute
 
+from loom.http._asgi import HttpErrorResponse
+from loom.http._cors import CorsConfig
 from loom.http.auth.errors import AuthenticationUnavailable, InvalidCredentials
+from loom.http.errors import HttpErrorMapper
 from loom.http.event import HttpEvent
+from loom.http.fastapi._response import MsgspecJSONResponse
 from loom.http.login._authlib import AuthlibProvider
 from loom.http.login._login import Attempt, Login
-from loom.http.login._session import Activity, Session
+from loom.http.login._origins import Origins
+from loom.http.login._session import Activity, Remaining, Session
 from loom.http.login.config import LoginConfig, LoginRoute
 from loom.rest._selection import InterfaceCompilationError, RouteKey
 
@@ -116,17 +121,20 @@ class EncryptedCookie[T: msgspec.Struct]:
         )
 
 
-class LoginRoutes:
+class LoginInterface:
     """The login of *config*, served to browsers.
 
     Args:
         config: The login settings.
         login: Signs people in at the provider.
+        origins: The pages that may act on a session.
     """
 
-    def __init__(self, config: LoginConfig, login: Login) -> None:
+    def __init__(self, config: LoginConfig, login: Login, origins: Origins) -> None:
         self._config = config
         self._login = login
+        self._origins = origins
+        self._errors = HttpErrorMapper()
         secret, expiry = config.client.secret.reveal(), config.expiry
         self._attempt = EncryptedCookie.from_secret(
             secret, "login", Attempt, seconds=_ATTEMPT_SECONDS, same_site="lax"
@@ -139,9 +147,14 @@ class LoginRoutes:
         )
 
     @classmethod
-    def from_config(cls, config: LoginConfig) -> Self:
-        """The routes that sign people in at the provider *config* names."""
-        return cls(config, Login(AuthlibProvider(config)))
+    def from_config(cls, config: LoginConfig, cors: CorsConfig | None = None) -> Self:
+        """The login at the provider *config* names, for the origins *cors* lists too.
+
+        Raises:
+            ConfigError: When *cors* allows origins it does not name one by one.
+        """
+        origins = Origins(config.origin, cors)
+        return cls(config, Login(AuthlibProvider(config)), origins)
 
     def mount_on(self, app: FastAPI) -> None:
         """Register the routes ahead of every route already on *app*.
@@ -152,6 +165,10 @@ class LoginRoutes:
         answers: dict[LoginRoute, Callable[..., Awaitable[Response]]] = {
             LoginRoute.LOGIN: self.start,
             LoginRoute.CALLBACK: self.callback,
+            LoginRoute.TOKEN: self.token,
+            LoginRoute.TIME: self.time,
+            LoginRoute.EXTEND: self.extend,
+            LoginRoute.LOGOUT: self.logout,
         }
         taken = {
             RouteKey(method, route.path)
@@ -198,11 +215,85 @@ class LoginRoutes:
         self._attempt.clear(response)
         return response
 
+    async def token(self, request: Request) -> Response:
+        """Give the page a new access token; it does not count as a use of the session."""
+        self._require_own_page(request)
+        current = self._current(request)
+        if current is None:
+            return self._end()
+        session, _ = current
+        try:
+            grant = await self._login.token(session)
+        except InvalidCredentials:
+            return self._end()
+        except AuthenticationUnavailable:
+            _logger.warning(HttpEvent.LOGIN_UNAVAILABLE, exc_info=True)
+            raise
+        response = self._answer({"token": grant.access, "seconds": grant.seconds})
+        if grant.refresh is not None:
+            self._session.write(response, session.with_token(grant.refresh))
+        return response
+
+    async def time(self, request: Request) -> Response:
+        """Tell the page how long the session has left, without extending it."""
+        current = self._current(request)
+        return self._end() if current is None else self._answer(current[1])
+
+    async def extend(self, request: Request) -> Response:
+        """Count a use of the session and tell the page how long it has left."""
+        self._require_own_page(request)
+        current = self._current(request)
+        if current is None:
+            return self._end()
+        session, remaining = current
+        idle = self._config.expiry.idle
+        response = self._answer(Remaining(idle=idle, total=remaining.total))
+        self._activity.write(response, Activity(session=session.id, used=int(clock.time())))
+        return response
+
+    async def logout(self, request: Request) -> Response:
+        """Close the session and tell the page where to go to leave the provider too."""
+        self._require_own_page(request)
+        address = await self._login.logout(self._session.read(request))
+        response = self._answer({"address": address or self._config.origin})
+        self._forget(response)
+        return response
+
+    def _require_own_page(self, request: Request) -> None:
+        """Refuse a request another site makes with the cookies of the person."""
+        if not self._origins.allows(request.headers):
+            raise HttpErrorResponse(
+                HTTPStatus.FORBIDDEN, "csrf_rejected", "The request comes from another site."
+            ).to_exception(HTTPException)
+
+    def _current(self, request: Request) -> tuple[Session, Remaining] | None:
+        """The open session of *request* and what is left of it, or ``None`` when it has ended."""
+        session, activity = self._session.read(request), self._activity.read(request)
+        if session is None or activity is None:
+            return None
+        remaining = session.remaining(activity, self._config.expiry, now=int(clock.time()))
+        return None if remaining is None else (session, remaining)
+
+    def _end(self) -> Response:
+        """Answer that there is no open session and forget what is left of it."""
+        refusal = self._errors.response_for(InvalidCredentials("There is no open session."))
+        response = self._answer({"detail": refusal.detail()}, refusal.status)
+        self._forget(response)
+        return response
+
+    def _forget(self, response: Response) -> None:
+        self._session.clear(response)
+        self._activity.clear(response)
+
+    @staticmethod
+    def _answer(content: object, status: HTTPStatus = HTTPStatus.OK) -> Response:
+        return MsgspecJSONResponse(content, status, headers={"Cache-Control": "no-store"})
+
     async def _open_session(self, request: Request) -> Response:
         attempt = self._attempt.read(request)
         if attempt is None:
             raise InvalidCredentials()
-        session = await self._login.callback(attempt, request.query_params, now=int(time.time()))
+        session = await self._login.callback(attempt, request.query_params, now=int(clock.time()))
         response = self._redirect_to(attempt.page)
         self._session.write(response, session)
         self._activity.write(response, session.first_use)

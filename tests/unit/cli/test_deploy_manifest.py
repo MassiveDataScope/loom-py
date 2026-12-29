@@ -637,6 +637,10 @@ class TestDeployManifest:
         assert services["login"]["event"]["routes"] == [
             {"method": "GET", "path": "/auth/login", "public": True},
             {"method": "GET", "path": "/auth/callback", "public": True},
+            {"method": "POST", "path": "/auth/token", "public": True},
+            {"method": "GET", "path": "/auth/time", "public": True},
+            {"method": "POST", "path": "/auth/extend", "public": True},
+            {"method": "POST", "path": "/auth/logout", "public": True},
         ]
         assert services["login"]["secrets"] == ["/shop/jwt", "/shop/login"]
         assert services["public"] == self._expected()["services"]["public"]
