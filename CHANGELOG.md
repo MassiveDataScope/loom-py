@@ -1,5 +1,23 @@
 # Changelog
 
+## [12.5.0](https://github.com/MassiveDataScope/loom-py/compare/v12.4.0...v12.5.0) (2026-12-29)
+
+
+### Features
+
+* **auth:** Lambda services trust the claims API Gateway verified ([#1002](https://github.com/MassiveDataScope/loom-py/issues/1002)) ([53bac5f](https://github.com/MassiveDataScope/loom-py/commit/53bac5f0bb0f5fd17f723ec08805f87ba4a51239))
+* **auth:** people sign in from a browser through an OpenID provider ([#1010](https://github.com/MassiveDataScope/loom-py/issues/1010)) ([6f53a61](https://github.com/MassiveDataScope/loom-py/commit/6f53a619963ede99cffa3faabca0a22854296266))
+* **auth:** provider cognito accepts the access tokens of an app client ([#1013](https://github.com/MassiveDataScope/loom-py/issues/1013)) ([2f3182f](https://github.com/MassiveDataScope/loom-py/commit/2f3182f04e9d53143a54e77b62681c5c939e01da))
+* **auth:** the page gets tokens from its session and signs out ([#1011](https://github.com/MassiveDataScope/loom-py/issues/1011)) ([b90e90e](https://github.com/MassiveDataScope/loom-py/commit/b90e90e3c6e0d0c9ba62c6d612e9fb01dca88457))
+* **auth:** verify tokens with the keys an identity provider publishes ([#1008](https://github.com/MassiveDataScope/loom-py/issues/1008)) ([2cd6c1e](https://github.com/MassiveDataScope/loom-py/commit/2cd6c1eddc00974d1b5c65d469a468a7d9d49793))
+* **testing:** a test client can state who is calling ([#1004](https://github.com/MassiveDataScope/loom-py/issues/1004)) ([0213729](https://github.com/MassiveDataScope/loom-py/commit/0213729403cd5e400a1556524ff0bafa91c90347))
+* **testing:** ApiTestClient tests the API as deployed ([#1005](https://github.com/MassiveDataScope/loom-py/issues/1005)) ([379ae42](https://github.com/MassiveDataScope/loom-py/commit/379ae42b2d4a6f3b1d7061a5ae4d2237f635a334))
+
+
+### Bug Fixes
+
+* **testing:** a Lambda under test opens only the secrets of its service ([#1007](https://github.com/MassiveDataScope/loom-py/issues/1007)) ([2ba74a7](https://github.com/MassiveDataScope/loom-py/commit/2ba74a7fcf2d99810f96603e5926d0055f40c5ca))
+
 ## [12.4.0](https://github.com/MassiveDataScope/loom-py/compare/v12.3.0...v12.4.0) (2026-12-28)
 
 
