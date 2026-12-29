@@ -29,16 +29,17 @@ app:
   `https://shop.example.com/auth/callback`. The cookies are encrypted with keys derived from
   the secret, so changing it signs everyone out.
 - `url` is the address people open, and the one that must route `path` to loom. It is
-  `https`; only `localhost` may be `http`. Write it as a browser does: in lower case and
+  `https`; only `localhost` may be `http`, and Safari drops the cookies there: use another
+  browser or a local certificate. Write it as a browser does: in lower case and
   without the default port.
 - `scopes` must make the provider give a refresh token: Auth0, Okta and Entra ask for
   `offline_access`; Cognito gives one without it. Without a refresh token the login ends as
   `unavailable`.
 - `expiry` ends a session after `idle` seconds without use, and after `total` in any case.
   Make the refresh token of the client last as long as `total`.
-- If the client rotates refresh tokens, give the old one a grace period (Auth0 calls it
-  overlap, Cognito grace period). Two tabs that renew at once send the same token, and
-  without that period the second one ends the session.
+- Leave the rotation of refresh tokens off in the client, as Cognito does by default. If it
+  has to be on, the page must ask for one token at a time; see
+  [Using the session](#using-the-session).
 
 ## Routes
 
@@ -76,6 +77,10 @@ await fetch("/orders", { headers: { Authorization: `Bearer ${token}` } });
 
 - Keep the token in the memory of the page, never in `localStorage`, and ask for another
   before `seconds` run out. After a reload the page asks again: the cookies are still there.
+- With a client that rotates refresh tokens, two tabs that ask at once send the same one, and
+  the session may end. A grace period at the provider does not prevent it in Cognito. Let
+  the browser queue them:
+  `navigator.locks.request("login", () => fetch("/auth/token", { method: "POST" }))`.
 - Asking for a token does not count as a use of the session. Call `/auth/extend` when the
   person does something, or the session ends after `expiry.idle`.
 - `401` means that there is no open session: send the person to
