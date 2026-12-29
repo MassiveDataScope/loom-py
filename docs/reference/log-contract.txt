@@ -153,10 +153,14 @@ event loom.http.authentication_unavailable
 event loom.http.authorization_denied
 event loom.http.http_error_misdeclared
 event loom.http.http_error_served
+event loom.http.key_set_unreadable
+event loom.http.key_set_unusable
+event loom.http.key_skipped
 event loom.http.request_unhandled
 event loom.http.sql_endpoint_failed
 event loom.http.sql_endpoint_mounted
 event loom.http.sql_endpoint_unhandled
+event loom.http.token_claim_refused
 event loom.http.token_invalid
 event loom.http.token_issued
 event loom.http.token_key_unknown
