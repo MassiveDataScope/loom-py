@@ -64,20 +64,28 @@ class HttpTrigger(
     tag="http",
     tag_field="source",
 ):
-    """API Gateway requests to the ``interfaces`` listed.
+    """API Gateway requests to the ``interfaces`` listed, to the login, or to both.
 
+    ``login`` serves the routes of ``app.rest.login``, which only one service may do.
     ``auth`` has the ``app.rest.auth`` schema and replaces it for the service.
     ``exposure`` only tells the deployment whether the service is meant to be
     reached from the internet: every route and its authentication stay as declared.
     """
 
-    interfaces: Annotated[tuple[str, ...], msgspec.Meta(min_length=1)]
+    interfaces: tuple[str, ...] = ()
+    login: bool = False
     auth: RedactedMap | None = None
     exposure: Exposure = Exposure.PRIVATE
 
-    def served(self, _where: str, _ctx: ConfigContext | None = None) -> list[str]:
-        """The interfaces that only this trigger of the deployment may serve."""
-        return [repr(interface) for interface in self.interfaces]
+    def served(self, where: str, _ctx: ConfigContext | None = None) -> list[str]:
+        """The interfaces and the login that only this trigger of the deployment may serve.
+
+        Raises:
+            ConfigError: When it serves nothing.
+        """
+        if not self.interfaces and not self.login:
+            raise ConfigError(f"{where} must list 'interfaces', set 'login: true', or both")
+        return [*map(repr, self.interfaces), *(["the login"] if self.login else [])]
 
 
 class QueueMapping(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fields=True):

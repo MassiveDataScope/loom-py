@@ -84,6 +84,9 @@ sqs:
   default) or `internet`: from where the service is meant to be reached. It only
   tells the deployment; every route and its authentication stay as declared. It
   is not the `public` of a route, which means served without credentials.
+- `services.<name>.trigger.login: true`, on an `http` trigger, makes this service
+  the one that serves the [browser login](../rest/login.md); its routes are listed
+  as `public`. An `http` trigger lists `interfaces`, sets `login`, or both.
 - `services.<name>.stores` lists the keys of `stores` the service opens, and the
   deployment gives it access to them; none when omitted. The sections of the
   others are never resolved, and a use case or job that uses one fails with

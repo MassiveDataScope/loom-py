@@ -37,6 +37,7 @@ from loom.core.stores.catalog import (
     StoreSpec,
 )
 from loom.core.stores.database import SchemaConfig, SchemaGroups, SchemaRoles, SchemaUser
+from loom.http.login.config import DEFAULT_PATH, LoginRoute
 from loom.jobs.aws.queue import QueueConfig
 from loom.rest._selection import UncomposableDeclaration
 from loom.serverless.aws.lambda_.interfaces import HttpService
@@ -479,7 +480,8 @@ class _ManifestBuilder:
         """Publish the exposure, routes and masked authentication the HTTP service declares.
 
         Each route says whether it is ``public``, as its declaration does, so a
-        gateway authorizer can skip it.
+        gateway authorizer can skip it. The login routes are public: their
+        caller has no token yet.
         """
         served = HttpService.from_config(self._project.config, name, self._declared)
         published = self._routes.select_routes(served.select).published_routes
@@ -493,9 +495,21 @@ class _ManifestBuilder:
                     "public": keyed.route.public,
                 }
                 for keyed in routes
-            ],
+            ]
+            + self._login_routes(trigger),
             "auth": dump_config(served.written_auth(self._project.config)),
         }
+
+    def _login_routes(self, trigger: HttpTrigger) -> list[dict[str, Any]]:
+        """The login routes *trigger* serves, from ``app.rest.login`` as written."""
+        if not trigger.login:
+            return []
+        written = self._project.config.raw(f"{ConfigSection.APP_REST}.login")
+        path = written.get("path", DEFAULT_PATH)
+        return [
+            {"method": route.method, "path": route.under(path), "public": True}
+            for route in LoginRoute
+        ]
 
     def _references(self, name: str) -> dict[SecretOrigin, tuple[str, ...]]:
         """The Secrets Manager secrets, SSM parameters and S3 objects service *name* opens.

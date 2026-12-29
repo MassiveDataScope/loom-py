@@ -37,6 +37,7 @@ from loom.core.logger import LogRuntime
 from loom.core.observability.config import PrometheusObservabilityConfig
 from loom.core.observability.observability import Observability
 from loom.core.observability.prometheus_loader import prometheus_island
+from loom.core.plugins.optional import import_optional
 from loom.core.stores import (
     SERVER_PROFILE,
     PoolMetricsSink,
@@ -55,6 +56,7 @@ from loom.http.fastapi._error_handlers import register_error_handlers
 from loom.http.fastapi._health import HEALTH_PATH, HealthEndpoint
 from loom.http.fastapi._rest.router import FastAPIRouter
 from loom.http.fastapi._sql.exposure import SqlExposure
+from loom.http.login.config import LoginConfig
 from loom.http.middleware import RequestMiddleware
 from loom.rest import _discovery
 from loom.rest._compiler import CompiledRoute, RestInterfaceCompiler
@@ -87,7 +89,8 @@ class RestConfig(_discovery.RawRestRouteConfig, kw_only=True, forbid_unknown_fie
     that authenticates; both do by default. ``custom_routes`` lists the
     paths of the routes the application adds beside loom's, which loom does
     not lock: a deployed application that authenticates refuses to start with
-    one that is missing.
+    one that is missing. ``login`` signs people in from a browser; without it no
+    login route is mounted.
     """
 
     title: str = "Loom API"
@@ -100,6 +103,7 @@ class RestConfig(_discovery.RawRestRouteConfig, kw_only=True, forbid_unknown_fie
     max_body_bytes: int = DEFAULT_MAX_BODY_BYTES
     auth: RestAuthConfig = msgspec.field(default_factory=RestAuthConfig)
     cors: CorsConfig | None = None
+    login: LoginConfig | None = None
     middleware: tuple[str, ...] = ()
     custom_routes: tuple[str, ...] = ()
     defaults: RestApiDefaults = msgspec.field(default_factory=RestApiDefaults)
@@ -333,6 +337,7 @@ class RestDeclaration:
     sql_config: SqlConfig | None
     middleware: tuple[type[RequestMiddleware], ...] = ()
     auth_section: str | None = dataclasses.field(default=None, kw_only=True)
+    serves_login: bool = dataclasses.field(default=True, kw_only=True)
     _resolved: tuple[ResolvedAuth, SqlExposure | None] | None = dataclasses.field(
         default=None, init=False, repr=False
     )
@@ -415,6 +420,18 @@ class RestDeclaration:
 
         A2AExposure(host, config, ai.plans, self.auth, observability).mount_on(app)
 
+    def mount_login(self, app: FastAPI) -> None:
+        """Mount the login routes when ``app.rest.login`` is set and this application serves them.
+
+        Raises:
+            MissingExtraError: When the ``login`` extra is not installed.
+            InterfaceCompilationError: When an interface declares one of the routes.
+        """
+        if self.rest.login is None or not self.serves_login:
+            return
+        island = import_optional("loom.http.fastapi._login", extra="login")
+        island.LoginRoutes.from_config(self.rest.login).mount_on(app)
+
     def mount_request_stack(
         self,
         app: Starlette,
@@ -454,6 +471,7 @@ class RestDeclaration:
         metrics_registry: CollectorRegistry | None = None,
         auth_section: str | None = None,
         select_interfaces: _discovery.InterfaceSelector | None = None,
+        serves_login: bool = True,
     ) -> tuple[Recipe, RestDeclaration]:
         """Validate ``app.rest``, read every declared route and select the served ones.
 
@@ -468,6 +486,7 @@ class RestDeclaration:
             auth_section: Dot-path of a section with the ``app.rest.auth``
                 schema that replaces it.
             select_interfaces: Narrows the served interfaces; every one when ``None``.
+            serves_login: Whether this application mounts the login ``app.rest.login`` sets.
 
         Raises:
             ConfigError: When the REST, authentication or SQL configuration cannot be decoded.
@@ -494,6 +513,7 @@ class RestDeclaration:
             rest=rest_cfg,
             auth_config=auth_cfg,
             auth_section=auth_section,
+            serves_login=serves_login,
             checks=project.check_run,
             metrics=metrics,
             routes=routes.select_routes(select_interfaces),
@@ -610,6 +630,7 @@ class FastAPIRuntime:
         if declared.sql is not None:
             declared.sql.mount_on(app, application.sql.service, application.observability)
         declared.mount_agents(app, application.ai, application.observability)
+        declared.mount_login(app)
         setattr(
             app.state,
             INTROSPECTION_STATE_ATTR,

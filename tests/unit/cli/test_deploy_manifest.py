@@ -616,6 +616,31 @@ class TestDeployManifest:
             "event": {**expected["event"], "exposure": "internet"},
         }
 
+    def test_the_login_routes_are_published_as_public(self, project: Project) -> None:
+        path = project(
+            SetKey(
+                "app.rest.login",
+                {
+                    "issuer": "https://idp.example.com",
+                    "client": {"id": "shop-web", "secret": "${secrets:login}"},
+                    "url": "https://shop.example.com",
+                },
+            ),
+            SetKey("secrets.login", {"secretsmanager": "/shop/login"}),
+            SetKey("services.login", _trigger("http", ["login", "jwt"], login=True)),
+        )
+
+        result = self._manifest(path)
+
+        assert result.exit_code == 0, result.stderr
+        services = json.loads(result.stdout)["services"]
+        assert services["login"]["event"]["routes"] == [
+            {"method": "GET", "path": "/auth/login", "public": True},
+            {"method": "GET", "path": "/auth/callback", "public": True},
+        ]
+        assert services["login"]["secrets"] == ["/shop/jwt", "/shop/login"]
+        assert services["public"] == self._expected()["services"]["public"]
+
     def test_the_manifest_names_the_table_and_the_bucket_of_each_store(
         self, project: Project
     ) -> None:

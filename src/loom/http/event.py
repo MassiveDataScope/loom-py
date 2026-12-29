@@ -20,6 +20,8 @@ class HttpEvent(LogEvent):
     KEY_SET_UNREADABLE = "loom.http.key_set_unreadable"
     KEY_SET_UNUSABLE = "loom.http.key_set_unusable"
     KEY_SKIPPED = "loom.http.key_skipped"
+    LOGIN_REFUSED = "loom.http.login_refused"
+    LOGIN_UNAVAILABLE = "loom.http.login_unavailable"
     AUTHENTICATION_UNAVAILABLE = "loom.http.authentication_unavailable"
     AUTHENTICATION_REFUSED = "loom.http.authentication_refused"
     AUTHORIZATION_DENIED = "loom.http.authorization_denied"
