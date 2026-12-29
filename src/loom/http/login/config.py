@@ -27,11 +27,16 @@ class LoginRoute(StrEnum):
 
     LOGIN = "login"
     CALLBACK = "callback"
+    TOKEN = "token"  # noqa: S105
+    TIME = "time"
+    EXTEND = "extend"
+    LOGOUT = "logout"
 
     @property
     def method(self) -> str:
         """The HTTP method it answers."""
-        return "GET"
+        changes = {LoginRoute.TOKEN, LoginRoute.EXTEND, LoginRoute.LOGOUT}
+        return "POST" if self in changes else "GET"
 
     def under(self, path: str) -> str:
         """Its full path when the login hangs from *path*."""
@@ -78,7 +83,7 @@ class LoginConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fi
 
     Raises:
         ConfigError: When an address is not https (``localhost`` may be http),
-            ``url`` has a path, ``path`` is not a plain path, ``client.id`` is
+            ``url`` is not written as a browser does, ``path`` is not a plain path, ``client.id`` is
             blank, ``scopes`` lacks ``openid``, or the idle time is over the total.
 
     Example YAML::
@@ -99,13 +104,16 @@ class LoginConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fi
     expiry: LoginExpiry = LoginExpiry()
 
     def __post_init__(self) -> None:
-        if not _is_safe_address(self.issuer) or any(urlsplit(self.issuer)[3:]):
+        if _origin_of(self.issuer) is None or any(urlsplit(self.issuer)[3:]):
             raise ConfigError(
                 "login.issuer must be an https URL without query or fragment; "
                 "only localhost may be http"
             )
-        if not _is_safe_address(self.origin) or any(urlsplit(self.origin)[2:]):
-            raise ConfigError("login.url must be an https origin, such as https://shop.example.com")
+        if _origin_of(self.origin) != self.origin:
+            raise ConfigError(
+                "login.url must be an https origin in lower case, without path or default port, "
+                "such as https://shop.example.com"
+            )
         if not self.path.startswith("/") or self.path.endswith("/") or set(self.path) & set("{}?#"):
             raise ConfigError("login.path must be a plain path, such as /auth")
         if not self.client.id.strip():
@@ -130,25 +138,24 @@ class LoginConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fi
         if "\\" in back or not back.isprintable():
             return None
         try:
-            page = urlsplit(urljoin(f"{self.origin}/", back))
-            home = urlsplit(self.origin)
-            is_inside = (page.scheme, page.hostname, page.port) == (
-                home.scheme,
-                home.hostname,
-                home.port,
-            )
+            page = urljoin(f"{self.origin}/", back)
         except ValueError:
             return None
-        return page.geturl() if is_inside and "@" not in page.netloc else None
+        return page if _origin_of(page) == self.origin else None
 
 
-def _is_safe_address(url: str) -> bool:
+def _origin_of(url: str) -> str | None:
+    """The origin of *url* as a browser writes it (RFC 6454 §6.1), or ``None`` if it is unsafe.
+
+    An unsafe address is not https (``localhost`` may be http), carries
+    credentials or is malformed.
+    """
     try:
         parts = urlsplit(url)
         host, port = parts.hostname, parts.port
     except ValueError:
-        return False
-    is_plain = bool(host) and port != 0 and "@" not in parts.netloc
-    return is_plain and (
-        parts.scheme == "https" or (parts.scheme == "http" and host in _LOCAL_HOSTS)
-    )
+        return None
+    default_port = {"https": 443, "http": 80 if host in _LOCAL_HOSTS else None}.get(parts.scheme)
+    if not host or default_port is None or port == 0 or "@" in parts.netloc:
+        return None
+    return f"{parts.scheme}://{parts.netloc.lower().removesuffix(f':{default_port}')}"

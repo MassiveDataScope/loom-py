@@ -12,9 +12,11 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from loom.core.model.redaction import Dsn, Secret
-from loom.http.fastapi._login import LoginRoutes
+from loom.http.fastapi._error_handlers import register_error_handlers
+from loom.http.fastapi._login import LoginInterface
 from loom.http.login._authlib import _OpenIdClient
 from loom.http.login.config import LoginClient, LoginConfig
+from tests.unit.http.login.journey import Journey
 from tests.unit.http.login.provider import CLIENT, ISSUER, FakeProvider
 
 
@@ -41,6 +43,12 @@ def browser(config: LoginConfig, provider: FakeProvider) -> Iterator[TestClient]
     """A browser on the web application, which stops at each redirect."""
     del provider
     app = FastAPI()
-    LoginRoutes.from_config(config).mount_on(app)
+    register_error_handlers(app)
+    LoginInterface.from_config(config).mount_on(app)
     with TestClient(app, base_url=config.origin, follow_redirects=False) as browser:
         yield browser
+
+
+@pytest.fixture
+def journey(browser: TestClient, provider: FakeProvider) -> Journey:
+    return Journey(browser, provider)

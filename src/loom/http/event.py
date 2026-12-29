@@ -22,6 +22,7 @@ class HttpEvent(LogEvent):
     KEY_SKIPPED = "loom.http.key_skipped"
     LOGIN_REFUSED = "loom.http.login_refused"
     LOGIN_UNAVAILABLE = "loom.http.login_unavailable"
+    LOGOUT_INCOMPLETE = "loom.http.logout_incomplete"
     AUTHENTICATION_UNAVAILABLE = "loom.http.authentication_unavailable"
     AUTHENTICATION_REFUSED = "loom.http.authentication_refused"
     AUTHORIZATION_DENIED = "loom.http.authorization_denied"

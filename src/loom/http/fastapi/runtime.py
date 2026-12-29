@@ -56,6 +56,7 @@ from loom.http.fastapi._error_handlers import register_error_handlers
 from loom.http.fastapi._health import HEALTH_PATH, HealthEndpoint
 from loom.http.fastapi._rest.router import FastAPIRouter
 from loom.http.fastapi._sql.exposure import SqlExposure
+from loom.http.login._origins import Origins
 from loom.http.login.config import LoginConfig
 from loom.http.middleware import RequestMiddleware
 from loom.rest import _discovery
@@ -107,6 +108,11 @@ class RestConfig(_discovery.RawRestRouteConfig, kw_only=True, forbid_unknown_fie
     middleware: tuple[str, ...] = ()
     custom_routes: tuple[str, ...] = ()
     defaults: RestApiDefaults = msgspec.field(default_factory=RestApiDefaults)
+
+    def __post_init__(self) -> None:
+        """Refuse a login whose session a pattern of origins could use."""
+        if self.login is not None:
+            Origins(self.login.origin, self.cors)
 
     @classmethod
     def from_context(cls, ctx: ConfigContext) -> RestConfig:
@@ -430,7 +436,7 @@ class RestDeclaration:
         if self.rest.login is None or not self.serves_login:
             return
         island = import_optional("loom.http.fastapi._login", extra="login")
-        island.LoginRoutes.from_config(self.rest.login).mount_on(app)
+        island.LoginInterface.from_config(self.rest.login, self.rest.cors).mount_on(app)
 
     def mount_request_stack(
         self,

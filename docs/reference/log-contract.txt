@@ -158,6 +158,7 @@ event loom.http.key_set_unusable
 event loom.http.key_skipped
 event loom.http.login_refused
 event loom.http.login_unavailable
+event loom.http.logout_incomplete
 event loom.http.request_unhandled
 event loom.http.sql_endpoint_failed
 event loom.http.sql_endpoint_mounted
