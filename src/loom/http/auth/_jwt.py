@@ -68,9 +68,7 @@ class JwtAuthenticator:
     def __init__(self, config: JwtAuthConfig, *, codec: ModuleType | None = None) -> None:
         self._config = config
         self._jwt = codec or load_pyjwt()
-        self._claims = IdentityClaims(
-            MECHANISM_NAME, config.subject_claim, config.roles_claim, config.required_claims
-        )
+        self._claims = IdentityClaims(MECHANISM_NAME, config)
         self._keys = config.keyring()
         self._accepted_types = frozenset(_media_type(kind) for kind in config.accepted_types)
         self._reads_header = bool(self._accepted_types) or not isinstance(self._keys, FixedKey)
