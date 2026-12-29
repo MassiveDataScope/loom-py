@@ -288,6 +288,32 @@ of its ID and access tokens at the same URL and tells the tokens apart with `tok
 without the rule, the ID token opens the API too. It is available in `jwt` with any key
 source and in `api_gateway`.
 
+### With Amazon Cognito
+
+`provider: cognito` settles what every Cognito pool has in common, so only your own values
+are left to write:
+
+```yaml
+app:
+  rest:
+    auth:
+      jwt:
+        provider: cognito
+        issuer: https://cognito-idp.eu-west-1.amazonaws.com/eu-west-1_shop
+        client: shop-web
+        roles_claim: role
+```
+
+- The keys are read from the pool, with the algorithm it signs with. `jwks_url`,
+  `algorithms` and any other key are refused beside it.
+- Only an access token of `client` is accepted: `client_id` has to match and `token_use` has
+  to be `access`. An ID token answers `401`.
+- `audience` is not needed, because Cognito leaves `aud` out of its access tokens by
+  default. When it is set, `aud` is compared too.
+
+`api_gateway` takes the same `provider` and `client`. Any other provider is configured as
+in the sections above.
+
 ### Behind an API Gateway JWT authorizer
 
 A Lambda service can leave the signature to the JWT authorizer of its API Gateway HTTP
@@ -312,11 +338,11 @@ does. It never reads the `Authorization` header.
   authorizer to every route the application does not declare `public`.
 - `issuer` and `audience` are required and compared again with `iss` and `aud`. The `aud`
   claim holds that one value. API Gateway also accepts a token with `client_id` and no
-  `aud`, as Cognito's access tokens are by default; here it answers 401, so have the
-  provider add `aud` to the access token.
-- The authorizer lets an ID token of the same client through. Refuse it with
-  `required_claims` (`{token_use: access}` in Cognito), or require a scope of your own on
-  every private route.
+  `aud`, as Cognito's access tokens are by default: configure those with `provider: cognito`
+  and `client` instead of `audience`.
+- The authorizer lets an ID token of the same client through. `provider: cognito` refuses
+  it; with another provider use `required_claims`, or require a scope of your own on every
+  private route.
 - API Gateway passes every claim as text. A list of roles arrives as the single text
   `[a b]`, which matches no role: put one role in `roles_claim`, as a plain string. Numbers
   and booleans become attributes too, so compare with `"true"` instead of testing truth.
@@ -352,7 +378,7 @@ only where developers need it:
 
 | Rule | Where it applies | Why |
 |---|---|---|
-| `audience` declared (`loom.rest.E002`) | deployed environments | without it a token minted for another service on the same identity provider is accepted |
+| `audience`, or `client` with a `provider`, declared (`loom.rest.E002`) | deployed environments | without it a token minted for another service on the same identity provider is accepted |
 | `issuer` declared (`loom.rest.E003`) | deployed environments | without it a token from any issuer holding the key is accepted |
 | One mechanism selected per `auth` section (`loom.rest.E004`) | deployed environments; the configuration decode refuses it always | two of `jwt`, `api_gateway` and `custom: true` leave unclear which mechanism verifies callers |
 | `leeway_seconds` at most 300 | always | a larger leeway silently extends every token's lifetime |

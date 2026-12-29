@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import Any, ClassVar, Final
 from urllib.parse import urlsplit
 
@@ -157,7 +158,64 @@ class _PublishedKeys:
         return parts.scheme == "https" and has_host and "@" not in parts.netloc
 
 
-class JwtAuthConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fields=True):
+class TokenProvider(StrEnum):
+    """An identity provider whose access tokens loom knows how to recognise."""
+
+    COGNITO = "cognito"
+
+    @property
+    def algorithms(self) -> tuple[JwtAlgorithm, ...]:
+        """What it signs its tokens with."""
+        return (JwtAlgorithm.RS256,)
+
+    def jwks_url(self, issuer: str) -> str:
+        """Where the pool named *issuer* publishes its keys."""
+        return f"{issuer}/.well-known/jwks.json"
+
+    def access_claims(self, client: str) -> dict[str, str]:
+        """What marks an access token of *client*, which carries no ``aud`` by default."""
+        return {"token_use": "access", "client_id": client}
+
+
+class _TokenRules(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fields=True):
+    """Whose tokens a service accepts and what it reads in them, whoever verifies them."""
+
+    provider: TokenProvider | None = None
+    client: str | None = None
+    audience: str | None = None
+    required_claims: dict[str, str] = {}
+    subject_claim: str = DEFAULT_SUBJECT_CLAIM
+    roles_claim: str | None = None
+
+    @property
+    def expected_claims(self) -> dict[str, str]:
+        """The claims a token must carry with exactly this text."""
+        if self.provider is None or self.client is None:
+            return self.required_claims
+        return {**self.required_claims, **self.provider.access_claims(self.client)}
+
+    @property
+    def names_recipient(self) -> bool:
+        """Whether a token minted for another application is refused."""
+        return self.audience is not None or self.client is not None
+
+    def _validate_rules(self, owner: str, issuer: str | None) -> None:
+        _require_not_blank(
+            owner,
+            required_claims=self.required_claims,
+            subject_claim=self.subject_claim,
+            roles_claim=self.roles_claim,
+            audience=self.audience,
+            client=self.client,
+            issuer=issuer,
+        )
+        if (self.provider is None) != (self.client is None):
+            raise ConfigError(f"{owner} 'provider' and 'client' must be set together.")
+        if any(self.expected_claims[name] != text for name, text in self.required_claims.items()):
+            raise ConfigError(f"{owner} 'required_claims' contradicts what 'provider' requires.")
+
+
+class JwtAuthConfig(_TokenRules, frozen=True, kw_only=True, forbid_unknown_fields=True):
     """Validated settings of the built-in JWT verifier.
 
     Binds from the ``app.rest.auth.jwt`` config section.  Validation runs on
@@ -165,6 +223,10 @@ class JwtAuthConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_
     its key.
 
     Attributes:
+        provider: The identity provider that signs the tokens, such as
+            ``cognito``. It settles the keys, the algorithm and the claims
+            that mark an access token, from ``issuer`` and ``client``.
+        client: The app client whose access tokens are accepted, with ``provider``.
         secret: The shared secret for symmetric algorithms (HS*), resolved by
             a placeholder such as ``${secrets:<name>}``. A
             :class:`~loom.core.model.redaction.Secret`, so no repr, log or dump
@@ -181,7 +243,7 @@ class JwtAuthConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_
             text entries. Refused with :class:`JwtPublicKey` entries, which name
             their own.  The ``none`` algorithm is always forbidden.
         audience: Expected ``aud`` claim.  Validated when set; a deployed API
-            must set it (deploy check ``loom.rest.E002``).
+            must set it or ``client`` (deploy check ``loom.rest.E002``).
         issuer: Expected ``iss`` claim.  Validated when set; a deployed API
             must set it (deploy check ``loom.rest.E003``).
         leeway_seconds: Clock-skew tolerance applied to time-based claims, at
@@ -221,17 +283,15 @@ class JwtAuthConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_
     public_keys: dict[str, str | JwtPublicKey] = {}
     jwks_url: str | None = None
     algorithms: tuple[JwtAlgorithm, ...] = ()
-    audience: str | None = None
     issuer: str | None = None
     leeway_seconds: int = 0
     accepted_types: tuple[str, ...] = ()
-    required_claims: dict[str, str] = {}
-    subject_claim: str = DEFAULT_SUBJECT_CLAIM
-    roles_claim: str | None = None
 
     def __repr__(self) -> str:
         return (
-            f"JwtAuthConfig(secret={self.secret!r},"
+            f"JwtAuthConfig(provider={self.provider!r},"
+            f" client={self.client!r},"
+            f" secret={self.secret!r},"
             f" public_keys={sorted(self.public_keys)!r},"
             f" jwks_url={self.jwks_url!r},"
             f" algorithms={self.algorithms!r},"
@@ -290,9 +350,15 @@ class JwtAuthConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_
         """The configured key, as the object that knows how to check and load it."""
         if self.secret is not None:
             return _SharedSecret(self.secret)
+        if self.provider is not None and self.issuer is not None:
+            return _PublishedKeys(self.provider.jwks_url(self.issuer))
         if self.jwks_url is not None:
             return _PublishedKeys(self.jwks_url)
         return _PublicKeys(self.public_keys)
+
+    @property
+    def _signing_algorithms(self) -> tuple[JwtAlgorithm, ...]:
+        return self.algorithms if self.provider is None else self.provider.algorithms
 
     def __post_init__(self) -> None:
         self._validate_keys()
@@ -300,25 +366,21 @@ class JwtAuthConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_
             raise ConfigError(f"JWT auth 'leeway_seconds' must be in 0..{MAX_LEEWAY_SECONDS}.")
         if any(not kind.strip() for kind in self.accepted_types):
             raise ConfigError("JWT auth 'accepted_types' entries must not be blank.")
-        _require_not_blank(
-            "JWT auth",
-            required_claims=self.required_claims,
-            subject_claim=self.subject_claim,
-            roles_claim=self.roles_claim,
-            audience=self.audience,
-            issuer=self.issuer,
-        )
+        self._validate_rules("JWT auth", self.issuer)
 
     def _validate_keys(self) -> None:
         """One key source and supported algorithms, each fit for that key."""
-        sources = (self.secret is not None, bool(self.public_keys), self.jwks_url is not None)
-        if sources.count(True) != 1:
+        sources = (self.secret, self.public_keys or None, self.jwks_url, self.provider)
+        if sum(source is not None for source in sources) != 1:
             raise ConfigError(
-                "JWT auth requires exactly one of 'secret', 'public_keys' or 'jwks_url'."
+                "JWT auth requires exactly one of 'secret', 'public_keys', 'jwks_url' "
+                "or 'provider'."
             )
+        if self.provider is not None and (self.algorithms or self.issuer is None):
+            raise ConfigError("JWT auth 'provider' requires 'issuer' and settles 'algorithms'.")
         for algorithm in self.algorithms:
             JwtAlgorithm.from_setting(algorithm, setting="JWT auth 'algorithms' entry")
-        self._key_source.check(self.algorithms)
+        self._key_source.check(self._signing_algorithms)
 
     def keyring(self) -> Keyring:
         """Load the keys a verifier checks tokens with, once, when it is built.
@@ -329,7 +391,7 @@ class JwtAuthConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_
             ConfigError: When a key cannot be parsed or is shorter than its
                 algorithm's hash.
         """
-        return self._key_source.load(self.algorithms)
+        return self._key_source.load(self._signing_algorithms)
 
 
 class JwtIssuerConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fields=True):
@@ -443,15 +505,19 @@ class JwtIssuerConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknow
             raise ConfigError(f"JWT issuer 'ttl_seconds' must be in 1..{MAX_ISSUER_TTL_SECONDS}.")
 
 
-class ApiGatewayAuthConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fields=True):
+class ApiGatewayAuthConfig(_TokenRules, frozen=True, kw_only=True, forbid_unknown_fields=True):
     """Settings of a service whose tokens an API Gateway JWT authorizer verifies.
 
     Binds from the ``app.rest.auth.api_gateway`` config section. Only the
     Lambda runtime serves it.
 
     Attributes:
+        provider: The identity provider that signs the tokens, such as
+            ``cognito``, which settles the claims that mark an access token.
+        client: The app client whose access tokens are accepted, with ``provider``.
         issuer: The ``iss`` the authorizer accepts, compared again here.
-        audience: The ``aud`` the authorizer accepts, compared again here.
+        audience: The ``aud`` the authorizer accepts, compared again here when
+            set. Required without ``client``.
         required_claims: Claims the token must carry with exactly this text,
             as in :class:`JwtAuthConfig`.
         subject_claim: Name of the claim that becomes the identity's subject.
@@ -460,7 +526,8 @@ class ApiGatewayAuthConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_u
             passes every claim as text, so it holds one role, never a list.
 
     Raises:
-        ConfigError: If a setting is blank.
+        ConfigError: If a setting is blank, or neither ``audience`` nor
+            ``client`` is set.
 
     Example YAML::
 
@@ -475,20 +542,11 @@ class ApiGatewayAuthConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_u
     """
 
     issuer: str
-    audience: str
-    required_claims: dict[str, str] = {}
-    subject_claim: str = DEFAULT_SUBJECT_CLAIM
-    roles_claim: str | None = None
 
     def __post_init__(self) -> None:
-        _require_not_blank(
-            "API Gateway auth",
-            required_claims=self.required_claims,
-            issuer=self.issuer,
-            audience=self.audience,
-            subject_claim=self.subject_claim,
-            roles_claim=self.roles_claim,
-        )
+        self._validate_rules("API Gateway auth", self.issuer)
+        if not self.names_recipient:
+            raise ConfigError("API Gateway auth requires 'audience', or 'provider' and 'client'.")
 
 
 class RestAuthConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fields=True):
@@ -517,4 +575,4 @@ class RestAuthConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown
             raise InvalidValue(f"{self.SELECTOR_CONFLICT} {self.SELECTOR_HINT}")
 
 
-__all__ = ["ApiGatewayAuthConfig", "JwtAuthConfig", "JwtIssuerConfig"]
+__all__ = ["ApiGatewayAuthConfig", "JwtAuthConfig", "JwtIssuerConfig", "TokenProvider"]

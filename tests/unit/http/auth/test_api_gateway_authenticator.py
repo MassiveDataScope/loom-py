@@ -62,9 +62,16 @@ class TestApiGatewaySettings:
         with pytest.raises(ConfigError, match=f"API Gateway auth '{field}' must not be blank"):
             make(ApiGatewayAuthConfig, **{field: " "})
 
+    def test_it_names_whose_tokens_it_accepts(self) -> None:
+        with pytest.raises(ConfigError, match="requires 'audience', or 'provider' and 'client'"):
+            ApiGatewayAuthConfig(issuer="https://idp.example.com")
+
     @pytest.mark.parametrize("other", ["jwt", "custom"])
     def test_it_excludes_every_other_mechanism(self, other: str, jwt_auth: JwtTestAuth) -> None:
         mechanisms: dict[str, Any] = {"jwt": jwt_auth.config, "custom": True}
 
         with pytest.raises(InvalidValue, match="keep only one"):
-            RestAuthConfig(api_gateway=make(ApiGatewayAuthConfig), **{other: mechanisms[other]})
+            RestAuthConfig(
+                api_gateway=make(ApiGatewayAuthConfig, audience="shop-api"),
+                **{other: mechanisms[other]},
+            )

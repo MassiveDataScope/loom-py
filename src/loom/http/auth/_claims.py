@@ -33,7 +33,7 @@ class IdentityClaims:
 
     def identity_from(self, claims: Mapping[str, Any]) -> Identity | None:
         """The identity *claims* describe, or ``None`` when they are not acceptable."""
-        if any(claims.get(name) != text for name, text in self.config.required_claims.items()):
+        if any(claims.get(name) != text for name, text in self.config.expected_claims.items()):
             _logger.debug(HttpEvent.TOKEN_CLAIM_REFUSED)
             return None
         subject = claims.get(self.config.subject_claim)
