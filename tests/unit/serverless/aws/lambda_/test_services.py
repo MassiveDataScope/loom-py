@@ -65,6 +65,17 @@ class TestServiceDeclarations:
     def _jobs(**knobs: Any) -> dict[str, Any]:
         return {"source": "jobs", "queue": {"name": "orders", **knobs}}
 
+    def test_an_http_service_that_serves_nothing_is_refused(self) -> None:
+        with pytest.raises(ConfigError, match="must list 'interfaces', set 'login: true'"):
+            self._declared({"source": "http"})
+
+    def test_two_services_cannot_serve_the_login(self) -> None:
+        login = lambda_service({"source": "http", "login": True})
+        config = ConfigContext.from_dict({"services": {"one": login, "two": login}})
+
+        with pytest.raises(ConfigError, match="the login is served by both"):
+            ServicesConfig.declared_in(config)
+
     def test_a_jobs_service_declares_its_event_source_mapping(self) -> None:
         knobs = {
             "batch_size": 10000,

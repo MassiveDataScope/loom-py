@@ -45,6 +45,8 @@ _ALLOWED: dict[tuple[str, str], int] = {
     ("core/cache/repository.py", "msgspec.convert"): 1,
     ("core/cache/result_codec.py", "msgspec.to_builtins"): 1,
     ("http/_asgi.py", "msgspec.json.encode"): 1,
+    ("http/fastapi/_login.py", "msgspec.json.decode"): 1,
+    ("http/fastapi/_login.py", "msgspec.json.encode"): 1,
     ("http/fastapi/_response.py", "msgspec.json.encode"): 1,
     ("http/_json.py", "msgspec.json.Encoder"): 1,
     ("http/fastapi/_rest/router.py", "msgspec.json.decode"): 1,

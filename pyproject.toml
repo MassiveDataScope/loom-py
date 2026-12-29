@@ -68,6 +68,12 @@ mongo = [
 jwt = [
     "pyjwt[crypto]>=2.14,<3",
 ]
+# Browser login. Authlib runs on httpx2; its fallback to httpx is deprecated.
+login = [
+    "authlib>=1.10,<2",
+    "cryptography>=45.0.1,<51",
+    "httpx2>=2.12,<3",
+]
 encryption = [
     "cryptography>=44,<51",
 ]
@@ -279,11 +285,13 @@ dev = [
     # cannot separate inside an object msgspec expands itself, and an attrs class
     # is the only such object the stdlib can build.
     "attrs>=23.1",
+    "authlib>=1.10,<2",
     "commitizen>=3.30.0",
     "celery>=5.3,<6.0",
     "fakeredis>=2.23.0",
     "fastapi>=0.115,<1.0",
     "greenlet>=3.0.0",
+    "httpx2>=2.12,<3",
     "hypothesis>=6.168,<7",
     "import-linter>=2.18,<3",
     "moto[dynamodb,secretsmanager,sns,sqs,ssm]>=5.2.5,<6.0",

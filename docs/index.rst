@@ -87,6 +87,7 @@ Companion demo application:
    rest/autocrud
    rest/use-case-dsl
    rest/identity
+   rest/login
    rest/authorization
    rest/postgres-rls
    rest/celery

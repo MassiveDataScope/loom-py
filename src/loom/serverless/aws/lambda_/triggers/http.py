@@ -113,6 +113,7 @@ class LambdaHTTPHandler:
             project,
             auth_section=served.auth_section,
             select_interfaces=served.select,
+            serves_login=served.login,
         )
         recipe = dataclasses.replace(
             recipe,
@@ -136,6 +137,7 @@ class LambdaHTTPHandler:
             redoc_url=None,
         )
         declared.mount_request_stack(app, application.kernel.container)
+        declared.mount_login(app)
         app.middleware_stack = app.build_middleware_stack()
         return cls(app, application)
 

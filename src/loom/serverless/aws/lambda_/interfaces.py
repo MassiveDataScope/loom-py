@@ -31,6 +31,7 @@ class HttpService:
     name: str | None = None
     auth: RedactedMap | None = None
     select: InterfaceSelector | None = None
+    login: bool = True
 
     def __post_init__(self) -> None:
         """Refuse an unwrapped auth value or an override without a service name."""
@@ -69,8 +70,8 @@ class HttpService:
         Every interface, with ``app.rest.auth``, when *name* is ``None``.
 
         Raises:
-            ConfigError: When no HTTP service is called *name*, or
-                ``services`` is misdeclared.
+            ConfigError: When no HTTP service is called *name*, it serves a login
+                ``app.rest.login`` does not set, or ``services`` is misdeclared.
         """
         if name is None:
             return cls()
@@ -81,9 +82,15 @@ class HttpService:
                 f"{ConfigSection.SERVICES}.{name} is a {source_of(trigger)} service, "
                 "not an http one"
             )
+        section = f"{ConfigSection.APP_REST}.login"
+        if trigger.login and ctx.raw(section) is None:
+            raise ConfigError(
+                f"{ConfigSection.SERVICES}.{name}.trigger.login needs the {section} section"
+            )
         return cls(
             name=name,
             auth=trigger.auth,
+            login=trigger.login,
             select=functools.partial(cls._served_by, declared.services, name),
         )
 
