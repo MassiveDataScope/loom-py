@@ -16,6 +16,10 @@ class HttpEvent(LogEvent):
     TOKEN_TYPE_REFUSED = "loom.http.token_type_refused"  # noqa: S105
     TOKEN_KEY_UNKNOWN = "loom.http.token_key_unknown"  # noqa: S105
     TOKEN_ROLES_CLAIM_MISSING = "loom.http.token_roles_claim_missing"  # noqa: S105
+    TOKEN_CLAIM_REFUSED = "loom.http.token_claim_refused"  # noqa: S105
+    KEY_SET_UNREADABLE = "loom.http.key_set_unreadable"
+    KEY_SET_UNUSABLE = "loom.http.key_set_unusable"
+    KEY_SKIPPED = "loom.http.key_skipped"
     AUTHENTICATION_UNAVAILABLE = "loom.http.authentication_unavailable"
     AUTHENTICATION_REFUSED = "loom.http.authentication_refused"
     AUTHORIZATION_DENIED = "loom.http.authorization_denied"

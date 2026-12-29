@@ -14,6 +14,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519, rsa
 from cryptography.hazmat.primitives.asymmetric.types import PrivateKeyTypes
 from fastapi import FastAPI
+from jwt.algorithms import OKPAlgorithm, RSAAlgorithm
 
 from loom.core.identity import Identity
 from loom.http.auth._jwt import JwtAuthenticator
@@ -49,6 +50,7 @@ GATEWAY_CLAIMS: Mapping[str, Any] = {
     "exp": "1798761600",
     "company": "acme",
     "role": "buyer",
+    "token_use": "access",
 }
 """The claims of one token as API Gateway passes them: every value is text."""
 
@@ -105,6 +107,14 @@ class KeyMaterial:
         return self._public_bytes(
             serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
         ).decode()
+
+    @property
+    def public_jwk(self) -> dict[str, Any]:
+        """The public key as a provider's key set lists it, without its ``kid``."""
+        is_rsa = isinstance(self.private_key, rsa.RSAPrivateKey)
+        family = RSAAlgorithm if is_rsa else OKPAlgorithm
+        public_key = cast(Any, self.private_key).public_key()
+        return {**family.to_jwk(public_key, as_dict=True), "use": "sig"}
 
     def openssh(self, comment: str = "") -> str:
         """The public key as one OpenSSH line, with *comment* after it."""

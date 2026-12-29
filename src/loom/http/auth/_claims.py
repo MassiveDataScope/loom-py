@@ -22,14 +22,19 @@ class IdentityClaims:
         mechanism: Label recorded on every identity built.
         subject_claim: The claim that identifies the caller.
         roles_claim: The claim that grants roles; ``None`` grants none.
+        required: The claims that must carry exactly this text.
     """
 
     mechanism: str
     subject_claim: str
     roles_claim: str | None
+    required: Mapping[str, str]
 
     def identity_from(self, claims: Mapping[str, Any]) -> Identity | None:
-        """The identity *claims* describe, or ``None`` when they name no subject."""
+        """The identity *claims* describe, or ``None`` when they are not acceptable."""
+        if any(claims.get(name) != text for name, text in self.required.items()):
+            _logger.debug(HttpEvent.TOKEN_CLAIM_REFUSED)
+            return None
         subject = claims.get(self.subject_claim)
         if not isinstance(subject, str) or not subject:
             return None

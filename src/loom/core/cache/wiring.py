@@ -18,7 +18,6 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
 
-from loom.core.cache._single_flight import SingleFlight
 from loom.core.cache.abc.config import CacheConfig
 from loom.core.cache.calls import CachedCalls, _ConfiguredCalls, _UnconfiguredCalls
 from loom.core.cache.decorators import declares_cache_policy
@@ -29,6 +28,7 @@ from loom.core.cache.repository import CachedRepository, _WrappedRepository
 from loom.core.config import ConfigContext, ConfigSection
 from loom.core.di.container import LoomContainer
 from loom.core.di.errors import describe_key
+from loom.core.single_flight import SingleFlight
 from loom.core.stores.repository.registration import RepositoryDecorator
 
 

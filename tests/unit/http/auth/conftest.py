@@ -84,6 +84,7 @@ def gateway_authenticator() -> ApiGatewayAuthenticator:
         ApiGatewayAuthConfig(
             issuer=GATEWAY_CLAIMS["iss"],
             audience=GATEWAY_CLAIMS["aud"],
+            required_claims={"token_use": "access"},
             roles_claim="role",
         )
     )
@@ -213,9 +214,9 @@ def authenticated_response(
 
 
 @pytest.fixture
-def loaded_hmac_key(hmac_config: HmacConfig) -> Key:
+async def loaded_hmac_key(hmac_config: HmacConfig) -> Key:
     """Return the key selected by the secret-path verifier."""
-    key = hmac_config().keyring().pick(None)
+    key = await hmac_config().keyring().pick(None)
     assert key is not None
     return key
 

@@ -15,7 +15,7 @@ from collections.abc import Callable
 import pytest
 
 from loom.core.cache import CacheConfig
-from loom.core.cache._single_flight import SingleFlight
+from loom.core.single_flight import SingleFlight
 from loom.testing import make
 
 from ._doubles import AcmeCacheWidget, CachedEnv, GatedRepository

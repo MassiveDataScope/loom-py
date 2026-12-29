@@ -91,12 +91,12 @@ class TestHmacKeyStrength:
 
         assert "short-secret-value" not in str(refused.value)
 
-    def test_a_random_base64_secret_is_still_a_secret(self) -> None:
+    async def test_a_random_base64_secret_is_still_a_secret(self) -> None:
         secret = Secret(base64.b64encode(b"\x8f\x01\xd2" * 16).decode())
 
         keys = JwtAuthConfig(secret=secret, algorithms=(JwtAlgorithm.HS256,)).keyring()
 
-        assert getattr(keys.pick(None), "algorithms", None) == ("HS256",)
+        assert getattr(await keys.pick(None), "algorithms", None) == ("HS256",)
 
 
 class TestKeyMaterialIsNeverASharedSecret:
@@ -212,6 +212,29 @@ class TestTokenType:
             hmac_config(accepted_types=(" ",))
 
 
+class TestRequiredClaims:
+    async def test_a_token_carrying_the_required_claim_is_accepted(
+        self, hmac_config: HmacConfig, sign: SignToken, bearer: Bearer
+    ) -> None:
+        authenticator = JwtAuthenticator(hmac_config(required_claims={"token_use": "access"}))
+
+        assert await authenticator.authenticate(bearer(sign(token_use="access"))) is not None
+
+    @pytest.mark.parametrize("claims", [{"token_use": "id"}, {}], ids=["another-value", "missing"])
+    async def test_a_token_without_the_required_claim_is_refused(
+        self, claims: dict[str, str], hmac_config: HmacConfig, sign: SignToken, bearer: Bearer
+    ) -> None:
+        authenticator = JwtAuthenticator(hmac_config(required_claims={"token_use": "access"}))
+        credentials = bearer(sign(**claims))
+
+        with pytest.raises(InvalidCredentials):
+            await authenticator.authenticate(credentials)
+
+    def test_a_blank_required_value_is_refused(self, hmac_config: HmacConfig) -> None:
+        with pytest.raises(ConfigError, match=r"required_claims\.token_use"):
+            hmac_config(required_claims={"token_use": " "})
+
+
 class TestKeyMaterialStaysOut:
     """No configuration object may carry or print key material."""
 
@@ -320,11 +343,11 @@ class TestRsaKeySize:
             JwtAuthConfig(public_keys=public_keys, algorithms=algorithms)
 
     @pytest.mark.parametrize("text", [_RSA.public_pem, _RSA.openssh()], ids=["pem", "openssh"])
-    def test_a_2048_bit_key_loads(self, text: str) -> None:
+    async def test_a_2048_bit_key_loads(self, text: str) -> None:
         """The released verifier accepted OpenSSH lines through PyJWT; they still load."""
         keys = JwtAuthConfig(public_keys={"k1": text}, algorithms=(JwtAlgorithm.RS256,)).keyring()
 
-        assert getattr(keys.pick("k1"), "algorithms", None) == ("RS256",)
+        assert getattr(await keys.pick("k1"), "algorithms", None) == ("RS256",)
 
 
 class TestPublicKeyFit:
@@ -360,14 +383,14 @@ class TestPublicKeyFit:
         with pytest.raises(ConfigError, match=match):
             JwtAuthConfig(public_keys=public_keys, algorithms=algorithms)
 
-    def test_a_curve_verifies_its_own_algorithm(self) -> None:
+    async def test_a_curve_verifies_its_own_algorithm(self) -> None:
         config = JwtAuthConfig(
             public_keys={"k1": JwtPublicKey(alg=JwtAlgorithm.ES384, pem=Secret(_P384.public_pem))}
         )
 
-        assert getattr(config.keyring().pick("k1"), "algorithms", None) == ("ES384",)
+        assert getattr(await config.keyring().pick("k1"), "algorithms", None) == ("ES384",)
 
-    def test_a_pem_text_key_keeps_only_the_algorithms_of_its_type(self) -> None:
+    async def test_a_pem_text_key_keeps_only_the_algorithms_of_its_type(self) -> None:
         """The released form shares one list: an RSA key never takes EdDSA, nor the reverse."""
         config = JwtAuthConfig(
             public_keys={"rsa": _RSA.public_pem, "ed": _CURRENT.public_pem},
@@ -377,8 +400,8 @@ class TestPublicKeyFit:
         keys = config.keyring()
 
         assert (
-            getattr(keys.pick("rsa"), "algorithms", None),
-            getattr(keys.pick("ed"), "algorithms", None),
+            getattr(await keys.pick("rsa"), "algorithms", None),
+            getattr(await keys.pick("ed"), "algorithms", None),
         ) == (("RS256", "PS256"), ("EdDSA",))
 
     def test_the_keyring_holds_the_keys_as_checked(self) -> None:

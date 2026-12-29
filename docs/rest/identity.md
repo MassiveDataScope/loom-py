@@ -244,6 +244,50 @@ becomes an attribute.
 
 See {doc}`sql` for the full JWT reference and the SQL endpoint startup gates.
 
+### With the keys an identity provider publishes
+
+`jwks_url` verifies tokens signed by an OIDC provider such as Cognito, Auth0 or Keycloak
+with the public keys it publishes, so no key is copied into the configuration and a
+rotation needs no deployment:
+
+```yaml
+app:
+  rest:
+    auth:
+      jwt:
+        jwks_url: https://idp.example.com/.well-known/jwks.json
+        algorithms: [RS256]
+        issuer: https://idp.example.com
+        audience: shop-api
+        required_claims: {token_use: access}
+        subject_claim: person_id
+        roles_claim: role
+```
+
+- The keys are read on the first token, not at startup, and again every 5 minutes. A token
+  that names an unknown `kid` also triggers a read, at most one every 10 seconds, so
+  invented key ids cannot flood the provider. A key withdrawn by the provider may verify
+  for those 5 minutes.
+- While the provider cannot be reached, the keys in memory keep verifying for up to an
+  hour. After that, or when a token names a key they do not hold, the answer is `503`, not
+  `401`: the token may be valid. Each failed read logs `loom.http.key_set_unreadable`.
+- Each key verifies only the algorithm it is published for, and only if `algorithms` lists
+  it. When no published key fits, every token answers `401` and
+  `loom.http.key_set_unusable` is logged.
+- `audience` is compared with the token's `aud`. Cognito's access tokens carry no `aud` by
+  default. Either its pre token generation trigger (event `V2_0` or later) adds one, which
+  must be the app client id, or the login asks for one with `resource`, the URL of the API.
+- The URL must be `https` and is always the configured one; a token cannot name another.
+  Redirects are not followed.
+- The process needs network access to that URL. A Lambda behind an API Gateway authorizer
+  does not: use `api_gateway`.
+
+`required_claims` lists claims the token must carry with exactly that text. **Set it, or
+`accepted_types`, whenever the provider also issues ID tokens.** Cognito publishes the keys
+of its ID and access tokens at the same URL and tells the tokens apart with `token_use`;
+without the rule, the ID token opens the API too. It is available in `jwt` with any key
+source and in `api_gateway`.
+
 ### Behind an API Gateway JWT authorizer
 
 A Lambda service can leave the signature to the JWT authorizer of its API Gateway HTTP
@@ -270,8 +314,9 @@ does. It never reads the `Authorization` header.
   claim holds that one value. API Gateway also accepts a token with `client_id` and no
   `aud`, as Cognito's access tokens are by default; here it answers 401, so have the
   provider add `aud` to the access token.
-- Require a scope of your own on every private route: without one, the authorizer lets an
-  ID token of the same client through.
+- The authorizer lets an ID token of the same client through. Refuse it with
+  `required_claims` (`{token_use: access}` in Cognito), or require a scope of your own on
+  every private route.
 - API Gateway passes every claim as text. A list of roles arrives as the single text
   `[a b]`, which matches no role: put one role in `roles_claim`, as a plain string. Numbers
   and booleans become attributes too, so compare with `"true"` instead of testing truth.
@@ -279,8 +324,10 @@ does. It never reads the `Authorization` header.
   `lambda:InvokeFunction` to that API only.
 - Only Lambda serves it. `FastAPIRuntime` refuses to start with it.
 
-On a developer's machine, `local.yaml` replaces the mechanism with a local secret and
-the rest of the application does not change:
+On a developer's machine, `local.yaml` replaces the mechanism and the rest of the
+application does not change. With the real login, set `api_gateway: null` and the `jwt`
+section [with the provider's `jwks_url`](#with-the-keys-an-identity-provider-publishes).
+Without it, use a local secret:
 
 ```yaml
 secrets:
@@ -317,6 +364,8 @@ only where developers need it:
 | A public key is a PEM or OpenSSH public key of the type and curve its algorithm needs | always, at startup | a mismatch would refuse every token; an unparsed key skipped the RSA size check |
 | The resolved audience and issuer are checked against the environment the app is composed for | deployed environments, at startup | the static check sees only the written value |
 | `accepted_types` | opt-in | an RFC 9068 provider marks access tokens `at+jwt`; declaring it stops an ID token being used as an access token |
+| `required_claims` | opt-in | the same protection for a provider that marks its access tokens with a claim, such as Cognito's `token_use` |
+| `jwks_url` is `https` and never taken from a token | always | whoever answers that URL decides which tokens are valid |
 
 The deployment checks follow `LOOM_ENV`: they do not run in `local` or `test`,
 and an unset `LOOM_ENV` counts as production. Silencing one is explicit
@@ -324,9 +373,6 @@ and an unset `LOOM_ENV` counts as production. Silencing one is explicit
 startup to the resolved values, so a placeholder that resolves to nothing is refused
 too. Pair `accepted_types: [at+jwt]` with `JwtIssuerConfig(typ="at+jwt")` when
 loom issues the tokens itself.
-
-Remote JWKS with key rotation is not in the built-in verifier yet: it is network I/O
-with state and an SSRF surface. Plug a custom `Authenticator` for that meanwhile.
 
 For tests, `loom.testing.jwt_test_auth()` makes a compliant secret and returns the
 matching config and a token minter.

@@ -70,7 +70,7 @@ class TestJwtConfigValidation:
                     "public_keys": {"k1": "-----BEGIN PUBLIC KEY-----"},
                     "algorithms": (JwtAlgorithm.HS256,),
                 },
-                "exactly one of 'secret' or 'public_keys'",
+                "exactly one of 'secret', 'public_keys' or 'jwks_url'",
             ),
             (
                 {"algorithms": (JwtAlgorithm.HS256, "none")},
@@ -95,7 +95,7 @@ class TestJwtConfigValidation:
         [
             (
                 {"algorithms": (JwtAlgorithm.HS256,)},
-                "exactly one of 'secret' or 'public_keys'",
+                "exactly one of 'secret', 'public_keys' or 'jwks_url'",
             ),
             (
                 {

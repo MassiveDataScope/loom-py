@@ -1,8 +1,8 @@
-"""In-process coalescing of concurrent loads that share a cache key.
+"""In-process coalescing of concurrent loads that share a key.
 
-Internal to the cache layer. When a hot key misses, every concurrent request
-for it misses at once and each one runs the same query; coalescing them turns
-that burst into a single load whose result is handed to every caller.
+When a hot key misses, every concurrent request for it misses at once and each
+one runs the same load; coalescing them turns that burst into a single load
+whose result is handed to every caller.
 
 The coordination is per process and per instance. A second process racing on
 the same key costs one duplicate load, never a wrong answer, so no distributed
@@ -10,8 +10,8 @@ lock is involved.
 
 A flight is detached from its callers, and nothing drains it at shutdown: a
 loop closed while a load is still running logs "Task was destroyed but it is
-pending". The load is a cache refill, so losing it costs nothing beyond that
-line.
+pending". Use it for loads that can be repeated, so losing one costs nothing
+beyond that line.
 """
 
 from __future__ import annotations
