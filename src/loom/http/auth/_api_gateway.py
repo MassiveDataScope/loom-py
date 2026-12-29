@@ -28,7 +28,9 @@ class ApiGatewayAuthenticator:
 
     def __init__(self, config: ApiGatewayAuthConfig) -> None:
         self._config = config
-        self._claims = IdentityClaims(self.name, config.subject_claim, config.roles_claim)
+        self._claims = IdentityClaims(
+            self.name, config.subject_claim, config.roles_claim, config.required_claims
+        )
 
     @property
     def provides_roles(self) -> bool:

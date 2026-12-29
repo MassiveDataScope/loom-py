@@ -77,6 +77,16 @@ class JwtAlgorithm(StrEnum):
         algorithm.require_family(symmetric=True, case=case, instead="'public_keys'")
         return algorithm
 
+    @classmethod
+    def require_asymmetric(cls, algorithms: tuple[str, ...], *, case: str) -> None:
+        """Refuse an HS algorithm for keys the provider publishes.
+
+        Raises:
+            ConfigError: When one of *algorithms* is symmetric.
+        """
+        for algorithm in algorithms:
+            cls(algorithm).require_family(symmetric=False, case=case, instead="'secret'")
+
     @property
     def is_symmetric(self) -> bool:
         """Whether this algorithm uses a shared secret: the HMAC table is the one list."""
@@ -126,7 +136,7 @@ class Key:
 class Keyring(Protocol):
     """The loaded keys of a verifier, picking the one that checks a token."""
 
-    def pick(self, key_id: str | None, /) -> Key | None:
+    async def pick(self, key_id: str | None, /) -> Key | None:
         """The key for a token with this ``kid``, or ``None`` when none applies."""
         ...
 
@@ -137,7 +147,7 @@ class FixedKey:
 
     key: Key
 
-    def pick(self, _key_id: str | None, /) -> Key | None:
+    async def pick(self, _key_id: str | None, /) -> Key | None:
         return self.key
 
 
@@ -152,7 +162,7 @@ class KeySet:
 
     keys: Mapping[str, Key]
 
-    def pick(self, key_id: str | None, /) -> Key | None:
+    async def pick(self, key_id: str | None, /) -> Key | None:
         if key_id is not None:
             return self.keys.get(key_id) if isinstance(key_id, str) else None
         return next(iter(self.keys.values())) if len(self.keys) == 1 else None
@@ -207,6 +217,24 @@ class JwtKeyMaterial:
         if not key_id.strip() or not text.strip():
             raise ConfigError("JWT auth 'public_keys' entries need a key id and material.")
         return cls(text, setting=f"JWT auth 'public_keys' entry {key_id!r}")
+
+    @classmethod
+    def from_jwk(cls, jwk: Any) -> JwtKeyMaterial:
+        """The material of *jwk*, a key PyJWT parsed from a provider's key set.
+
+        Raises:
+            ConfigError: When it is not a public key.
+        """
+        from cryptography.hazmat.primitives import serialization  # noqa: PLC0415
+
+        setting = f"The published key {jwk.key_id!r}"
+        public_bytes = getattr(jwk.key, "public_bytes", None)
+        if public_bytes is None:
+            raise ConfigError(f"{setting} is not a public key.")
+        pem: bytes = public_bytes(
+            serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+        )
+        return cls(pem.decode(), setting=setting)
 
     @classmethod
     def from_signing_key(cls, signing_key: Secret[str]) -> JwtKeyMaterial:

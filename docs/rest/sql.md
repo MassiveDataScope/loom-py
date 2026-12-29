@@ -524,6 +524,7 @@ app:
         issuer: https://idp.example.com  # required in a deployed environment (loom.rest.E003)
         leeway_seconds: 0             # at most 300
         accepted_types: []            # e.g. [at+jwt] for an RFC 9068 identity provider
+        required_claims: {}           # e.g. {token_use: access} for Cognito
         subject_claim: sub            # the claim that names the caller
         roles_claim: loom_sql_roles
 ```
@@ -531,7 +532,8 @@ app:
 | Key | Meaning |
 |---|---|
 | `secret` | HS secret, read by its name: `${secrets:<name>}`, kept in SSM, Secrets Manager or a `file`. |
-| `algorithms` | The one HS algorithm, or the algorithms shared by PEM-text public keys; `none` always rejected. |
+| `jwks_url` | Where the identity provider publishes its public keys; see [With the keys an identity provider publishes](identity.md#with-the-keys-an-identity-provider-publishes). |
+| `algorithms` | The one HS algorithm, or the algorithms accepted with `jwks_url` or shared by PEM-text public keys; `none` always rejected. |
 | `audience` | Required by any `sql_endpoint` with `auth: identity`. |
 | `issuer` | Checked against `iss` when set; a deployed API must set it (deploy check `loom.rest.E003`). |
 
@@ -544,14 +546,14 @@ algorithm and no `algorithms` list: `public_keys: {"2026-08": {alg: EdDSA, pem: 
 - **The subject claim is mandatory** (`sub`, unless `subject_claim` names another). A token
   without a subject carries no identity to authorize
   against, nor to audit afterwards, so it is rejected with 401.
-- Exactly one of `secret` (HS*) or `public_keys` (RS*/PS*/ES*/EdDSA,
-  keyed by key id) must be set, and each algorithm must fit its key — validated
+- Exactly one of `secret` (HS*), `public_keys` (RS*/PS*/ES*/EdDSA,
+  keyed by key id) or `jwks_url` must be set, and each algorithm must fit its key — validated
   fail-fast at startup.
 - **`secret` is a `Secret`.** A repr, a log line and `dump_config` show `***`, and an
   encoder that does not know the type refuses it rather than publishing the key that
   both verifies *and* signs. A plain string is refused when the config is built.
   Public keys are safe to inline because they only verify.
-- With `public_keys`, the key is chosen by the token's `kid` header, never by trying
+- With `public_keys` or `jwks_url`, the key is chosen by the token's `kid` header, never by trying
   each key in turn: exhaustive trial would decouple every algorithm from its key
   family, which is what makes algorithm confusion impossible here. A token with no
   `kid` verifies only when a single key is configured, so a rotation overlap needs the

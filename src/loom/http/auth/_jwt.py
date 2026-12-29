@@ -35,8 +35,8 @@ MECHANISM_NAME = "jwt"
 class JwtAuthenticator:
     """Authenticates callers from a stateless JWT bearer token.
 
-    Verification is fully stateless: no server-side session storage and no
-    remote JWKS fetch, and each key verifies only its own algorithms.
+    Verification is stateless: no server-side session storage, and each key
+    verifies only its own algorithms. Only ``jwks_url`` reads the network.
     Signature, ``exp`` and the subject claim are always required (a token without a
     subject carries no identity to bind an authorization decision to, nor to
     audit afterwards); ``aud``/``iss`` are validated only when configured.
@@ -68,7 +68,9 @@ class JwtAuthenticator:
     def __init__(self, config: JwtAuthConfig, *, codec: ModuleType | None = None) -> None:
         self._config = config
         self._jwt = codec or load_pyjwt()
-        self._claims = IdentityClaims(MECHANISM_NAME, config.subject_claim, config.roles_claim)
+        self._claims = IdentityClaims(
+            MECHANISM_NAME, config.subject_claim, config.roles_claim, config.required_claims
+        )
         self._keys = config.keyring()
         self._accepted_types = frozenset(_media_type(kind) for kind in config.accepted_types)
         self._reads_header = bool(self._accepted_types) or not isinstance(self._keys, FixedKey)
@@ -100,18 +102,19 @@ class JwtAuthenticator:
         Raises:
             InvalidCredentials: When the token fails verification or names no
                 subject.
+            AuthenticationUnavailable: When the provider's keys cannot be read.
         """
         token = credentials.bearer_token
         if token is None:
             return None
-        claims = self._decode(token)
+        claims = await self._decode(token)
         identity = None if claims is None else self._claims.identity_from(claims)
         if identity is None:
             raise InvalidCredentials(www_authenticate=INVALID_TOKEN_CHALLENGE)
         return identity
 
-    def _decode(self, token: str) -> Mapping[str, Any] | None:
-        key = self._key_for(token)
+    async def _decode(self, token: str) -> Mapping[str, Any] | None:
+        key = await self._key_for(token)
         if key is None:
             return None
         try:
@@ -129,17 +132,17 @@ class JwtAuthenticator:
             return None
         return claims
 
-    def _key_for(self, token: str) -> Key | None:
+    async def _key_for(self, token: str) -> Key | None:
         """The configured key that checks *token*, or ``None`` when none applies.
 
         The header is unverified here, which is safe: it only picks among the
-        configured keys, and no key is ever fetched from what the token says.
+        configured keys, and no address is ever taken from what the token says.
         """
         if not self._reads_header:
-            return self._keys.pick(None)
-        return self._key_from_header(token)
+            return await self._keys.pick(None)
+        return await self._key_from_header(token)
 
-    def _key_from_header(self, token: str) -> Key | None:
+    async def _key_from_header(self, token: str) -> Key | None:
         """The key the unverified header selects, once its ``typ`` is accepted."""
         header = self._header(token)
         if header is None:
@@ -147,7 +150,7 @@ class JwtAuthenticator:
         if self._accepted_types and not self._typed(header):
             _logger.debug(HttpEvent.TOKEN_TYPE_REFUSED)
             return None
-        key = self._keys.pick(header.get("kid"))
+        key = await self._keys.pick(header.get("kid"))
         if key is None:
             _logger.debug(HttpEvent.TOKEN_KEY_UNKNOWN)
         return key

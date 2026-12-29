@@ -29,7 +29,7 @@ class TestVerifiedClaims:
         assert identity == Identity(
             subject="8b1f",
             roles=("buyer",),
-            attributes={"company": "acme"},
+            attributes={"company": "acme", "token_use": "access"},
             mechanism="api_gateway",
         )
 
@@ -41,10 +41,11 @@ class TestVerifiedClaims:
             {"aud": None},
             {"sub": None},
             {"sub": ""},
+            {"token_use": "id"},
         ],
-        ids=["issuer", "audience", "no-audience", "no-subject", "empty-subject"],
+        ids=["issuer", "audience", "no-audience", "no-subject", "empty-subject", "id-token"],
     )
-    async def test_claims_for_another_service_or_naming_no_subject_are_refused(
+    async def test_claims_that_are_not_an_access_token_for_this_service_are_refused(
         self, change: dict[str, Any], gateway_authenticator: ApiGatewayAuthenticator
     ) -> None:
         credentials = make(RequestCredentials, verified_claims={**GATEWAY_CLAIMS, **change})
