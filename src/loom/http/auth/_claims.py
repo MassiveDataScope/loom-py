@@ -8,7 +8,12 @@ from dataclasses import dataclass
 from typing import Any
 
 from loom.core.identity import RESERVED_ATTRIBUTE_PREFIX, Identity
-from loom.http.auth.config import ATTRIBUTE_CLAIM_PREFIX, RESERVED_CLAIMS
+from loom.http.auth.config import (
+    ATTRIBUTE_CLAIM_PREFIX,
+    RESERVED_CLAIMS,
+    ApiGatewayAuthConfig,
+    JwtAuthConfig,
+)
 from loom.http.event import HttpEvent
 
 _logger = logging.getLogger(__name__)
@@ -20,22 +25,18 @@ class IdentityClaims:
 
     Attributes:
         mechanism: Label recorded on every identity built.
-        subject_claim: The claim that identifies the caller.
-        roles_claim: The claim that grants roles; ``None`` grants none.
-        required: The claims that must carry exactly this text.
+        config: Names the claims of the subject and the roles, and those required.
     """
 
     mechanism: str
-    subject_claim: str
-    roles_claim: str | None
-    required: Mapping[str, str]
+    config: JwtAuthConfig | ApiGatewayAuthConfig
 
     def identity_from(self, claims: Mapping[str, Any]) -> Identity | None:
         """The identity *claims* describe, or ``None`` when they are not acceptable."""
-        if any(claims.get(name) != text for name, text in self.required.items()):
+        if any(claims.get(name) != text for name, text in self.config.required_claims.items()):
             _logger.debug(HttpEvent.TOKEN_CLAIM_REFUSED)
             return None
-        subject = claims.get(self.subject_claim)
+        subject = claims.get(self.config.subject_claim)
         if not isinstance(subject, str) or not subject:
             return None
         return Identity(
@@ -51,7 +52,7 @@ class IdentityClaims:
         Only string-valued custom claims cross. Namespaced claims take
         precedence over plain claims, and neither can set Loom attributes.
         """
-        excluded = RESERVED_CLAIMS | {self.subject_claim, self.roles_claim}
+        excluded = RESERVED_CLAIMS | {self.config.subject_claim, self.config.roles_claim}
         crossing = {
             name: value
             for name, value in claims.items()
@@ -75,12 +76,13 @@ class IdentityClaims:
 
     def _roles(self, claims: Mapping[str, Any]) -> tuple[str, ...]:
         """The roles the configured claim grants; none when no roles claim is configured."""
-        if self.roles_claim is None:
+        roles_claim = self.config.roles_claim
+        if roles_claim is None:
             return ()
-        if self.roles_claim not in claims:
+        if roles_claim not in claims:
             _logger.debug(HttpEvent.TOKEN_ROLES_CLAIM_MISSING)
             return ()
-        return _roles_from_claim(claims[self.roles_claim])
+        return _roles_from_claim(claims[roles_claim])
 
 
 def _roles_from_claim(value: Any) -> tuple[str, ...]:
