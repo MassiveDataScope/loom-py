@@ -100,9 +100,10 @@ async def test_any_other_token_is_refused(
     change: dict[str, Any], authenticator: Authenticator, credentials: Any
 ) -> None:
     claims = {name: text for name, text in {**_ACCESS, **change}.items() if text is not None}
+    shown = credentials(claims)
 
     with pytest.raises(InvalidCredentials):
-        await authenticator.authenticate(credentials(claims))
+        await authenticator.authenticate(shown)
 
 
 async def test_the_keys_are_read_from_the_pool(
