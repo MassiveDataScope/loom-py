@@ -10,8 +10,8 @@ lock is involved.
 
 A flight is detached from its callers, and nothing drains it at shutdown: a
 loop closed while a load is still running logs "Task was destroyed but it is
-pending". The load is a cache refill, so losing it costs nothing beyond that
-line.
+pending". Use it for loads that can be repeated, so losing one costs nothing
+beyond that line.
 """
 
 from __future__ import annotations

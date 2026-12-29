@@ -271,15 +271,21 @@ app:
 - While the provider cannot be reached, the keys in memory keep verifying for up to an
   hour. After that, or when a token names a key they do not hold, the answer is `503`, not
   `401`: the token may be valid. Each failed read logs `loom.http.key_set_unreadable`.
+- Each key verifies only the algorithm it is published for, and only if `algorithms` lists
+  it. When no published key fits, every token answers `401` and
+  `loom.http.key_set_unusable` is logged.
+- `audience` is compared with the token's `aud`. Cognito's access tokens carry `client_id`
+  and no `aud` by default, so have the provider add it.
 - The URL must be `https` and is always the configured one; a token cannot name another.
   Redirects are not followed.
 - The process needs network access to that URL. A Lambda behind an API Gateway authorizer
   does not: use `api_gateway`.
 
-`required_claims` lists claims the token must carry with exactly that text. Cognito signs
-an ID token and an access token with the same keys, issuer and audience and tells them
-apart with `token_use`; without the rule, the ID token would open the API too. It is
-available in `jwt` with any key source and in `api_gateway`.
+`required_claims` lists claims the token must carry with exactly that text. **Set it, or
+`accepted_types`, whenever the provider also issues ID tokens.** Cognito publishes the keys
+of its ID and access tokens at the same URL and tells the tokens apart with `token_use`;
+without the rule, the ID token opens the API too. It is available in `jwt` with any key
+source and in `api_gateway`.
 
 ### Behind an API Gateway JWT authorizer
 

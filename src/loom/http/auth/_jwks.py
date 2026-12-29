@@ -6,14 +6,14 @@ import asyncio
 import logging
 import math
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from typing import Any, Final
 
 from loom.core.config.errors import ConfigError
 from loom.core.errors.summary import ErrorSummary
 from loom.core.single_flight import SingleFlight
 from loom.http.auth.errors import AuthenticationUnavailable
-from loom.http.auth.keys import JwtKeyMaterial, Key, KeySet, load_pyjwt
+from loom.http.auth.keys import Key, KeySet, load_pyjwt
 from loom.http.event import HttpEvent
 
 _logger = logging.getLogger(__name__)
@@ -51,7 +51,12 @@ class RemoteKeySet:
     def __init__(self, url: str, algorithms: tuple[str, ...]) -> None:
         self._url = url
         self._algorithms = algorithms
-        self._client = load_pyjwt().PyJWKClient(url, cache_jwk_set=False, timeout=_TIMEOUT_SECONDS)
+        self._client = load_pyjwt().PyJWKClient(
+            url,
+            cache_jwk_set=False,
+            timeout=_TIMEOUT_SECONDS,
+            headers={"User-Agent": "loom"},
+        )
         self._reads = SingleFlight()
         self._keys = KeySet({})
         self._tried_at = -math.inf
@@ -65,7 +70,7 @@ class RemoteKeySet:
                 keys in memory cannot decide.
         """
         key = await self._current(key_id)
-        if key is None or time.time() - self._tried_at >= REFRESH_SECONDS:
+        if key is None or _seconds_since(self._tried_at) >= REFRESH_SECONDS:
             await self._reads.run(self._url, self._read)
             key = await self._current(key_id)
         if key is None and self._read_at < self._tried_at:
@@ -74,35 +79,37 @@ class RemoteKeySet:
 
     async def _current(self, key_id: str | None) -> Key | None:
         """The key in memory with this ``kid``, unless the keys have expired."""
-        if time.time() - self._read_at >= EXPIRY_SECONDS:
+        if _seconds_since(self._read_at) >= EXPIRY_SECONDS:
             return None
         return await self._keys.pick(key_id)
 
     async def _read(self) -> None:
         """Replace the keys with the published ones; a failed read keeps those in memory."""
-        now = time.time()
-        if now - self._tried_at < COOLDOWN_SECONDS:
+        if _seconds_since(self._tried_at) < COOLDOWN_SECONDS:
             return
-        self._tried_at = now
+        self._tried_at = tried_at = time.time()
         try:
-            self._keys = self._fitting(await asyncio.to_thread(self._client.get_signing_keys))
-        except Exception as exc:  # noqa: BLE001
-            _logger.warning(HttpEvent.KEY_SET_UNREADABLE, extra=ErrorSummary.of(exc).fields())
+            async with asyncio.timeout(_TIMEOUT_SECONDS):
+                published = await asyncio.to_thread(self._client.fetch_data)
+            self._keys = self._usable(published["keys"])
+        except Exception:  # noqa: BLE001
+            _logger.warning(HttpEvent.KEY_SET_UNREADABLE, exc_info=True)
             return
-        self._read_at = now
+        self._read_at = tried_at
 
-    def _fitting(self, published: Iterable[Any]) -> KeySet:
-        """The published keys that verify with the configured algorithms.
-
-        Raises:
-            ConfigError: When none does.
-        """
+    def _usable(self, published: Iterable[Mapping[str, Any]]) -> KeySet:
+        """The published keys that verify with the configured algorithms; warns when none does."""
         keys: dict[str, Key] = {}
         for jwk in published:
             try:
-                keys[jwk.key_id] = JwtKeyMaterial.from_jwk(jwk).verifying_key(self._algorithms)
+                keys[jwk.get("kid", "")] = Key.from_jwk(jwk, self._algorithms)
             except ConfigError as unfit:
                 _logger.debug(HttpEvent.KEY_SKIPPED, extra=ErrorSummary.of(unfit).fields())
         if not keys:
-            raise ConfigError(f"no key at {self._url} verifies with {list(self._algorithms)}")
+            _logger.warning(HttpEvent.KEY_SET_UNUSABLE)
         return KeySet(keys)
+
+
+def _seconds_since(moment: float) -> float:
+    """The distance to *moment* by wall clock, so a clock set back does not stop the ageing."""
+    return abs(time.time() - moment)

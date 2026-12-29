@@ -125,12 +125,32 @@ class Key:
     """Key material and the only algorithms it verifies (RFC 8725 §3.1).
 
     ``material`` is the shared secret for HS*, or the public key already parsed
-    and checked at startup: the JWT library verifies with that object and never
+    and checked when it was loaded: the JWT library verifies with that object and never
     parses the text a second time, so what was checked is what verifies.
     """
 
     material: Any = field(repr=False)
     algorithms: tuple[str, ...]
+
+    @classmethod
+    def from_jwk(cls, jwk: Mapping[str, Any], algorithms: tuple[str, ...]) -> Key:
+        """The key *jwk* publishes, with those of *algorithms* its ``alg`` allows.
+
+        Raises:
+            ConfigError: When it is not a public key for verifying signatures,
+                fits none of *algorithms*, or is a weak RSA key.
+        """
+        setting = f"The published key {jwk.get('kid')!r}"
+        operations = jwk.get("key_ops", ("verify",))
+        try:
+            parsed = load_pyjwt().PyJWK.from_dict(jwk).key
+        except Exception:  # noqa: BLE001
+            parsed = None
+        is_public = hasattr(parsed, "public_bytes")
+        if not is_public or jwk.get("use", "sig") != "sig" or "verify" not in operations:
+            raise ConfigError(f"{setting} is not a public key for verifying signatures.")
+        allowed = tuple(name for name in algorithms if name == jwk.get("alg", name))
+        return JwtKeyMaterial(_public_pem(parsed), setting=setting).verifying_key(allowed)
 
 
 class Keyring(Protocol):
@@ -217,18 +237,6 @@ class JwtKeyMaterial:
         if not key_id.strip() or not text.strip():
             raise ConfigError("JWT auth 'public_keys' entries need a key id and material.")
         return cls(text, setting=f"JWT auth 'public_keys' entry {key_id!r}")
-
-    @classmethod
-    def from_jwk(cls, jwk: Any) -> JwtKeyMaterial:
-        """The material of *jwk*, a key PyJWT parsed from a provider's key set.
-
-        Raises:
-            ConfigError: When it is not a public key.
-        """
-        setting = f"The published key {jwk.key_id!r}"
-        if not hasattr(jwk.key, "public_bytes"):
-            raise ConfigError(f"{setting} is not a public key.")
-        return cls(_public_pem(jwk.key), setting=setting)
 
     @classmethod
     def from_signing_key(cls, signing_key: Secret[str]) -> JwtKeyMaterial:

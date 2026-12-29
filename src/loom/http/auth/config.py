@@ -139,8 +139,8 @@ class _PublishedKeys:
     url: str
 
     def check(self, algorithms: tuple[str, ...]) -> None:
-        if not self._is_https():
-            raise ConfigError("JWT auth 'jwks_url' must be an https URL.")
+        if not self._is_plain_https():
+            raise ConfigError("JWT auth 'jwks_url' must be an https URL without credentials.")
         if not algorithms:
             raise ConfigError("JWT auth requires a non-empty 'algorithms' allowlist.")
         JwtAlgorithm.require_asymmetric(algorithms, case="'jwks_url'")
@@ -148,12 +148,13 @@ class _PublishedKeys:
     def load(self, algorithms: tuple[str, ...]) -> Keyring:
         return RemoteKeySet(self.url, algorithms)
 
-    def _is_https(self) -> bool:
+    def _is_plain_https(self) -> bool:
         try:
             parts = urlsplit(self.url)
+            has_host = bool(parts.hostname) and parts.port != 0
         except ValueError:
             return False
-        return parts.scheme == "https" and bool(parts.hostname)
+        return parts.scheme == "https" and has_host and "@" not in parts.netloc
 
 
 class JwtAuthConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fields=True):

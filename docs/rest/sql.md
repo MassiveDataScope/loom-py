@@ -548,7 +548,7 @@ algorithm and no `algorithms` list: `public_keys: {"2026-08": {alg: EdDSA, pem: 
   against, nor to audit afterwards, so it is rejected with 401.
 - Exactly one of `secret` (HS*), `public_keys` (RS*/PS*/ES*/EdDSA,
   keyed by key id) or `jwks_url` must be set, and each algorithm must fit its key — validated
-  fail-fast at startup.
+  fail-fast at startup, except the keys behind `jwks_url`, which are checked when read.
 - **`secret` is a `Secret`.** A repr, a log line and `dump_config` show `***`, and an
   encoder that does not know the type refuses it rather than publishing the key that
   both verifies *and* signs. A plain string is refused when the config is built.
