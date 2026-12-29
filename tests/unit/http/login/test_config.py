@@ -29,6 +29,8 @@ def test_the_callback_is_the_address_to_register_at_the_provider(config: LoginCo
         ({"url": Dsn("https://shop.example.com/app")}, "url"),
         ({"url": Dsn("https://shop.example.com?a=1")}, "url"),
         ({"url": Dsn("https://user:key@shop.example.com")}, "url"),
+        ({"url": Dsn("https://Shop.example.com")}, "lower case"),
+        ({"url": Dsn("https://shop.example.com:443")}, "default port"),
         ({"path": "auth"}, "path"),
         ({"path": "/auth/"}, "path"),
         ({"path": "/{tenant}"}, "path"),

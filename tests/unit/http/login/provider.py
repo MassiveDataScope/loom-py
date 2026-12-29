@@ -31,6 +31,10 @@ class FakeProvider:
         is_forged: Whether a key it does not publish signs the identity token.
         answer: What replaces the answer of the token endpoint: a status and a body.
         refresh_token: The refresh token it gives; ``None`` gives none.
+        rotates: Whether a refresh gives another refresh token.
+        has_logout: Whether it publishes where to revoke and to sign out.
+        refreshes: How many access tokens it has renewed.
+        revoked: The refresh tokens it has been told to revoke.
         delay: Seconds it takes to answer each request.
         issuer: The issuer its discovery document names.
     """
@@ -41,8 +45,12 @@ class FakeProvider:
         self.is_forged = False
         self.answer: tuple[int, dict[str, Any]] | None = None
         self.refresh_token: str | None = "refresh-ada"
+        self.rotates = False
+        self.has_logout = True
+        self.revoked: list[str] = []
         self.delay = 0.0
         self.issuer = ISSUER
+        self.refreshes = 0
         self._asked: dict[str, dict[str, str]] = {}
 
     def sign_in(self, address: str) -> dict[str, str]:
@@ -63,6 +71,8 @@ class FakeProvider:
                 return httpx2.Response(200, json={"keys": [{**_KEY.public_jwk, "kid": "k1"}]})
             case "/token":
                 return self._redeem(request)
+            case "/revoke":
+                return self._revoke(request)
         return httpx2.Response(404)
 
     def _discovery(self) -> dict[str, Any]:
@@ -72,16 +82,59 @@ class FakeProvider:
             "token_endpoint": f"{ISSUER}/token",
             "jwks_uri": f"{ISSUER}/jwks",
             "id_token_signing_alg_values_supported": ["RS256"],
+            **(
+                {
+                    "revocation_endpoint": f"{ISSUER}/revoke",
+                    "end_session_endpoint": f"{ISSUER}/logout",
+                }
+                if self.has_logout
+                else {}
+            ),
         }
+
+    def _is_client(self, request: httpx2.Request) -> bool:
+        credentials = base64.b64encode(":".join(CLIENT).encode()).decode()
+        return request.headers["authorization"] == f"Basic {credentials}"
+
+    @staticmethod
+    def _form(request: httpx2.Request) -> dict[str, str]:
+        fields = parse_qs(request.content.decode())
+        return {name: values[0] for name, values in fields.items()}
+
+    def _revoke(self, request: httpx2.Request) -> httpx2.Response:
+        if self.answer is not None:
+            status, body = self.answer
+            return httpx2.Response(status, json=body)
+        if not self._is_client(request):
+            return httpx2.Response(401, json={"error": "invalid_client"})
+        self.revoked.append(self._form(request)["token"])
+        return httpx2.Response(200)
+
+    def _refresh(self, token: str) -> httpx2.Response:
+        if token in self.revoked or token != self.refresh_token:
+            return httpx2.Response(400, json={"error": "invalid_grant"})
+        self.refreshes += 1
+        if self.rotates:
+            self.refresh_token = f"refresh-{self.refreshes}"
+        return httpx2.Response(
+            200,
+            json={
+                "token_type": "Bearer",
+                "expires_in": 600,
+                "access_token": f"access-{self.refreshes}",
+                **({"refresh_token": self.refresh_token} if self.rotates else {}),
+            },
+        )
 
     def _redeem(self, request: httpx2.Request) -> httpx2.Response:
         if self.answer is not None:
             status, body = self.answer
             return httpx2.Response(status, json=body)
-        credentials = base64.b64encode(":".join(CLIENT).encode()).decode()
-        if request.headers["authorization"] != f"Basic {credentials}":
+        if not self._is_client(request):
             return httpx2.Response(401, json={"error": "invalid_client"})
-        form = {name: values[0] for name, values in parse_qs(request.content.decode()).items()}
+        form = self._form(request)
+        if form["grant_type"] == "refresh_token":
+            return self._refresh(form["refresh_token"])
         asked = self._asked.pop(form["code"], None)
         if asked is None or not self._is_who_asked(form, asked):
             return httpx2.Response(400, json={"error": "invalid_grant"})

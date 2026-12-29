@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 from typing import Any, Final
 
 from authlib.common.errors import AuthlibBaseError
+from authlib.common.urls import add_params_to_uri
 from authlib.integrations.base_client import BaseApp, FrameworkIntegration
 from authlib.integrations.base_client.async_app import AsyncOAuth2Mixin
 from authlib.integrations.base_client.async_openid import AsyncOpenIDMixin
@@ -16,7 +17,7 @@ from joserfc.errors import JoseError
 
 from loom.core.errors.summary import ErrorSummary
 from loom.http.auth.errors import AuthenticationUnavailable, InvalidCredentials
-from loom.http.login._login import Attempt
+from loom.http.login._login import Attempt, Grant
 from loom.http.login.config import LoginConfig
 
 _TIMEOUT_SECONDS: Final = 25
@@ -80,6 +81,53 @@ class AuthlibProvider:
         if not isinstance(token, str) or not token:
             raise AuthenticationUnavailable("the identity provider gave no refresh token")
         return token
+
+    async def refresh(self, token: str) -> Grant:
+        """What the refresh *token* obtains now."""
+        async with self._provider_errors():
+            answer = await self._client.fetch_access_token(
+                grant_type="refresh_token", refresh_token=token
+            )
+            return Grant(
+                access=answer["access_token"],
+                seconds=int(answer["expires_in"]),
+                refresh=answer.get("refresh_token"),
+            )
+
+    async def revoke(self, token: str) -> None:
+        """Make the refresh *token* worthless, when the provider offers it."""
+        async with self._provider_errors():
+            metadata = await self._client.load_server_metadata()
+            address = metadata.get("revocation_endpoint")
+            if address is None:
+                return
+            config = self._config.client
+            async with self._client.client_cls(
+                client_id=config.id, client_secret=config.secret.reveal(), timeout=_TIMEOUT_SECONDS
+            ) as client:
+                answer = await client.revoke_token(address, token, "refresh_token")
+            answer.raise_for_status()
+
+    async def logout_address(self) -> str | None:
+        """Where the person signs out of the provider too.
+
+        The way back goes under two names: the standard one, and the
+        ``logout_uri`` Cognito reads instead.
+        """
+        async with self._provider_errors():
+            metadata = await self._client.load_server_metadata()
+        address = metadata.get("end_session_endpoint")
+        if address is None:
+            return None
+        back = self._config.origin
+        return add_params_to_uri(
+            address,
+            {
+                "client_id": self._config.client.id,
+                "post_logout_redirect_uri": back,
+                "logout_uri": back,
+            },
+        )
 
     async def _verify_identity(self, answer: dict[str, Any], attempt: Attempt) -> None:
         """Refuse an *answer* without an identity token issued for this client and *attempt*."""

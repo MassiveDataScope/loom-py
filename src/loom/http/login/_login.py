@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import secrets
 from collections.abc import Mapping
 from typing import Any, Final, Protocol, Self
 
 from loom.core.model.struct import StrictStruct
 from loom.http.auth.errors import AuthenticationUnavailable, InvalidCredentials
+from loom.http.event import HttpEvent
 from loom.http.login._session import Session
+
+_logger = logging.getLogger(__name__)
 
 _OUTAGES: Final = frozenset({"server_error", "temporarily_unavailable"})
 """The ``error`` values with which a provider says it could not answer (RFC 6749 §4.1.2.1)."""
@@ -49,6 +54,24 @@ class Attempt(StrictStruct, frozen=True):
         return [("page", self.page)]
 
 
+class Grant(StrictStruct, frozen=True):
+    """What a refresh token obtains.
+
+    Attributes:
+        access: The access token.
+        seconds: How long it lasts.
+        refresh: The refresh token that replaces the one used, when the provider rotates it.
+    """
+
+    access: str
+    seconds: int
+    refresh: str | None = None
+
+    def __rich_repr__(self) -> list[tuple[str, Any]]:
+        """How long it lasts alone; ``repr`` shows the same."""
+        return [("seconds", self.seconds)]
+
+
 class Provider(Protocol):
     """The identity provider, as a login needs it."""
 
@@ -69,9 +92,34 @@ class Provider(Protocol):
         """
         ...
 
+    async def refresh(self, token: str) -> Grant:
+        """What the refresh *token* obtains now.
+
+        Raises:
+            InvalidCredentials: When the provider no longer accepts it.
+            AuthenticationUnavailable: When the provider cannot answer.
+        """
+        ...
+
+    async def revoke(self, token: str) -> None:
+        """Make the refresh *token* worthless.
+
+        Raises:
+            AuthenticationUnavailable: When the provider does not confirm it.
+        """
+        ...
+
+    async def logout_address(self) -> str | None:
+        """Where the person signs out of the provider too, or ``None`` when it has no such page.
+
+        Raises:
+            AuthenticationUnavailable: When the provider cannot be reached.
+        """
+        ...
+
 
 class Login:
-    """Signs people in at an identity provider.
+    """Signs people in at an identity provider, keeps them in and signs them out.
 
     Args:
         provider: The identity provider.
@@ -105,3 +153,37 @@ class Login:
             raise InvalidCredentials()
         token = await self._provider.exchange(code, attempt)
         return Session.begin(token, now=now)
+
+    async def token(self, session: Session) -> Grant:
+        """A new access token for the person of *session*.
+
+        Raises:
+            InvalidCredentials: When the provider has ended the session.
+            AuthenticationUnavailable: When the provider cannot answer.
+        """
+        return await self._provider.refresh(session.token)
+
+    async def logout(self, session: Session | None) -> str | None:
+        """End *session* at the provider; the address where the person signs out of it too.
+
+        A provider that fails does not keep the person in: the failure is
+        logged, since the refresh token may still be valid. Both are asked at
+        once, so a provider that hangs is waited for only once.
+        """
+        address, _ = await asyncio.gather(self._logout_address(), self._revoke(session))
+        return address
+
+    async def _logout_address(self) -> str | None:
+        try:
+            return await self._provider.logout_address()
+        except AuthenticationUnavailable:
+            _logger.warning(HttpEvent.LOGIN_UNAVAILABLE, exc_info=True)
+            return None
+
+    async def _revoke(self, session: Session | None) -> None:
+        if session is None:
+            return
+        try:
+            await self._provider.revoke(session.token)
+        except AuthenticationUnavailable:
+            _logger.warning(HttpEvent.LOGOUT_INCOMPLETE, exc_info=True)
