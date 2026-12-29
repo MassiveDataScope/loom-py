@@ -1,8 +1,8 @@
-"""In-process coalescing of concurrent loads that share a cache key.
+"""In-process coalescing of concurrent loads that share a key.
 
-Internal to the cache layer. When a hot key misses, every concurrent request
-for it misses at once and each one runs the same query; coalescing them turns
-that burst into a single load whose result is handed to every caller.
+When a hot key misses, every concurrent request for it misses at once and each
+one runs the same load; coalescing them turns that burst into a single load
+whose result is handed to every caller.
 
 The coordination is per process and per instance. A second process racing on
 the same key costs one duplicate load, never a wrong answer, so no distributed

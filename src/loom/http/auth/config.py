@@ -54,9 +54,12 @@ claims keep working, so tokens minted elsewhere are unaffected.
 """
 
 
-def _require_not_blank(owner: str, **values: str | None) -> None:
+def _require_not_blank(
+    owner: str, *, required_claims: Mapping[str, str] | None = None, **values: str | None
+) -> None:
     """Refuse an optional setting that is set but blank, naming the first one."""
-    for name, value in values.items():
+    claims = {f"required_claims.{name}": text for name, text in (required_claims or {}).items()}
+    for name, value in {**values, **claims}.items():
         if value is not None and not value.strip():
             raise ConfigError(f"{owner} {name!r} must not be blank when set.")
 
@@ -298,7 +301,7 @@ class JwtAuthConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_
             raise ConfigError("JWT auth 'accepted_types' entries must not be blank.")
         _require_not_blank(
             "JWT auth",
-            **{f"required_claims.{claim}": text for claim, text in self.required_claims.items()},
+            required_claims=self.required_claims,
             subject_claim=self.subject_claim,
             roles_claim=self.roles_claim,
             audience=self.audience,
@@ -479,7 +482,7 @@ class ApiGatewayAuthConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_u
     def __post_init__(self) -> None:
         _require_not_blank(
             "API Gateway auth",
-            **{f"required_claims.{claim}": text for claim, text in self.required_claims.items()},
+            required_claims=self.required_claims,
             issuer=self.issuer,
             audience=self.audience,
             subject_claim=self.subject_claim,

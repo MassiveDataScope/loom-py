@@ -4,18 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import threading
+from collections.abc import Callable
 from typing import Any
 
 import jwt as pyjwt
 import pytest
 
 from loom.core.config.errors import ConfigError
-from loom.http.auth._jwks import (
-    COOLDOWN_SECONDS,
-    EXPIRY_SECONDS,
-    REFRESH_SECONDS,
-    RemoteKeySet,
-)
+from loom.http.auth._jwks import RemoteKeySet
 from loom.http.auth._jwt import JwtAuthenticator
 from loom.http.auth.config import JwtAuthConfig
 from loom.http.auth.errors import AuthenticationUnavailable
@@ -23,23 +19,12 @@ from loom.http.auth.keys import JwtAlgorithm
 from tests.unit.http.auth.doubles import Bearer, KeyMaterial
 from tests.unit.http.doubles import SignToken
 
+type MinutesPass = Callable[[int], None]
+
 _URL = "https://idp.example.com/.well-known/jwks.json"
 
 _OLD = KeyMaterial.rsa()
 _NEW = KeyMaterial.rsa()
-
-
-class SteppedClock:
-    """Seconds that move only when a test says so."""
-
-    def __init__(self) -> None:
-        self._now = 0.0
-
-    def __call__(self) -> float:
-        return self._now
-
-    def advance(self, seconds: float) -> None:
-        self._now += seconds
 
 
 class Provider:
@@ -55,7 +40,7 @@ class Provider:
     def publish(self, **keys: KeyMaterial) -> None:
         self.keys = [{**key.public_jwk, "kid": kid} for kid, key in keys.items()]
 
-    def fetch_data(self, _client: object) -> dict[str, Any]:
+    def fetch_data(self) -> dict[str, Any]:
         self.answers.wait(5)
         self.reads += 1
         if self.is_down:
@@ -67,18 +52,15 @@ class Provider:
 def provider(monkeypatch: pytest.MonkeyPatch) -> Provider:
     provider = Provider()
     provider.publish(old=_OLD)
-    monkeypatch.setattr(pyjwt.PyJWKClient, "fetch_data", lambda client: provider.fetch_data(client))
+    monkeypatch.setattr(pyjwt.PyJWKClient, "fetch_data", provider.fetch_data)
     return provider
 
 
 @pytest.fixture
-def clock() -> SteppedClock:
-    return SteppedClock()
-
-
-@pytest.fixture
-def keys(provider: Provider, clock: SteppedClock) -> RemoteKeySet:
-    return RemoteKeySet(_URL, (JwtAlgorithm.RS256,), clock=clock)
+def keys(provider: Provider, minutes_pass: MinutesPass) -> RemoteKeySet:
+    """The keys of :func:`provider`, read by a clock only ``minutes_pass`` moves."""
+    del minutes_pass
+    return RemoteKeySet(_URL, (JwtAlgorithm.RS256,))
 
 
 async def test_a_token_signed_with_a_published_key_names_its_caller(
@@ -94,10 +76,10 @@ async def test_a_token_signed_with_a_published_key_names_its_caller(
 
 class TestReads:
     async def test_the_keys_are_read_once_while_they_are_fresh(
-        self, keys: RemoteKeySet, provider: Provider, clock: SteppedClock
+        self, keys: RemoteKeySet, provider: Provider, minutes_pass: MinutesPass
     ) -> None:
         await keys.pick("old")
-        clock.advance(REFRESH_SECONDS - 1)
+        minutes_pass(4)
 
         assert (await keys.pick("old") is not None, provider.reads) == (True, 1)
 
@@ -124,11 +106,11 @@ class TestReads:
 
 class TestRotation:
     async def test_a_new_key_is_read_when_a_token_names_it(
-        self, keys: RemoteKeySet, provider: Provider, clock: SteppedClock
+        self, keys: RemoteKeySet, provider: Provider, minutes_pass: MinutesPass
     ) -> None:
         await keys.pick("old")
         provider.publish(old=_OLD, new=_NEW)
-        clock.advance(COOLDOWN_SECONDS)
+        minutes_pass(1)
 
         assert await keys.pick("new") is not None
 
@@ -142,46 +124,57 @@ class TestRotation:
         assert (picked, provider.reads) == ([None] * 5, 1)
 
     async def test_a_withdrawn_key_stops_verifying_at_the_next_refresh(
-        self, keys: RemoteKeySet, provider: Provider, clock: SteppedClock
+        self, keys: RemoteKeySet, provider: Provider, minutes_pass: MinutesPass
     ) -> None:
         await keys.pick("old")
         provider.publish(new=_NEW)
-        clock.advance(REFRESH_SECONDS)
+        minutes_pass(5)
 
         assert await keys.pick("old") is None
 
 
 class TestOutage:
     async def test_the_keys_in_memory_verify_until_they_expire(
-        self, keys: RemoteKeySet, provider: Provider, clock: SteppedClock
+        self, keys: RemoteKeySet, provider: Provider, minutes_pass: MinutesPass
     ) -> None:
         await keys.pick("old")
         provider.is_down = True
-        clock.advance(EXPIRY_SECONDS - 1)
+        minutes_pass(59)
         assert await keys.pick("old") is not None
 
-        clock.advance(1)
+        minutes_pass(60)
         with pytest.raises(AuthenticationUnavailable):
             await keys.pick("old")
 
-    async def test_an_unknown_key_cannot_be_judged(
-        self, keys: RemoteKeySet, provider: Provider, clock: SteppedClock
+    async def test_a_known_key_does_not_wait_for_a_provider_that_just_failed(
+        self, keys: RemoteKeySet, provider: Provider, minutes_pass: MinutesPass
     ) -> None:
         await keys.pick("old")
         provider.is_down = True
-        clock.advance(COOLDOWN_SECONDS)
+        minutes_pass(5)
+        await keys.pick("old")
+        minutes_pass(6)
+
+        assert (await keys.pick("old") is not None, provider.reads) == (True, 2)
+
+    async def test_an_unknown_key_cannot_be_judged(
+        self, keys: RemoteKeySet, provider: Provider, minutes_pass: MinutesPass
+    ) -> None:
+        await keys.pick("old")
+        provider.is_down = True
+        minutes_pass(1)
 
         with pytest.raises(AuthenticationUnavailable):
             await keys.pick("new")
 
     async def test_the_provider_is_tried_again_after_the_cooldown(
-        self, keys: RemoteKeySet, provider: Provider, clock: SteppedClock
+        self, keys: RemoteKeySet, provider: Provider, minutes_pass: MinutesPass
     ) -> None:
         provider.is_down = True
         with pytest.raises(AuthenticationUnavailable):
             await keys.pick("old")
         provider.is_down = False
-        clock.advance(COOLDOWN_SECONDS)
+        minutes_pass(1)
 
         assert await keys.pick("old") is not None
 

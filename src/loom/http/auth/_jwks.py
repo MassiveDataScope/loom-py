@@ -6,12 +6,12 @@ import asyncio
 import logging
 import math
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from typing import Any, Final
 
-from loom.core.cache._single_flight import SingleFlight
 from loom.core.config.errors import ConfigError
 from loom.core.errors.summary import ErrorSummary
+from loom.core.single_flight import SingleFlight
 from loom.http.auth.errors import AuthenticationUnavailable
 from loom.http.auth.keys import JwtKeyMaterial, Key, KeySet, load_pyjwt
 from loom.http.event import HttpEvent
@@ -19,7 +19,10 @@ from loom.http.event import HttpEvent
 _logger = logging.getLogger(__name__)
 
 REFRESH_SECONDS: Final = 300
-"""Age at which the keys are read again: how long a withdrawn key may still verify."""
+"""Age at which the keys are read again: how long a withdrawn key may still verify.
+
+Measured by wall clock: a frozen Lambda stops a monotonic one.
+"""
 
 EXPIRY_SECONDS: Final = 3600
 """Age at which the keys stop verifying while the provider cannot be reached."""
@@ -40,22 +43,14 @@ class RemoteKeySet:
     Args:
         url: The provider's JWKS URL.
         algorithms: The algorithms accepted; a key that fits none is skipped.
-        clock: Seconds that only go forward; for tests.
 
     Raises:
         ImportError: When the optional ``pyjwt`` dependency is not installed.
     """
 
-    def __init__(
-        self,
-        url: str,
-        algorithms: tuple[str, ...],
-        *,
-        clock: Callable[[], float] = time.monotonic,
-    ) -> None:
+    def __init__(self, url: str, algorithms: tuple[str, ...]) -> None:
         self._url = url
         self._algorithms = algorithms
-        self._clock = clock
         self._client = load_pyjwt().PyJWKClient(url, cache_jwk_set=False, timeout=_TIMEOUT_SECONDS)
         self._reads = SingleFlight()
         self._keys = KeySet({})
@@ -69,21 +64,23 @@ class RemoteKeySet:
             AuthenticationUnavailable: When the provider cannot be read and the
                 keys in memory cannot decide.
         """
-        if self._age >= REFRESH_SECONDS or await self._keys.pick(key_id) is None:
+        key = await self._current(key_id)
+        if key is None or time.time() - self._tried_at >= REFRESH_SECONDS:
             await self._reads.run(self._url, self._read)
-        key = await self._keys.pick(key_id)
-        is_undecided = key is None and self._read_at < self._tried_at
-        if is_undecided or self._age >= EXPIRY_SECONDS:
+            key = await self._current(key_id)
+        if key is None and self._read_at < self._tried_at:
             raise AuthenticationUnavailable(f"the key set at {self._url} cannot be read")
         return key
 
-    @property
-    def _age(self) -> float:
-        return self._clock() - self._read_at
+    async def _current(self, key_id: str | None) -> Key | None:
+        """The key in memory with this ``kid``, unless the keys have expired."""
+        if time.time() - self._read_at >= EXPIRY_SECONDS:
+            return None
+        return await self._keys.pick(key_id)
 
     async def _read(self) -> None:
         """Replace the keys with the published ones; a failed read keeps those in memory."""
-        now = self._clock()
+        now = time.time()
         if now - self._tried_at < COOLDOWN_SECONDS:
             return
         self._tried_at = now

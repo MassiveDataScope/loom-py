@@ -18,12 +18,12 @@ from loom.core.cache import (
     CacheStore,
     GenerationalDependencyResolver,
 )
-from loom.core.cache._single_flight import SingleFlight
 from loom.core.cache.calls import _ConfiguredCalls
 from loom.core.cache.decorators import cache_call
 from loom.core.cache.wiring import CacheRegistration
 from loom.core.di.container import LoomContainer
 from loom.core.model.redaction import RedactedMap
+from loom.core.single_flight import SingleFlight
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.repository import (
     CursorCodec,

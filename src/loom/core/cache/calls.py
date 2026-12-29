@@ -31,7 +31,6 @@ from typing import Any, Protocol, cast
 import msgspec
 from typing_extensions import TypeIs
 
-from loom.core.cache._single_flight import SingleFlight
 from loom.core.cache.abc.config import CacheConfig
 from loom.core.cache.abc.store import CacheStore
 from loom.core.cache.decorators import _CallPolicy, _DeclaresCacheCall, declares_cache_call
@@ -40,6 +39,7 @@ from loom.core.cache.keys import call_key
 from loom.core.cache.result_codec import ResultCodec, build_call_codec
 from loom.core.di.container import LoomContainer
 from loom.core.model.inference import resolve_type_hints
+from loom.core.single_flight import SingleFlight
 from loom.core.symbols import qualified_name
 
 AsyncCallable = Callable[..., Awaitable[Any]]

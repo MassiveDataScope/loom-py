@@ -13,7 +13,6 @@ from typing import Any, Generic, NamedTuple, TypeVar, cast
 import msgspec
 
 from loom.core.cache._batching import REFILL_BATCH_SIZE, batched
-from loom.core.cache._single_flight import SingleFlight
 from loom.core.cache.abc.config import CacheConfig
 from loom.core.cache.abc.dependency import BatchFingerprintResolver, DependencyResolver
 from loom.core.cache.abc.store import CacheStore
@@ -41,6 +40,7 @@ from loom.core.model.introspection import ModelDeclaration
 from loom.core.model.projection import Projection
 from loom.core.model.relation import Relation
 from loom.core.projection.loaders import resolve_model_reference
+from loom.core.single_flight import SingleFlight
 from loom.core.stores.repository import (
     FilterParams,
     MutationEvent,

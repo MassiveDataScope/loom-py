@@ -79,7 +79,7 @@ class JwtAlgorithm(StrEnum):
 
     @classmethod
     def require_asymmetric(cls, algorithms: tuple[str, ...], *, case: str) -> None:
-        """Refuse an HS algorithm for keys the provider publishes.
+        """Refuse an HS algorithm for public keys.
 
         Raises:
             ConfigError: When one of *algorithms* is symmetric.
@@ -225,16 +225,10 @@ class JwtKeyMaterial:
         Raises:
             ConfigError: When it is not a public key.
         """
-        from cryptography.hazmat.primitives import serialization  # noqa: PLC0415
-
         setting = f"The published key {jwk.key_id!r}"
-        public_bytes = getattr(jwk.key, "public_bytes", None)
-        if public_bytes is None:
+        if not hasattr(jwk.key, "public_bytes"):
             raise ConfigError(f"{setting} is not a public key.")
-        pem: bytes = public_bytes(
-            serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
-        )
-        return cls(pem.decode(), setting=setting)
+        return cls(_public_pem(jwk.key), setting=setting)
 
     @classmethod
     def from_signing_key(cls, signing_key: Secret[str]) -> JwtKeyMaterial:
@@ -307,16 +301,7 @@ class JwtKeyMaterial:
         Raises:
             ConfigError: When the key cannot be parsed.
         """
-        from cryptography.hazmat.primitives import serialization  # noqa: PLC0415
-
-        pem: bytes = (
-            self._private_key()
-            .public_key()
-            .public_bytes(
-                serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
-            )
-        )
-        return pem.decode()
+        return _public_pem(self._private_key().public_key())
 
     def _fitting(self, key: Any, algorithms: tuple[str, ...]) -> tuple[str, ...]:
         """Those of *algorithms* that verify with this kind of key; an RSA one must be strong."""
@@ -482,6 +467,16 @@ _PYJWT_HINT: Final = (
     "JWT authentication requires the optional dependency 'pyjwt'. "
     "Install it with: pip install 'loom-kernel[jwt]'"
 )
+
+
+def _public_pem(public_key: Any) -> str:
+    """The PEM text of a parsed public key."""
+    from cryptography.hazmat.primitives import serialization  # noqa: PLC0415
+
+    pem: bytes = public_key.public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+    )
+    return pem.decode()
 
 
 def load_pyjwt() -> ModuleType:
