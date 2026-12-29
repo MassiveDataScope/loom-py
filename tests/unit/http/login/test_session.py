@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from collections.abc import Callable
 from typing import Any
@@ -10,13 +11,13 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from fastapi.testclient import TestClient
 
-from loom.core.config.errors import ConfigError
 from loom.http._cors import CorsConfig
 from loom.http.event import HttpEvent
-from loom.http.fastapi._login import LoginInterface
-from loom.http.login._login import Grant
+from loom.http.login._authlib import AuthlibProvider
+from loom.http.login._login import Grant, Login
 from loom.http.login._origins import Origins
-from loom.http.login.config import LoginConfig
+from loom.http.login._session import Remaining, Session
+from loom.http.login.config import LoginConfig, LoginExpiry
 from tests.unit.http.login.journey import Journey
 from tests.unit.http.login.provider import FakeProvider
 
@@ -110,7 +111,7 @@ class TestExpiry:
 
     @pytest.mark.parametrize(
         ("method", "path"),
-        [("POST", "/auth/token"), ("POST", "/auth/extend"), ("GET", "/auth/time")],
+        [("POST", "/auth/token"), ("POST", "/auth/extend")],
     )
     def test_an_idle_session_ends_and_cannot_be_extended(
         self, method: str, path: str, page: TestClient, seconds_pass: SecondsPass, journey: Journey
@@ -134,12 +135,20 @@ class TestExpiry:
         assert statuses == [200] * 12
         assert page.get("/auth/time").status_code == 401
 
+    def test_the_idle_time_left_is_never_over_the_total(self) -> None:
+        session = Session.begin("token", now=0)
+
+        left = session.used_at(90).remaining(LoginExpiry(idle=50, total=100), now=90)
+
+        assert left == Remaining(idle=10, total=10)
+
     def test_the_activity_of_another_session_does_not_keep_this_one_open(
-        self, page: TestClient, journey: Journey
+        self, page: TestClient, seconds_pass: SecondsPass, journey: Journey
     ) -> None:
-        other = page.cookies["__Host-activity"]
-        journey.sign_in()
         session = page.cookies["__Host-session"]
+        seconds_pass(3600)
+        journey.sign_in()
+        other = page.cookies["__Host-activity"]
         page.cookies.clear()
 
         answer = page.get(
@@ -199,6 +208,27 @@ class TestLogout:
 
         assert (answer.json(), journey.cookies) == ({"address": _SHOP}, set())
 
+    def test_the_provider_is_asked_for_everything_at_once(
+        self, config: LoginConfig, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        async def sign_out() -> str | None:
+            both = asyncio.Barrier(2)
+
+            async def revoke(token: str) -> None:
+                await both.wait()
+
+            async def logout_address() -> str:
+                await both.wait()
+                return "https://idp.example.com/logout"
+
+            provider = AuthlibProvider(config)
+            monkeypatch.setattr(provider, "revoke", revoke)
+            monkeypatch.setattr(provider, "logout_address", logout_address)
+            async with asyncio.timeout(5):
+                return await Login(provider).logout(Session.begin("refresh-ada", now=0))
+
+        assert asyncio.run(sign_out()) == "https://idp.example.com/logout"
+
     def test_a_provider_that_is_down_does_not_keep_the_person_in(
         self, browser: TestClient, provider: FakeProvider
     ) -> None:
@@ -236,18 +266,21 @@ class TestCrossSiteRequests:
         ids=["own", "same-origin", "listed"],
     )
     def test_the_site_and_the_listed_origins_are_accepted(self, headers: dict[str, str]) -> None:
-        cors = CorsConfig(allow_origins=("https://admin.example.com",))
+        cors = CorsConfig(allow_origins=("https://admin.example.com",), allow_credentials=True)
 
         assert Origins(_SHOP, cors).allows(headers)
 
-    @pytest.mark.parametrize(
-        "cors", [CorsConfig(allow_origins=("*",)), CorsConfig(allow_origin_regex=".*")]
-    )
-    def test_origins_that_are_not_exact_are_refused_at_startup(
-        self, cors: CorsConfig, config: LoginConfig
-    ) -> None:
-        with pytest.raises(ConfigError, match="exact origins"):
-            LoginInterface.from_config(config, cors)
+    def test_an_origin_listed_without_credentials_cannot_act_on_the_session(self) -> None:
+        cors = CorsConfig(allow_origins=("https://blog.example.com",))
+
+        assert not Origins(_SHOP, cors).allows({"origin": "https://blog.example.com"})
+
+    def test_a_link_from_another_site_does_not_close_the_session(self, page: TestClient) -> None:
+        page.cookies.clear()
+
+        answer = page.get("/auth/time")
+
+        assert (answer.status_code, "set-cookie" in answer.headers) == (401, False)
 
 
 def test_no_display_shows_a_token() -> None:

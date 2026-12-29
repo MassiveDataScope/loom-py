@@ -29,12 +29,16 @@ app:
   `https://shop.example.com/auth/callback`. The cookies are encrypted with keys derived from
   the secret, so changing it signs everyone out.
 - `url` is the address people open, and the one that must route `path` to loom. It is
-  `https`; only `localhost` may be `http`.
+  `https`; only `localhost` may be `http`. Write it as a browser does: in lower case and
+  without the default port.
 - `scopes` must make the provider give a refresh token: Auth0, Okta and Entra ask for
   `offline_access`; Cognito gives one without it. Without a refresh token the login ends as
   `unavailable`.
 - `expiry` ends a session after `idle` seconds without use, and after `total` in any case.
   Make the refresh token of the client last as long as `total`.
+- If the client rotates refresh tokens, give the old one a grace period (Auth0 calls it
+  overlap, Cognito grace period). Two tabs that renew at once send the same token, and
+  without that period the second one ends the session.
 
 ## Routes
 
@@ -81,15 +85,32 @@ await fetch("/orders", { headers: { Authorization: `Bearer ${token}` } });
   provider removes its own cookie; without it the next login asks for no credentials.
   Register `url` there as an allowed sign-out address. An access token already given keeps
   working until it expires. `loom.http.logout_incomplete` is logged when the provider did not
-  confirm the end of the session.
+  confirm that the refresh token is revoked, so it may still be valid.
 
 ### Requests from other sites
 
 The three `POST` routes act with the cookies of the person, so they answer
 `403 csrf_rejected` unless the browser says that the request comes from `url` or from an
-origin in `app.rest.cors.allow_origins`. That list has to name each origin: with a login,
-`*` and `allow_origin_regex` stop the application at startup. The rest of the API needs no
-such check: a browser never sends a `Bearer` token on its own.
+origin that `app.rest.cors` lets send cookies. The rest of the API needs no such check: a
+browser never sends a `Bearer` token on its own.
+
+To use the session from another subdomain of the same site, such as
+`https://admin.example.com`, list it and allow credentials:
+
+```yaml
+app:
+  rest:
+    cors:
+      allow_origins: [https://admin.example.com]
+      allow_credentials: true
+      allow_methods: [GET, POST]
+```
+
+Its page calls loom with `fetch(address, { method: "POST", credentials: "include" })`. An
+origin listed without `allow_credentials` cannot act on the session. With a login,
+`allow_credentials` together with `allow_origin_regex` stops the application at startup:
+each origin has to be named. A page of a different site cannot use the session at all,
+because the browser does not send it the cookies.
 
 ## Cookies
 
@@ -99,11 +120,13 @@ such check: a browser never sends a `Bearer` token on its own.
 | `__Host-session` | The refresh token | `expiry.total` |
 | `__Host-activity` | The last use | `expiry.idle` |
 
-All are encrypted, `HttpOnly` and `Secure`. The session ones are `SameSite=Strict`, so a
-browser sends them only to `url`. It does not send them with the first page after the login
-either, because that navigation started at the provider: a page that asks loom from a script
-does get its session, one rendered on a server does not see it until the next request. No session is kept on the server: a stolen copy of both
-cookies is valid until they expire.
+All are encrypted, `HttpOnly` and `Secure`, and a browser sends them only to the host of
+`url`. The session ones are `SameSite=Strict`, so it leaves them out of any request that
+another site starts. The first page after the login is one of those, because that navigation
+started at the provider: a page that asks loom from a script does get its session, one
+rendered on a server does not see it until the next request.
+
+No session is kept on the server: a stolen copy of both cookies is valid until they expire.
 
 ## In a deployment of several services
 

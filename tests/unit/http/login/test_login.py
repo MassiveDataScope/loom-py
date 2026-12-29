@@ -280,7 +280,7 @@ class TestMounting:
     "value",
     [
         Attempt(page="/", state="secret-1", nonce="secret-2", verifier="secret-3"),
-        Session(id="1", token="secret-4", started=0),
+        Session(id="1", token="secret-4", started=0, used=0),
     ],
     ids=["attempt", "session"],
 )

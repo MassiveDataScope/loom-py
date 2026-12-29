@@ -31,8 +31,8 @@ from loom.http.fastapi._response import MsgspecJSONResponse
 from loom.http.login._authlib import AuthlibProvider
 from loom.http.login._login import Attempt, Login
 from loom.http.login._origins import Origins
-from loom.http.login._session import Activity, Remaining, Session
-from loom.http.login.config import LoginConfig, LoginRoute
+from loom.http.login._session import Activity, Session
+from loom.http.login.config import LoginConfig, LoginExpiry, LoginRoute
 from loom.rest._selection import InterfaceCompilationError, RouteKey
 
 _logger = logging.getLogger(__name__)
@@ -121,6 +121,51 @@ class EncryptedCookie[T: msgspec.Struct]:
         )
 
 
+class SessionCookies:
+    """The session of a browser: its key in one cookie and its last use in another.
+
+    Apart, a page that renews the key and another that counts a use do not
+    overwrite each other.
+
+    Args:
+        secret: What the keys of the cookies are derived from.
+        expiry: How long a session lasts.
+    """
+
+    def __init__(self, secret: str, expiry: LoginExpiry) -> None:
+        self._session = EncryptedCookie.from_secret(
+            secret, "session", Session, seconds=expiry.total, same_site="strict"
+        )
+        self._activity = EncryptedCookie.from_secret(
+            secret, "activity", Activity, seconds=expiry.idle, same_site="strict"
+        )
+
+    def read(self, request: Request) -> Session | None:
+        """The session *request* carries, which may have ended, or ``None``."""
+        session, activity = self._session.read(request), self._activity.read(request)
+        if session is None or activity is None:
+            return session
+        return session.with_activity(activity)
+
+    def write(self, response: Response, session: Session) -> None:
+        """Leave *session* in the browser that receives *response*."""
+        self.write_token(response, session)
+        self.write_activity(response, session)
+
+    def write_token(self, response: Response, session: Session) -> None:
+        """Replace the key alone."""
+        self._session.write(response, session)
+
+    def write_activity(self, response: Response, session: Session) -> None:
+        """Replace the last use alone."""
+        self._activity.write(response, session.activity)
+
+    def clear(self, response: Response) -> None:
+        """Remove the session from the browser that receives *response*."""
+        self._session.clear(response)
+        self._activity.clear(response)
+
+
 class LoginInterface:
     """The login of *config*, served to browsers.
 
@@ -135,24 +180,15 @@ class LoginInterface:
         self._login = login
         self._origins = origins
         self._errors = HttpErrorMapper()
-        secret, expiry = config.client.secret.reveal(), config.expiry
+        secret = config.client.secret.reveal()
         self._attempt = EncryptedCookie.from_secret(
             secret, "login", Attempt, seconds=_ATTEMPT_SECONDS, same_site="lax"
         )
-        self._session = EncryptedCookie.from_secret(
-            secret, "session", Session, seconds=expiry.total, same_site="strict"
-        )
-        self._activity = EncryptedCookie.from_secret(
-            secret, "activity", Activity, seconds=expiry.idle, same_site="strict"
-        )
+        self._cookies = SessionCookies(secret, config.expiry)
 
     @classmethod
     def from_config(cls, config: LoginConfig, cors: CorsConfig | None = None) -> Self:
-        """The login at the provider *config* names, for the origins *cors* lists too.
-
-        Raises:
-            ConfigError: When *cors* allows origins it does not name one by one.
-        """
+        """The login at the provider *config* names, for the origins *cors* lists too."""
         origins = Origins(config.origin, cors)
         return cls(config, Login(AuthlibProvider(config)), origins)
 
@@ -218,10 +254,9 @@ class LoginInterface:
     async def token(self, request: Request) -> Response:
         """Give the page a new access token; it does not count as a use of the session."""
         self._require_own_page(request)
-        current = self._current(request)
-        if current is None:
+        session = self._current(request, int(clock.time()))
+        if session is None:
             return self._end()
-        session, _ = current
         try:
             grant = await self._login.token(session)
         except InvalidCredentials:
@@ -231,32 +266,37 @@ class LoginInterface:
             raise
         response = self._answer({"token": grant.access, "seconds": grant.seconds})
         if grant.refresh is not None:
-            self._session.write(response, session.with_token(grant.refresh))
+            self._cookies.write_token(response, session.with_token(grant.refresh))
         return response
 
     async def time(self, request: Request) -> Response:
-        """Tell the page how long the session has left, without extending it."""
-        current = self._current(request)
-        return self._end() if current is None else self._answer(current[1])
+        """Tell the page how long the session has left, without extending it.
+
+        It clears no cookie: another site can open this address, and the
+        browser then hides the cookies but would obey an order to delete them.
+        """
+        now = int(clock.time())
+        session = self._current(request, now)
+        return self._no_session() if session is None else self._time_left(session, now)
 
     async def extend(self, request: Request) -> Response:
         """Count a use of the session and tell the page how long it has left."""
         self._require_own_page(request)
-        current = self._current(request)
-        if current is None:
+        now = int(clock.time())
+        session = self._current(request, now)
+        if session is None:
             return self._end()
-        session, remaining = current
-        idle = self._config.expiry.idle
-        response = self._answer(Remaining(idle=idle, total=remaining.total))
-        self._activity.write(response, Activity(session=session.id, used=int(clock.time())))
+        used = session.used_at(now)
+        response = self._time_left(used, now)
+        self._cookies.write_activity(response, used)
         return response
 
     async def logout(self, request: Request) -> Response:
         """Close the session and tell the page where to go to leave the provider too."""
         self._require_own_page(request)
-        address = await self._login.logout(self._session.read(request))
+        address = await self._login.logout(self._cookies.read(request))
         response = self._answer({"address": address or self._config.origin})
-        self._forget(response)
+        self._cookies.clear(response)
         return response
 
     def _require_own_page(self, request: Request) -> None:
@@ -266,24 +306,25 @@ class LoginInterface:
                 HTTPStatus.FORBIDDEN, "csrf_rejected", "The request comes from another site."
             ).to_exception(HTTPException)
 
-    def _current(self, request: Request) -> tuple[Session, Remaining] | None:
-        """The open session of *request* and what is left of it, or ``None`` when it has ended."""
-        session, activity = self._session.read(request), self._activity.read(request)
-        if session is None or activity is None:
+    def _current(self, request: Request, now: int) -> Session | None:
+        """The session of *request*, or ``None`` when it has none or it has ended."""
+        session = self._cookies.read(request)
+        if session is None or session.remaining(self._config.expiry, now=now) is None:
             return None
-        remaining = session.remaining(activity, self._config.expiry, now=int(clock.time()))
-        return None if remaining is None else (session, remaining)
+        return session
 
     def _end(self) -> Response:
         """Answer that there is no open session and forget what is left of it."""
-        refusal = self._errors.response_for(InvalidCredentials("There is no open session."))
-        response = self._answer({"detail": refusal.detail()}, refusal.status)
-        self._forget(response)
+        response = self._no_session()
+        self._cookies.clear(response)
         return response
 
-    def _forget(self, response: Response) -> None:
-        self._session.clear(response)
-        self._activity.clear(response)
+    def _no_session(self) -> Response:
+        refusal = self._errors.response_for(InvalidCredentials("There is no open session."))
+        return self._answer({"detail": refusal.detail()}, refusal.status)
+
+    def _time_left(self, session: Session, now: int) -> Response:
+        return self._answer(session.remaining(self._config.expiry, now=now))
 
     @staticmethod
     def _answer(content: object, status: HTTPStatus = HTTPStatus.OK) -> Response:
@@ -295,8 +336,7 @@ class LoginInterface:
             raise InvalidCredentials()
         session = await self._login.callback(attempt, request.query_params, now=int(clock.time()))
         response = self._redirect_to(attempt.page)
-        self._session.write(response, session)
-        self._activity.write(response, session.first_use)
+        self._cookies.write(response, session)
         return response
 
     def _report_outage(self, outage: AuthenticationUnavailable) -> Response:

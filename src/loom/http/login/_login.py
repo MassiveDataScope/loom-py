@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import secrets
 from collections.abc import Mapping
@@ -166,17 +167,22 @@ class Login:
         """End *session* at the provider; the address where the person signs out of it too.
 
         A provider that fails does not keep the person in: the failure is
-        logged, since the refresh token may still be valid.
+        logged, since the refresh token may still be valid. Both are asked at
+        once, so a provider that hangs is waited for only once.
         """
-        if session is not None:
-            await self._revoke(session)
+        address, _ = await asyncio.gather(self._logout_address(), self._revoke(session))
+        return address
+
+    async def _logout_address(self) -> str | None:
         try:
             return await self._provider.logout_address()
         except AuthenticationUnavailable:
-            _logger.warning(HttpEvent.LOGOUT_INCOMPLETE, exc_info=True)
+            _logger.warning(HttpEvent.LOGIN_UNAVAILABLE, exc_info=True)
             return None
 
-    async def _revoke(self, session: Session) -> None:
+    async def _revoke(self, session: Session | None) -> None:
+        if session is None:
+            return
         try:
             await self._provider.revoke(session.token)
         except AuthenticationUnavailable:
