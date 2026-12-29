@@ -285,9 +285,10 @@ class TestMounting:
     def test_an_interface_on_the_same_route_is_refused(self, config: LoginConfig) -> None:
         app = FastAPI()
         app.add_api_route("/auth/login", lambda: None, methods=["GET"])
+        routes = LoginRoutes.from_config(config)
 
         with pytest.raises(InterfaceCompilationError, match="reserved for the login"):
-            LoginRoutes.from_config(config).mount_on(app)
+            routes.mount_on(app)
 
     def test_a_catch_all_route_does_not_hide_the_login(
         self, config: LoginConfig, provider: FakeProvider

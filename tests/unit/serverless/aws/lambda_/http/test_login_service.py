@@ -47,6 +47,7 @@ def test_the_login_service_serves_no_interface(project: OpenNamedProject, serve:
 def test_a_login_service_needs_the_login_section(project: OpenNamedProject, serve: Serve) -> None:
     named = _declared(project, "login")
     del named.config["app"]["rest"]["login"]
+    config = named.save()
 
     with pytest.raises(ConfigError, match=r"services\.login\.trigger\.login needs the app\.rest"):
-        serve(named.save())
+        serve(config)
