@@ -24,7 +24,7 @@ from loom.core.runner import flush_runner
 from loom.etl._run_attempt import RunAttempt
 from loom.etl.compiler import ETLCompiler
 from loom.etl.event import ETLEvent, ETLKey
-from loom.etl.executor import ETLExecutor, ParallelDispatcher
+from loom.etl.executor import ETLExecutor, ThreadDispatcher
 from loom.etl.lineage._config import ETLObservabilityConfig
 from loom.etl.lineage._observer import LineageObserver
 from loom.etl.lineage.sinks import TableLineageStore
@@ -84,7 +84,7 @@ class ETLRunner:
         writer: TargetWriter,
         *,
         observability: Observability | None = None,
-        dispatcher: ParallelDispatcher | None = None,
+        dispatcher: ThreadDispatcher | None = None,
         temp_store: TempStore | None = None,
         client_executor: ClientCommandExecutor | None = None,
         config_context: ConfigContext | None = None,
@@ -111,7 +111,7 @@ class ETLRunner:
         *,
         observability: ETLObservabilityConfig | None = None,
         spark: SparkSession | None = None,
-        dispatcher: ParallelDispatcher | None = None,
+        dispatcher: ThreadDispatcher | None = None,
         cleaner: TempCleaner | None = None,
         extra_observers: Sequence[LifecycleObserver] | None = None,
         config_context: ConfigContext | None = None,
@@ -182,7 +182,7 @@ class ETLRunner:
         *,
         engine: StorageEngine,
         spark: SparkSession | None = None,
-        dispatcher: ParallelDispatcher | None = None,
+        dispatcher: ThreadDispatcher | None = None,
         cleaner: TempCleaner | None = None,
         extra_observers: Sequence[LifecycleObserver] | None = None,
         config_context: ConfigContext | None = None,
@@ -287,7 +287,7 @@ class ETLRunner:
         *,
         resolvers: Sequence[ConfigResolver] = (),
         spark: SparkSession | None = None,
-        dispatcher: ParallelDispatcher | None = None,
+        dispatcher: ThreadDispatcher | None = None,
         extra_observers: Sequence[LifecycleObserver] | None = None,
         environment: Environment | str | None = None,
         installed: InstalledEntryPoints | None = None,
@@ -356,7 +356,7 @@ class ETLRunner:
         spark: SparkSession,
         *,
         observability: ETLObservabilityConfig | None = None,
-        dispatcher: ParallelDispatcher | None = None,
+        dispatcher: ThreadDispatcher | None = None,
         cleaner: TempCleaner | None = None,
         environment: Environment | str | None = None,
         installed: InstalledEntryPoints | None = None,
@@ -390,7 +390,7 @@ class ETLRunner:
         *,
         observability: dict[str, Any] | None = None,
         spark: SparkSession | None = None,
-        dispatcher: ParallelDispatcher | None = None,
+        dispatcher: ThreadDispatcher | None = None,
         cleaner: TempCleaner | None = None,
         environment: Environment | str | None = None,
         installed: InstalledEntryPoints | None = None,

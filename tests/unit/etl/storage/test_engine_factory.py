@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import importlib
 import logging
-from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -18,10 +16,8 @@ from loom.core.connections import ClickHouseConnection  # noqa: E402
 from loom.core.errors import InvalidUse  # noqa: E402
 from loom.core.model.redaction import Dsn, RedactedMap, Secret  # noqa: E402
 from loom.etl.engines.spark._temp import SparkTempIO  # noqa: E402
-from loom.etl.engines.spark.engine import SparkETLEngine  # noqa: E402
 from loom.etl.event import ETLEvent, ETLKey  # noqa: E402
 from loom.etl.lineage._config import LineageConfig  # noqa: E402
-from loom.etl.lineage._records import EventName, PipelineRunRecord, RunStatus  # noqa: E402
 from loom.etl.ports._engines import ETLEngines  # noqa: E402
 from loom.etl.storage._config import (  # noqa: E402
     CatalogConnection,
@@ -37,19 +33,6 @@ from tests.helpers.loggers import CapturedLog  # noqa: E402
 
 def _path_defaults(root: str) -> StorageDefaults:
     return StorageDefaults(table_path=TablePathConfig(uri=Dsn(root)))
-
-
-class _DummyTargetWriter:
-    def __init__(self) -> None:
-        self.build_lineage_frame_calls: list[list[object]] = []
-        self.append_calls: list[tuple[object, object, object]] = []
-
-    def build_lineage_frame(self, records: list[object], /) -> object:
-        self.build_lineage_frame_calls.append(records)
-        return {"rows": records}
-
-    def append(self, frame: object, table_ref: object, params_instance: object, /) -> None:
-        self.append_calls.append((frame, table_ref, params_instance))
 
 
 class TestETLEngineBackends:
@@ -196,44 +179,6 @@ class TestLineageWiring:
 
         with pytest.raises(ConfigError, match="observability.lineage.database"):
             backends.lineage_writer(lineage)
-
-    def test_lineage_writer_polars_root_returns_writer(self, etl_engines: ETLEngines) -> None:
-        lineage = LineageConfig(enabled=True, root=Dsn("s3://bucket/runs"))
-        writer = etl_engines.load("polars").for_run(StorageConfig()).lineage_writer(lineage)
-        assert writer is not None
-        assert type(writer).__name__ == "TargetLineageWriter"
-
-    def test_spark_provider_lineage_writer_root_returns_target_writer_wrapper(self) -> None:
-        from unittest.mock import MagicMock
-
-        spark = MagicMock()
-        provider = SparkETLEngine()
-        store = LineageConfig(enabled=True, root=Dsn("s3://bucket/runs"))
-
-        writer = provider.for_run(StorageConfig(engine="spark"), spark).lineage_writer(store)
-        assert type(writer).__name__ == "TargetLineageWriter"
-
-    def test_target_lineage_writer_direct_module_import_executes_frame_and_append(self) -> None:
-        from loom.etl.declarative.expr._refs import TableRef
-
-        writer_module = importlib.reload(importlib.import_module("loom.etl.lineage.sinks._writer"))
-        target_writer = _DummyTargetWriter()
-        writer = writer_module.TargetLineageWriter(target_writer)
-
-        record = PipelineRunRecord(
-            event=EventName.PIPELINE_END,
-            run_id="run-1",
-            attempt_id="attempt-1",
-            attempt=1,
-            pipeline="DailyPipeline",
-            started_at=datetime.now(UTC),
-            status=RunStatus.SUCCESS,
-            duration_ms=1,
-        )
-
-        writer.write_record(record, TableRef("ops.pipeline_runs"))
-        assert len(target_writer.build_lineage_frame_calls) == 1
-        assert len(target_writer.append_calls) == 1
 
 
 class TestETLEngineClientExecutor:

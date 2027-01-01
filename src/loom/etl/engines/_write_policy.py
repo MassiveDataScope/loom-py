@@ -10,13 +10,13 @@ from __future__ import annotations
 import logging
 import operator
 from abc import abstractmethod
-from collections.abc import Generator, Sequence
+from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from functools import reduce
 from typing import TYPE_CHECKING, Any, ClassVar, Generic, Protocol, Self, TypeVar, cast
 
-from loom.core.errors import InternalError, InvalidType, InvalidValue
+from loom.core.errors import InternalError, InvalidValue
 from loom.core.schema import SchemaMode
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.expr._sql_dialect import SqlPredicateDialect
@@ -158,26 +158,6 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
         self._audit_config: AuditConfig = audit_config or AuditConfig()
         self._files = FileRoutes(file_locator)
 
-    def build_lineage_frame(self, records: Sequence[LineageRecord], /) -> InputFrameT:
-        """Convert a batch of lineage records of one type into a frame of their schema.
-
-        Raises:
-            InvalidValue: *records* is empty.
-            InvalidType: *records* mixes record types.
-        """
-        if not records:
-            raise InvalidValue(
-                f"{type(self).__name__}.build_lineage_frame requires at least one record."
-            )
-        record_type = type(records[0])
-        if any(type(record) is not record_type for record in records):
-            raise InvalidType(
-                f"{type(self).__name__}.build_lineage_frame requires homogeneous record "
-                "types per batch."
-            )
-        rows = [record.to_row() for record in records]
-        return self._lineage_frame(rows, record_type.schema)
-
     def write(
         self,
         frame: InputFrameT,
@@ -219,6 +199,11 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
         if isinstance(spec, TableTargetSpec):
             self._check_partitions(table, spec)
         self._dispatch_table_write(frame, table, spec, params_instance, streaming)
+
+    def write_record(self, record: LineageRecord, table_ref: TableRef) -> None:
+        """Append *record* to the lineage table *table_ref*, which takes any new column."""
+        frame = self._lineage_frame([record.to_row()], record.schema)
+        self.write(frame, AppendSpec(table_ref=table_ref, schema_mode=SchemaMode.EVOLVE), None)
 
     def _dispatch_table_write(
         self,

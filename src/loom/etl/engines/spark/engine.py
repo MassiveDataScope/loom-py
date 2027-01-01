@@ -6,7 +6,7 @@ import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Any, ClassVar, cast
+from typing import Any, ClassVar
 
 from loom.core.errors import InvalidUse
 from loom.etl.engines.spark._reader import SparkSourceReader
@@ -14,7 +14,6 @@ from loom.etl.engines.spark._temp import SparkTempIO
 from loom.etl.engines.spark._writer import SparkTargetWriter
 from loom.etl.event import ETLEvent, ETLKey
 from loom.etl.lineage._config import LineageConfig
-from loom.etl.lineage.sinks import RecordFrameTargetWriter, TargetLineageWriter
 from loom.etl.ports import (
     ClientCommandExecutor,
     ETLEngine,
@@ -77,14 +76,13 @@ class SparkRunBackends(RunBackends):
             ),
         )
 
-    def lineage_writer(self, lineage: LineageConfig) -> TargetLineageWriter:
+    def lineage_writer(self, lineage: LineageConfig) -> SparkTargetWriter:
         """Build the writer of the lineage tables *lineage* places."""
-        target_writer = SparkTargetWriter(
+        return SparkTargetWriter(
             self.session,
             lineage.locator(self.storage, StorageEngine.SPARK),
             missing_table_policy=self.storage.missing_table_policy,
         )
-        return TargetLineageWriter(cast(RecordFrameTargetWriter, target_writer))
 
     def client_executor(self) -> ClientCommandExecutor | None:
         """Return ``None``: ClickHouse client steps do not apply to Spark yet."""

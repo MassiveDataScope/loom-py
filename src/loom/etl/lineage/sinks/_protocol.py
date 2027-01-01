@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from typing import Any, Protocol
+from typing import Protocol
 
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.lineage._records import LineageRecord
@@ -23,22 +22,4 @@ class LineageWriter(Protocol):
         """Write *record* to *table_ref*."""
 
 
-class RecordFrameTargetWriter(Protocol):
-    """Target-writer capability required to persist lineage records."""
-
-    def build_lineage_frame(self, records: Sequence[LineageRecord], /) -> Any:
-        """Convert lineage records into backend frame type."""
-
-    def append(
-        self,
-        frame: Any,
-        table_ref: TableRef,
-        params_instance: Any,
-        /,
-        *,
-        streaming: bool = False,
-    ) -> None:
-        """Append backend frame into destination table."""
-
-
-__all__ = ["LineageStore", "LineageWriter", "RecordFrameTargetWriter"]
+__all__ = ["LineageStore", "LineageWriter"]

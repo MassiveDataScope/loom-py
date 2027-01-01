@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Any, ClassVar, cast
+from typing import Any, ClassVar
 
 from loom.connections.aws import AwsClients
 from loom.core.stores.catalog import MONGO_BACKEND, SQLALCHEMY_BACKEND
@@ -24,7 +24,6 @@ from loom.etl.engines.polars._temp import PolarsTempIO
 from loom.etl.engines.polars._writer import PolarsTargetWriter
 from loom.etl.engines.polars.targets._clickhouse import ClickHouseClientExecutor
 from loom.etl.lineage._config import LineageConfig
-from loom.etl.lineage.sinks import RecordFrameTargetWriter, TargetLineageWriter
 from loom.etl.ports import (
     ClientCommandExecutor,
     ETLEngine,
@@ -108,13 +107,12 @@ class PolarsRunBackends(RunBackends):
             routed=routed,
         )
 
-    def lineage_writer(self, lineage: LineageConfig) -> TargetLineageWriter:
+    def lineage_writer(self, lineage: LineageConfig) -> PolarsTargetWriter:
         """Build the writer of the lineage tables *lineage* places."""
-        target_writer = PolarsTargetWriter(
+        return PolarsTargetWriter(
             lineage.locator(self.storage, StorageEngine.POLARS),
             missing_table_policy=self.storage.missing_table_policy,
         )
-        return TargetLineageWriter(cast(RecordFrameTargetWriter, target_writer))
 
     def client_executor(self) -> ClientCommandExecutor | None:
         """Build the ClickHouse executor, or return ``None`` without a ClickHouse connection."""

@@ -17,7 +17,6 @@ from loom.etl.declarative.expr._sql_dialect import SqlPredicateDialect
 from loom.etl.declarative.target._file import FileSpec
 from loom.etl.declarative.target._history import HistorifySpec
 from loom.etl.declarative.target._table import (
-    AppendSpec,
     MergeSpec,
     ReplaceBySpec,
     UpsertSpec,
@@ -120,18 +119,6 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
             file_locator=file_locator,
         )
         self._file_writer = PolarsFileWriter()
-
-    def append(
-        self,
-        frame: pl.LazyFrame,
-        table_ref: Any,
-        params_instance: Any,
-        *,
-        streaming: bool = False,
-    ) -> None:
-        """Append frame to table, creating it on first write (``RecordFrameTargetWriter``)."""
-        spec = AppendSpec(table_ref=table_ref, schema_mode=SchemaMode.EVOLVE)
-        self.write(frame, spec, params_instance, streaming=streaming)
 
     def _lineage_frame(
         self, rows: list[dict[str, Any]], columns: tuple[ColumnSchema, ...]
