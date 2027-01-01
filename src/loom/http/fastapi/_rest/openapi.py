@@ -62,6 +62,25 @@ class RouteOpenAPI:
         self._route = route
         self._schemas = _SchemaComponents(components)
 
+    def documentation(self) -> dict[str, Any]:
+        """The ``add_api_route`` arguments that describe the route."""
+        summary, description = self.summary_and_description()
+        request_body = self.request_body()
+        responses = self.success_responses()
+        parameters = self.query_parameters()
+
+        extra: JsonSchema = {}
+        if request_body is not None:
+            extra["requestBody"] = request_body
+        if parameters:
+            extra["parameters"] = parameters
+        return {
+            "summary": summary,
+            "description": description,
+            "responses": responses,
+            "openapi_extra": extra or None,
+        }
+
     def summary_and_description(self) -> tuple[str | None, str | None]:
         """Resolve OpenAPI summary/description from route metadata or UseCase docs."""
         summary = self._route.route.summary.strip()

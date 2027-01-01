@@ -1,7 +1,7 @@
-"""Router runtime — binds CompiledRoute records to a FastAPI application.
+"""Router runtime — what binds and handles the requests of one compiled route.
 
-Builds one handler at startup per
-compiled route.  Each handler:
+:class:`~loom.http.fastapi.runtime.CompiledApi` builds one handler at startup
+per compiled route.  Each handler:
 
 1. In an application that authenticates, a route not declared ``public``
    first verifies its caller
@@ -39,10 +39,10 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
 from http import HTTPStatus
-from typing import Any, Protocol, cast, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
 import msgspec
-from fastapi import FastAPI, HTTPException
+from fastapi import HTTPException
 from starlette.datastructures import QueryParams
 from starlette.requests import Request
 from starlette.responses import Response
@@ -74,7 +74,7 @@ from loom.http.auth.middleware import RequestCaller
 from loom.http.errors import HttpErrorMapper
 from loom.http.event import HttpEvent
 from loom.http.fastapi._response import MsgspecJSONResponse
-from loom.http.fastapi._rest.openapi import QUERY_SPEC_PARAMETER_NAMES, RouteOpenAPI
+from loom.http.fastapi._rest.openapi import QUERY_SPEC_PARAMETER_NAMES
 from loom.rest._compiler import CompiledRoute
 from loom.rest._constants import QueryParam
 
@@ -662,66 +662,3 @@ class RouteHandler:
         if isinstance(result, Created):
             return MsgspecJSONResponse.from_created(result)
         return MsgspecJSONResponse(content=result, status_code=status_code)
-
-
-class FastAPIRouter:
-    """Bind the compiled routes and their dependencies to a FastAPI application.
-
-    Args:
-        app: The application the routes are added to.
-        factory: Builds the use case of each request.
-        executor: Drives the use-case pipeline.
-        observability: Runtime that opens one span per request.
-        authenticates: Whether *app* verifies its callers.
-    """
-
-    def __init__(
-        self,
-        app: FastAPI,
-        factory: UseCaseFactory,
-        executor: UseCaseExecutor,
-        observability: Observability,
-        *,
-        authenticates: bool,
-    ) -> None:
-        self._app = app
-        self._factory = factory
-        self._executor = executor
-        self._observability = observability
-        self._authenticates = authenticates
-
-    def mount(self, compiled_routes: Sequence[CompiledRoute]) -> dict[str, Any]:
-        """Register routes in order and return their shared OpenAPI components."""
-        component_registry: dict[str, Any] = {}
-
-        for cr in compiled_routes:
-            binding = RouteBinding.from_compiled_route(cr, authenticates=self._authenticates)
-            handler = RouteHandler(binding, self._factory, self._executor, self._observability)
-            schema = RouteOpenAPI(cr, component_registry)
-            summary, description = schema.summary_and_description()
-            request_body = schema.request_body()
-            responses = schema.success_responses()
-
-            openapi_extra: dict[str, Any] | None = None
-            query_parameters = schema.query_parameters()
-            if request_body is not None or query_parameters:
-                openapi_extra = {}
-                if request_body is not None:
-                    openapi_extra["requestBody"] = request_body
-                if query_parameters:
-                    openapi_extra["parameters"] = query_parameters
-
-            self._app.add_api_route(
-                path=cr.full_path,
-                endpoint=handler.endpoint(),
-                methods=[cr.route.method.upper()],
-                summary=summary,
-                description=description,
-                status_code=cr.route.status_code,
-                tags=list(cr.interface_tags),
-                responses=responses,
-                openapi_extra=openapi_extra,
-            )
-            binding.lock(cast(Route, self._app.router.routes[-1]))
-
-        return component_registry

@@ -41,6 +41,7 @@ from loom.stores.sqlalchemy.query_compiler import QuerySpecCompiler
 from loom.stores.sqlalchemy.schema import compile_all, get_compiled
 from loom.testing import HttpTestHarness, make
 from tests.helpers.asgi import HostSpanMiddleware
+from tests.helpers.compiled_routes import MountedApp
 from tests.helpers.lifecycle import EventCollector
 from tests.helpers.openapi import InterfaceDocument
 from tests.helpers.spans import build_recorder
@@ -962,6 +963,27 @@ class TestMountInterfacesOpenApi:
             "object",
             ["full_name"],
         )
+
+
+class TestMountFastApiDocumentation:
+    @pytest.mark.parametrize(
+        ("options", "documented"),
+        [
+            pytest.param({"openapi_url": None}, True, id="schema-url-disabled"),
+            pytest.param({"documented": False}, False, id="undocumented"),
+        ],
+    )
+    def test_only_an_undocumented_app_exports_no_request_body(
+        self, mounted_app: MountedApp, options: dict[str, Any], documented: bool
+    ) -> None:
+        app = mounted_app(CreateItemInterface, **options)
+
+        assert ("requestBody" in app.openapi()["paths"]["/items/"]["post"]) is documented
+
+    def test_an_undocumented_app_has_no_documentation_urls(self, mounted_app: MountedApp) -> None:
+        app = mounted_app(PingInterface, documented=False, openapi_url="/openapi.json")
+
+        assert (app.openapi_url, app.docs_url, app.redoc_url) == (None, None, None)
 
 
 class TestMountInterfacesBoundaryValidation:

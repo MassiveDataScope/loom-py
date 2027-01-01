@@ -23,7 +23,6 @@ from loom.core.di.installer import Installer
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.identity import Identity
-from loom.core.observability.observability import Observability
 from loom.core.stores.repository.query import QuerySpec
 from loom.core.stores.repository.registration import classify_key
 from loom.core.use_case.factory import UseCaseFactory, main_repository
@@ -32,8 +31,7 @@ from loom.core.use_case.use_case import UseCase
 from loom.http.auth._jwt import JwtAuthenticator
 from loom.http.auth.abc import Authenticator
 from loom.http.fastapi._error_handlers import register_error_handlers
-from loom.http.fastapi._rest.router import FastAPIRouter
-from loom.http.fastapi.runtime import FastAPIRuntime
+from loom.http.fastapi.runtime import CompiledApi, FastAPIRuntime
 from loom.rest._compiler import RestInterfaceCompiler
 from loom.rest.model import RestApiDefaults, RestInterface, RestRoute
 from loom.testing import LambdaTestClient, make
@@ -294,16 +292,18 @@ def items_client(select_routes: SelectRoutes) -> ItemsClient:
         compiler.compile(ListItemsUseCase)
         factory = UseCaseFactory(LoomContainer(classify_key=classify_key, implicit=main_repository))
         factory.register(ListItemsUseCase)
-        app = FastAPI()
-        register_error_handlers(app)
         defaults = make(RestApiDefaults, max_limit=max_limit)
-        FastAPIRouter(
-            app, factory, UseCaseExecutor(compiler), Observability.noop(), authenticates=False
-        ).mount(
-            RestInterfaceCompiler(compiler, defaults=defaults).compile_selection(
-                select_routes(ItemsInterface)
-            )
+        routes = RestInterfaceCompiler(compiler, defaults=defaults).compile_selection(
+            select_routes(ItemsInterface)
         )
+        app = make(
+            CompiledApi,
+            routes=tuple(routes),
+            factory=factory,
+            executor=UseCaseExecutor(compiler),
+            defaults=defaults,
+            authenticates=False,
+        ).mount_fastapi()
         return TestClient(app, raise_server_exceptions=False)
 
     return build

@@ -6,13 +6,14 @@ import dataclasses
 import logging
 from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import msgspec
 from fastapi import FastAPI
 from starlette.applications import Starlette
 from starlette.middleware.cors import CORSMiddleware
 from starlette.responses import Response
+from starlette.routing import Route
 
 from loom.composition import (
     AiWiring,
@@ -54,7 +55,8 @@ from loom.http.auth.config import RestAuthConfig
 from loom.http.fastapi._auth.wiring import CustomRoutes, ResolvedAuth
 from loom.http.fastapi._error_handlers import register_error_handlers
 from loom.http.fastapi._health import HEALTH_PATH, HealthEndpoint
-from loom.http.fastapi._rest.router import FastAPIRouter
+from loom.http.fastapi._rest.openapi import RouteOpenAPI
+from loom.http.fastapi._rest.router import RouteBinding, RouteHandler
 from loom.http.fastapi._sql.exposure import SqlExposure
 from loom.http.login._origins import Origins
 from loom.http.login.config import LoginConfig
@@ -293,23 +295,55 @@ class CompiledApi:
         *,
         observability: Observability | None = None,
         middleware: Sequence[_MiddlewareClass] = (),
+        documented: bool = True,
         **fastapi_kwargs: Any,
     ) -> FastAPI:
-        """Bind the compiled routes and their OpenAPI schemas to FastAPI."""
+        """Serve the compiled routes on a new FastAPI application.
+
+        Args:
+            observability: Runtime that opens one span per request.
+            middleware: ASGI middleware classes, the first one outermost.
+            documented: Whether the routes get OpenAPI schemas and the
+                application may serve them; ``False`` overrides the three
+                documentation URLs with ``None``.
+            **fastapi_kwargs: Passed to ``FastAPI``.
+        """
         runtime = observability or Observability.noop()
+        if not documented:
+            fastapi_kwargs |= {"openapi_url": None, "docs_url": None, "redoc_url": None}
         app = FastAPI(**fastapi_kwargs)
         register_error_handlers(app)
 
         for mw_class in reversed(middleware):
             app.add_middleware(mw_class)
 
-        component_registry = FastAPIRouter(
-            app, self.factory, self.executor, runtime, authenticates=self.authenticates
-        ).mount(self.routes)
-        if component_registry:
-            self._register_openapi_components(app, component_registry)
+        components: dict[str, Any] = {}
+        for route in self.routes:
+            documentation = RouteOpenAPI(route, components).documentation() if documented else {}
+            self._mount_route(app, route, runtime, documentation)
+        if components:
+            self._register_openapi_components(app, components)
 
         return app
+
+    def _mount_route(
+        self,
+        app: FastAPI,
+        compiled_route: CompiledRoute,
+        observability: Observability,
+        documentation: dict[str, Any],
+    ) -> None:
+        binding = RouteBinding.from_compiled_route(compiled_route, authenticates=self.authenticates)
+        handler = RouteHandler(binding, self.factory, self.executor, observability)
+        app.add_api_route(
+            path=compiled_route.full_path,
+            endpoint=handler.endpoint(),
+            methods=[compiled_route.route.method.upper()],
+            status_code=compiled_route.route.status_code,
+            tags=list(compiled_route.interface_tags),
+            **documentation,
+        )
+        binding.lock(cast(Route, app.router.routes[-1]))
 
     @staticmethod
     def _register_openapi_components(app: FastAPI, schemas: dict[str, Any]) -> None:
