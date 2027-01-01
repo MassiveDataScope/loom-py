@@ -236,6 +236,28 @@ class CreateThenConsumePipeline(ETLPipeline[RunDateCountriesParams]):
     processes = [_Proc]
 
 
+class InlineOrderStep(ETLStep[RunDateCountriesParams]):
+    zeta = FromTable("raw.zeta")
+    alpha = FromTable("raw.alpha")
+    target = IntoTable("staging.x").replace()
+
+    def execute(self, params: RunDateCountriesParams, *, zeta: Any, alpha: Any) -> Any:  # type: ignore[override]
+        return zeta
+
+
+class GroupedOrderStep(ETLStep[RunDateCountriesParams]):
+    sources = Sources(zeta=FromTable("raw.zeta"), alpha=FromTable("raw.alpha"))
+    target = IntoTable("staging.x").replace()
+
+    def execute(self, params: RunDateCountriesParams, *, zeta: Any, alpha: Any) -> Any:  # type: ignore[override]
+        return zeta
+
+
+class InheritedSourcesStep(ExtractStep):
+    def execute(self, params: RunDateCountriesParams) -> Any:  # type: ignore[override]
+        return None
+
+
 class MissingSourcePipeline(ETLPipeline[RunDateCountriesParams]):
     class _Proc(ETLProcess[RunDateCountriesParams]):
         steps = [StagingNewConsumeStep]
@@ -330,6 +352,19 @@ class TestCompileStep:
         assert {binding.alias for binding in plan.source_bindings} == expected_aliases
         assert plan.target_binding.spec.table_ref is not None
         assert plan.target_binding.spec.table_ref.ref == target_ref
+
+    @pytest.mark.parametrize("step_type", [InlineOrderStep, GroupedOrderStep])
+    def test_source_bindings_keep_declaration_order(
+        self, step_type: type[ETLStep[RunDateCountriesParams]]
+    ) -> None:
+        plan = ETLCompiler().compile_step(step_type)
+
+        assert [binding.alias for binding in plan.source_bindings] == ["zeta", "alpha"]
+
+    def test_subclass_does_not_bind_inherited_grouped_sources(self) -> None:
+        plan = ETLCompiler().compile_step(InheritedSourcesStep)
+
+        assert plan.source_bindings == ()
 
     def test_compile_step_is_cached(self) -> None:
         compiler = ETLCompiler()

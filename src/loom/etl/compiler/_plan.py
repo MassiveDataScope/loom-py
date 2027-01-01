@@ -10,23 +10,32 @@ from collections import Counter
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Any
+from typing import Any, cast
 
 import msgspec
 
 from loom.core.config import ConfigContext
 from loom.core.errors import InvalidType
-from loom.etl.compiler._errors import ConfigValueError, ConfigValueFailure, InvalidStageError
+from loom.etl.compiler._errors import (
+    ConfigValueError,
+    ConfigValueFailure,
+    ETLCompilationError,
+    ETLErrorCode,
+    InvalidStageError,
+)
 from loom.etl.declarative._declared_table import ModelBoundSpec
 from loom.etl.declarative._temp_scope import TempScope
 from loom.etl.declarative.source import (
     FileSourceSpec,
+    Sources,
+    SourceSet,
     SourceSpec,
     TableSourceSpec,
     TempSourceSpec,
 )
 from loom.etl.declarative.target import TargetSpec
 from loom.etl.declarative.target._temp import TempFanInSpec, TempSpec
+from loom.etl.pipeline._step import ETLStep, _SourceForm
 from loom.etl.schema import FrameType, JsonMismatch
 
 
@@ -41,6 +50,17 @@ class SourceBinding:
 
     alias: str
     spec: SourceSpec
+
+    @classmethod
+    def of_step(cls, step_type: type[ETLStep[Any]]) -> tuple[SourceBinding, ...]:
+        """The sources *step_type* declares, in declaration order."""
+        if step_type._source_form is _SourceForm.GROUPED:
+            grouped = cast(Sources | SourceSet[Any], step_type.sources)
+            return tuple(cls(spec.alias, spec) for spec in grouped._to_specs())
+        return tuple(
+            cls(alias, source._to_spec(alias))
+            for alias, source in step_type._inline_sources.items()
+        )
 
 
 @dataclass(frozen=True)
@@ -60,6 +80,14 @@ class ConfigValueBinding:
     alias: str
     key: str
     value_type: object
+
+    @classmethod
+    def of_step(cls, step_type: type[ETLStep[Any]]) -> tuple[ConfigValueBinding, ...]:
+        """The ``FromConfig`` attributes of *step_type*, in declaration order."""
+        return tuple(
+            cls(alias, value.key, value.value_type)
+            for alias, value in step_type._config_values.items()
+        )
 
     def resolve(self, context: ConfigContext) -> Any:
         """Return the value of the key in *context*, converted to the declared type.
@@ -116,6 +144,14 @@ class AgentBinding:
     output_type: type[Any]
     max_usd: Decimal | None = None
 
+    @classmethod
+    def of_step(cls, step_type: type[ETLStep[Any]]) -> tuple[AgentBinding, ...]:
+        """The ``WithAgent`` attributes of *step_type*, in declaration order."""
+        return tuple(
+            cls(alias, agent.name, agent.output, agent.max_usd)
+            for alias, agent in step_type._agents.items()
+        )
+
 
 @dataclass(frozen=True)
 class TargetBinding:
@@ -126,6 +162,24 @@ class TargetBinding:
     """
 
     spec: TargetSpec
+
+    @classmethod
+    def of_step(cls, step_type: type[ETLStep[Any]]) -> TargetBinding:
+        """The target *step_type* declares.
+
+        Raises:
+            ETLCompilationError: *step_type* declares no target, or one of an invalid type.
+        """
+        target = step_type.target
+        if target is None:
+            raise ETLCompilationError.from_issue(
+                ETLErrorCode.MISSING_TARGET.issue(component=step_type)
+            )
+        if not hasattr(target, "_to_spec"):
+            raise ETLCompilationError.from_issue(
+                ETLErrorCode.INVALID_TARGET_TYPE.issue(component=step_type)
+            )
+        return cls(spec=target._to_spec())
 
 
 @dataclass(frozen=True)

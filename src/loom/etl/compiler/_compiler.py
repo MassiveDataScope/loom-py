@@ -30,21 +30,19 @@ from collections.abc import Iterable, Mapping
 from typing import Any, cast
 
 from loom.core.config import ConfigContext
-from loom.etl.compiler._binding import (
-    resolve_agent_bindings,
-    resolve_config_bindings,
-    resolve_source_bindings,
-    resolve_target_binding,
-)
 from loom.etl.compiler._errors import ETLCompilationError, ETLErrorCode
 from loom.etl.compiler._plan import (
+    AgentBinding,
+    ConfigValueBinding,
     ParallelProcessGroup,
     ParallelStepGroup,
     PipelinePlan,
     PipelineProcessNode,
     ProcessPlan,
     ProcessStepNode,
+    SourceBinding,
     StepPlan,
+    TargetBinding,
 )
 from loom.etl.compiler._validators_agents import (
     validate_plan_agents,
@@ -284,10 +282,10 @@ class ETLCompiler:
 
     def _build_step_plan(self, step_type: type[ETLStep[Any]]) -> StepPlan:
         params_type = self._declared_params_type(step_type, "ETLStep")
-        source_bindings = resolve_source_bindings(step_type)
-        target_binding = resolve_target_binding(step_type)
-        config_bindings = resolve_config_bindings(step_type)
-        agent_bindings = resolve_agent_bindings(step_type)
+        source_bindings = SourceBinding.of_step(step_type)
+        target_binding = TargetBinding.of_step(step_type)
+        config_bindings = ConfigValueBinding.of_step(step_type)
+        agent_bindings = AgentBinding.of_step(step_type)
         context = StepCompilationContext(
             step_type=step_type,
             params_type=params_type,
