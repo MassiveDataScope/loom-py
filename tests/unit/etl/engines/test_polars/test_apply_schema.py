@@ -25,7 +25,7 @@ def _frame(**cols: object) -> pl.LazyFrame:
 
 class TestApplySchema:
     def test_strict_casts_fills_missing_and_drops_extra_columns(self) -> None:
-        schema = pl.Schema({"id": pl.Int64, "amount": pl.Float64, "label": pl.String})
+        schema = pl.Schema({"label": pl.String, "id": pl.Int64, "amount": pl.Float64})
         frame = _frame(id=[1], amount=["1.5"], extra=["drop-me"])
 
         out = PolarsPhysicalSchema(schema).align(frame, SchemaMode.STRICT).collect()

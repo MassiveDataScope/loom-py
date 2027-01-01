@@ -6,7 +6,7 @@ import inspect
 import logging
 from dataclasses import dataclass
 from functools import cached_property
-from typing import Any, Protocol, cast
+from typing import Any
 
 import msgspec
 
@@ -23,27 +23,19 @@ from loom.etl.declarative._declared_table import ModelBoundSpec
 from loom.etl.declarative._path_template import PathTemplate
 from loom.etl.declarative.expr._params import ParamExpr
 from loom.etl.declarative.source import FileSourceSpec, TableSourceSpec
-from loom.etl.declarative.target import AppendSpec, MergeSpec, TableSpec
+from loom.etl.declarative.target import (
+    AppendSpec,
+    HistorifyInputMode,
+    HistorifySpec,
+    MergeSpec,
+    TableSpec,
+)
 from loom.etl.declarative.target._file import FileSpec
 from loom.etl.event import ETLEvent, ETLKey
 from loom.etl.pipeline._step_client import ClientStep
 from loom.etl.pipeline._step_sql import StepSQL
 
 _log = logging.getLogger(__name__)
-
-
-class _HistorifySpecLike(Protocol):
-    keys: tuple[str, ...]
-    effective_date: Any
-    mode: Any
-    track: tuple[str, ...] | None
-    overwrite: tuple[str, ...] | None
-    valid_from: str
-    valid_to: str
-    deleted_at: str
-    partition_scope: tuple[str, ...] | None
-    allow_temporal_rerun: bool
-    delete_marker: str | None
 
 
 @dataclass(frozen=True)
@@ -171,16 +163,7 @@ class HistorifyRules:
     """Compile-time constraints of an IntoHistory target spec."""
 
     step_type: type[Any]
-    spec: _HistorifySpecLike
-
-    @staticmethod
-    def applies_to(spec: object) -> bool:
-        """Whether *spec* is a historify spec these rules can check."""
-        return (
-            isinstance(getattr(spec, "keys", None), tuple)
-            and hasattr(spec, "effective_date")
-            and hasattr(spec, "table_ref")
-        )
+    spec: HistorifySpec
 
     def check(self) -> None:
         """Raise on a broken constraint and warn on risky defaults, in a fixed order."""
@@ -246,7 +229,7 @@ class HistorifyRules:
 
     def _check_log_mode_not_param_expr(self) -> None:
         """Raise if LOG mode uses a ParamExpr as effective_date (must be a column name)."""
-        if str(self.spec.mode) != "log":
+        if self.spec.mode != HistorifyInputMode.LOG:
             return
         if isinstance(self.spec.effective_date, ParamExpr):
             raise ETLCompilationError.from_issue(
@@ -259,7 +242,7 @@ class HistorifyRules:
         marker = spec.delete_marker
         if marker is None:
             return
-        if str(spec.mode) != "log":
+        if spec.mode != HistorifyInputMode.LOG:
             raise ETLCompilationError.from_issue(
                 ETLErrorCode.HISTORIFY_DELETE_MARKER_REQUIRES_LOG.issue(component=self.step_type)
             )
@@ -421,8 +404,8 @@ class StepCompilationContext:
     def check_historify(self) -> None:
         """Validate IntoHistory constraints on the target; other specs pass."""
         spec = self.target_binding.spec
-        if HistorifyRules.applies_to(spec):
-            HistorifyRules(self.step_type, cast(_HistorifySpecLike, spec)).check()
+        if isinstance(spec, HistorifySpec):
+            HistorifyRules(self.step_type, spec).check()
 
     def check_param_exprs(self) -> None:
         """Raise when any ParamExpr references an undeclared params field.

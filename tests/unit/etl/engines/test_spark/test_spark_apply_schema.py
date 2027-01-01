@@ -35,9 +35,9 @@ class TestApplySchema:
     def test_strict_casts_fills_missing_and_drops_extra_columns(self, spark: SparkSession) -> None:
         schema = T.StructType(
             [
+                T.StructField("label", T.StringType()),
                 T.StructField("id", T.LongType()),
                 T.StructField("amount", T.DoubleType()),
-                T.StructField("label", T.StringType()),
             ]
         )
         frame = spark.createDataFrame([(1, "1.5", "drop-me")], ["id", "amount", "extra"])
