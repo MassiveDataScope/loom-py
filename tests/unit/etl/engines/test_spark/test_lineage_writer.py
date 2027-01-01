@@ -31,16 +31,20 @@ class TestSparkLineageStore:
             etl_engines.load("spark").for_run(storage, spark).lineage_writer(lineage)
         ).write_record(record)
 
-        table = (
-            spark.read.format("delta")
-            .load(str(tmp_path / "runs" / "step_runs"))
-            .select("started_at", "attempt", "status", "process_run_id")
-        )
+        table = spark.read.format("delta").load(str(tmp_path / "runs" / "step_runs"))
         assert (table.dtypes, [row.status for row in table.collect()]) == (
             [
-                ("started_at", "timestamp"),
+                ("run_id", "string"),
+                ("attempt_id", "string"),
                 ("attempt", "bigint"),
+                ("run_key", "string"),
+                ("started_at", "timestamp"),
                 ("status", "string"),
+                ("duration_ms", "bigint"),
+                ("error_type", "string"),
+                ("error_code", "string"),
+                ("step_run_id", "string"),
+                ("step", "string"),
                 ("process_run_id", "string"),
             ],
             ["success"],
