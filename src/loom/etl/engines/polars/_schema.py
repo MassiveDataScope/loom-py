@@ -14,7 +14,6 @@ from polars.datatypes import DataTypeClass
 
 from loom.core.schema import SchemaMode
 from loom.etl.declarative.expr._refs import TableRef
-from loom.etl.engines._schema_aligner import SchemaAlignmentPolicy
 from loom.etl.engines.polars._schema_aligner import (
     PolarsFrameT,
     PolarsModelSchemaAligner,
@@ -71,9 +70,7 @@ class PolarsPhysicalSchema:
         """
         if mode is not SchemaMode.OVERWRITE:
             self._refuse_lossy_casts(frame.collect_schema())
-        return cast(
-            PolarsFrameT, SchemaAlignmentPolicy(self.aligner).align(frame, self.schema, mode)
-        )
+        return cast(PolarsFrameT, self.aligner.align(frame, self.schema, mode))
 
     def _refuse_lossy_casts(self, frame_schema: pl.Schema) -> None:
         """Refuse a frame column whose cast to the table's type would lose its values.

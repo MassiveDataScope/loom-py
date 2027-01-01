@@ -5,7 +5,6 @@ Internal module — consumed only by :mod:`loom.etl.compiler._compiler`.
 
 from __future__ import annotations
 
-from enum import Enum
 from typing import Any, Protocol, cast, runtime_checkable
 
 from loom.etl.compiler._errors import ETLCompilationError, ETLErrorCode
@@ -15,7 +14,7 @@ from loom.etl.compiler._plan import (
     SourceBinding,
     TargetBinding,
 )
-from loom.etl.pipeline._step import ETLStep
+from loom.etl.pipeline._step import ETLStep, _SourceForm
 
 
 @runtime_checkable
@@ -25,12 +24,6 @@ class _TargetLike(Protocol):
 
 class _GroupedSourcesLike(Protocol):
     def _to_specs(self) -> tuple[Any, ...]: ...
-
-
-class _SourceFormKey(Enum):
-    NONE = "none"
-    INLINE = "inline"
-    GROUPED = "grouped"
 
 
 def resolve_source_bindings(step_type: type[ETLStep[Any]]) -> tuple[SourceBinding, ...]:
@@ -44,15 +37,13 @@ def resolve_source_bindings(step_type: type[ETLStep[Any]]) -> tuple[SourceBindin
     Returns:
         Tuple of :class:`~loom.etl.compiler._plan.SourceBinding` instances.
     """
-    source_form = _to_source_form_key(step_type._source_form)
-    match source_form:
-        case _SourceFormKey.NONE:
+    match step_type._source_form:
+        case _SourceForm.NONE:
             return ()
-        case _SourceFormKey.INLINE:
+        case _SourceForm.INLINE:
             return _bindings_from_inline(step_type)
-        case _SourceFormKey.GROUPED:
+        case _SourceForm.GROUPED:
             return _bindings_from_grouped(step_type)
-    raise AssertionError(f"Unhandled source form: {step_type._source_form!r}")  # pragma: no cover
 
 
 def resolve_target_binding(step_type: type[ETLStep[Any]]) -> TargetBinding:
@@ -119,16 +110,3 @@ def _bindings_from_inline(step_type: type[ETLStep[Any]]) -> tuple[SourceBinding,
 def _bindings_from_grouped(step_type: type[ETLStep[Any]]) -> tuple[SourceBinding, ...]:
     grouped = cast(_GroupedSourcesLike, step_type.sources)
     return tuple(SourceBinding(alias=spec.alias, spec=spec) for spec in grouped._to_specs())
-
-
-def _to_source_form_key(raw: Any) -> _SourceFormKey:
-    """Normalize source-form declarations across enum identities/reloads."""
-    if isinstance(raw, _SourceFormKey):
-        return raw
-    value = raw.value if isinstance(raw, Enum) else raw
-    if isinstance(value, str):
-        try:
-            return _SourceFormKey(value)
-        except ValueError as exc:
-            raise AssertionError(f"Unhandled source form: {raw!r}") from exc
-    raise AssertionError(f"Unhandled source form: {raw!r}")

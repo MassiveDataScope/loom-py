@@ -8,11 +8,12 @@ from pyspark.sql import Column, DataFrame
 from pyspark.sql import functions as F
 from pyspark.sql import types as T
 
+from loom.etl.engines._schema_aligner import SchemaAligner
 from loom.etl.engines.spark._from_json import json_decoded
 from loom.etl.schema import JsonMismatch
 
 
-class SparkSchemaAligner:
+class SparkSchemaAligner(SchemaAligner[DataFrame, T.StructType, Column]):
     """Aligns a DataFrame."""
 
     def column_types(self, frame: DataFrame) -> dict[str, Any]:

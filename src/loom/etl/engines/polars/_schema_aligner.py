@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from typing import Any, Generic, TypeVar
+from typing import Any, TypeVar
 
 import polars as pl
 from polars.datatypes import DataTypeClass as _DataTypeClass
 
+from loom.etl.engines._schema_aligner import SchemaAligner
 from loom.etl.schema._json_fit import JsonMismatch
 from loom.etl.schema._schema import StructType
 
@@ -16,7 +17,7 @@ from ._json_decoder import JsonDecoder
 PolarsFrameT = TypeVar("PolarsFrameT", pl.LazyFrame, pl.DataFrame)
 
 
-class PolarsSchemaAligner(Generic[PolarsFrameT]):
+class PolarsSchemaAligner(SchemaAligner[PolarsFrameT, pl.Schema, pl.Expr]):
     """Aligns a lazy or an eager frame; the aligner is the frame type it was built for.
 
     Polars methods return DataFrame|LazyFrame in stubs; ty cannot tie them back

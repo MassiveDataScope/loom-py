@@ -21,9 +21,6 @@ class HistorifySpec(TableTargetSpec):
     This frozen dataclass is the sole input to the backend engine. All
     configuration is resolved at declaration time — no runtime reflection occurs.
 
-    Both ``table_ref`` and ``schema_mode`` are required for duck-type detection
-    by the write-policy dispatcher (``_is_table_target_spec``).
-
     Args:
         table_ref: Logical Delta table reference.
         keys: Columns that uniquely identify the entity
