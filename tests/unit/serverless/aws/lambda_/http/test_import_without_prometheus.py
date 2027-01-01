@@ -21,3 +21,16 @@ with raises(MissingExtraError, match="needs the 'prometheus' extra"):
     Observability([], _scrape_port=config.scrape_port).start_scrape_server()
 """
         subprocess.run([sys.executable, "-I", "-c", script], check=True, timeout=30)
+
+    def test_composes_with_sqlalchemy_without_loading_alembic(self, contract_config: str) -> None:
+        script = """
+import sys
+from loom.composition import create_app
+from loom.serverless.aws.lambda_ import LambdaRuntime
+
+create_app(sys.argv[1], runtime=LambdaRuntime(), environment="test").close()
+assert "alembic" not in sys.modules
+"""
+        subprocess.run(
+            [sys.executable, "-I", "-c", script, contract_config], check=True, timeout=30
+        )

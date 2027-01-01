@@ -39,6 +39,7 @@ _FASTAPI_ROOT_EDGES: dict[str, tuple[str, ...]] = {
         "loom.http.fastapi._a2a.server",
         "loom.http.fastapi._agents.endpoints",
         "loom.http.fastapi._auth.wiring",
+        "loom.http.fastapi._rest.openapi",
         "loom.http.fastapi._rest.router",
         "loom.http.fastapi._sql.endpoints",
         "loom.http.fastapi._sql.exposure",

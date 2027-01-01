@@ -132,9 +132,7 @@ class LambdaHTTPHandler:
         """Mount the configured HTTP application and open it for requests."""
         app = declared.compile(application.kernel).mount_fastapi(
             observability=application.observability,
-            openapi_url=None,
-            docs_url=None,
-            redoc_url=None,
+            documented=False,
         )
         declared.mount_request_stack(app, application.kernel.container)
         declared.mount_login(app)

@@ -9,10 +9,6 @@ from itertools import takewhile
 from pathlib import Path
 from typing import TYPE_CHECKING, Self
 
-from alembic.config import Config
-from alembic.runtime.migration import MigrationContext
-from alembic.script import ScriptDirectory
-from alembic.util.exc import CommandError
 from sqlalchemy import Connection
 
 from loom.core.config import ConfigError
@@ -44,6 +40,10 @@ class MigrationGroup:
         Raises:
             ConfigError: Naming ``label`` when the location holds no script tree.
         """
+        from alembic.config import Config
+        from alembic.script import ScriptDirectory
+        from alembic.util.exc import CommandError
+
         config = Config()
         config.set_main_option("script_location", script_location.replace("%", "%%"))
         try:
@@ -57,6 +57,8 @@ class MigrationGroup:
 
     def applied(self, connection: Connection, schema: str) -> frozenset[str]:
         """The revisions the version table records."""
+        from alembic.runtime.migration import MigrationContext
+
         options = {"version_table": self.version_table, "version_table_schema": schema}
         context = MigrationContext.configure(connection, opts=options)
         return frozenset(context.get_current_heads())

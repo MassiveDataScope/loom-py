@@ -162,7 +162,14 @@ loom deploy manifest config/ --env production
 application and exits `1` when an error remains. `loom deploy manifest`
 prints a JSON description of each service: its runtime, its trigger and what
 it reaches. The handler is `entry.app` unless `services.defaults.lambda.handler`
-names another. Packaging and
+names another.
+
+Package the function with its bytecode compiled: run `python -m compileall`
+on the artifact with the same Python minor version as the Lambda runtime.
+Lambda cannot store the bytecode it compiles, so a package without it is
+compiled again on every cold start.
+
+Packaging and
 infrastructure stay in CI/CD: your deployment tool reads the manifest, as
 [Deploy manifest](deploy-manifest.md) describes. loom ships no infrastructure
 code.

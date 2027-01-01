@@ -40,6 +40,7 @@ class MountedApp(Protocol):
         *,
         identity: Identity | None = None,
         factory: UseCaseFactory | None = None,
+        **mount_options: Any,
     ) -> FastAPI: ...
 
 
@@ -77,6 +78,7 @@ def mounted_app(compile_columns: CompileColumns) -> MountedApp:
         *,
         identity: Identity | None = None,
         factory: UseCaseFactory | None = None,
+        **mount_options: Any,
     ) -> FastAPI:
         routes = compile_columns(interface)
         compiler = UseCaseCompiler()
@@ -92,7 +94,7 @@ def mounted_app(compile_columns: CompileColumns) -> MountedApp:
             factory=builder,
             executor=UseCaseExecutor(compiler),
             defaults=make(RestApiDefaults),
-        ).mount_fastapi()
+        ).mount_fastapi(**mount_options)
         if identity is not None:
             app.add_middleware(FixedIdentityMiddleware, identity=identity)
 
