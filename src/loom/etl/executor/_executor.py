@@ -23,7 +23,6 @@ Parallelism
 -----------
 Sequential nodes run in order.  Nested lists (``ParallelStepGroup``,
 ``ParallelProcessGroup``) are dispatched through the injected
-:class:`~loom.etl.executor.ParallelDispatcher`, defaulting to
 :class:`~loom.etl.executor.ThreadDispatcher`.
 """
 
@@ -56,7 +55,7 @@ from loom.etl.declarative.target._client import ClientSpec
 from loom.etl.declarative.target._temp import TempFanInSpec, TempSpec
 from loom.etl.event import ETLEvent, ETLKey
 from loom.etl.executor._agents import AgentMapper
-from loom.etl.executor._dispatcher import ParallelDispatcher, ThreadDispatcher
+from loom.etl.executor._dispatcher import ThreadDispatcher
 from loom.etl.lineage._records import WriteContext
 from loom.etl.pipeline._step_sql import StepSQL
 from loom.etl.ports import (
@@ -85,7 +84,7 @@ class ETLExecutor:
     * Invoke the step's ``execute()`` with the resulting frames and values.
     * Write the result via the injected :class:`~loom.etl._io.TargetWriter`.
     * Emit lifecycle events to the shared observability.
-    * Dispatch parallel groups through the :class:`~loom.etl.executor.ParallelDispatcher`.
+    * Dispatch parallel groups through the :class:`~loom.etl.executor.ThreadDispatcher`.
 
     All collaborators are injected — the executor has no dependency on any
     specific backend, broker, or observability system.
@@ -99,8 +98,7 @@ class ETLExecutor:
         reader:     Source reader implementation.
         writer:     Target writer implementation.
         observability: Shared observability.  Defaults to a no-op.
-        dispatcher: Parallel task dispatcher.  Defaults to
-                    :class:`~loom.etl.executor.ThreadDispatcher`.
+        dispatcher: Parallel task dispatcher.  Defaults to one thread per task.
         config_context: Config the ``FromConfig`` values are resolved from,
                     when a step runs.  Required only by steps that
                     declare one.
@@ -114,7 +112,7 @@ class ETLExecutor:
         writer: TargetWriter,
         *,
         observability: Observability | None = None,
-        dispatcher: ParallelDispatcher | None = None,
+        dispatcher: ThreadDispatcher | None = None,
         temp_store: TempStore | None = None,
         client_executor: ClientCommandExecutor | None = None,
         config_context: ConfigContext | None = None,
@@ -123,7 +121,7 @@ class ETLExecutor:
         self._reader = reader
         self._writer = writer
         self._observability = observability or Observability.noop()
-        self._dispatcher: ParallelDispatcher = dispatcher or ThreadDispatcher()
+        self._dispatcher = dispatcher or ThreadDispatcher()
         self._temp_store: TempStore | None = temp_store
         self._client_executor: ClientCommandExecutor | None = client_executor
         self._config_context: ConfigContext | None = config_context

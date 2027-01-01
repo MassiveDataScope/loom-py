@@ -266,7 +266,7 @@ class TestPolarsAppend:
 
         table_ref = TableRef("staging.append_first")
         with pytest.raises(SchemaNotFoundError, match="missing_table_policy='create'"):
-            writer.append(frame, table_ref, None)
+            writer.write(frame, AppendSpec(table_ref=table_ref), None)
 
     def test_writer_error_policy_blocks_creation_even_with_overwrite_schema(
         self, lake_folder: LakeFolder
@@ -320,7 +320,7 @@ class TestPolarsAppend:
         writer = lake_folder.writer(missing_table_policy=MissingTablePolicy.CREATE)
         frame = pl.DataFrame({"id": [1], "v": [10.0]}).lazy()
 
-        writer.append(frame, TableRef("staging.append_first"), None)
+        writer.write(frame, AppendSpec(table_ref=TableRef("staging.append_first")), None)
 
         result = lake_folder.rows("staging.append_first")
         assert result.shape == (1, 2)
@@ -339,7 +339,11 @@ class TestPolarsAppend:
         )
 
         with caplog.at_level(logging.WARNING):
-            writer.append(pl.DataFrame({"id": [1]}).lazy(), TableRef("raw.uc_orders"), None)
+            writer.write(
+                pl.DataFrame({"id": [1]}).lazy(),
+                AppendSpec(table_ref=TableRef("raw.uc_orders")),
+                None,
+            )
 
         warned = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
         assert warned == [ETLEvent.UNITY_CATALOG_CREATE_UNREGISTERED]
@@ -393,7 +397,11 @@ class TestPolarsWriteKwargs:
             StorageLocator(root), missing_table_policy=MissingTablePolicy.CREATE
         )
 
-        writer.append(pl.DataFrame({"id": range(20_000)}).lazy(), TableRef("orders"), None)
+        writer.write(
+            pl.DataFrame({"id": range(20_000)}).lazy(),
+            AppendSpec(table_ref=TableRef("orders")),
+            None,
+        )
 
         assert _written(DeltaTable(str(tmp_path / "orders")))[option] == expected
 

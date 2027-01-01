@@ -21,7 +21,7 @@ from loom.etl.declarative._write_options import (
     ParquetWriteOptions,
 )
 from loom.etl.declarative.expr._refs import TableRef
-from loom.etl.declarative.target import AppendSpec, MergeSpec
+from loom.etl.declarative.target import MergeSpec
 from loom.etl.declarative.target._file import FileSpec
 from loom.etl.declarative.target._history import HistorifySpec
 from loom.etl.engines._format_registry import resolve_format_handler, write_options_or_default
@@ -60,18 +60,6 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalTable]):
             missing_table_policy=missing_table_policy,
             file_locator=file_locator,
         )
-
-    def append(
-        self,
-        frame: DataFrame,
-        table_ref: Any,
-        params_instance: Any,
-        *,
-        streaming: bool = False,
-    ) -> None:
-        """Append frame to table, creating it on first write (``RecordFrameTargetWriter``)."""
-        spec = AppendSpec(table_ref=table_ref, schema_mode=SchemaMode.EVOLVE)
-        self.write(frame, spec, params_instance, streaming=streaming)
 
     def is_json_decode_failure(self, error: Exception) -> bool:
         """Whether *error* is the engine refusing a JSON document while decoding a column."""

@@ -81,6 +81,19 @@ class TestPolarsLineageStore:
 
         assert [path.name for path in tmp_path.iterdir()] == ["runs"]
 
+    def test_a_row_is_read_back_with_the_types_of_its_record(
+        self, tmp_path: Path, polars_lineage_store: Callable[[MissingTablePolicy], LineageStore]
+    ) -> None:
+        polars_lineage_store(MissingTablePolicy.CREATE).write_record(_RECORD)
+
+        table = pl.read_delta(str(tmp_path / "runs" / "pipeline_runs")).select(
+            "started_at", "attempt", "status", "error_code"
+        )
+        assert (table.dtypes, table.rows()) == (
+            [pl.Datetime("us", "UTC"), pl.Int64, pl.String, pl.String],
+            [(datetime(2024, 1, 1, tzinfo=UTC), 1, "success", None)],
+        )
+
     def test_a_table_written_by_loom_11_takes_the_new_columns_and_keeps_its_rows(
         self, tmp_path: Path, polars_lineage_store: Callable[[MissingTablePolicy], LineageStore]
     ) -> None:

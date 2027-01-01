@@ -22,6 +22,7 @@ from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.source import FileSourceSpec, FromFile, FromTable
 from loom.etl.declarative.target import IntoFile, IntoTable
 from loom.etl.declarative.target._file import FileSpec
+from loom.etl.declarative.target._table import AppendSpec
 from loom.etl.executor import ETLExecutor
 from loom.etl.lineage._records import EventName, RunStatus
 from loom.etl.pipeline import ETLStep
@@ -90,7 +91,7 @@ class TestSparkWriterFirstWrite:
             spark, lake(lake_folder.root), missing_table_policy=MissingTablePolicy.CREATE
         )
         frame = spark.createDataFrame([(1, 10.0)], ["id", "v"])
-        spark_writer.append(frame, TableRef("staging.append_first"), None)
+        spark_writer.write(frame, AppendSpec(table_ref=TableRef("staging.append_first")), None)
 
         assert read_spark_table("staging.append_first").count() == 1
 
@@ -102,7 +103,7 @@ class TestSparkWriterFirstWrite:
         frame = spark.createDataFrame([(1, 10.0)], ["id", "v"])
         table_ref = TableRef("staging.append_first")
         with pytest.raises(SchemaNotFoundError, match="missing_table_policy='create'"):
-            spark_writer.append(frame, table_ref, None)
+            spark_writer.write(frame, AppendSpec(table_ref=table_ref), None)
 
 
 class TestRunStepDataFlow:

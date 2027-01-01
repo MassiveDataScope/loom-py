@@ -1,55 +1,51 @@
-"""Tests for SparkTargetWriter.build_lineage_frame execution-record conversion."""
+"""Tests for the lineage rows the Spark writer persists."""
 
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, cast
 
 import pytest
 from pyspark.sql import SparkSession
-from pyspark.sql import types as T
 
 from loom.core.model.redaction import Dsn
-from loom.etl.engines.spark._writer import SparkTargetWriter
 from loom.etl.lineage._config import LineageConfig
 from loom.etl.lineage._records import StepRunRecord
 from loom.etl.lineage.sinks import TableLineageStore
 from loom.etl.ports._engines import ETLEngines
 from loom.etl.schema import SchemaNotFoundError
 from loom.etl.storage import MissingTablePolicy, StorageConfig
-from tests.unit.etl.doubles import lake
-
-
-class _FakeSpark:
-    def __init__(self) -> None:
-        self.calls: list[tuple[list[dict[str, Any]], T.StructType]] = []
-        self.createDataFrame = self.create_data_frame  # NOSONAR
-
-    def create_data_frame(self, rows: list[dict[str, Any]], schema: T.StructType) -> object:
-        self.calls.append((rows, schema))
-        return {"rows": rows, "schema": schema}
-
-
-class TestSparkLineageFrame:
-    def test_build_lineage_frame_uses_spark_create_dataframe(
-        self, tmp_path: Path, record: StepRunRecord
-    ) -> None:
-        spark = _FakeSpark()
-        writer = SparkTargetWriter(cast(Any, spark), lake(tmp_path))
-        frame = writer.build_lineage_frame([record])
-        assert isinstance(frame, dict)
-        assert "rows" in frame
-        assert "schema" in frame
-        assert len(spark.calls) == 1
-        rows, schema = next(iter(spark.calls))
-        assert rows[0]["status"] == "success"
-        assert "event" not in rows[0]
-        assert [field.name for field in schema.fields] == [
-            column.name for column in StepRunRecord.schema
-        ]
 
 
 class TestSparkLineageStore:
+    def test_a_row_is_read_back_with_the_types_of_its_record(
+        self,
+        spark: SparkSession,
+        tmp_path: Path,
+        etl_engines: ETLEngines,
+        record: StepRunRecord,
+    ) -> None:
+        storage = StorageConfig(missing_table_policy=MissingTablePolicy.CREATE)
+        lineage = LineageConfig(enabled=True, root=Dsn(str(tmp_path / "runs")))
+
+        TableLineageStore(
+            etl_engines.load("spark").for_run(storage, spark).lineage_writer(lineage)
+        ).write_record(record)
+
+        table = (
+            spark.read.format("delta")
+            .load(str(tmp_path / "runs" / "step_runs"))
+            .select("started_at", "attempt", "status", "process_run_id")
+        )
+        assert (table.dtypes, [row.status for row in table.collect()]) == (
+            [
+                ("started_at", "timestamp"),
+                ("attempt", "bigint"),
+                ("status", "string"),
+                ("process_run_id", "string"),
+            ],
+            ["success"],
+        )
+
     def test_the_error_policy_refuses_to_create_a_missing_lineage_table(
         self,
         spark: SparkSession,
