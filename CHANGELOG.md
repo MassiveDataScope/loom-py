@@ -1,5 +1,17 @@
 # Changelog
 
+## [12.5.1](https://github.com/MassiveDataScope/loom-py/compare/v12.5.0...v12.5.1) (2027-01-01)
+
+
+### Bug Fixes
+
+* **deps:** require a pyarrow without the Brotli out-of-bounds write ([#1020](https://github.com/MassiveDataScope/loom-py/issues/1020)) ([6b0c2fc](https://github.com/MassiveDataScope/loom-py/commit/6b0c2fc66299fa6869a16ee95ab0f02f73a42403))
+
+
+### Performance Improvements
+
+* **rest:** start without alembic or unserved OpenAPI schemas ([#1016](https://github.com/MassiveDataScope/loom-py/issues/1016)) ([7044c7f](https://github.com/MassiveDataScope/loom-py/commit/7044c7fe63aee9125fb15f40fca23b66c0f66c75))
+
 ## [12.5.0](https://github.com/MassiveDataScope/loom-py/compare/v12.4.0...v12.5.0) (2026-12-29)
 
 
