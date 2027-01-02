@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Generator, Mapping, Sequence
-from contextlib import AbstractContextManager, contextmanager, nullcontext
+from contextlib import contextmanager
 from functools import partial
 from time import perf_counter
 from typing import TYPE_CHECKING, Self, TextIO
@@ -214,6 +214,7 @@ class Observability:
             return None
         return self._ratio_drop.dropped_span(get_trace_id() if trace_id is None else trace_id)
 
+    @contextmanager
     def span(
         self,
         scope: Scope,
@@ -222,7 +223,7 @@ class Observability:
         trace_id: str | None = None,
         correlation_id: str | None = None,
         **meta: object,
-    ) -> AbstractContextManager[None]:
+    ) -> Generator[None]:
         """Open one span, emitting ``START`` on entry and ``END``/``ERROR`` on exit.
 
         The OTEL span is made current for the whole body, so anything that
@@ -253,15 +254,31 @@ class Observability:
             with runtime.span(Scope.NODE, "transform", trace_id=tid, flow="ingest"):
                 result = transform(message)
         """
+        stand_in: Span | None = None
         if not self._is_observed(scope):
-            current: AbstractContextManager[object] | None = None
-            if not self._traces:
-                current = nullcontext()
-            elif (dropped := self._dropped_span(trace_id, root=False)) is not None:
-                current = use_span(dropped)
-            if current is not None:
-                return self._unobserved_span(current, scope, name, trace_id, correlation_id, meta)
-        return self._observed_span(scope, name, trace_id, correlation_id, meta)
+            stand_in = (
+                self._dropped_span(trace_id, root=False) if self._traces else get_current_span()
+            )
+        if stand_in is None:
+            with self._observed_span(scope, name, trace_id, correlation_id, meta):
+                yield
+            return
+        started = perf_counter()
+        try:
+            with (
+                active_trace_id(trace_id),
+                use_span(stand_in, record_exception=False, set_status_on_exception=False),
+            ):
+                try:
+                    yield
+                except Exception as exc:
+                    identity = SpanIdentity.build(
+                        scope, name, trace_id=trace_id, correlation_id=correlation_id, meta=meta
+                    )
+                    self.emit(identity.error_event(exc, elapsed_ms(started)))
+                    raise
+        finally:
+            self._flush_root(scope)
 
     @contextmanager
     def _observed_span(
@@ -295,30 +312,6 @@ class Observability:
                     raise
                 else:
                     self._close_span(otel_span, identity.end_event(elapsed_ms(started)))
-        finally:
-            self._flush_root(scope)
-
-    @contextmanager
-    def _unobserved_span(
-        self,
-        current: AbstractContextManager[object],
-        scope: Scope,
-        name: str,
-        trace_id: str | None,
-        correlation_id: str | None,
-        meta: Mapping[str, object],
-    ) -> Generator[None]:
-        started = perf_counter()
-        try:
-            with active_trace_id(trace_id), current:
-                try:
-                    yield
-                except Exception as exc:
-                    identity = SpanIdentity.build(
-                        scope, name, trace_id=trace_id, correlation_id=correlation_id, meta=meta
-                    )
-                    self.emit(identity.error_event(exc, elapsed_ms(started)))
-                    raise
         finally:
             self._flush_root(scope)
 

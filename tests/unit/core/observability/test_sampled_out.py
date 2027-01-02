@@ -15,7 +15,6 @@ from opentelemetry.trace import SpanContext
 
 from loom.core.config.observability import OtelConfig
 from loom.core.model.redaction import Dsn
-from loom.core.observability import observability as runtime_module
 from loom.core.observability.config import (
     LogObservabilityConfig,
     ObservabilityConfig,
@@ -23,7 +22,9 @@ from loom.core.observability.config import (
 )
 from loom.core.observability.event import EventKind, LifecycleEvent, Scope
 from loom.core.observability.observability import Observability
+from loom.core.observability.observer.otel import OtelExport
 from loom.core.observability.otel_ids import LoomMessageIdGenerator
+from loom.core.observability.protocol import LifecycleObserver
 from loom.core.tracing.context import active_trace_id
 from loom.testing import make
 
@@ -69,35 +70,33 @@ def exporter(monkeypatch: pytest.MonkeyPatch) -> InMemorySpanExporter:
 
 
 @pytest.fixture
-def configured(monkeypatch: pytest.MonkeyPatch, exporter: InMemorySpanExporter) -> Build:
-    """A runtime built from configuration around the one observer it is given."""
+def observed_by(exporter: InMemorySpanExporter) -> Build:
+    """A runtime around one observer, tracing as its OTEL configuration says."""
 
     def build(
-        observer: object,
+        observer: LifecycleObserver,
         sampler: str = "parentbased_traceidratio",
         ratio: float = 0.5,
         endpoint: str | None = "http://collector:4318/v1/traces",
     ) -> Observability:
-        monkeypatch.setattr(runtime_module, "NoopObserver", lambda: observer)
         config = make(
             OtelConfig,
             endpoint=None if endpoint is None else Dsn(endpoint),
             sampler=sampler,
             sampler_ratio=ratio,
         )
-        return Observability.from_config(
-            ObservabilityConfig(
-                log=LogObservabilityConfig(enabled=False),
-                otel=OtelObservabilityConfig(enabled=True, config=config),
-            )
+        otel = OtelExport(config)
+        tracer, flusher = otel.build_tracer()
+        return Observability(
+            [observer], tracer=tracer, _span_flusher=flusher, _ratio_drop=otel.ratio_drop()
         )
 
     return build
 
 
 @pytest.fixture
-def runtime(configured: Build) -> Runtime:
-    """A configured runtime observed by a deaf observer only."""
+def runtime(observed_by: Build) -> Runtime:
+    """A runtime observed by a deaf observer only."""
 
     def build(
         sampler: str = "parentbased_traceidratio",
@@ -105,14 +104,9 @@ def runtime(configured: Build) -> Runtime:
         endpoint: str | None = "http://collector:4318/v1/traces",
     ) -> tuple[Observability, _Deaf]:
         deaf = _Deaf()
-        return configured(deaf, sampler, ratio, endpoint), deaf
+        return observed_by(deaf, sampler, ratio, endpoint), deaf
 
     return build
-
-
-def _current() -> tuple[SpanContext, bool]:
-    span = trace.get_current_span()
-    return span.get_span_context(), span.is_recording()
 
 
 def _names(exporter: InMemorySpanExporter) -> list[str]:
@@ -123,16 +117,19 @@ def _exported_traces(exporter: InMemorySpanExporter) -> set[int]:
     return {span.context.trace_id for span in exporter.get_finished_spans() if span.context}
 
 
-def _assert_unsampled_stand_in(context: SpanContext, recording: bool) -> None:
-    assert context.is_valid
-    assert context.trace_id == int(_DROPPED, 16)
-    assert not context.trace_flags.sampled
-    assert not context.is_remote
-    assert not recording
-
-
 @pytest.mark.parametrize("sampler", _RATIO_SAMPLERS)
 class TestSampledOut:
+    def _current(self) -> tuple[SpanContext, bool]:
+        span = trace.get_current_span()
+        return span.get_span_context(), span.is_recording()
+
+    def _assert_unsampled_stand_in(self, context: SpanContext, recording: bool) -> None:
+        assert context.is_valid
+        assert context.trace_id == int(_DROPPED, 16)
+        assert not context.trace_flags.sampled
+        assert not context.is_remote
+        assert not recording
+
     def test_a_kept_trace_exports_as_before(
         self, runtime: Runtime, exporter: InMemorySpanExporter, sampler: str
     ) -> None:
@@ -203,11 +200,11 @@ class TestSampledOut:
         observability, _ = runtime(sampler)
 
         with observability.span(Scope.NODE, "step", trace_id=_DROPPED):
-            _assert_unsampled_stand_in(*_current())
+            self._assert_unsampled_stand_in(*self._current())
             with observability.span(Scope.NODE, "child"):
                 pass
 
-        assert not _current()[0].is_valid
+        assert not self._current()[0].is_valid
         assert _names(exporter) == []
 
     def test_a_dropped_handle_carries_an_unsampled_context_of_its_trace(
@@ -217,9 +214,9 @@ class TestSampledOut:
 
         handle = observability.open_span(Scope.NODE, "handle", trace_id=_DROPPED, root=True)
 
-        _assert_unsampled_stand_in(handle.span_context, handle.is_recording())
+        self._assert_unsampled_stand_in(handle.span_context, handle.is_recording())
         with handle.as_current():
-            assert _current()[0] == handle.span_context
+            assert self._current()[0] == handle.span_context
 
     def test_a_failure_in_a_dropped_trace_reaches_the_observers_and_is_not_exported(
         self, runtime: Runtime, exporter: InMemorySpanExporter, sampler: str
@@ -240,15 +237,40 @@ class TestSampledOut:
         assert _names(exporter) == []
 
     def test_an_observer_that_takes_everything_hears_a_dropped_trace(
-        self, configured: Build, exporter: InMemorySpanExporter, sampler: str
+        self, observed_by: Build, exporter: InMemorySpanExporter, sampler: str
     ) -> None:
         everything = _Everything()
-        observability = configured(everything, sampler)
+        observability = observed_by(everything, sampler)
 
         with observability.span(Scope.NODE, "step", trace_id=_DROPPED):
             pass
 
         assert everything.kinds == [EventKind.START, EventKind.END]
+        assert _names(exporter) == []
+
+    def test_a_span_entered_inside_a_sampled_span_is_exported_wherever_it_was_built(
+        self, runtime: Runtime, exporter: InMemorySpanExporter, sampler: str
+    ) -> None:
+        observability, _ = runtime(sampler)
+        built_outside = observability.span(Scope.NODE, "child", trace_id=_DROPPED)
+
+        with observability.span(Scope.NODE, "parent", trace_id=_KEPT), built_outside:
+            pass
+
+        assert _names(exporter) == ["node:child", "node:parent"]
+
+    def test_a_decorated_function_runs_dropped_more_than_once(
+        self, runtime: Runtime, exporter: InMemorySpanExporter, sampler: str
+    ) -> None:
+        observability, _ = runtime(sampler)
+
+        @observability.span(Scope.NODE, "step", trace_id=_DROPPED)
+        def work() -> None:
+            self._assert_unsampled_stand_in(*self._current())
+
+        work()
+        work()
+
         assert _names(exporter) == []
 
     @pytest.mark.parametrize("trace_id", [None, "job-42", "0" * 32])
@@ -261,6 +283,48 @@ class TestSampledOut:
             pass
 
         assert [event.kind for event in deaf.events] == [EventKind.START, EventKind.END]
+
+
+class TestFromConfig:
+    def test_the_configured_ratio_sampler_reaches_the_runtime(
+        self, exporter: InMemorySpanExporter
+    ) -> None:
+        otel = make(
+            OtelConfig,
+            endpoint=Dsn("http://collector:4318/v1/traces"),
+            sampler="traceidratio",
+            sampler_ratio=0.5,
+        )
+
+        built = Observability.from_config(
+            ObservabilityConfig(
+                log=LogObservabilityConfig(enabled=False),
+                otel=OtelObservabilityConfig(enabled=True, config=otel),
+            )
+        )
+
+        assert built._ratio_drop is not None
+        assert built._ratio_drop == OtelExport(otel).ratio_drop()
+
+
+class TestNoTracer:
+    def test_a_failure_in_an_unobserved_span_leaves_the_hosts_span_as_it_was(
+        self, exporter: InMemorySpanExporter
+    ) -> None:
+        provider = TracerProvider()
+        provider.add_span_processor(export.SimpleSpanProcessor(exporter))
+        host = provider.get_tracer("host")
+        observability = Observability([_Deaf()])
+
+        with host.start_as_current_span("host"):
+            current = trace.get_current_span()
+            with pytest.raises(ValueError), observability.span(Scope.NODE, "step"):
+                assert trace.get_current_span() is current
+                raise ValueError
+
+        [span] = exporter.get_finished_spans()
+        assert span.events == ()
+        assert span.status.is_ok or span.status.is_unset
 
 
 class TestNoShortcut:
