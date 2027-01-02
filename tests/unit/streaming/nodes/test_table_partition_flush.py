@@ -219,6 +219,23 @@ class TestTablePartitionFlush:
         with pytest.raises(ConnectionError, match="store down"):
             sink.partition.flush()
 
+    def test_a_failed_flush_leaves_nothing_for_close_to_write(self, sink_with: Any) -> None:
+        sink = sink_with()
+        sink.write(1, 2)
+        sink.storage.failing = True
+        with pytest.raises(ConnectionError, match="store down"):
+            sink.partition.flush()
+        sink.storage.failing = False
+
+        assert sink.partition.close() == 0
+        assert sink.storage.writes == []
+
+
+class TestDeltaMode:
+    def test_a_mode_that_skips_writes_is_refused(self) -> None:
+        with pytest.raises(InvalidValue, match="Invalid Delta write mode"):
+            _delta_config({"mode": "ignore"})
+
 
 class TestFlushOnShutdownSetting:
     def test_a_sink_config_that_sets_it_is_refused(self, engine: TableEngine) -> None:

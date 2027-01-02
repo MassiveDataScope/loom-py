@@ -119,7 +119,7 @@ class _SessionManagerLike(Protocol):
         ...
 
 
-_DELTA_MODES: frozenset[str] = frozenset({"error", "append", "ignore"})
+_DELTA_MODES: frozenset[str] = frozenset({"error", "append"})
 _DEFAULT_BUFFER_MAX_RECORDS = 50_000
 _DEFAULT_BUFFER_MAX_BYTES = 128 * 1024 * 1024
 _DEFAULT_BUFFER_MAX_AGE_S = 60.0
@@ -452,7 +452,7 @@ class DeltaSinkConfig:
 
     uri: Dsn
     table: str
-    mode: Literal["error", "append", "ignore"]
+    mode: Literal["error", "append"]
     storage_options: RedactedMap
     partition_by: tuple[str, ...]
     target_file_size: int | None
@@ -512,7 +512,7 @@ class DeltaSinkConfig:
         )
 
     @staticmethod
-    def _is_delta_mode(mode: str) -> TypeGuard[Literal["error", "append", "ignore"]]:
+    def _is_delta_mode(mode: str) -> TypeGuard[Literal["error", "append"]]:
         """Check whether the mode is accepted by the Delta sink."""
         return mode in _DELTA_MODES
 

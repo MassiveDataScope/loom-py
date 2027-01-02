@@ -124,9 +124,9 @@ class _ClickHouseTablePartition:
         durable = 0
         for item in items:
             row = _to_ch_row(item, self._column_names, self._target)
+            self._fill.add(sum(len(str(v)) for v in row))
             for col_idx, value in enumerate(row):
                 self._buffer[col_idx].append(value)
-            self._fill.add(sum(len(str(v)) for v in row))
             if self._fill.is_due():
                 durable += self.flush()
         return durable
@@ -155,6 +155,8 @@ class _ClickHouseTablePartition:
             return 0
         n = self._fill.records
         columns = self._buffer
+        self._buffer = [[] for _ in self._column_names]
+        self._fill.clear()
         trace_id = generate_trace_id()
         correlation_id = uuid4().hex
         t0 = monotonic()
@@ -171,8 +173,6 @@ class _ClickHouseTablePartition:
                 extra={StreamingKey.TARGET: self._table, StreamingKey.RECORDS: n},
             )
             raise
-        self._buffer = [[] for _ in self._column_names]
-        self._fill.clear()
         _log.info(
             StreamingEvent.SINK_FLUSHED,
             extra={

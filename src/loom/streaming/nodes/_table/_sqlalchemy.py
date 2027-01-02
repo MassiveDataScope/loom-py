@@ -111,15 +111,15 @@ class _SQLAlchemyTablePartition:
         statement = _sa_insert(self._table)
         trace_id = generate_trace_id()
         correlation_id = uuid4().hex
-        batch = len(self._buffer)
+        pending, self._buffer = self._buffer, deque()
+        self._fill.clear()
+        batch = len(pending)
         n = 0
         async with self._session_manager.session() as session:
             try:
                 t0 = monotonic()
-                while self._buffer:
-                    rows: list[dict[str, Any]] = []
-                    while self._buffer and len(rows) < self._chunk_size:
-                        rows.append(self._buffer.popleft())
+                while pending:
+                    rows = [pending.popleft() for _ in range(min(len(pending), self._chunk_size))]
                     for same_columns in _rows_by_column_set(rows):
                         await session.execute(statement, same_columns)
                     n += len(rows)
@@ -141,7 +141,6 @@ class _SQLAlchemyTablePartition:
                     extra={StreamingKey.TARGET: self._table.name, StreamingKey.RECORDS: batch},
                 )
                 raise
-        self._fill.clear()
         return n
 
 

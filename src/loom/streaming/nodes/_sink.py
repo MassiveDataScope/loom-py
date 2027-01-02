@@ -55,6 +55,10 @@ class SinkPartition(Protocol[EventT_contra]):
         Returns:
             How many buffered events this call made durable, as for
             :meth:`write_batch`; ``0`` when nothing is buffered.
+
+        Raises:
+            Exception: If the write fails. The sink then holds none of those
+                events: their offsets stay uncompleted and are consumed again.
         """
         ...
 
@@ -104,8 +108,6 @@ class IntoSink(Protocol[EventT]):
                 bridge=None,
                 session_manager=None,
             ):
-                # MongoPartition.write_batch, .flush and .close return how many
-                # events they made durable; see SinkPartition.
                 return MongoPartition(url=config["url"], collection=self.collection)
 
     Args:
