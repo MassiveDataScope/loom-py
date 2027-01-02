@@ -110,11 +110,6 @@ def generate_trace_id() -> str:
     """Generate a new random trace identifier.
 
     Returns:
-        A 32-character lowercase hex string, random in every bit: a ratio
-        sampler reads the low ones, where a UUID4 has fixed bits.
-
-    Example::
-
-        tid = generate_trace_id()  # e.g. "4b3f9a1c2d8e0f7b6a5c3e1d9f2b4a0c"
+        A 32-character lowercase hex string, random in every bit.
     """
     return os.urandom(16).hex()

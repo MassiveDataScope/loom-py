@@ -388,7 +388,7 @@ class TraceIdMiddleware:
 
     1. Reads the configured header (default ``x-request-id``).
     2. Uses its value as the trace-id when it matches the accepted charset
-       (``[A-Za-z0-9._-]``, 1-128 chars); generates a UUID4 otherwise. A
+       (``[A-Za-z0-9._-]``, 1-128 chars); generates a random trace id otherwise. A
        client-supplied identifier is echoed back and reaches every log line,
        so an unvalidated one is a log-forging primitive.
     3. Activates the trace-id via :func:`~loom.core.tracing.set_trace_id`, which
