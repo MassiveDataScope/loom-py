@@ -50,10 +50,10 @@ from loom.streaming import (
     compile_flow,
     msg,
 )
-from loom.streaming.bytewax.runner import BytewaxRuntimeConfig, _prepare_run
 from loom.streaming.kafka._codec import MsgspecCodec
 from loom.streaming.kafka._message import MessageDescriptor, MessageEnvelope, MessageMetadata
 from loom.streaming.kafka._record import KafkaRecord
+from loom.streaming.runtime.runner import StreamingRuntimeConfig, _prepare_run
 
 SOURCE_TOPIC = "bench.in"
 BRANCH_TOPICS = {"a": "bench.a", "b": "bench.b"}
@@ -300,7 +300,7 @@ class LoomBytewaxEngine:
             source=GeneratedSource(generator, recorder),
             terminal_sinks=dict.fromkeys(plan.terminal_sinks, sink),
             error_sinks={},
-            runtime=BytewaxRuntimeConfig(workers_per_process=spec.flow.workers),
+            runtime=StreamingRuntimeConfig(workers_per_process=spec.flow.workers),
         )
         gc_policy.apply(spec.gc_policy)
         try:

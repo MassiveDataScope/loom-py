@@ -32,8 +32,8 @@ from loom.streaming import (  # noqa: E402
     RecordStep,
     StreamFlow,
 )
-from loom.streaming.bytewax._adapter import build_dataflow_with_shutdown  # noqa: E402
 from loom.streaming.compiler import compile_flow  # noqa: E402
+from loom.streaming.runtime._adapter import build_dataflow_with_shutdown  # noqa: E402
 from tests.helpers.spans import SpanRecorder, build_recorder, hex_trace  # noqa: E402
 
 pytestmark = pytest.mark.bytewax

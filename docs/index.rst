@@ -112,7 +112,7 @@ Companion demo application:
    :maxdepth: 2
    :caption: Streaming
 
-   streaming/bytewax
+   streaming/runtime
    streaming/delivery
    streaming/tracing
 

@@ -18,7 +18,7 @@ uses it follows one pattern, whatever the pillar:
    imports the vendor SDK at its top, with an ordinary `import`, and nothing
    else in loom imports that SDK. The island builds what the SDK serves
    (`loom.ai.engines.pydantic_ai.providers.bedrock`, `loom.stores.clickhouse`,
-   `loom.streaming.bytewax`).
+   `loom.streaming.runtime`).
 2. **The selector loads the island, not the SDK.** A registry keyed by
    provider, engine or backend name loads the island by module path once it
    knows the name — `loom.core.plugins.optional.import_optional` for a module
@@ -36,7 +36,7 @@ extras (`loom.ai.engines.pydantic_ai.providers`, `.extras`), the client
 builders `loom.connections.{aws,mongo,clickhouse}.client` (boto3, pymongo,
 clickhouse-connect; see [ADR 0006](adr/0006-hexagonal-layers.md)), the
 change-stream source `loom.streaming.mongo._bytewax_source` (pymongo), and the whole-package islands
-that predate the rule (`loom.stores.clickhouse`, `loom.streaming.bytewax`,
+that predate the rule (`loom.stores.clickhouse`, `loom.streaming.runtime`,
 `loom.etl.testing`). A dependency listed under `dependencies` is not
 optional and gets no island: import it at the top like any other. A test that stands in for an absent or stubbed SDK
 blocks the SDK **and** evicts the island, so the next load re-imports it;

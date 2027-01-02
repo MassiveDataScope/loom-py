@@ -579,9 +579,9 @@ ignore_missing_imports = true
 [[tool.mypy.overrides]]
 module = [
     "loom.ai.engines.pydantic_ai._transport",
-    "loom.streaming.bytewax._adapter",
-    "loom.streaming.bytewax._runtime_io",
-    "loom.streaming.bytewax.handlers.storage",
+    "loom.streaming.runtime._adapter",
+    "loom.streaming.runtime._runtime_io",
+    "loom.streaming.runtime.handlers.storage",
     "loom.streaming.mongo._bytewax_source",
 ]
 disallow_subclassing_any = false

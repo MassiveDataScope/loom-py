@@ -43,10 +43,14 @@ from loom.streaming import (  # noqa: E402
     StreamFlow,
     WithAsync,
 )
-from loom.streaming.bytewax import _adapter  # noqa: E402
-from loom.streaming.bytewax import _batch_spans as _batch_spans_mod  # noqa: E402
-from loom.streaming.bytewax._adapter import build_dataflow_with_shutdown  # noqa: E402
-from loom.streaming.bytewax._runtime_io import (  # noqa: E402
+from loom.streaming.compiler import compile_flow  # noqa: E402
+from loom.streaming.compiler._plan import CompiledSink  # noqa: E402
+from loom.streaming.kafka._config import ProducerSettings  # noqa: E402
+from loom.streaming.kafka._errors import KafkaDeliveryError  # noqa: E402
+from loom.streaming.runtime import _adapter  # noqa: E402
+from loom.streaming.runtime import _batch_spans as _batch_spans_mod  # noqa: E402
+from loom.streaming.runtime._adapter import build_dataflow_with_shutdown  # noqa: E402
+from loom.streaming.runtime._runtime_io import (  # noqa: E402
     _KafkaMessageSink,
     _KafkaMessageSinkPartition,
     _TracedMessageSinkPartition,
@@ -54,12 +58,8 @@ from loom.streaming.bytewax._runtime_io import (  # noqa: E402
     build_runtime_sink,
     build_runtime_terminal_sinks,
 )
-from loom.streaming.compiler import compile_flow  # noqa: E402
-from loom.streaming.compiler._plan import CompiledSink  # noqa: E402
-from loom.streaming.kafka._config import ProducerSettings  # noqa: E402
-from loom.streaming.kafka._errors import KafkaDeliveryError  # noqa: E402
 from tests.helpers.spans import SpanRecorder, build_recorder, hex_trace  # noqa: E402
-from tests.unit.streaming.bytewax.cases import Item, UpperItem  # noqa: E402
+from tests.unit.streaming.runtime.cases import Item, UpperItem  # noqa: E402
 
 pytestmark = pytest.mark.bytewax
 
@@ -68,9 +68,7 @@ _OUT_TOPIC = "items.out"
 _DLQ_TOPIC = "items.dlq"
 _ERR_TOPIC = "items.err"
 
-# Low 64 bits of 1: pins the batch span's own trace so a sampler decision about
-# it never masks the invariant a test is really about.
-_ALWAYS_SAMPLED = "f" * 16 + "0" * 15 + "1"
+_SAMPLED_BY_LOW_BITS = "f" * 16 + "0" * 15 + "1"
 
 _TRACES = (
     "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1",
@@ -188,7 +186,7 @@ class _OnlyTheBatchTrace(Sampler):
     ) -> SamplingResult:
         """Keep the pinned batch trace and drop everything else."""
         del parent_context, name, kind, links
-        keep = trace_id == int(_ALWAYS_SAMPLED, 16)
+        keep = trace_id == int(_SAMPLED_BY_LOW_BITS, 16)
         decision = Decision.RECORD_AND_SAMPLE if keep else Decision.DROP
         return SamplingResult(decision, attributes, trace_state)
 
@@ -391,7 +389,7 @@ class TestLinksFollowRecording:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         install_fake_producer(monkeypatch)
-        monkeypatch.setattr(_batch_spans_mod, "generate_trace_id", lambda: _ALWAYS_SAMPLED)
+        monkeypatch.setattr(_batch_spans_mod, "generate_trace_id", lambda: _SAMPLED_BY_LOW_BITS)
         recorder = build_recorder(sampler=_OnlyTheBatchTrace())
 
         _terminal_sink(recorder).build("step", 0, 1).write_batch(_messages())

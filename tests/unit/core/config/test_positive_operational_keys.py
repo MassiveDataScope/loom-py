@@ -44,9 +44,9 @@ def _celery_runtime() -> type[Any]:
 def _bytewax_runtime() -> type[Any]:
     require_bytewax()
     # Imported after the guard: bytewax installs only on Python < 3.13.
-    from loom.streaming.bytewax.runner import BytewaxRuntimeConfig
+    from loom.streaming.runtime.runner import StreamingRuntimeConfig
 
-    return BytewaxRuntimeConfig
+    return StreamingRuntimeConfig
 
 
 class TestPositiveOperationalKeys:

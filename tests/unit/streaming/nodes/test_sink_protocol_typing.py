@@ -89,15 +89,16 @@ class TestSinkProtocolTyping:
         module = tmp_path / "snippet.py"
         module.write_text(snippet, encoding="utf-8")
 
+        cache_not_shared_with_concurrent_runs = tmp_path / ".mypy_cache"
+
         result = subprocess.run(  # noqa: S603
-            # Its own cache: the shared .mypy_cache may be mid-write by another run.
             [
                 sys.executable,
                 "-m",
                 "mypy",
                 "--strict",
                 "--cache-dir",
-                str(tmp_path / ".mypy_cache"),
+                str(cache_not_shared_with_concurrent_runs),
                 str(module),
             ],
             capture_output=True,

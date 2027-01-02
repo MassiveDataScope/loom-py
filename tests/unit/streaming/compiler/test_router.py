@@ -147,7 +147,7 @@ class TestRouterCompiler:
         self,
         streaming_kafka_config: DictConfig,
     ) -> None:
-        # orders.a and orders.b are registered in the shared config fixture
+        """Predicate branches are numbered after the keyed ones, not from zero again."""
         flow: StreamFlow[Order, Result] = StreamFlow(
             name="test",
             source=FromTopic("in", payload=Order),
@@ -167,8 +167,6 @@ class TestRouterCompiler:
 
         plan = compile_flow(flow, config=streaming_kafka_config)
 
-        # Each branch must occupy a distinct path key — keyed branch at index 0,
-        # predicate branch offset by len(keyed_routes) = 1, not restarting from 0.
         sink_paths = list(plan.terminal_sinks.keys())
         assert len(sink_paths) == 2, "one sink per branch expected"
         assert len(sink_paths) == len(set(sink_paths)), "terminal sink path keys must be unique"

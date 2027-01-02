@@ -503,7 +503,7 @@ def _validate_router_branch_shape_sequence(
 
     A ``BatchStep`` here is record to record: the runtime runs it on a
     one-message batch of the routed message
-    (``loom.streaming.bytewax.handlers.routing._execute_router_node``).
+    (``loom.streaming.runtime.handlers.routing._execute_router_node``).
     """
     errors: list[CompilationIssue] = []
     current_shape = StreamShape.RECORD

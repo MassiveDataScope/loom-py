@@ -81,7 +81,7 @@ Use it when you want:
 - execution through the Bytewax adapter
 
 The public entrypoint is `loom.streaming`, with transport support in
-`loom.streaming.kafka` and runtime support in `loom.streaming.bytewax`.
+`loom.streaming.kafka` and runtime support in `loom.streaming.runtime`.
 
 Streaming is the right fit for microservices, fan-out, branching, and
 message-driven workflows.
@@ -108,7 +108,7 @@ Streaming is split into three public layers:
 
 1. `loom.streaming` for flow declarations.
 2. `loom.streaming.kafka` for transport contracts and codecs.
-3. `loom.streaming.bytewax` for the execution adapter.
+3. `loom.streaming.runtime` for the execution adapter.
 
 The public flow authoring API uses `StreamFlow`, `Process`, `FromTopic`,
 `IntoTopic`, `CollectBatch`, `With`, `WithAsync`, `Fork`, `Broadcast`, and
@@ -119,4 +119,4 @@ The public flow authoring API uses `StreamFlow`, `Process`, `FromTopic`,
 - [REST Quickstart](getting-started/rest)
 - [ETL Quickstart](getting-started/etl)
 - [Streaming Quickstart](getting-started/streaming)
-- [Streaming Bytewax runtime](streaming/bytewax)
+- [Streaming Bytewax runtime](streaming/runtime)

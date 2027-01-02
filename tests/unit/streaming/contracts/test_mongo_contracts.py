@@ -227,8 +227,9 @@ class TestMongoNormalizationContracts:
         assert dbref.id == "42"
 
     def test_normalize_dbref_with_none_identifier_raises_type_error(self) -> None:
-        # Class must be named "DBRef" so the type-name dispatch in normalize_bson_value routes it.
         class DBRef:  # noqa: N801
+            """Named as the BSON type: ``normalize_bson_value`` dispatches on the type name."""
+
             collection = "products"
             database = None
             id = None
@@ -238,8 +239,9 @@ class TestMongoNormalizationContracts:
             normalize_bson_value(db_ref)
 
     def test_normalize_objectid_without_generation_time_sets_created_at_ms_to_none(self) -> None:
-        # Class must be named "ObjectId" so the type-name dispatch routes it to _normalize_objectid.
         class ObjectId:  # noqa: N801
+            """Named as the BSON type: ``normalize_bson_value`` dispatches on the type name."""
+
             def __str__(self) -> str:
                 return "507f1f77bcf86cd799439011"
 

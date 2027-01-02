@@ -35,7 +35,6 @@ from loom.streaming import (  # noqa: E402
     Router,
     StreamFlow,
 )
-from loom.streaming.bytewax._adapter import build_dataflow_with_shutdown  # noqa: E402
 from loom.streaming.compiler import (  # noqa: E402
     CompilationError,
     CompiledPlan,
@@ -46,6 +45,7 @@ from loom.streaming.compiler import (  # noqa: E402
 from loom.streaming.nodes._branches import iter_branches  # noqa: E402
 from loom.streaming.nodes._expand_routes import ExpandRoutes  # noqa: E402
 from loom.streaming.nodes._fork import ForkKind  # noqa: E402
+from loom.streaming.runtime._adapter import build_dataflow_with_shutdown  # noqa: E402
 from tests.unit.streaming.doubles import (  # noqa: E402
     AcmeChannelOrder,
     AcmeChannelSelector,

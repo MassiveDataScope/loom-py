@@ -120,7 +120,6 @@ class TestStreamingTestRunner:
             (Scope.POLL_CYCLE, EventKind.START, "boom_flow"),
             (Scope.NODE, EventKind.START, "boom_flow:0"),
             (Scope.NODE, EventKind.ERROR, "boom_flow:0"),
-            # New: the message dies where its error envelope is built.
             (Scope.TERMINAL, EventKind.START, "error_envelope"),
             (Scope.TERMINAL, EventKind.END, "error_envelope"),
             (Scope.POLL_CYCLE, EventKind.END, "boom_flow"),

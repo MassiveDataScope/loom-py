@@ -21,19 +21,19 @@ require_bytewax()
 from loom.core.observability.event import Scope, TerminalReason  # noqa: E402
 from loom.core.observability.observability import Observability  # noqa: E402
 from loom.core.observability.span import LoomSpan  # noqa: E402
-from loom.streaming.bytewax import _batch_spans as _batch_spans_mod  # noqa: E402
-from loom.streaming.bytewax import _error_boundary as _boundary_mod  # noqa: E402
-from loom.streaming.bytewax._batch_spans import (  # noqa: E402
+from loom.streaming.core._errors import ErrorKind  # noqa: E402
+from loom.streaming.core._message import Message, MessageMeta  # noqa: E402
+from loom.streaming.core._tracing import open_terminal_span  # noqa: E402
+from loom.streaming.runtime import _batch_spans as _batch_spans_mod  # noqa: E402
+from loom.streaming.runtime import _error_boundary as _boundary_mod  # noqa: E402
+from loom.streaming.runtime._batch_spans import (  # noqa: E402
     BatchSpan,
     BatchWindow,
     emit_batch_spans,
 )
-from loom.streaming.bytewax.handlers import _shared as _shared_mod  # noqa: E402
-from loom.streaming.bytewax.handlers import scopes as _scopes  # noqa: E402
-from loom.streaming.bytewax.handlers import storage as _storage  # noqa: E402
-from loom.streaming.core._errors import ErrorKind  # noqa: E402
-from loom.streaming.core._message import Message, MessageMeta  # noqa: E402
-from loom.streaming.core._tracing import open_terminal_span  # noqa: E402
+from loom.streaming.runtime.handlers import _shared as _shared_mod  # noqa: E402
+from loom.streaming.runtime.handlers import scopes as _scopes  # noqa: E402
+from loom.streaming.runtime.handlers import storage as _storage  # noqa: E402
 from tests.helpers.spans import (  # noqa: E402
     SpanRecorder,
     build_recorder,
@@ -46,8 +46,7 @@ from tests.unit.streaming.doubles import RecordingSinkPartition  # noqa: E402
 
 pytestmark = pytest.mark.bytewax
 
-# Low 64 bits of 1: ``TraceIdRatioBased`` keeps this trace at any usable ratio.
-_ALWAYS_SAMPLED = "f" * 16 + "0" * 15 + "1"
+_SAMPLED_BY_LOW_BITS = "f" * 16 + "0" * 15 + "1"
 
 _TRACES = (
     "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1",
@@ -103,17 +102,14 @@ class TestOneTracePerMessage:
         trace_id = _TRACES[0]
         message = _message(0, trace_id=trace_id)
 
-        # Birth — as the Kafka consumer opens it, from the header trace id.
         recorder.runtime.open_span(
             Scope.TRANSPORT, "kafka_consume", trace_id=trace_id, root=True
         ).end()
-        # Two nodes.
         for idx in (0, 1):
             with _shared_mod._observe_node(
                 recorder.runtime, "orders", idx, "Upper", trace_id=trace_id
             ):
                 pass
-        # Death.
         _sink(recorder, RecordingSinkPartition()).write_batch([message])
 
         message_trace = {
@@ -136,6 +132,7 @@ class TestDeathByError:
     """Criterion 2: a node failure ends the message's trace with an error envelope."""
 
     def test_the_original_message_dies_where_its_envelope_is_built(self) -> None:
+        """The envelope's onward journey is its own life, so the original dies exactly once."""
         recorder = build_recorder()
         message = _message(0, trace_id=_TRACES[0])
         boundary = _boundary_mod.ErrorBoundary(observer=recorder.runtime, flow="orders")
@@ -155,8 +152,6 @@ class TestDeathByError:
         assert span.attributes["terminal.reason"] == TerminalReason.ERROR_ENVELOPE.value
         assert span.attributes["error.kind"] == ErrorKind.TASK.value
         assert span.attributes["error.reason"] == "ValueError"
-        # The envelope's onward journey is the envelope's life, not the
-        # original continuing: exactly one death for the original.
         assert recorder.name_counts()["terminal:error_envelope"] == 1
 
     def test_the_terminal_carries_the_other_messages_lineage_as_attributes(self) -> None:
@@ -310,10 +305,8 @@ class TestSampling:
     """Criteria 5 and 6: complete traces for a subset, never partial traces for all."""
 
     def _sampled_split(self, ratio: float) -> tuple[SpanRecorder, list[Message[Result]]]:
+        """Seed the trace ids: the sampler reads their low bits, so a counter would never split."""
         recorder = build_recorder(sampler=ParentBased(TraceIdRatioBased(ratio)))
-        # A seeded RNG, not a counter: the ratio sampler decides on the trace
-        # id's low bits, so sequential ids would all fall below the threshold
-        # and the split under test would never happen.
         rng = Random(20240517)
         messages = [
             _message(index, trace_id=f"{rng.getrandbits(128):032x}") for index in range(200)
@@ -323,17 +316,13 @@ class TestSampling:
     def test_every_exported_batch_span_links_to_exactly_its_exported_participants(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """The batch span is a root of its own, so the sampler judges it too.
+        """The batch span is a root the sampler judges too, so its id is pinned as sampled.
 
         What must hold at any ratio is that a batch span never advertises an
         edge to a span nobody exported, and never omits one that was.
         """
         recorder, messages = self._sampled_split(0.05)
-        # The batch span is a root in a trace of its own, so the ratio sampler
-        # judges it on its own id. Pinning that id to one the sampler always
-        # keeps isolates the invariant under test from the batch's own coin
-        # flip — which the module docstring documents as a real caveat.
-        monkeypatch.setattr(_batch_spans_mod, "generate_trace_id", lambda: _ALWAYS_SAMPLED)
+        monkeypatch.setattr(_batch_spans_mod, "generate_trace_id", lambda: _SAMPLED_BY_LOW_BITS)
 
         _sink(recorder, RecordingSinkPartition()).write_batch(messages)
 
