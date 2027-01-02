@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Generator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from functools import partial
 from time import perf_counter
 from typing import Self, TextIO
@@ -37,7 +37,11 @@ from loom.core.observability.event import LifecycleEvent, Scope
 from loom.core.observability.observer.log import LogLifecycleObserver
 from loom.core.observability.observer.noop import NoopObserver
 from loom.core.observability.prometheus_loader import prometheus_island
-from loom.core.observability.protocol import LifecycleObserver, SpanFlusher
+from loom.core.observability.protocol import (
+    LifecycleObserver,
+    SelectiveObserver,
+    SpanFlusher,
+)
 from loom.core.observability.span import (
     LoomSpan,
     SpanIdentity,
@@ -56,6 +60,9 @@ class Observability:
 
     Spans are opened on the injected tracer. No tracer means no tracing at
     all: an injected no-op tracer, with no lookup of the ambient provider.
+
+    With a no-op tracer and no observer listening to its scope, a span emits
+    only its ``ERROR`` event.
 
     Use :meth:`from_config` to build an instance from YAML-parsed config.
     Use :meth:`noop` in tests and environments without observability.
@@ -92,6 +99,12 @@ class Observability:
         self._span_flusher = _span_flusher
         self._max_span_links = _max_span_links
         self._log = logging.getLogger(__name__)
+        self._selective = tuple(
+            obs for obs in self._observers if isinstance(obs, SelectiveObserver)
+        )
+        self._always_observed = not isinstance(self._tracer, NoOpTracer) or len(
+            self._selective
+        ) < len(self._observers)
 
     def running_as(self, runtime: LogRuntime) -> None:
         """Write the log records of this process as emitted by *runtime*."""
@@ -163,13 +176,28 @@ class Observability:
             try:
                 obs.on_event(event)
             except Exception:
-                self._log.warning(
-                    ObservabilityEvent.OBSERVER_FAILED,
-                    extra={LogField.OBSERVER: type(obs).__name__, LogField.SCOPE: event.scope},
-                    exc_info=True,
-                )
+                self._report_failure(obs, event.scope)
 
-    @contextmanager
+    def _report_failure(self, observer: object, scope: Scope) -> None:
+        self._log.warning(
+            ObservabilityEvent.OBSERVER_FAILED,
+            extra={LogField.OBSERVER: type(observer).__name__, LogField.SCOPE: scope},
+            exc_info=True,
+        )
+
+    def _is_observed(self, scope: Scope) -> bool:
+        """Whether a successful *scope* span has a receiver; a failing observer counts as one."""
+        if self._always_observed:
+            return True
+        for obs in self._selective:
+            try:
+                if obs.listens_to(scope):
+                    return True
+            except Exception:
+                self._report_failure(obs, scope)
+                return True
+        return False
+
     def span(
         self,
         scope: Scope,
@@ -178,7 +206,7 @@ class Observability:
         trace_id: str | None = None,
         correlation_id: str | None = None,
         **meta: object,
-    ) -> Generator[None, None, None]:
+    ) -> AbstractContextManager[None]:
         """Open one span, emitting ``START`` on entry and ``END``/``ERROR`` on exit.
 
         The OTEL span is made current for the whole body, so anything that
@@ -187,6 +215,8 @@ class Observability:
         and attached to the closing event. If the body raises an ``Exception``,
         the failure is recorded on the span, ``ERROR`` is emitted, and the
         exception is re-raised.
+
+        A span without receivers only activates *trace_id* and emits ``ERROR``.
 
         Precondition: the ``with`` block is entered and exited in the same
         context. Driving it by hand across ``asend`` boundaries of an async
@@ -206,6 +236,19 @@ class Observability:
             with runtime.span(Scope.NODE, "transform", trace_id=tid, flow="ingest"):
                 result = transform(message)
         """
+        if self._is_observed(scope):
+            return self._observed_span(scope, name, trace_id, correlation_id, meta)
+        return self._unobserved_span(scope, name, trace_id, correlation_id, meta)
+
+    @contextmanager
+    def _observed_span(
+        self,
+        scope: Scope,
+        name: str,
+        trace_id: str | None,
+        correlation_id: str | None,
+        meta: Mapping[str, object],
+    ) -> Generator[None]:
         identity = SpanIdentity.build(
             scope, name, trace_id=trace_id, correlation_id=correlation_id, meta=meta
         )
@@ -232,6 +275,26 @@ class Observability:
         finally:
             self._flush_root(scope)
 
+    @contextmanager
+    def _unobserved_span(
+        self,
+        scope: Scope,
+        name: str,
+        trace_id: str | None,
+        correlation_id: str | None,
+        meta: Mapping[str, object],
+    ) -> Generator[None]:
+        started = perf_counter()
+        with active_trace_id(trace_id):
+            try:
+                yield
+            except Exception as exc:
+                identity = SpanIdentity.build(
+                    scope, name, trace_id=trace_id, correlation_id=correlation_id, meta=meta
+                )
+                self.emit(identity.error_event(exc, elapsed_ms(started)))
+                raise
+
     def open_span(
         self,
         scope: Scope,
@@ -253,6 +316,8 @@ class Observability:
         another. Its parent is captured now, from the current context.
 
         Prefer :meth:`span` whenever the span opens and closes together.
+
+        Without receivers, the handle does not record and emits only on failure.
 
         Args:
             scope: Logical unit of work — one of the values in
@@ -292,6 +357,14 @@ class Observability:
             correlation_id=correlation_id,
             meta={**meta, **(attributes or {})},
         )
+        if not self._is_observed(scope):
+            return LoomSpan.unobserved(
+                tracer=self._tracer,
+                identity=identity,
+                emit=self.emit,
+                on_closed=partial(self._flush_root, scope),
+                root=root,
+            )
         with active_trace_id(trace_id):
             return LoomSpan.open(
                 tracer=self._tracer,

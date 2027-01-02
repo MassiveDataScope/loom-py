@@ -9,6 +9,7 @@ from collections.abc import Callable
 import msgspec
 import pytest
 from opentelemetry.sdk._logs.export import LogRecordExportResult
+from opentelemetry.sdk.trace import TracerProvider
 
 from loom.core.config import ConfigError
 from loom.core.config.observability import OtelConfig
@@ -27,7 +28,7 @@ from loom.core.observability.config import (
 )
 from loom.core.observability.event import EventKind, LifecycleEvent, LifecycleStatus, Scope
 from loom.core.observability.observability import Observability
-from loom.core.tracing.context import active_trace_id
+from loom.core.tracing.context import active_trace_id, get_trace_id
 from loom.testing import make
 from tests.unit.core.observability.conftest import LogExport
 
@@ -43,6 +44,20 @@ class AcmeRuntimeRecordingObserver:
 class _BrokenObserver:
     def on_event(self, event: LifecycleEvent) -> None:
         raise RuntimeError("observer exploded")
+
+
+class _DeafObserver(AcmeRuntimeRecordingObserver):
+    def listens_to(self, scope: Scope) -> bool:
+        return False
+
+
+class _UnsureObserver(AcmeRuntimeRecordingObserver):
+    def listens_to(self, scope: Scope) -> bool:
+        raise RuntimeError("cannot tell")
+
+
+def _kinds(observer: AcmeRuntimeRecordingObserver) -> list[EventKind]:
+    return [event.kind for event in observer.events]
 
 
 class TestEmit:
@@ -77,7 +92,6 @@ class TestSpan:
         runtime = Observability([obs])
 
         with runtime.span(Scope.USE_CASE, "CreateOrder"):
-            # Intentional no-op: the test only needs the context manager to close.
             pass
 
         assert obs.events[0].kind is EventKind.START
@@ -106,7 +120,6 @@ class TestSpan:
         runtime = Observability([obs])
 
         with runtime.span(Scope.JOB, "ingest"):
-            # Intentional no-op: the test only needs the context manager to close.
             pass
 
         end = obs.events[1]
@@ -118,7 +131,6 @@ class TestSpan:
         runtime = Observability([obs])
 
         with runtime.span(Scope.NODE, "x", trace_id="t-1", correlation_id="c-1"):
-            # Intentional no-op: the test only needs the context manager to close.
             pass
 
         for event in obs.events:
@@ -130,11 +142,97 @@ class TestSpan:
         runtime = Observability([obs])
 
         with runtime.span(Scope.NODE, "x", flow="my_flow"):
-            # Intentional no-op: the test only needs the context manager to close.
             pass
 
         for event in obs.events:
             assert event.meta == {"flow": "my_flow"}
+
+
+class TestSelectiveObservation:
+    def test_a_successful_span_nobody_listens_to_reaches_no_observer(self) -> None:
+        observer = _DeafObserver()
+        runtime = Observability([observer])
+
+        with runtime.span(Scope.NODE, "step"):
+            pass
+        runtime.open_span(Scope.TERMINAL, "sink_write").end()
+
+        assert observer.events == []
+
+    def test_one_observer_that_takes_everything_keeps_the_span_for_all(self) -> None:
+        deaf, takes_all = _DeafObserver(), AcmeRuntimeRecordingObserver()
+        runtime = Observability([deaf, takes_all])
+
+        with runtime.span(Scope.NODE, "step"):
+            pass
+
+        assert _kinds(takes_all) == _kinds(deaf) == [EventKind.START, EventKind.END]
+
+    def test_a_recording_tracer_keeps_the_span_observed(self) -> None:
+        observer = _DeafObserver()
+        runtime = Observability([observer], tracer=TracerProvider().get_tracer("tests"))
+
+        with runtime.span(Scope.NODE, "step"):
+            pass
+
+        assert _kinds(observer) == [EventKind.START, EventKind.END]
+
+    def test_an_observer_that_cannot_answer_receives_the_span(self) -> None:
+        observer = _UnsureObserver()
+        runtime = Observability([observer])
+
+        with runtime.span(Scope.NODE, "step"):
+            pass
+
+        assert _kinds(observer) == [EventKind.START, EventKind.END]
+
+    def test_the_trace_id_is_active_in_an_unobserved_body(self) -> None:
+        runtime = Observability([_DeafObserver()])
+
+        with runtime.span(Scope.NODE, "step", trace_id="t-1"):
+            inside = get_trace_id()
+
+        assert (inside, get_trace_id()) == ("t-1", None)
+
+    def test_a_failing_unobserved_span_reports_the_error_event(self) -> None:
+        observer = _DeafObserver()
+        runtime = Observability([observer])
+
+        with (
+            pytest.raises(ValueError, match="bad"),
+            runtime.span(Scope.NODE, "step", trace_id="t-1", correlation_id="c-1", id=7, flow="f"),
+        ):
+            raise ValueError("bad")
+
+        [event] = observer.events
+        assert (event.kind, event.scope, event.name) == (EventKind.ERROR, Scope.NODE, "step")
+        assert (event.trace_id, event.correlation_id, event.id) == ("t-1", "c-1", "7")
+        assert (event.meta, event.failure) == ({"flow": "f"}, ErrorSummary(type="ValueError"))
+        assert event.duration_ms is not None and event.duration_ms >= 0
+
+    def test_a_failed_unobserved_handle_reports_the_error_once(self) -> None:
+        observer = _DeafObserver()
+        handle = Observability([observer]).open_span(Scope.NODE, "step", flow="f")
+
+        handle.annotate({"rows": 2})
+        handle.fail(ValueError())
+        handle.fail(ValueError())
+        handle.end()
+
+        [event] = observer.events
+        assert (event.kind, event.meta) == (EventKind.ERROR, {"flow": "f", "rows": 2})
+
+    def test_an_ended_unobserved_handle_stays_closed(self) -> None:
+        observer = _DeafObserver()
+        handle = Observability([observer]).open_span(Scope.NODE, "step")
+
+        with handle.as_current():
+            handle.end()
+        handle.fail(ValueError())
+
+        assert observer.events == []
+        assert not handle.is_recording()
+        assert not handle.span_context.is_valid
 
 
 class TestNoop:
@@ -142,7 +240,6 @@ class TestNoop:
         runtime = Observability.noop()
 
         with runtime.span(Scope.USE_CASE, "GetOrder"):
-            # Intentional no-op: the noop runtime still needs to accept the scope.
             pass
 
     def test_noop_emit_is_safe(self) -> None:
@@ -250,7 +347,7 @@ class TestStartScrapeServer:
 
     def test_noop_runtime_start_scrape_server_is_safe(self) -> None:
         runtime = Observability.noop()
-        runtime.start_scrape_server()  # must not raise
+        runtime.start_scrape_server()
 
     @pytest.mark.parametrize(
         ("enabled", "gateway", "address", "port"),

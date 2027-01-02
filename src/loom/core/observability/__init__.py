@@ -17,7 +17,7 @@ from loom.core.observability.event import (
     TerminalReason,
 )
 from loom.core.observability.observability import Observability
-from loom.core.observability.protocol import LifecycleObserver
+from loom.core.observability.protocol import LifecycleObserver, SelectiveObserver
 from loom.core.observability.span import LoomSpan
 
 __all__ = [
@@ -28,6 +28,7 @@ __all__ = [
     "LoomSpan",
     "Observability",
     "Scope",
+    "SelectiveObserver",
     "TerminalReason",
     "LogObservabilityConfig",
     "ObservabilityConfig",
