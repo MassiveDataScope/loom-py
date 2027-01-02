@@ -13,11 +13,7 @@ class NoopObserver:
     """
 
     def listens_to(self, scope: Scope) -> bool:
-        """Listen to no scope.
-
-        Args:
-            scope: Scope of the span about to open — ignored.
-        """
+        """Listen to no scope."""
         return False
 
     def on_event(self, event: LifecycleEvent) -> None:

@@ -33,14 +33,10 @@ class LifecycleObserver(Protocol):
 
 @runtime_checkable
 class SelectiveObserver(Protocol):
-    """Observer that says which successful spans it has no use for.
+    """Observer that names the scopes whose successful spans it uses.
 
-    Optional: a ``LifecycleObserver`` without ``listens_to`` receives every
-    event. When no observer listens to a scope and no tracer records, the
-    ``START`` and ``END`` events of its spans are not built. ``ERROR`` events
-    reach every observer whatever ``listens_to`` says.
-
-    ``listens_to`` is asked for each span, so it must be cheap.
+    An observer without ``listens_to`` receives every event. ``ERROR`` events
+    reach every observer. ``listens_to`` runs for each span: keep it cheap.
 
     Example::
 
@@ -53,11 +49,7 @@ class SelectiveObserver(Protocol):
     """
 
     def listens_to(self, scope: Scope) -> bool:
-        """Whether this observer does anything with a successful span of *scope*.
-
-        Args:
-            scope: Scope of the span about to open.
-        """
+        """Whether this observer uses a successful span of *scope*."""
         ...
 
 

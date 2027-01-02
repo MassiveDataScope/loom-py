@@ -231,17 +231,9 @@ class LoomSpan:
         on_closed: Callable[[], None],
         root: bool = False,
     ) -> Self:
-        """Open the handle of a span nobody receives: only a failure is emitted.
+        """Open a non-recording handle that emits only on failure.
 
-        Args:
-            tracer: No-op tracer, which gives the non-recording span to hold.
-            identity: Identity of the ``ERROR`` event, should the span fail.
-            emit: Sink for that event.
-            on_closed: Called once a failed span has ended.
-            root: Hold a span with no parent.
-
-        Returns:
-            The open handle. The caller owns closing it.
+        The arguments are those of :meth:`open`; the caller owns closing it.
         """
         span = tracer.start_span(identity.scope.value, context=Context() if root else None)
         return cls(

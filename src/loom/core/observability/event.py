@@ -71,14 +71,7 @@ class Scope(StrEnum):
     TERMINAL = "terminal"
 
     def log_level(self, kind: EventKind) -> int:
-        """Return the logging level of a *kind* event of this scope.
-
-        The successful end of a ``NODE`` or ``TERMINAL`` span is ``DEBUG``:
-        there is one per message and step.
-
-        Args:
-            kind: Lifecycle phase of the event.
-        """
+        """Return the logging level of a *kind* event of this scope."""
         if kind is EventKind.ERROR:
             return logging.WARNING if self is Scope.TRANSPORT else logging.ERROR
         if self is Scope.TRANSPORT:

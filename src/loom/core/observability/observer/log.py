@@ -33,8 +33,7 @@ class LogLifecycleObserver:
     - ``TRANSPORT`` (produce/consume/encode/decode): ``debug`` for END, ``warning`` for ERROR.
       Transport events are high-frequency and must not pollute INFO logs.
     - ``START``: ``debug``, except a ``PIPELINE`` start, which is ``info``.
-    - ``END``: ``info`` — standard operational visibility — except ``NODE`` and
-      ``TERMINAL``, which are ``debug``: one per message and step.
+    - ``END``: ``info``, except ``NODE`` and ``TERMINAL``, which are ``debug``.
     - ``ERROR``: ``error`` — always visible.
 
     It does not configure logging; the process does, through
@@ -42,11 +41,7 @@ class LogLifecycleObserver:
     """
 
     def listens_to(self, scope: Scope) -> bool:
-        """Whether the logger writes the start or the end of a *scope* span now.
-
-        Args:
-            scope: Scope of the span about to open.
-        """
+        """Whether the logger, at its current level, writes a *scope* start or end."""
         return _log.isEnabledFor(
             max(scope.log_level(EventKind.START), scope.log_level(EventKind.END))
         )

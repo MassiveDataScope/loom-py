@@ -61,9 +61,8 @@ class Observability:
     Spans are opened on the injected tracer. No tracer means no tracing at
     all: an injected no-op tracer, with no lookup of the ambient provider.
 
-    A span nobody receives is not built: with a no-op tracer, and every
-    observer a :class:`~loom.core.observability.protocol.SelectiveObserver`
-    that does not listen to its scope, only its ``ERROR`` event exists.
+    With a no-op tracer and no observer listening to its scope, a span emits
+    only its ``ERROR`` event.
 
     Use :meth:`from_config` to build an instance from YAML-parsed config.
     Use :meth:`noop` in tests and environments without observability.
@@ -180,7 +179,6 @@ class Observability:
                 self._report_failure(obs, event.scope)
 
     def _report_failure(self, observer: object, scope: Scope) -> None:
-        """Log the failure of one observer, from the handler that caught it."""
         self._log.warning(
             ObservabilityEvent.OBSERVER_FAILED,
             extra={LogField.OBSERVER: type(observer).__name__, LogField.SCOPE: scope},
@@ -188,10 +186,7 @@ class Observability:
         )
 
     def _is_observed(self, scope: Scope) -> bool:
-        """Whether anybody receives a successful span of *scope*.
-
-        An observer that fails to answer is taken to listen.
-        """
+        """Whether a successful *scope* span has a receiver; a failing observer counts as one."""
         if self._always_observed:
             return True
         for obs in self._selective:
@@ -221,9 +216,7 @@ class Observability:
         the failure is recorded on the span, ``ERROR`` is emitted, and the
         exception is re-raised.
 
-        A span nobody receives builds no ``START``, ``END`` or OTEL span:
-        *trace_id* is still active for the body, and a failure still emits
-        ``ERROR``.
+        A span without receivers only activates *trace_id* and emits ``ERROR``.
 
         Precondition: the ``with`` block is entered and exited in the same
         context. Driving it by hand across ``asend`` boundaries of an async
@@ -324,8 +317,7 @@ class Observability:
 
         Prefer :meth:`span` whenever the span opens and closes together.
 
-        The handle of a span nobody receives is not recording, and only its
-        :meth:`~loom.core.observability.span.LoomSpan.fail` emits.
+        Without receivers, the handle does not record and emits only on failure.
 
         Args:
             scope: Logical unit of work — one of the values in
