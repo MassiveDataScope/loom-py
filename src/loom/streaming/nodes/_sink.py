@@ -25,9 +25,9 @@ class SinkPartition(Protocol[EventT_contra]):
     """Per-worker write interface for a storage sink.
 
     The adapter calls write_batch() once per Bytewax epoch, flush() on a clean
-    shutdown and then close(). Implementations must be sync-safe — use AsyncBridge for storage
-    targets that require async I/O (e.g. SQLAlchemy async sessions). After a
-    call raises, the counts later calls return complete nothing.
+    shutdown and then close(). After a call raises it only calls close().
+    Implementations must be sync-safe — use AsyncBridge for storage targets that
+    require async I/O (e.g. SQLAlchemy async sessions).
 
     Args:
         EventT_contra: Contravariant event type this partition accepts.
@@ -57,8 +57,8 @@ class SinkPartition(Protocol[EventT_contra]):
             :meth:`write_batch`; ``0`` when nothing is buffered.
 
         Raises:
-            Exception: If the write fails. The sink then holds none of those
-                events: their offsets stay uncompleted and are consumed again.
+            Exception: If the write fails. Those events stay uncompleted and are
+                consumed again.
         """
         ...
 
