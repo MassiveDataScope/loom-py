@@ -17,8 +17,8 @@ Rules:
 
 from __future__ import annotations
 
+import os
 import re
-import uuid
 from collections.abc import Generator
 from contextlib import contextmanager
 from contextvars import ContextVar, Token
@@ -110,10 +110,6 @@ def generate_trace_id() -> str:
     """Generate a new random trace identifier.
 
     Returns:
-        A 32-character lowercase hex string (UUID4 without hyphens).
-
-    Example::
-
-        tid = generate_trace_id()  # e.g. "4b3f9a1c2d8e0f7b6a5c3e1d9f2b4a0c"
+        A 32-character lowercase hex string, random in every bit.
     """
-    return uuid.uuid4().hex
+    return os.urandom(16).hex()

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 
 import pytest
+from opentelemetry.sdk.trace.sampling import TraceIdRatioBased
 
 from loom.core.tracing import generate_trace_id, get_trace_id, reset_trace_id, set_trace_id
 
@@ -75,6 +76,17 @@ class TestGenerateTraceId:
     def test_each_call_unique(self) -> None:
         ids = {generate_trace_id() for _ in range(100)}
         assert len(ids) == 100
+
+    @pytest.mark.parametrize("ratio", [0.1, 0.25, 0.5, 0.75])
+    def test_a_ratio_sampler_keeps_its_share_of_the_ids(self, ratio: float) -> None:
+        sampler = TraceIdRatioBased(ratio)
+
+        kept = sum(
+            sampler.should_sample(None, int(generate_trace_id(), 16), "node").decision.is_sampled()
+            for _ in range(20_000)
+        )
+
+        assert kept / 20_000 == pytest.approx(ratio, abs=0.02)
 
 
 class TestAsyncIsolation:
