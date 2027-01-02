@@ -39,6 +39,8 @@ if TYPE_CHECKING:
     from opentelemetry.sdk._logs.export import LogRecordExporter
     from opentelemetry.sdk.trace.sampling import Sampler
 
+    from loom.core.observability.otel_ids import RatioDrop
+
 _OTEL_EXTRA: Final = "etl-otel"
 _ERR_MISSING_SDK = (
     "OTEL span and log export requires 'opentelemetry-sdk'. "
@@ -46,6 +48,7 @@ _ERR_MISSING_SDK = (
 )
 _log = logging.getLogger(__name__)
 
+_RATIO_SAMPLERS: Final = frozenset({"traceidratio", "parentbased_traceidratio"})
 _INSTRUMENTATION_SCOPE: Final = "loom"
 _NANOSECONDS_PER_SECOND: Final = 1_000_000_000
 
@@ -156,6 +159,30 @@ class OtelExport:
         )
         tracer = provider.get_tracer(config.tracer_name, config.tracer_version or None)
         return tracer, provider
+
+    def ratio_drop(self) -> RatioDrop | None:
+        """Return what Loom's own ratio sampler drops.
+
+        Returns:
+            ``None`` with the host's provider, with a sampler that is not
+            ratio based, or with a ratio that drops nothing.
+
+        Raises:
+            ImportError: If ``opentelemetry-sdk`` is not installed.
+        """
+        config = self.config
+        if (
+            config.endpoint is None
+            or config.sampler not in _RATIO_SAMPLERS
+            or config.sampler_ratio >= 1
+        ):
+            return None
+
+        from opentelemetry.sdk.trace.sampling import TraceIdRatioBased
+
+        from loom.core.observability.otel_ids import RatioDrop
+
+        return RatioDrop(bound=TraceIdRatioBased(config.sampler_ratio).bound)
 
     def _host_tracer(self) -> Tracer:
         """Return a tracer from the host-installed provider, adopting ids on request.

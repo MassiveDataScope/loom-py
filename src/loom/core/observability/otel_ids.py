@@ -26,10 +26,19 @@ generator **before** acquiring any tracer. This is pinned by
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
+from typing import ClassVar
 
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.id_generator import IdGenerator, RandomIdGenerator
-from opentelemetry.trace import INVALID_TRACE_ID
+from opentelemetry.sdk.trace.sampling import TraceIdRatioBased
+from opentelemetry.trace import (
+    INVALID_TRACE_ID,
+    NonRecordingSpan,
+    Span,
+    SpanContext,
+    TraceFlags,
+)
 
 from loom.core.observability.diagnostic import ObservabilityEvent, ObservabilityKey
 from loom.core.tracing.context import get_trace_id
@@ -116,6 +125,41 @@ class LoomMessageIdGenerator(IdGenerator):
         return parsed
 
 
+@dataclass(frozen=True, slots=True)
+class RatioDrop:
+    """The root traces a ratio sampler drops, known from their Loom trace id.
+
+    Args:
+        bound: The ``bound`` of the ``TraceIdRatioBased`` sampler.
+    """
+
+    bound: int
+
+    _ids: ClassVar[IdGenerator] = RandomIdGenerator()
+
+    def dropped_span(self, loom_trace_id: str | None) -> Span | None:
+        """Return a stand-in for a root span the sampler would drop.
+
+        Args:
+            loom_trace_id: Loom trace id the root span would take.
+
+        Returns:
+            A non-recording, not-sampled span in that trace, or ``None`` when the
+            trace is sampled or *loom_trace_id* cannot be an OTEL trace id.
+        """
+        trace_id = parse_otel_trace_id(loom_trace_id)
+        if trace_id is None or trace_id & TraceIdRatioBased.TRACE_ID_LIMIT < self.bound:
+            return None
+        return NonRecordingSpan(
+            SpanContext(
+                trace_id,
+                self._ids.generate_span_id(),
+                is_remote=False,
+                trace_flags=TraceFlags(TraceFlags.DEFAULT),
+            )
+        )
+
+
 def adopt_host_id_generator(provider: object) -> bool:
     """Install :class:`LoomMessageIdGenerator` on a host-owned tracer provider.
 
@@ -148,6 +192,7 @@ def adopt_host_id_generator(provider: object) -> bool:
 
 __all__ = [
     "LoomMessageIdGenerator",
+    "RatioDrop",
     "adopt_host_id_generator",
     "parse_otel_trace_id",
 ]

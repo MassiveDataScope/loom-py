@@ -100,6 +100,13 @@ partial traces for all**.
 Under `endpoint: ""` the host's sampler decides; Loom does not force
 `always_on`.
 
+With `traceidratio` or `parentbased_traceidratio` on Loom's own provider, Loom
+reads that decision before building a root span. In a dropped trace, when no
+observer listens to the scope, no events, attributes or SDK span are built: the
+body still runs under a non-recording, not-sampled span of the message's trace,
+and a failure still reaches every observer. An observer that takes every event,
+such as Prometheus, turns the shortcut off.
+
 ## Known limits
 
 These are signals, not oversights. Read them before concluding a trace is

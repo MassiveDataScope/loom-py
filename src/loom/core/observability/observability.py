@@ -16,12 +16,13 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Generator, Mapping, Sequence
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from functools import partial
 from time import perf_counter
-from typing import Self, TextIO
+from typing import TYPE_CHECKING, Self, TextIO
 
-from opentelemetry.trace import Link, NoOpTracer, Span, Tracer
+from opentelemetry.context import Context
+from opentelemetry.trace import Link, NoOpTracer, Span, Tracer, get_current_span, use_span
 
 from loom.core.config.errors import ConfigError
 from loom.core.config.observability import DEFAULT_SERVICE_NAME, OtelConfig
@@ -48,7 +49,10 @@ from loom.core.observability.span import (
     elapsed_ms,
 )
 from loom.core.observability.topology import ROOT_SCOPES
-from loom.core.tracing.context import active_trace_id
+from loom.core.tracing.context import active_trace_id, get_trace_id
+
+if TYPE_CHECKING:
+    from loom.core.observability.otel_ids import RatioDrop
 
 
 class Observability:
@@ -61,8 +65,9 @@ class Observability:
     Spans are opened on the injected tracer. No tracer means no tracing at
     all: an injected no-op tracer, with no lookup of the ambient provider.
 
-    With a no-op tracer and no observer listening to its scope, a span emits
-    only its ``ERROR`` event.
+    A span emits only its ``ERROR`` event when no observer listens to its scope
+    and either the tracer is a no-op one or it is the root of a trace Loom's
+    ratio sampler drops.
 
     Use :meth:`from_config` to build an instance from YAML-parsed config.
     Use :meth:`noop` in tests and environments without observability.
@@ -89,6 +94,7 @@ class Observability:
         _span_flusher: SpanFlusher | None = None,
         _max_span_links: int = 128,
         _log_identity: LogIdentity | None = None,
+        _ratio_drop: RatioDrop | None = None,
     ) -> None:
         self._observers = tuple(observers)
         self._log_identity = _log_identity or LogIdentity(environment=Environment.TEST)
@@ -102,9 +108,11 @@ class Observability:
         self._selective = tuple(
             obs for obs in self._observers if isinstance(obs, SelectiveObserver)
         )
-        self._always_observed = not isinstance(self._tracer, NoOpTracer) or len(
-            self._selective
-        ) < len(self._observers)
+        self._traces = not isinstance(self._tracer, NoOpTracer)
+        self._ratio_drop = _ratio_drop if self._traces else None
+        self._always_observed = len(self._selective) < len(self._observers) or (
+            self._traces and self._ratio_drop is None
+        )
 
     def running_as(self, runtime: LogRuntime) -> None:
         """Write the log records of this process as emitted by *runtime*."""
@@ -186,7 +194,7 @@ class Observability:
         )
 
     def _is_observed(self, scope: Scope) -> bool:
-        """Whether a successful *scope* span has a receiver; a failing observer counts as one."""
+        """Whether a *scope* span may have a receiver; a failing observer counts as one."""
         if self._always_observed:
             return True
         for obs in self._selective:
@@ -198,6 +206,24 @@ class Observability:
                 return True
         return False
 
+    def _dropped_span(self, trace_id: str | None, *, root: bool) -> Span | None:
+        """The stand-in for a span that would start a dropped trace, else ``None``."""
+        if self._ratio_drop is None:
+            return None
+        if not root and get_current_span().get_span_context().is_valid:
+            return None
+        return self._ratio_drop.dropped_span(get_trace_id() if trace_id is None else trace_id)
+
+    def _unobserved_context(self, trace_id: str | None) -> AbstractContextManager[object] | None:
+        """The OTEL context of a body without a span; ``None`` if its trace is sampled."""
+        if not self._traces:
+            return nullcontext()
+        dropped = self._dropped_span(trace_id, root=False)
+        if dropped is None:
+            return None
+        return use_span(dropped, record_exception=False, set_status_on_exception=False)
+
+    @contextmanager
     def span(
         self,
         scope: Scope,
@@ -206,7 +232,7 @@ class Observability:
         trace_id: str | None = None,
         correlation_id: str | None = None,
         **meta: object,
-    ) -> AbstractContextManager[None]:
+    ) -> Generator[None]:
         """Open one span, emitting ``START`` on entry and ``END``/``ERROR`` on exit.
 
         The OTEL span is made current for the whole body, so anything that
@@ -216,7 +242,8 @@ class Observability:
         the failure is recorded on the span, ``ERROR`` is emitted, and the
         exception is re-raised.
 
-        A span without receivers only activates *trace_id* and emits ``ERROR``.
+        A span without receivers only activates *trace_id* and emits ``ERROR``;
+        in a dropped trace, a non-recording span of that trace is also current.
 
         Precondition: the ``with`` block is entered and exited in the same
         context. Driving it by hand across ``asend`` boundaries of an async
@@ -236,9 +263,24 @@ class Observability:
             with runtime.span(Scope.NODE, "transform", trace_id=tid, flow="ingest"):
                 result = transform(message)
         """
-        if self._is_observed(scope):
-            return self._observed_span(scope, name, trace_id, correlation_id, meta)
-        return self._unobserved_span(scope, name, trace_id, correlation_id, meta)
+        unobserved = None if self._is_observed(scope) else self._unobserved_context(trace_id)
+        if unobserved is None:
+            with self._observed_span(scope, name, trace_id, correlation_id, meta):
+                yield
+            return
+        started = perf_counter()
+        try:
+            with active_trace_id(trace_id), unobserved:
+                try:
+                    yield
+                except Exception as exc:
+                    identity = SpanIdentity.build(
+                        scope, name, trace_id=trace_id, correlation_id=correlation_id, meta=meta
+                    )
+                    self.emit(identity.error_event(exc, elapsed_ms(started)))
+                    raise
+        finally:
+            self._flush_root(scope)
 
     @contextmanager
     def _observed_span(
@@ -274,26 +316,6 @@ class Observability:
                     self._close_span(otel_span, identity.end_event(elapsed_ms(started)))
         finally:
             self._flush_root(scope)
-
-    @contextmanager
-    def _unobserved_span(
-        self,
-        scope: Scope,
-        name: str,
-        trace_id: str | None,
-        correlation_id: str | None,
-        meta: Mapping[str, object],
-    ) -> Generator[None]:
-        started = perf_counter()
-        with active_trace_id(trace_id):
-            try:
-                yield
-            except Exception as exc:
-                identity = SpanIdentity.build(
-                    scope, name, trace_id=trace_id, correlation_id=correlation_id, meta=meta
-                )
-                self.emit(identity.error_event(exc, elapsed_ms(started)))
-                raise
 
     def open_span(
         self,
@@ -358,13 +380,18 @@ class Observability:
             meta={**meta, **(attributes or {})},
         )
         if not self._is_observed(scope):
-            return LoomSpan.unobserved(
-                tracer=self._tracer,
-                identity=identity,
-                emit=self.emit,
-                on_closed=partial(self._flush_root, scope),
-                root=root,
-            )
+            if self._traces:
+                stand_in = self._dropped_span(trace_id, root=root)
+            else:
+                context = Context() if root else None
+                stand_in = self._tracer.start_span(scope.value, context=context)
+            if stand_in is not None:
+                return LoomSpan.unobserved(
+                    span=stand_in,
+                    identity=identity,
+                    emit=self.emit,
+                    on_closed=partial(self._flush_root, scope),
+                )
         with active_trace_id(trace_id):
             return LoomSpan.open(
                 tracer=self._tracer,
@@ -472,10 +499,13 @@ class Observability:
                     pushgateway_url=config.prometheus.pushgateway_url
                 )
             )
+        ratio_drop: RatioDrop | None = None
         if config.otel.enabled and otel_config is not None:
             from loom.core.observability.observer.otel import OtelExport
 
-            tracer, flusher = OtelExport(otel_config, service_name=otel_service).build_tracer()
+            export = OtelExport(otel_config, service_name=otel_service)
+            tracer, flusher = export.build_tracer()
+            ratio_drop = export.ratio_drop()
         else:
             tracer, flusher = NoOpTracer(), None
         scrape_port = config.prometheus.scrape_port
@@ -490,6 +520,7 @@ class Observability:
                 config.otel.config.max_span_links if config.otel.config is not None else 128
             ),
             _log_identity=identity,
+            _ratio_drop=ratio_drop,
         )
 
     @staticmethod
