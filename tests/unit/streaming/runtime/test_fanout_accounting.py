@@ -637,8 +637,6 @@ _ITEM_OFFSET = re.compile(rb"item-(\d+)", re.IGNORECASE)
 Event = tuple[str, object, int | None]
 """``(kind, where, offset)``: produce, flush, write, fork or complete."""
 
-_UntypedByProcess = Any
-
 
 class AcmeFanoutRow(LoomStruct):
     value: str
@@ -1194,7 +1192,7 @@ _PATH_CASES = {
     ),
     "explode_then_router": _PathCase(
         lambda: Process(
-            cast(_UntypedByProcess, Explode(_TwoRows)),
+            cast(Any, Explode(_TwoRows)),
             Router.by(
                 _PayloadType(),
                 routes={AcmeFanoutRow: Process(IntoTopic("t.a", payload=AcmeFanoutRow))},
