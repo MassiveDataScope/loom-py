@@ -14,6 +14,7 @@ import msgspec
 from loom.connections.clickhouse.client import build_clickhouse_client
 from loom.core.connections import ClickHouseConnection
 from loom.core.log_names import LogField
+from loom.core.tracing import generate_trace_id
 from loom.streaming.event import StreamingEvent, StreamingKey
 from loom.streaming.nodes._table.common import (
     ClickHouseSinkConfig,
@@ -171,7 +172,7 @@ class _ClickHouseTablePartition:
             return 0
         n = self._buffer_records
         columns = self._buffer
-        trace_id = uuid4().hex
+        trace_id = generate_trace_id()
         correlation_id = uuid4().hex
         t0 = monotonic()
         try:

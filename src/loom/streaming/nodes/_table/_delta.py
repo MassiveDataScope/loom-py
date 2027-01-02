@@ -16,6 +16,7 @@ from deltalake.writer import WriterProperties, write_deltalake
 
 from loom.core.log_names import LogField
 from loom.core.model.redaction import reveal_for_driver
+from loom.core.tracing import generate_trace_id
 from loom.streaming.event import StreamingEvent, StreamingKey
 from loom.streaming.nodes._table.common import (
     DeltaSinkConfig,
@@ -156,7 +157,7 @@ class _DeltaTablePartition:
         self._staged_records = 0
         self._staged_bytes = 0
         self._buffer_started_at = None
-        trace_id = uuid4().hex
+        trace_id = generate_trace_id()
         correlation_id = uuid4().hex
         t0 = monotonic()
         try:

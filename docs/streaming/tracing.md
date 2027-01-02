@@ -22,6 +22,10 @@ Any 32-character hexadecimal id works. An id of another shape (a foreign
 producer's opaque token) is rejected and the span falls back to a random trace
 rather than emitting an unusable one.
 
+Make your own ids random in every bit, as `loom.core.tracing.generate_trace_id`
+does. A UUID4 has fixed bits where the ratio samplers look: none is kept at a ratio
+of 0.5 or less, and every one at 0.75 or more.
+
 ## The spans of one message
 
 | Span | Where it comes from |

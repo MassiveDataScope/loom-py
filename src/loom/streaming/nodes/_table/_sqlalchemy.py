@@ -13,6 +13,7 @@ from sqlalchemy import insert as _sa_insert
 
 from loom.core.async_bridge import AsyncBridge
 from loom.core.log_names import LogField
+from loom.core.tracing import generate_trace_id
 from loom.stores.sqlalchemy.schema import SqlCompilation
 from loom.stores.sqlalchemy.values import to_column_row
 from loom.streaming.event import StreamingEvent, StreamingKey
@@ -120,7 +121,7 @@ class _SQLAlchemyTablePartition:
 
     async def _flush_async(self) -> int:
         statement = _sa_insert(self._table)
-        trace_id = uuid4().hex
+        trace_id = generate_trace_id()
         correlation_id = uuid4().hex
         batch = self._buffer_records
         n = 0
