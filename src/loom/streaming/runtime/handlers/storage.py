@@ -2,7 +2,7 @@
 
 Bridges the loom SinkPartition protocol to the Bytewax DynamicSink API.
 One _StorageDynamicSink per IntoSink node; one _StorageSinkPartition per
-Bytewax worker, built via node.build_partition(config, worker_index, worker_count, bridge).
+Bytewax worker, built via node.build_partition(config, bridge).
 
 Observability
 -------------
@@ -87,9 +87,8 @@ class _StorageSinkPartition(StatelessSinkPartition[Message[Any]]):
     def write_batch(self, items: list[Message[Any]]) -> None:
         """Forward the payloads, then finish the messages the partition made durable.
 
-        Bytewax 0.21.1 calls this only when items arrive, not on idle epochs, so a
-        partition's age threshold is checked on its next batch or flushed at
-        close. A call that makes nothing durable emits no span.
+        Bytewax 0.21.1 sends no empty batch, so an idle partition gets no tick.
+        A call that makes nothing durable emits no span.
 
         Args:
             items: Loom messages delivered by Bytewax for the current epoch.
@@ -283,16 +282,12 @@ class _StorageDynamicSink(DynamicSink[Message[Any]]):
                 session_manager = self._ctx.session_manager_for(self._compiled.database_config)
             partition = node.build_partition(
                 self._compiled.config,
-                worker_index,
-                worker_count,
                 bridge=self._ctx.bridge,
                 session_manager=session_manager,
             )
         else:
             partition = node.build_partition(
                 self._compiled.config,
-                worker_index,
-                worker_count,
                 bridge=self._ctx.bridge,
             )
         return _StorageSinkPartition(

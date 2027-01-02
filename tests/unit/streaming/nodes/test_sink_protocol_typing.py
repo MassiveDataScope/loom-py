@@ -48,6 +48,9 @@ _THIRD_PARTY_SINK = textwrap.dedent("""
         def write_batch(self, items: Sequence[Ev]) -> int:
             return len(items)
 
+        def flush(self) -> int:
+            return 0
+
         def close(self) -> int:
             return 0
 
@@ -60,8 +63,6 @@ _THIRD_PARTY_SINK = textwrap.dedent("""
         def build_partition(
             self,
             config: Any,
-            worker_index: int,
-            worker_count: int,
             bridge: Any = None,
             session_manager: Any = None,
         ) -> JsonlPartition:

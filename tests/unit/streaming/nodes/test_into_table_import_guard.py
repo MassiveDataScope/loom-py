@@ -26,7 +26,7 @@ def _select_sqlalchemy_with(blocked: str) -> subprocess.CompletedProcess[str]:
         "{'table': 'events', 'store': 'db'}, default_table='events')\n"
         "try:\n"
         "    IntoTable(payload=Row).build_partition("
-        "config, 0, 1, bridge=object(), session_manager=object())\n"
+        "config, bridge=object(), session_manager=object())\n"
         "except MissingExtraError as exc:\n"
         "    print(exc.missing)\n"
         "    print(type(exc.__cause__).__name__)\n"

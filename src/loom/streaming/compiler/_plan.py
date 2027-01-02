@@ -93,7 +93,7 @@ class CompiledSink:
 class CompiledStorageSink:
     """Resolved storage sink with its DSL node and pre-fetched config section.
 
-    The adapter calls ``node.build_partition(config, worker_index, worker_count, bridge)``
+    The adapter calls ``node.build_partition(config, bridge)``
     at startup once per Bytewax worker to obtain the :class:`SinkPartition` that
     handles epoch writes and shutdown.  Storage backends that require async
     execution receive the adapter-managed :class:`~loom.core.async_bridge.AsyncBridge`.

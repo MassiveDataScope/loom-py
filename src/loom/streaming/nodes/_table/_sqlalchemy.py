@@ -19,6 +19,7 @@ from loom.stores.sqlalchemy.values import to_column_row
 from loom.streaming.event import StreamingEvent, StreamingKey
 from loom.streaming.nodes._table.common import (
     SqlAlchemySinkConfig,
+    _BufferFill,
     _row_size_bytes,
     _SessionManagerLike,
 )
@@ -57,43 +58,43 @@ class _SQLAlchemyTablePartition:
         self._session_manager = session_manager
         self._table = SqlCompilation.sa_table_for(payload_type, settings.table)
         self._chunk_size = settings.chunk_size
-        self._buffer_policy = settings.buffer_policy
-        self._buffer: deque[tuple[dict[str, Any], int]] = deque()
-        self._buffer_records = 0
-        self._buffer_bytes = 0
-        self._buffer_started_at: float | None = None
+        self._buffer: deque[dict[str, Any]] = deque()
+        self._fill = _BufferFill(settings.buffer_policy)
         self._closed = False
 
     def write_batch(self, items: Sequence[Any]) -> int:
         """Buffer one epoch batch and bulk-insert it when a threshold is reached.
 
         Args:
-            items: Struct instances to insert.  An empty batch still checks
-                the age threshold; Bytewax 0.21.1 calls ``write_batch`` only
-                when items arrive, so it does not send one on idle epochs.
+            items: Struct instances to insert; an empty batch is a tick that
+                checks the age threshold.
 
         Returns:
             How many buffered items this call committed to the table.
         """
         if not items:
-            if self._buffer and self._should_flush():
-                return self._bridge.run(self._flush_async())
-            return 0
+            return self.flush() if self._fill.is_due() else 0
         durable = 0
         for item in items:
             row = to_column_row(item, self._table.columns)
-            row_bytes = _row_size_bytes(row)
-            if not self._buffer:
-                self._buffer_started_at = monotonic()
-            self._buffer.append((row, row_bytes))
-            self._buffer_records += 1
-            self._buffer_bytes += row_bytes
-            if self._should_flush():
-                durable += self._bridge.run(self._flush_async())
+            self._fill.add(_row_size_bytes(row))
+            self._buffer.append(row)
+            if self._fill.is_due():
+                durable += self.flush()
         return durable
 
+    def flush(self) -> int:
+        """Bulk-insert everything buffered.
+
+        Returns:
+            How many buffered items this call committed to the table.
+        """
+        if not self._buffer:
+            return 0
+        return self._bridge.run(self._flush_async())
+
     def close(self) -> int:
-        """Release partition resources.
+        """Flush what is buffered.
 
         The shared session manager is owned by the adapter runtime and disposed
         centrally when the Bytewax worker shuts down.
@@ -104,26 +105,13 @@ class _SQLAlchemyTablePartition:
         if self._closed:
             return 0
         self._closed = True
-        if self._buffer and self._buffer_policy.flush_on_shutdown:
-            return self._bridge.run(self._flush_async())
-        return 0
-
-    def _should_flush(self) -> bool:
-        if self._closed or not self._buffer:
-            return False
-        if self._buffer_records >= self._buffer_policy.max_records:
-            return True
-        if self._buffer_bytes >= self._buffer_policy.max_bytes:
-            return True
-        if self._buffer_started_at is None:
-            return False
-        return monotonic() - self._buffer_started_at >= self._buffer_policy.max_age_s
+        return self.flush()
 
     async def _flush_async(self) -> int:
         statement = _sa_insert(self._table)
         trace_id = generate_trace_id()
         correlation_id = uuid4().hex
-        batch = self._buffer_records
+        batch = len(self._buffer)
         n = 0
         async with self._session_manager.session() as session:
             try:
@@ -131,10 +119,7 @@ class _SQLAlchemyTablePartition:
                 while self._buffer:
                     rows: list[dict[str, Any]] = []
                     while self._buffer and len(rows) < self._chunk_size:
-                        row, row_bytes = self._buffer.popleft()
-                        rows.append(row)
-                        self._buffer_records -= 1
-                        self._buffer_bytes -= row_bytes
+                        rows.append(self._buffer.popleft())
                     for same_columns in _rows_by_column_set(rows):
                         await session.execute(statement, same_columns)
                     n += len(rows)
@@ -156,7 +141,7 @@ class _SQLAlchemyTablePartition:
                     extra={StreamingKey.TARGET: self._table.name, StreamingKey.RECORDS: batch},
                 )
                 raise
-        self._buffer_started_at = None
+        self._fill.clear()
         return n
 
 

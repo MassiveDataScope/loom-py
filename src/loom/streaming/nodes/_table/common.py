@@ -81,6 +81,7 @@ from collections.abc import Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from enum import StrEnum
+from time import monotonic
 from typing import (
     Any,
     ClassVar,
@@ -122,7 +123,6 @@ _DELTA_MODES: frozenset[str] = frozenset({"error", "append", "ignore"})
 _DEFAULT_BUFFER_MAX_RECORDS = 50_000
 _DEFAULT_BUFFER_MAX_BYTES = 128 * 1024 * 1024
 _DEFAULT_BUFFER_MAX_AGE_S = 60.0
-_DEFAULT_FLUSH_ON_SHUTDOWN = True
 
 
 class TableEngine(StrEnum):
@@ -151,7 +151,6 @@ class _TableBufferPolicy:
     max_records: int = _DEFAULT_BUFFER_MAX_RECORDS
     max_bytes: int = _DEFAULT_BUFFER_MAX_BYTES
     max_age_s: float = _DEFAULT_BUFFER_MAX_AGE_S
-    flush_on_shutdown: bool = _DEFAULT_FLUSH_ON_SHUTDOWN
 
     @classmethod
     def from_config(cls, config: Mapping[str, Any]) -> _TableBufferPolicy:
@@ -163,8 +162,39 @@ class _TableBufferPolicy:
             ),
             max_bytes=_optional_int(config.get("buffer_max_bytes"), _DEFAULT_BUFFER_MAX_BYTES),
             max_age_s=float(config.get("buffer_max_age_s", _DEFAULT_BUFFER_MAX_AGE_S)),
-            flush_on_shutdown=bool(config.get("flush_on_shutdown", _DEFAULT_FLUSH_ON_SHUTDOWN)),
         )
+
+
+@dataclass(slots=True)
+class _BufferFill:
+    """Records, bytes and age of what one table partition holds, against its policy."""
+
+    policy: _TableBufferPolicy
+    records: int = 0
+    size_bytes: int = 0
+    started_at: float = 0.0
+
+    def add(self, size_bytes: int = 0) -> None:
+        """Count one more buffered record."""
+        if not self.records:
+            self.started_at = monotonic()
+        self.records += 1
+        self.size_bytes += size_bytes
+
+    def is_due(self) -> bool:
+        """Return whether a non-empty buffer reached a threshold."""
+        if not self.records:
+            return False
+        return (
+            self.records >= self.policy.max_records
+            or self.size_bytes >= self.policy.max_bytes
+            or monotonic() - self.started_at >= self.policy.max_age_s
+        )
+
+    def clear(self) -> None:
+        """Forget what was counted."""
+        self.records = 0
+        self.size_bytes = 0
 
 
 @dataclass(frozen=True)
@@ -216,8 +246,6 @@ class IntoTable(Generic[EventT]):
     def build_partition(
         self,
         config: SqlAlchemySinkConfig | DeltaSinkConfig | ClickHouseSinkConfig,
-        worker_index: int,
-        worker_count: int,
         bridge: AsyncBridge | None = None,
         session_manager: _SessionManagerLike | None = None,
     ) -> SinkPartition[EventT]:
@@ -225,14 +253,12 @@ class IntoTable(Generic[EventT]):
 
         Args:
             config:       Resolved ``streaming.sinks.<name>`` config section.
-            worker_index: Zero-based index of the calling worker (unused).
-            worker_count: Total number of workers (unused).
             bridge:       Optional adapter-owned async bridge for SQLAlchemy sinks.
             session_manager: Optional adapter-owned SQLAlchemy session manager.
 
         Returns:
             A :class:`~loom.streaming.nodes.SinkPartition` ready to receive
-            ``write_batch`` and ``close`` calls.
+            ``write_batch``, ``flush`` and ``close`` calls.
 
         Raises:
             InvalidType: If the provided config does not match the selected backend.
@@ -240,7 +266,6 @@ class IntoTable(Generic[EventT]):
             InvalidValue: If the resolved backend is not supported, or a Delta
                 payload type has no fields.
         """
-        del worker_index, worker_count
         if self.engine is TableEngine.SQLALCHEMY:
             if not isinstance(config, SqlAlchemySinkConfig):
                 raise InvalidType("IntoTable engine=sqlalchemy requires a SqlAlchemySinkConfig.")
@@ -302,7 +327,7 @@ def _optional_int(value: Any, default: int) -> int:
 
 
 _BUFFER_KEYS: frozenset[str] = frozenset(
-    {"buffer_max_records", "buffer_max_bytes", "buffer_max_age_s", "flush_on_shutdown"}
+    {"buffer_max_records", "buffer_max_bytes", "buffer_max_age_s"}
 )
 SQLALCHEMY_INLINE_DATABASE_KEYS: frozenset[str] = frozenset(DatabaseConfig.__struct_fields__) - {
     "schema",

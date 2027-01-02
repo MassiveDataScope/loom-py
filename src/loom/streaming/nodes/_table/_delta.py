@@ -20,6 +20,7 @@ from loom.core.tracing import generate_trace_id
 from loom.streaming.event import StreamingEvent, StreamingKey
 from loom.streaming.nodes._table.common import (
     DeltaSinkConfig,
+    _BufferFill,
     _column_names,
     _set_column_values,
 )
@@ -66,7 +67,6 @@ class _DeltaTablePartition:
         self._mode = settings.mode
         self._storage_options = dict(settings.storage_options)
         self._partition_by = settings.partition_by
-        self._buffer_policy = settings.buffer_policy
         self._spool_max_bytes = settings.spool_max_bytes
         self._target_file_size = settings.target_file_size
         self._staging_compression = settings.staging_compression
@@ -75,9 +75,7 @@ class _DeltaTablePartition:
         self._mini_batch: list[dict[str, Any]] = []
         self._ipc_writer: Any = None
         self._spool: Any = self._new_spool()
-        self._staged_records = 0
-        self._staged_bytes = 0
-        self._buffer_started_at: float | None = None
+        self._fill = _BufferFill(settings.buffer_policy)
         self._closed = False
 
     def _new_spool(self) -> Any:
@@ -92,30 +90,25 @@ class _DeltaTablePartition:
         """Accumulate items into mini-batches and flush when a threshold is reached.
 
         Args:
-            items: Struct instances to write.  An empty batch still checks
-                the age threshold; Bytewax 0.21.1 calls ``write_batch`` only
-                when items arrive, so it does not send one on idle epochs.
+            items: Struct instances to write; an empty batch is a tick that
+                checks the age threshold.
 
         Returns:
             How many buffered items this call wrote to the Delta table.
         """
         if not items:
-            if self._staged_records and self._should_flush():
-                return self._flush()
-            return 0
+            return self.flush() if self._should_flush() else 0
         durable = 0
         for item in items:
-            if self._staged_records == 0:
-                self._buffer_started_at = monotonic()
             self._stage_item(item)
             if self._should_flush():
-                durable += self._flush()
+                durable += self.flush()
         return durable
 
     def _stage_item(self, item: Any) -> None:
         values = _set_column_values(item, self._column_names, self._target)
         self._mini_batch.append(dict(zip(self._column_names, values, strict=True)))
-        self._staged_records += 1
+        self._fill.add()
         if len(self._mini_batch) >= self._mini_batch_size:
             self._commit_mini_batch()
 
@@ -127,36 +120,32 @@ class _DeltaTablePartition:
             options = _pa_ipc.IpcWriteOptions(compression=self._ipc_compression())
             self._ipc_writer = _pa_ipc.new_stream(self._spool, batch.schema, options=options)
         self._ipc_writer.write_batch(batch)
-        self._staged_bytes = self._spool.tell()
+        self._fill.size_bytes = self._spool.tell()
         self._mini_batch.clear()
 
     def _should_flush(self) -> bool:
-        if self._closed or not self._staged_records:
-            return False
-        if self._staged_records >= self._buffer_policy.max_records:
-            return True
-        if self._staged_bytes >= self._buffer_policy.max_bytes:
+        if self._fill.size_bytes >= self._fill.policy.max_bytes:
             _log.warning(
                 StreamingEvent.DELTA_STAGING_LIMIT_REACHED,
                 extra={StreamingKey.TARGET: self._uri},
             )
-            return True
-        if self._buffer_started_at is None:
-            return False
-        return monotonic() - self._buffer_started_at >= self._buffer_policy.max_age_s
+        return self._fill.is_due()
 
-    def _flush(self) -> int:
+    def flush(self) -> int:
+        """Append every staged record to the Delta table.
+
+        Returns:
+            How many buffered items this call wrote to the Delta table.
+        """
         self._commit_mini_batch()
         writer = self._ipc_writer
         if writer is None:
             return 0
-        n = self._staged_records
+        n = self._fill.records
         spool = self._spool
         self._spool = self._new_spool()
         self._ipc_writer = None
-        self._staged_records = 0
-        self._staged_bytes = 0
-        self._buffer_started_at = None
+        self._fill.clear()
         trace_id = generate_trace_id()
         correlation_id = uuid4().hex
         t0 = monotonic()
@@ -206,7 +195,7 @@ class _DeltaTablePartition:
         )
 
     def close(self) -> int:
-        """Flush staged records if configured and release all resources.
+        """Flush staged records and release all resources.
 
         Returns:
             How many buffered items the final flush wrote to the Delta table.
@@ -215,17 +204,7 @@ class _DeltaTablePartition:
             return 0
         self._closed = True
         try:
-            if self._staged_records and self._buffer_policy.flush_on_shutdown:
-                return self._flush()
-            if self._staged_records:
-                _log.warning(
-                    StreamingEvent.DELTA_STAGED_RECORDS_DISCARDED,
-                    extra={
-                        StreamingKey.TARGET: self._uri,
-                        StreamingKey.RECORDS: self._staged_records,
-                    },
-                )
-            return 0
+            return self.flush()
         finally:
             if self._ipc_writer is not None:
                 with suppress(Exception):

@@ -35,7 +35,7 @@ class TestSinkAddressHeldAsSecret:
             },
         )
         node = order_sink_of(TableEngine.DELTA)
-        partition = node.build_partition(sinks.delta_of(node).sink, 0, 1)
+        partition = node.build_partition(sinks.delta_of(node).sink)
 
         partition.write_batch([Order(order_id="o-1")])
         partition.close()
