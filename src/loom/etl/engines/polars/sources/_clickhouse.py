@@ -19,7 +19,7 @@ from loom.core.observability.span import elapsed_ms
 try:
     import pyarrow as _pa
 except ImportError:
-    _pa = None  # type: ignore[assignment]
+    _pa = None
 
 from loom.core.connections import ClickHouseConnection
 from loom.etl.declarative.expr._predicate_dialect import ComparisonKind
