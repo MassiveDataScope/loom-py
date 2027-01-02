@@ -7,7 +7,7 @@ from typing import Final
 
 from loom.core.log_names import LogField, LogKey, ValueKind
 from loom.core.observability.diagnostic import ObservabilityEvent
-from loom.core.observability.event import EventKind, LifecycleEvent
+from loom.core.observability.event import EventKind, LifecycleEvent, Scope
 
 _log = logging.getLogger(__name__)
 
@@ -33,12 +33,18 @@ class LogLifecycleObserver:
     - ``TRANSPORT`` (produce/consume/encode/decode): ``debug`` for END, ``warning`` for ERROR.
       Transport events are high-frequency and must not pollute INFO logs.
     - ``START``: ``debug``, except a ``PIPELINE`` start, which is ``info``.
-    - ``END``: ``info`` — standard operational visibility.
+    - ``END``: ``info``, except ``NODE`` and ``TERMINAL``, which are ``debug``.
     - ``ERROR``: ``error`` — always visible.
 
     It does not configure logging; the process does, through
     ``observability.log``.
     """
+
+    def listens_to(self, scope: Scope) -> bool:
+        """Whether the logger, at its current level, writes a *scope* start or end."""
+        return _log.isEnabledFor(
+            max(scope.log_level(EventKind.START), scope.log_level(EventKind.END))
+        )
 
     def on_event(self, event: LifecycleEvent) -> None:
         """Write one lifecycle event as a log record.

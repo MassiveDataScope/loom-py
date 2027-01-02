@@ -159,7 +159,9 @@ class LoomSpan:
         identity: SpanIdentity,
         emit: Callable[[LifecycleEvent], None],
         on_closed: Callable[[], None],
+        reports_success: bool = True,
     ) -> None:
+        self._reports_success = reports_success
         self._span = span
         self._identity = identity
         self._emit = emit
@@ -218,6 +220,25 @@ class LoomSpan:
         ):
             emit(start_event)
         return handle
+
+    @classmethod
+    def unobserved(
+        cls,
+        *,
+        tracer: Tracer,
+        identity: SpanIdentity,
+        emit: Callable[[LifecycleEvent], None],
+        on_closed: Callable[[], None],
+        root: bool = False,
+    ) -> Self:
+        """Open a non-recording handle that emits only on failure.
+
+        The arguments are those of :meth:`open`; the caller owns closing it.
+        """
+        span = tracer.start_span(identity.scope.value, context=Context() if root else None)
+        return cls(
+            span=span, identity=identity, emit=emit, on_closed=on_closed, reports_success=False
+        )
 
     def as_current(self) -> AbstractContextManager[Span]:
         """Make this span current for a region that starts and ends together.
@@ -289,6 +310,9 @@ class LoomSpan:
                 the wall-clock time this handle has been open, which is wrong
                 exactly when *end_time_ns* is needed.
         """
+        if not self._reports_success:
+            self._closed = True
+            return
         self._close(
             self._closing_identity().end_event(self._duration(duration_ms)),
             end_time_ns=end_time_ns,

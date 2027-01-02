@@ -25,6 +25,9 @@ _FAILED = ObservabilityEvent.LIFECYCLE_FAILED
 
 
 class TestNoopObserver:
+    def test_listens_to_no_scope(self) -> None:
+        assert not any(NoopObserver().listens_to(scope) for scope in Scope)
+
     def test_accepts_any_event_without_error(self) -> None:
         obs = NoopObserver()
         for kind in EventKind:
@@ -143,6 +146,8 @@ class TestLogLifecycleObserver:
             pytest.param(Scope.NODE, EventKind.START, "DEBUG", _STARTED, id="node-start"),
             pytest.param(Scope.PIPELINE, EventKind.START, "INFO", _STARTED, id="pipeline-start"),
             pytest.param(Scope.USE_CASE, EventKind.END, "INFO", _ENDED, id="end"),
+            pytest.param(Scope.NODE, EventKind.END, "DEBUG", _ENDED, id="node-end"),
+            pytest.param(Scope.TERMINAL, EventKind.END, "DEBUG", _ENDED, id="terminal-end"),
             pytest.param(Scope.NODE, EventKind.ERROR, "ERROR", _FAILED, id="error"),
             pytest.param(Scope.TRANSPORT, EventKind.END, "DEBUG", _ENDED, id="transport-end"),
             pytest.param(
@@ -166,6 +171,36 @@ class TestLogLifecycleObserver:
         LogLifecycleObserver().on_event(_event(scope=scope, kind=kind))
 
         assert (_levels(caplog), lifecycle_log.messages) == ([level], [name])
+
+    @pytest.mark.parametrize(
+        ("scope", "level", "listens"),
+        [
+            pytest.param(Scope.NODE, logging.INFO, False, id="node-info"),
+            pytest.param(Scope.NODE, logging.DEBUG, True, id="node-debug"),
+            pytest.param(Scope.TERMINAL, logging.INFO, False, id="terminal-info"),
+            pytest.param(Scope.TRANSPORT, logging.INFO, False, id="transport-info"),
+            pytest.param(Scope.USE_CASE, logging.INFO, True, id="use-case-info"),
+            pytest.param(Scope.USE_CASE, logging.WARNING, False, id="use-case-warning"),
+            pytest.param(Scope.PIPELINE, logging.INFO, True, id="pipeline-info"),
+        ],
+    )
+    def test_it_listens_to_a_scope_it_would_write(
+        self, scope: Scope, level: int, listens: bool, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        caplog.set_level(level, logger="loom.core.observability.observer.log")
+
+        assert LogLifecycleObserver().listens_to(scope) is listens
+
+    def test_a_level_changed_at_run_time_is_followed(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        observer = LogLifecycleObserver()
+        caplog.set_level(logging.INFO, logger="loom.core.observability.observer.log")
+        before = observer.listens_to(Scope.NODE)
+
+        caplog.set_level(logging.DEBUG, logger="loom.core.observability.observer.log")
+
+        assert (before, observer.listens_to(Scope.NODE)) == (False, True)
 
     def test_a_record_carries_the_scope_the_name_and_the_trace(
         self, lifecycle_log: CapturedLog
