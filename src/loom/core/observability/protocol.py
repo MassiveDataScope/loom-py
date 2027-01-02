@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
-from loom.core.observability.event import LifecycleEvent
+from loom.core.observability.event import LifecycleEvent, Scope
 
 
 class LifecycleObserver(Protocol):
@@ -31,6 +31,36 @@ class LifecycleObserver(Protocol):
         ...
 
 
+@runtime_checkable
+class SelectiveObserver(Protocol):
+    """Observer that says which successful spans it has no use for.
+
+    Optional: a ``LifecycleObserver`` without ``listens_to`` receives every
+    event. When no observer listens to a scope and no tracer records, the
+    ``START`` and ``END`` events of its spans are not built. ``ERROR`` events
+    reach every observer whatever ``listens_to`` says.
+
+    ``listens_to`` is asked for each span, so it must be cheap.
+
+    Example::
+
+        class SlowJobObserver:
+            def listens_to(self, scope: Scope) -> bool:
+                return scope is Scope.JOB
+
+            def on_event(self, event: LifecycleEvent) -> None:
+                record(event)
+    """
+
+    def listens_to(self, scope: Scope) -> bool:
+        """Whether this observer does anything with a successful span of *scope*.
+
+        Args:
+            scope: Scope of the span about to open.
+        """
+        ...
+
+
 class SpanFlusher(Protocol):
     """Span exporter pipeline the runtime may drain on demand.
 
@@ -53,4 +83,4 @@ class SpanFlusher(Protocol):
         ...
 
 
-__all__ = ["LifecycleObserver", "SpanFlusher"]
+__all__ = ["LifecycleObserver", "SelectiveObserver", "SpanFlusher"]

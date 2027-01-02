@@ -78,6 +78,11 @@ ids they get when the provider is not Loom's. The two are independent.
 | `endpoint: ""`, no adoption | the host's provider | random ids, logged once at startup |
 | `endpoint: ""`, `adopt_host_id_generator: true` | the host's provider | yes |
 
+With `enabled: false`, the `START` and `END` lifecycle events of a span are not built
+either unless an observer wants them: the log observer wants `NODE`, `TERMINAL` and
+`TRANSPORT` spans only at `DEBUG` (see
+[Lifecycle records](../guides/logging.md#lifecycle-records)).
+
 Adoption is opt-in because mutating another library's provider behind its
 owner's back would be a hidden side effect. It is behaviour-preserving: the
 generator delegates to the default random generator whenever no Loom trace id

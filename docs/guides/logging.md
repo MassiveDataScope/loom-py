@@ -172,6 +172,34 @@ formats mask them, and its stack. Your own loggers and other libraries' do not r
 the UI through loom; use Prefect's own mechanisms for them, such as
 `PREFECT_LOGGING_EXTRA_LOGGERS`, which is also how a flow of your own ships `loom`'s.
 
+## Lifecycle records
+
+`LogLifecycleObserver` writes one record per span event:
+
+| Event | Level |
+|---|---|
+| `START` | DEBUG; INFO for a `PIPELINE` |
+| `END` | INFO; DEBUG for `NODE`, `TERMINAL` (one per message and step) and `TRANSPORT` |
+| `ERROR` | ERROR; WARNING for `TRANSPORT` |
+
+A span nobody receives is not built: with OpenTelemetry off, and no observer that
+wants the scope, there is no `START` or `END`. A failure still reaches every observer.
+
+A custom observer receives everything. It may declare the scopes whose successful
+spans it uses, which is `SelectiveObserver`; `listens_to` runs for each span, so keep
+it cheap:
+
+```python
+class SlowJobObserver:
+    def listens_to(self, scope: Scope) -> bool:
+        return scope is Scope.JOB
+
+    def on_event(self, event: LifecycleEvent) -> None: ...
+```
+
+It still receives the other scopes when another observer or a recording tracer
+needs them, and every `ERROR`.
+
 ## What loom logs and what is yours
 
 Loom guarantees **its own records**, the ones written by a `loom.*` logger. The

@@ -70,6 +70,24 @@ class Scope(StrEnum):
 
     TERMINAL = "terminal"
 
+    def log_level(self, kind: EventKind) -> int:
+        """Return the logging level of a *kind* event of this scope.
+
+        The successful end of a ``NODE`` or ``TERMINAL`` span is ``DEBUG``:
+        there is one per message and step.
+
+        Args:
+            kind: Lifecycle phase of the event.
+        """
+        if kind is EventKind.ERROR:
+            return logging.WARNING if self is Scope.TRANSPORT else logging.ERROR
+        if self is Scope.TRANSPORT:
+            return logging.DEBUG
+        if kind is EventKind.END:
+            per_message = self is Scope.NODE or self is Scope.TERMINAL
+            return logging.DEBUG if per_message else logging.INFO
+        return logging.INFO if self is Scope.PIPELINE else logging.DEBUG
+
 
 class TerminalReason(StrEnum):
     """Why a streaming message stopped existing.
@@ -246,13 +264,7 @@ class LifecycleEvent(LoomFrozenStruct, frozen=True, kw_only=True):
     @property
     def log_level(self) -> int:
         """Return the logging level for this phase and scope."""
-        if self.kind is EventKind.ERROR:
-            return logging.WARNING if self.scope is Scope.TRANSPORT else logging.ERROR
-        if self.scope is Scope.TRANSPORT:
-            return logging.DEBUG
-        if self.kind is EventKind.END or self.scope is Scope.PIPELINE:
-            return logging.INFO
-        return logging.DEBUG
+        return self.scope.log_level(self.kind)
 
 
 __all__ = [
