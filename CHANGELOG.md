@@ -1,5 +1,25 @@
 # Changelog
 
+## [12.6.0](https://github.com/MassiveDataScope/loom-py/compare/v12.5.1...v12.6.0) (2027-01-02)
+
+
+### Features
+
+* **streaming:** let sinks write what they hold on demand ([#1030](https://github.com/MassiveDataScope/loom-py/issues/1030)) ([5e847a4](https://github.com/MassiveDataScope/loom-py/commit/5e847a4c943bc31404efd8f74237d49e52607474))
+
+
+### Bug Fixes
+
+* **streaming:** keep node spans in their message's trace ([#1028](https://github.com/MassiveDataScope/loom-py/issues/1028)) ([01096df](https://github.com/MassiveDataScope/loom-py/commit/01096df1f5237e15d8b131673973a67191de5a54))
+* **tracing:** make trace ids random in the bits samplers read ([#1026](https://github.com/MassiveDataScope/loom-py/issues/1026)) ([fa0d8c4](https://github.com/MassiveDataScope/loom-py/commit/fa0d8c49b616c534e0be3436fff8a1526718433e))
+
+
+### Performance Improvements
+
+* **observability:** build no span or event that nobody receives ([#1022](https://github.com/MassiveDataScope/loom-py/issues/1022)) ([8409e45](https://github.com/MassiveDataScope/loom-py/commit/8409e45d873bdff0fa04122d239f280fe8fa1121))
+* **observability:** skip the spans the sampler drops ([#1027](https://github.com/MassiveDataScope/loom-py/issues/1027)) ([a9ab472](https://github.com/MassiveDataScope/loom-py/commit/a9ab47236cf89a23a3ce37341736d30b078c19d8))
+* **streaming:** bound the memory of the Kafka consumer queue ([#1023](https://github.com/MassiveDataScope/loom-py/issues/1023)) ([5090cca](https://github.com/MassiveDataScope/loom-py/commit/5090cca835d25d918fff1638e8b3a4857195eaa9))
+
 ## [12.5.1](https://github.com/MassiveDataScope/loom-py/compare/v12.5.0...v12.5.1) (2027-01-01)
 
 
