@@ -225,17 +225,15 @@ class LoomSpan:
     def unobserved(
         cls,
         *,
-        tracer: Tracer,
+        span: Span,
         identity: SpanIdentity,
         emit: Callable[[LifecycleEvent], None],
         on_closed: Callable[[], None],
-        root: bool = False,
     ) -> Self:
-        """Open a non-recording handle that emits only on failure.
+        """Open a handle over a non-recording *span* that emits only on failure.
 
-        The arguments are those of :meth:`open`; the caller owns closing it.
+        The other arguments are those of :meth:`open`; the caller owns closing it.
         """
-        span = tracer.start_span(identity.scope.value, context=Context() if root else None)
         return cls(
             span=span, identity=identity, emit=emit, on_closed=on_closed, reports_success=False
         )
@@ -311,7 +309,9 @@ class LoomSpan:
                 exactly when *end_time_ns* is needed.
         """
         if not self._reports_success:
-            self._closed = True
+            if not self._closed:
+                self._closed = True
+                self._on_closed()
             return
         self._close(
             self._closing_identity().end_event(self._duration(duration_ms)),
