@@ -82,8 +82,6 @@ class IntoJsonl:
     def build_partition(
         self,
         config: Any,  # your own resolved section
-        worker_index: int,
-        worker_count: int,
         bridge: Any = None,
         session_manager: Any = None,
     ) -> "JsonlPartition":
@@ -98,21 +96,28 @@ class JsonlPartition:
         self._buffer.extend(items)  # once per Bytewax epoch
         return 0  # buffered, nothing durable yet
 
-    def close(self) -> int:
-        flush(self._path, self._buffer)  # must be idempotent
-        flushed, self._buffer = len(self._buffer), []
-        return flushed  # how many buffered events are now durable
+    def flush(self) -> int:
+        append_lines(self._path, self._buffer)
+        written, self._buffer = len(self._buffer), []
+        return written  # how many buffered events are now durable
+
+    def close(self) -> None:
+        self._buffer = []  # release what the sink holds, never write; idempotent
 ```
 
 `Process(IntoJsonl(payload=IncidentEvent))` type-checks under `mypy --strict`:
 the three attributes are read-only in the protocol, so a frozen dataclass, a
 msgspec struct or a class variable all satisfy them, and `config` and
 `session_manager` are opaque, so your sink narrows them to whatever its backend
-resolves. `write_batch` runs per epoch, per worker; `close` may be called even
-when `write_batch` never was. Both return how many of the oldest events not yet
-reported durable they made durable, `0` when they only buffered: under
-at-least-once delivery loom completes the source offsets of exactly those
-events, so a crash before the flush consumes them again.
+resolves. `write_batch` runs per epoch, per worker, and an empty batch is a
+tick on which a sink checks its age threshold. `flush` writes everything
+buffered now, whatever the thresholds; loom calls it when the worker closes with
+no failed write. `close` only releases and never writes; it may be called even
+when `write_batch` never was. `write_batch` and `flush` return how many of the
+oldest events not yet reported durable they made durable, `0` when they wrote
+nothing: under at-least-once delivery loom completes the source
+offsets of exactly those events, so a crash before the write consumes them
+again.
 
 ## Booting from YAML (`resolvers=`)
 

@@ -192,8 +192,6 @@ class TestIntoTableSQLAlchemyIntegration:
         )
         partition = node.build_partition(
             sink_config,
-            worker_index=0,
-            worker_count=1,
             bridge=bridge,
             session_manager=session_manager,
         )
@@ -205,7 +203,7 @@ class TestIntoTableSQLAlchemyIntegration:
                     _OrderRow(order_id=2, amount=49.5, status="pending"),
                 ]
             )
-            flushed = partition.close()
+            flushed = partition.flush()
         finally:
             bridge.run(session_manager.close())
             bridge.shutdown()
@@ -220,7 +218,7 @@ class TestIntoTableSQLAlchemyIntegration:
         assert len(rows) == 2
         assert rows[0] == (1, 99.9, "shipped")
         assert rows[1] == (2, 49.5, "pending")
-        assert (buffered, flushed) == (0, 2), "durable only once the close flush committed"
+        assert (buffered, flushed) == (0, 2), "durable only once the flush committed"
 
     @pytest.mark.parametrize("first_has_note", [True, False], ids=["set_first", "unset_first"])
     def test_a_batch_mixing_set_and_unset_fields_writes_every_row(
@@ -237,14 +235,12 @@ class TestIntoTableSQLAlchemyIntegration:
         node = IntoTable(payload=_NoteRow, table="notes", engine=TableEngine.SQLALCHEMY)
         partition = node.build_partition(
             SqlAlchemySinkConfig.from_config({"table": "notes"}, default_table="notes"),
-            worker_index=0,
-            worker_count=1,
             bridge=bridge,
             session_manager=session_manager,
         )
         try:
             partition.write_batch(items)
-            flushed = partition.close()
+            flushed = partition.flush()
         finally:
             bridge.run(session_manager.close())
             bridge.shutdown()
@@ -265,15 +261,13 @@ class TestIntoTableSQLAlchemyIntegration:
         sink_config = SqlAlchemySinkConfig.from_config({"table": "visits"}, default_table="visits")
         partition = node.build_partition(
             sink_config,
-            worker_index=0,
-            worker_count=1,
             bridge=bridge,
             session_manager=session_manager,
         )
 
         try:
             partition.write_batch([_VisitRow(visit_id=_VISIT_ID, label="first")])
-            partition.close()
+            partition.flush()
         finally:
             bridge.run(session_manager.close())
             bridge.shutdown()
@@ -299,14 +293,12 @@ class TestIntoTableSQLAlchemyIntegration:
         )
         partition = node.build_partition(
             sink_config,
-            worker_index=0,
-            worker_count=1,
             bridge=bridge,
             session_manager=session_manager,
         )
         try:
             partition.write_batch([])
-            partition.close()
+            partition.flush()
         finally:
             bridge.run(session_manager.close())
             bridge.shutdown()
@@ -332,14 +324,12 @@ class TestIntoTableSQLAlchemyIntegration:
         )
         partition = node.build_partition(
             sink_config,
-            worker_index=0,
-            worker_count=1,
             bridge=bridge,
             session_manager=session_manager,
         )
         try:
             partition.write_batch([_OrderRow(order_id=10, amount=5.0, status="done")])
-            partition.close()
+            partition.flush()
         finally:
             bridge.run(session_manager.close())
             bridge.shutdown()
@@ -553,21 +543,23 @@ class TestIntoTableSQLAlchemyIntegration:
             {"uri": str(tmp_path / "events_delta"), "buffer_max_records": 3},
             default_table="events",
         )
-        partition = node.build_partition(config, worker_index=0, worker_count=1)
+        partition = node.build_partition(config)
         rows = [_OrderRow(order_id=i, amount=1.0, status="new") for i in range(4)]
 
         assert partition.write_batch(rows[:2]) == 0
         assert partition.write_batch(rows[2:]) == 3
-        assert partition.close() == 1
+        assert partition.flush() == 1
+        partition.close()
 
     def test_a_delta_table_gets_no_column_for_a_relation_field(self, tmp_path: Path) -> None:
         pytest.importorskip("deltalake")
         uri = str(tmp_path / "owned_delta")
         node = IntoTable(payload=_OwnedRow, table="owned", engine=TableEngine.DELTA)
         config = DeltaSinkConfig.from_config({"uri": uri}, default_table="owned")
-        partition = node.build_partition(config, worker_index=0, worker_count=1)
+        partition = node.build_partition(config)
 
         partition.write_batch([_OwnedRow(owner_id=3, row_id=7)])
+        partition.flush()
         partition.close()
 
         assert pl.read_delta(uri).to_dicts() == [{"owner_id": 3, "row_id": 7}]
@@ -579,7 +571,7 @@ class TestIntoTableSQLAlchemyIntegration:
         uri = str(tmp_path / "notes_delta")
         node = IntoTable(payload=_NoteRow, table="notes", engine=TableEngine.DELTA)
         config = DeltaSinkConfig.from_config({"uri": uri}, default_table="notes")
-        partition = node.build_partition(config, worker_index=0, worker_count=1)
+        partition = node.build_partition(config)
         batch = [_NoteRow(note_id=1)]
 
         with pytest.raises(BoundaryValidationError) as raised:
@@ -589,7 +581,7 @@ class TestIntoTableSQLAlchemyIntegration:
         assert raised.value.violations == (
             ("note", "UNSET has no column value in Delta table 'notes'"),
         )
-        assert partition.close() == 0
+        partition.close()
         assert not Path(uri).exists()
 
     def _write_to_delta(self, tmp_path: Path, payload: type[Any], items: list[Any]) -> str:
@@ -597,8 +589,9 @@ class TestIntoTableSQLAlchemyIntegration:
         uri = str(tmp_path / "converted_delta")
         node = IntoTable(payload=payload, table="converted", engine=TableEngine.DELTA)
         config = DeltaSinkConfig.from_config({"uri": uri}, default_table="converted")
-        partition = node.build_partition(config, worker_index=0, worker_count=1)
+        partition = node.build_partition(config)
         partition.write_batch(items)
+        partition.flush()
         partition.close()
         return uri
 
@@ -643,7 +636,7 @@ class TestIntoTableSQLAlchemyIntegration:
         )
 
         with pytest.raises(ValueError, match="_NoColumns has none"):
-            node.build_partition(config, worker_index=0, worker_count=1)
+            node.build_partition(config)
 
     def test_delta_sink_config_parses_writer_properties_and_staging(
         self,
@@ -715,14 +708,12 @@ def _write_to_postgres(uri: str, table: str, payload: type[Any], items: list[Any
     node = IntoTable(payload=payload, table=table, engine=TableEngine.SQLALCHEMY)
     partition = node.build_partition(
         SqlAlchemySinkConfig.from_config({"table": table}, default_table=table),
-        worker_index=0,
-        worker_count=1,
         bridge=bridge,
         session_manager=session_manager,
     )
     try:
         partition.write_batch(items)
-        partition.close()
+        partition.flush()
     finally:
         bridge.run(session_manager.close())
         bridge.shutdown()
@@ -769,9 +760,9 @@ class TestIntoTableClickHouseUnit:
     """Unit tests for _ClickHouseTablePartition — no real ClickHouse server."""
 
     def test_write_batch_inserts_column_oriented(self, mock_ch_client: MagicMock) -> None:
-        """close() flushes all rows in column-oriented format."""
+        """flush() writes all rows in column-oriented format."""
         node = IntoTable(payload=_CHRow, table="t", engine=TableEngine.CLICKHOUSE)
-        partition = node.build_partition(_ch_config(), worker_index=0, worker_count=1)
+        partition = node.build_partition(_ch_config())
 
         partition.write_batch(
             [
@@ -779,7 +770,7 @@ class TestIntoTableClickHouseUnit:
                 _CHRow(event_id="e2", count=2, active=False, tags=["c"], parent_id=10),
             ]
         )
-        partition.close()
+        partition.flush()
 
         mock_ch_client.insert.assert_called_once()
         _, kwargs = mock_ch_client.insert.call_args
@@ -795,10 +786,10 @@ class TestIntoTableClickHouseUnit:
 
     def test_a_relation_field_is_not_a_column(self, mock_ch_client: MagicMock) -> None:
         node = IntoTable(payload=_OwnedRow, table="t", engine=TableEngine.CLICKHOUSE)
-        partition = node.build_partition(_ch_config(), worker_index=0, worker_count=1)
+        partition = node.build_partition(_ch_config())
 
         partition.write_batch([_OwnedRow(owner_id=3, row_id=7)])
-        partition.close()
+        partition.flush()
 
         _, kwargs = mock_ch_client.insert.call_args
         assert kwargs["column_names"] == ["owner_id", "row_id"]
@@ -808,7 +799,7 @@ class TestIntoTableClickHouseUnit:
         self, mock_ch_client: MagicMock
     ) -> None:
         node = IntoTable(payload=_NoteRow, table="notes", engine=TableEngine.CLICKHOUSE)
-        partition = node.build_partition(_ch_config("notes"), worker_index=0, worker_count=1)
+        partition = node.build_partition(_ch_config("notes"))
         batch = [_NoteRow(note_id=1)]
 
         with pytest.raises(BoundaryValidationError) as raised:
@@ -818,13 +809,13 @@ class TestIntoTableClickHouseUnit:
         assert raised.value.violations == (
             ("note", "UNSET has no column value in ClickHouse table 'notes'"),
         )
-        assert partition.close() == 0
+        partition.close()
         mock_ch_client.insert.assert_not_called()
 
     def test_list_field_not_json_serialised(self, mock_ch_client: MagicMock) -> None:
         """list[str] arrives at insert() as a Python list, never as a JSON string."""
         node = IntoTable(payload=_CHRow, table="t", engine=TableEngine.CLICKHOUSE)
-        partition = node.build_partition(_ch_config(), worker_index=0, worker_count=1)
+        partition = node.build_partition(_ch_config())
 
         partition.write_batch(
             [
@@ -837,7 +828,7 @@ class TestIntoTableClickHouseUnit:
                 ),
             ]
         )
-        partition.close()
+        partition.flush()
 
         data = mock_ch_client.insert.call_args.args[1]
         tags_column = data[3]
@@ -847,7 +838,7 @@ class TestIntoTableClickHouseUnit:
     def test_bool_coercion_to_int(self, mock_ch_client: MagicMock) -> None:
         """bool fields are coerced to 0/1 for ClickHouse UInt8 columns."""
         node = IntoTable(payload=_CHRow, table="t", engine=TableEngine.CLICKHOUSE)
-        partition = node.build_partition(_ch_config(), worker_index=0, worker_count=1)
+        partition = node.build_partition(_ch_config())
 
         partition.write_batch(
             [
@@ -855,7 +846,7 @@ class TestIntoTableClickHouseUnit:
                 _CHRow(event_id="f", count=0, active=False, tags=[], parent_id=None),
             ]
         )
-        partition.close()
+        partition.flush()
 
         data = mock_ch_client.insert.call_args.args[1]
         active_column = data[2]  # active is index 2
@@ -867,8 +858,6 @@ class TestIntoTableClickHouseUnit:
         node = IntoTable(payload=_CHRow, table="t", engine=TableEngine.CLICKHOUSE)
         partition = node.build_partition(
             _ch_config(buffer_max_records=10_000, buffer_max_age_s=0.01),
-            worker_index=0,
-            worker_count=1,
         )
 
         row = _CHRow(event_id="e1", count=1, active=True, tags=["x"], parent_id=None)
@@ -879,7 +868,7 @@ class TestIntoTableClickHouseUnit:
         assert partition.write_batch([]) == 1  # empty epoch — age check fires flush
 
         assert mock_ch_client.insert.call_count == 1
-        assert partition.close() == 0
+        assert partition.flush() == 0
         assert mock_ch_client.insert.call_count == 1  # no double-flush
 
     def test_buffer_retained_below_threshold(self, mock_ch_client: MagicMock) -> None:
@@ -887,8 +876,6 @@ class TestIntoTableClickHouseUnit:
         node = IntoTable(payload=_CHRow, table="t", engine=TableEngine.CLICKHOUSE)
         partition = node.build_partition(
             _ch_config(buffer_max_records=10_000, buffer_max_age_s=9999.0),
-            worker_index=0,
-            worker_count=1,
         )
 
         partition.write_batch(
@@ -902,10 +889,10 @@ class TestIntoTableClickHouseUnit:
 
     def test_a_plain_enum_field_is_inserted_as_its_value(self, mock_ch_client: MagicMock) -> None:
         node = IntoTable(payload=_TintRow, table="t", engine=TableEngine.CLICKHOUSE)
-        partition = node.build_partition(_ch_config(), worker_index=0, worker_count=1)
+        partition = node.build_partition(_ch_config())
 
         partition.write_batch([_TintRow(row_id=1, tint=_Tint.RED)])
-        partition.close()
+        partition.flush()
 
         assert mock_ch_client.insert.call_args.args[1] == [[1], ["red"]]
 
@@ -913,12 +900,12 @@ class TestIntoTableClickHouseUnit:
         self, mock_ch_client: MagicMock
     ) -> None:
         node = IntoTable(payload=_NestedRow, table="t", engine=TableEngine.CLICKHOUSE)
-        partition = node.build_partition(_ch_config(), worker_index=0, worker_count=1)
+        partition = node.build_partition(_ch_config())
 
         partition.write_batch(
             [_NestedRow(row_id=1, point=_Point(x=2, y=3), label=_Label(text="dock"))]
         )
-        partition.close()
+        partition.flush()
 
         assert mock_ch_client.insert.call_args.args[1] == [
             [1],
@@ -941,10 +928,10 @@ class TestIntoTableClickHouseUnit:
         self, mock_ch_client: MagicMock, payload: type[Any], item: Any
     ) -> None:
         node = IntoTable(payload=payload, table="t", engine=TableEngine.CLICKHOUSE)
-        partition = node.build_partition(_ch_config(), worker_index=0, worker_count=1)
+        partition = node.build_partition(_ch_config())
 
         partition.write_batch([item])
-        partition.close()
+        partition.flush()
 
         assert mock_ch_client.insert.call_args.args[1] == [
             [1],
@@ -954,12 +941,12 @@ class TestIntoTableClickHouseUnit:
     def test_a_date_field_is_inserted_as_a_date(self, mock_ch_client: MagicMock) -> None:
         """clickhouse-connect writes a ``Date`` column from ``date`` objects only."""
         node = IntoTable(payload=_CalendarRow, table="t", engine=TableEngine.CLICKHOUSE)
-        partition = node.build_partition(_ch_config(), worker_index=0, worker_count=1)
+        partition = node.build_partition(_ch_config())
 
         partition.write_batch(
             [_CalendarRow(reading_id=1, taken_on=date(2026, 1, 2), opens_at=time_of_day(8, 30))]
         )
-        partition.close()
+        partition.flush()
 
         assert mock_ch_client.insert.call_args.args[1] == [
             [1],

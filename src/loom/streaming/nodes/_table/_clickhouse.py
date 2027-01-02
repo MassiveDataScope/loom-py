@@ -18,6 +18,7 @@ from loom.core.tracing import generate_trace_id
 from loom.streaming.event import StreamingEvent, StreamingKey
 from loom.streaming.nodes._table.common import (
     ClickHouseSinkConfig,
+    _BufferFill,
     _column_names,
     _set_column_values,
 )
@@ -104,74 +105,47 @@ class _ClickHouseTablePartition:
         self._table = settings.table
         self._target = f"ClickHouse table {settings.table!r}"
         self._column_names = _column_names(payload_type)
-        self._buffer_policy = settings.buffer_policy
         self._buffer: list[list[Any]] = [[] for _ in self._column_names]
-        self._buffer_records = 0
-        self._buffer_bytes = 0
-        self._buffer_started_at: float | None = None
-        self._closed = False
+        self._fill = _BufferFill(settings.buffer_policy)
 
     def write_batch(self, items: Sequence[Any]) -> int:
         """Buffer items and flush to ClickHouse when a threshold is reached.
 
         Args:
-            items: Struct instances to write.  An empty batch still checks
-                the age threshold; Bytewax 0.21.1 calls ``write_batch`` only
-                when items arrive, so it does not send one on idle epochs.
+            items: Struct instances to write; an empty batch is a tick that
+                checks the age threshold.
 
         Returns:
             How many buffered items this call inserted into ClickHouse.
         """
         if not items:
-            if self._buffer_records and self._should_flush():
-                return self._flush()
-            return 0
+            return self.flush() if self._fill.is_due() else 0
         durable = 0
         for item in items:
-            if not self._buffer_records:
-                self._buffer_started_at = monotonic()
             row = _to_ch_row(item, self._column_names, self._target)
-            row_bytes = sum(len(str(v)) for v in row)
+            self._fill.add(sum(len(str(v)) for v in row))
             for col_idx, value in enumerate(row):
                 self._buffer[col_idx].append(value)
-            self._buffer_records += 1
-            self._buffer_bytes += row_bytes
-            if self._should_flush():
-                durable += self._flush()
+            if self._fill.is_due():
+                durable += self.flush()
         return durable
 
-    def close(self) -> int:
-        """Flush remaining buffer and close the ClickHouse client.
+    def close(self) -> None:
+        """Close the ClickHouse client; what is buffered is not inserted."""
+        self._client.close()
+
+    def flush(self) -> int:
+        """Insert everything buffered.
 
         Returns:
-            How many buffered items the final flush inserted into ClickHouse.
+            How many buffered items this call inserted into ClickHouse.
         """
-        if self._closed:
+        if not self._fill.records:
             return 0
-        self._closed = True
-        try:
-            if self._buffer_records and self._buffer_policy.flush_on_shutdown:
-                return self._flush()
-            return 0
-        finally:
-            self._client.close()
-
-    def _should_flush(self) -> bool:
-        if self._closed or not self._buffer_records:
-            return False
-        if self._buffer_records >= self._buffer_policy.max_records:
-            return True
-        if self._buffer_bytes >= self._buffer_policy.max_bytes:
-            return True
-        if self._buffer_started_at is None:
-            return False
-        return monotonic() - self._buffer_started_at >= self._buffer_policy.max_age_s
-
-    def _flush(self) -> int:
-        if not self._buffer_records:
-            return 0
-        n = self._buffer_records
+        n = self._fill.records
         columns = self._buffer
+        self._buffer = [[] for _ in self._column_names]
+        self._fill.clear()
         trace_id = generate_trace_id()
         correlation_id = uuid4().hex
         t0 = monotonic()
@@ -188,10 +162,6 @@ class _ClickHouseTablePartition:
                 extra={StreamingKey.TARGET: self._table, StreamingKey.RECORDS: n},
             )
             raise
-        self._buffer = [[] for _ in self._column_names]
-        self._buffer_records = 0
-        self._buffer_bytes = 0
-        self._buffer_started_at = None
         _log.info(
             StreamingEvent.SINK_FLUSHED,
             extra={

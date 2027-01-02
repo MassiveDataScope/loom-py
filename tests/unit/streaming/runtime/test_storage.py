@@ -29,8 +29,11 @@ class _Partition:
     def write_batch(self, items: Sequence[Any]) -> int:
         return len(items)
 
-    def close(self) -> int:
+    def flush(self) -> int:
         return 0
+
+    def close(self) -> None:
+        return None
 
 
 class _FakeCtx:
@@ -58,15 +61,11 @@ class TestStorageDynamicSink:
         def _build_partition(
             self: IntoTable[Any],
             config: Any,
-            worker_index: int,
-            worker_count: int,
             bridge: AsyncBridge | None = None,
             session_manager: object | None = None,
             logger: object | None = None,
         ) -> _Partition:
             captured["config"] = config
-            captured["worker_index"] = worker_index
-            captured["worker_count"] = worker_count
             captured["bridge"] = bridge
             captured["session_manager"] = session_manager
             return _Partition()
@@ -98,8 +97,6 @@ class TestStorageDynamicSink:
         assert isinstance(partition, _storage._StorageSinkPartition)
         assert isinstance(captured["config"], SqlAlchemySinkConfig)
         assert captured["config"].table == "results"
-        assert captured["worker_index"] == 2
-        assert captured["worker_count"] == 3
         assert captured["bridge"] is bridge
         fake_ctx = cast(Any, dynamic_sink._ctx)
         assert captured["session_manager"] is fake_ctx._session_manager
@@ -114,13 +111,11 @@ class TestStorageDynamicSink:
         def _build_partition(
             self: IntoTable[Any],
             config: Any,
-            worker_index: int,
-            worker_count: int,
             bridge: AsyncBridge | None = None,
             session_manager: object | None = None,
             logger: object | None = None,
         ) -> _Partition:
-            del self, config, worker_index, worker_count, bridge, session_manager, logger
+            del self, config, bridge, session_manager, logger
             return _Partition()
 
         monkeypatch.setattr(IntoTable, "build_partition", _build_partition)

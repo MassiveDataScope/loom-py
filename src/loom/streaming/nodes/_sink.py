@@ -1,7 +1,7 @@
 """Storage sink protocols for the streaming DSL.
 
 Defines the two-level contract between the streaming graph and any storage backend:
-- SinkPartition: what runs per Bytewax worker (write_batch / close).
+- SinkPartition: what runs per Bytewax worker (write_batch / flush / close).
 - IntoSink: what any Into* terminal node exposes to the compiler and adapter.
 
 The compiler detects IntoSink nodes by structural protocol check — it never
@@ -24,10 +24,10 @@ EventT = TypeVar("EventT", bound=StreamPayload)
 class SinkPartition(Protocol[EventT_contra]):
     """Per-worker write interface for a storage sink.
 
-    The adapter calls write_batch() once per Bytewax epoch and close() on
-    shutdown. Implementations must be sync-safe — use AsyncBridge for storage
-    targets that require async I/O (e.g. SQLAlchemy async sessions). After a
-    call raises, the counts later calls return complete nothing.
+    The adapter calls write_batch() once per Bytewax epoch, flush() on a clean
+    shutdown and then close(). After a call raises it only calls close().
+    Implementations must be sync-safe — use AsyncBridge for storage targets that
+    require async I/O (e.g. SQLAlchemy async sessions).
 
     Args:
         EventT_contra: Contravariant event type this partition accepts.
@@ -37,7 +37,8 @@ class SinkPartition(Protocol[EventT_contra]):
         """Write or buffer a batch of events for this epoch.
 
         Args:
-            items: Events delivered by Bytewax for the current epoch.
+            items: Events of the current epoch. An empty batch is a tick: it
+                writes what is buffered if the sink's age threshold is reached.
 
         Returns:
             How many of the oldest events not yet reported durable are durable
@@ -48,17 +49,25 @@ class SinkPartition(Protocol[EventT_contra]):
         """
         ...
 
-    def close(self) -> int:
-        """Release resources and flush any pending data.
-
-        Called once per worker on shutdown or after a failed run. Must be
-        idempotent — the adapter may call close() even when write_batch()
-        was never invoked.
+    def flush(self) -> int:
+        """Write everything buffered now, whatever the thresholds.
 
         Returns:
             How many buffered events this call made durable, as for
-            :meth:`write_batch`. Events still buffered and not flushed here are
-            never completed, so their offsets are consumed again.
+            :meth:`write_batch`; ``0`` when nothing is buffered.
+
+        Raises:
+            Exception: If the write fails. Those events stay uncompleted and are
+                consumed again.
+        """
+        ...
+
+    def close(self) -> None:
+        """Release resources without writing; idempotent.
+
+        What is still buffered is never completed, so it is consumed again. The
+        adapter calls it once per worker, also when write_batch() was never
+        invoked or a call failed.
         """
         ...
 
@@ -91,13 +100,9 @@ class IntoSink(Protocol[EventT]):
             def build_partition(
                 self,
                 config,
-                worker_index,
-                worker_count,
                 bridge=None,
                 session_manager=None,
             ):
-                # MongoPartition.write_batch and .close return how many events
-                # they made durable; see SinkPartition.
                 return MongoPartition(url=config["url"], collection=self.collection)
 
     Args:
@@ -125,8 +130,6 @@ class IntoSink(Protocol[EventT]):
     def build_partition(
         self,
         config: Any,
-        worker_index: int,
-        worker_count: int,
         bridge: AsyncBridge | None = None,
         session_manager: Any = None,
     ) -> SinkPartition[EventT]:
@@ -138,14 +141,12 @@ class IntoSink(Protocol[EventT]):
         Args:
             config:       Resolved ``streaming.sinks.<name>`` config section, of
                 whatever shape this sink's backend resolves it to.
-            worker_index: Zero-based index of the worker calling this method.
-            worker_count: Total number of workers in this run.
             bridge:       Optional async bridge provided by the Bytewax runtime.
             session_manager: Optional adapter-owned backend resource, of whatever
                 shape the sink's backend needs; ``None`` for sinks that need none.
 
         Returns:
-            A SinkPartition that will handle write_batch() and close() calls.
+            A SinkPartition that will handle write_batch(), flush() and close() calls.
         """
         ...
 

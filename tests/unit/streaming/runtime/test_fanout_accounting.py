@@ -814,7 +814,7 @@ class _LoggingProducer(ProducerBackendStub):
 
 
 class _LoggingTablePartition:
-    """Storage partition that buffers every item until its final flush at close."""
+    """Storage partition that buffers every item until it is flushed."""
 
     def __init__(self, log: list[Event]) -> None:
         self._log = log
@@ -824,7 +824,10 @@ class _LoggingTablePartition:
         self._buffer.extend(items)
         return 0
 
-    def close(self) -> int:
+    def close(self) -> None:
+        return None
+
+    def flush(self) -> int:
         for item in self._buffer:
             self._log.append(("write", "items_table", _offset_in(item.value)))
         flushed, self._buffer = len(self._buffer), []
@@ -1446,6 +1449,7 @@ class _BufferingPartition:
         self._flush_at = flush_at
         self._buffered = 0
         self._fail = fail
+        self.closed = False
 
     def write_batch(self, items: Sequence[Any]) -> int:
         self._buffered += len(items)
@@ -1456,9 +1460,12 @@ class _BufferingPartition:
         flushed, self._buffered = self._buffered, 0
         return flushed
 
-    def close(self) -> int:
+    def flush(self) -> int:
         flushed, self._buffered = self._buffered, 0
         return flushed
+
+    def close(self) -> None:
+        self.closed = True
 
 
 class TestStorageCompletesAfterItsFlush:
@@ -1504,7 +1511,7 @@ class TestStorageCompletesAfterItsFlush:
         assert tracker.flush_partition(TOPIC, PARTITION) == [TopicPartition(TOPIC, PARTITION, 2)]
 
     def test_after_a_failed_write_a_later_count_completes_nothing(self) -> None:
-        """The close count cannot say which pending rows it covers once a write failed."""
+        """A later count cannot say which pending rows it covers once a write failed."""
         sink, tracker = self._sink(_BufferingPartition(flush_at=10, fail=True), 0, 1)
 
         with pytest.raises(RuntimeError, match="table down"):
@@ -1528,16 +1535,45 @@ class TestStorageCompletesAfterItsFlush:
 
         assert tracker.flush_partition(TOPIC, PARTITION) == []
 
+    def test_an_interrupted_write_completes_nothing_at_close(self) -> None:
+        class _Interrupted(_BufferingPartition):
+            def write_batch(self, items: Sequence[Any]) -> int:
+                super().write_batch(items)
+                raise KeyboardInterrupt
+
+        sink, tracker = self._sink(_Interrupted(flush_at=10), 0, 1)
+        with pytest.raises(KeyboardInterrupt):
+            sink.write_batch(self._orders(0, 1))
+
+        sink.close()
+
+        assert tracker.flush_partition(TOPIC, PARTITION) == []
+
+    def test_a_flush_failing_at_close_still_releases_the_partition(self) -> None:
+        class _FailsToFlush(_BufferingPartition):
+            def flush(self) -> int:
+                raise RuntimeError("table down")
+
+        partition = _FailsToFlush(flush_at=10)
+        sink, tracker = self._sink(partition, 0, 1)
+        sink.write_batch(self._orders(0, 1))
+
+        with pytest.raises(RuntimeError, match="table down"):
+            sink.close()
+
+        assert partition.closed
+        assert tracker.flush_partition(TOPIC, PARTITION) == []
+
     def test_events_a_close_leaves_unflushed_are_logged_and_stay_uncompleted(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """A partition that does not flush at close leaves its buffer unwritten."""
+        """A flush that reports less than is pending leaves the rest unwritten."""
 
-        class _NoFlushOnClose(_BufferingPartition):
-            def close(self) -> int:
+        class _KeepsItsBuffer(_BufferingPartition):
+            def flush(self) -> int:
                 return 0
 
-        sink, tracker = self._sink(_NoFlushOnClose(flush_at=10), 0, 1)
+        sink, tracker = self._sink(_KeepsItsBuffer(flush_at=10), 0, 1)
         sink.write_batch(self._orders(0, 1))
 
         sink.close()
@@ -1545,16 +1581,16 @@ class TestStorageCompletesAfterItsFlush:
         assert tracker.flush_partition(TOPIC, PARTITION) == []
         assert StreamingEvent.STORAGE_SINK_CLOSED_PENDING in [r.msg for r in caplog.records]
 
-    def test_a_bad_count_from_close_completes_nothing_and_does_not_raise(
+    def test_a_bad_count_from_the_last_flush_completes_nothing_and_does_not_raise(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
         """close() runs during Bytewax shutdown, so the bad count is logged, not raised."""
 
-        class _BadClose(_BufferingPartition):
-            def close(self) -> int:
+        class _BadFlush(_BufferingPartition):
+            def flush(self) -> int:
                 return cast(int, None)
 
-        sink, tracker = self._sink(_BadClose(flush_at=10), 0, 1)
+        sink, tracker = self._sink(_BadFlush(flush_at=10), 0, 1)
         sink.write_batch(self._orders(0, 1))
 
         sink.close()
@@ -1569,9 +1605,6 @@ class TestStorageCompletesAfterItsFlush:
                 del items
                 return count
 
-            def close(self) -> object:
-                return count
-
         sink, _ = self._sink(_Silent(), 0)
         orders = self._orders(0)
 
@@ -1583,9 +1616,6 @@ class TestStorageCompletesAfterItsFlush:
         class _OutOfRange:
             def write_batch(self, items: Sequence[Any]) -> int:
                 del items
-                return count
-
-            def close(self) -> int:
                 return count
 
         sink, _ = self._sink(_OutOfRange(), 0)

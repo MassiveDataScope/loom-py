@@ -2,7 +2,7 @@
 
 Bridges the loom SinkPartition protocol to the Bytewax DynamicSink API.
 One _StorageDynamicSink per IntoSink node; one _StorageSinkPartition per
-Bytewax worker, built via node.build_partition(config, worker_index, worker_count, bridge).
+Bytewax worker, built via node.build_partition(config, bridge).
 
 Observability
 -------------
@@ -87,9 +87,8 @@ class _StorageSinkPartition(StatelessSinkPartition[Message[Any]]):
     def write_batch(self, items: list[Message[Any]]) -> None:
         """Forward the payloads, then finish the messages the partition made durable.
 
-        Bytewax 0.21.1 calls this only when items arrive, not on idle epochs, so a
-        partition's age threshold is checked on its next batch or flushed at
-        close. A call that makes nothing durable emits no span.
+        Bytewax 0.21.1 sends no empty batch, so an idle partition gets no tick.
+        A call that makes nothing durable emits no span.
 
         Args:
             items: Loom messages delivered by Bytewax for the current epoch.
@@ -102,36 +101,31 @@ class _StorageSinkPartition(StatelessSinkPartition[Message[Any]]):
         started_ns = time_ns()
         try:
             durable = self._partition.write_batch([item.payload for item in items])
-        except Exception as exc:
+        except BaseException as exc:
             self._failed = True
             self._emit_spans(list(self._pending), BatchWindow.since(started_ns), exc)
             raise
-        self._finish(durable, BatchWindow.since(started_ns))
+        try:
+            self._finish(durable, BatchWindow.since(started_ns))
+        except BaseException:
+            self._failed = True
+            raise
 
     def _finish(self, durable: object, window: BatchWindow) -> None:
         """Emit the terminal spans of, and complete, the *durable* oldest pending messages.
-
-        After a call to the partition raised, or returned a count that was
-        refused, nothing completes: a later count cannot say which of the pending
-        messages it covers.
 
         Raises:
             InvalidType: If the partition did not report an int count.
             InvalidValue: If the count is negative or exceeds the pending items.
         """
-        if self._failed:
-            self._pending.clear()
-            return
         if not isinstance(durable, int) or isinstance(durable, bool):
-            self._failed = True
             raise InvalidType(
-                f"{self._node_name}: SinkPartition.write_batch and close must return "
+                f"{self._node_name}: SinkPartition.write_batch and flush must return "
                 "an int count of the pending items they made durable."
             )
         if not self._is_durable_count(durable):
-            self._failed = True
             raise InvalidValue(
-                f"{self._node_name}: SinkPartition.write_batch and close must return a "
+                f"{self._node_name}: SinkPartition.write_batch and flush must return a "
                 "count between zero and the number of pending items."
             )
         if not durable:
@@ -196,17 +190,27 @@ class _StorageSinkPartition(StatelessSinkPartition[Message[Any]]):
         )
 
     def close(self) -> None:
-        """Close the underlying partition and finish what its final flush made durable.
+        """Flush unless a write failed, then release the partition.
 
-        close() runs during Bytewax shutdown, so a bad count is logged instead of
-        raised, and nothing completes. Events still pending after the final count
+        Only the adapter knows whether a write failed: after one, whatever is
+        buffered is consumed again, so it must not be written.
+        """
+        try:
+            if not self._failed:
+                self._finish_last_flush()
+        finally:
+            self._pending.clear()
+            self._partition.close()
+
+    def _finish_last_flush(self) -> None:
+        """Flush the partition and finish what that made durable.
+
+        It runs during Bytewax shutdown, so a bad count is logged instead of
+        raised, and nothing completes. Events still pending after the count
         were never reported durable; they stay uncompleted and are logged.
         """
         started_ns = time_ns()
-        durable = self._partition.close()
-        if self._failed:
-            self._pending.clear()
-            return
+        durable = self._partition.flush()
         if not self._is_durable_count(durable):
             logger.error(
                 StreamingEvent.STORAGE_SINK_COUNT_INVALID,
@@ -216,7 +220,6 @@ class _StorageSinkPartition(StatelessSinkPartition[Message[Any]]):
                     StreamingKey.RECORDS: len(self._pending),
                 },
             )
-            self._pending.clear()
             return
         self._finish(durable, BatchWindow.since(started_ns))
         if self._pending:
@@ -228,7 +231,6 @@ class _StorageSinkPartition(StatelessSinkPartition[Message[Any]]):
                     StreamingKey.RECORDS: len(self._pending),
                 },
             )
-            self._pending.clear()
 
 
 class _StorageDynamicSink(DynamicSink[Message[Any]]):
@@ -283,16 +285,12 @@ class _StorageDynamicSink(DynamicSink[Message[Any]]):
                 session_manager = self._ctx.session_manager_for(self._compiled.database_config)
             partition = node.build_partition(
                 self._compiled.config,
-                worker_index,
-                worker_count,
                 bridge=self._ctx.bridge,
                 session_manager=session_manager,
             )
         else:
             partition = node.build_partition(
                 self._compiled.config,
-                worker_index,
-                worker_count,
                 bridge=self._ctx.bridge,
             )
         return _StorageSinkPartition(

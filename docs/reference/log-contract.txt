@@ -235,7 +235,6 @@ event loom.stores.uow_transaction_committed
 event loom.stores.uow_transaction_rolled_back
 event loom.streaming.boundary_error_managed
 event loom.streaming.boundary_error_unhandled
-event loom.streaming.delta_staged_records_discarded
 event loom.streaming.delta_staging_limit_reached
 event loom.streaming.mongo_cdc_event_skipped
 event loom.streaming.mongo_cdc_message_skipped

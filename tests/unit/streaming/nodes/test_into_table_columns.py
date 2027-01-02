@@ -159,10 +159,10 @@ def _write(bridge: AsyncBridge, item: Any) -> tuple[Insert, dict[str, Any]]:
     """Write ``item`` through an IntoTable partition; return the INSERT and its row."""
     session_manager = _RecordingSessionManager()
     partition = _sink(type(item)).build_partition(
-        _sink_config(), 0, 1, bridge=bridge, session_manager=session_manager
+        _sink_config(), bridge=bridge, session_manager=session_manager
     )
     partition.write_batch([item])
-    partition.close()
+    partition.flush()
     ((statement, (row,)),) = session_manager.calls
     return statement, row
 
@@ -235,7 +235,7 @@ class TestIntoTableColumns:
         session_manager = _RecordingSessionManager()
 
         with pytest.raises(ValueError, match=rf"^{re.escape(field)}: no column type is inferred"):
-            sink.build_partition(config, 0, 1, bridge=bridge, session_manager=session_manager)
+            sink.build_partition(config, bridge=bridge, session_manager=session_manager)
 
     @pytest.mark.parametrize(
         ("item", "violation"),

@@ -11,7 +11,6 @@ class StreamingEvent(LogEvent):
     SINK_FLUSHED = "loom.streaming.sink_flushed"
     SINK_FLUSH_FAILED = "loom.streaming.sink_flush_failed"
     DELTA_STAGING_LIMIT_REACHED = "loom.streaming.delta_staging_limit_reached"
-    DELTA_STAGED_RECORDS_DISCARDED = "loom.streaming.delta_staged_records_discarded"
     STORAGE_SINK_COUNT_INVALID = "loom.streaming.storage_sink_count_invalid"
     STORAGE_SINK_CLOSED_PENDING = "loom.streaming.storage_sink_closed_pending"
     RECORD_PROBED = "loom.streaming.record_probed"
