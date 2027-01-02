@@ -10,8 +10,8 @@ from tests.helpers.version_limited_extras import require_bytewax
 
 require_bytewax()
 
-from loom.streaming.bytewax._adapter import _NODE_HANDLERS  # noqa: E402
 from loom.streaming.nodes._step import RecordStep  # noqa: E402
+from loom.streaming.runtime._adapter import _NODE_HANDLERS  # noqa: E402
 
 
 class TestNodeHandlerRegistry:

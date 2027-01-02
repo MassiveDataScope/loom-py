@@ -21,19 +21,19 @@ require_bytewax()
 from loom.core.observability.event import Scope, TerminalReason  # noqa: E402
 from loom.core.observability.observability import Observability  # noqa: E402
 from loom.core.observability.span import LoomSpan  # noqa: E402
-from loom.streaming.bytewax import _batch_spans as _batch_spans_mod  # noqa: E402
-from loom.streaming.bytewax import _error_boundary as _boundary_mod  # noqa: E402
-from loom.streaming.bytewax._batch_spans import (  # noqa: E402
+from loom.streaming.core._errors import ErrorKind  # noqa: E402
+from loom.streaming.core._message import Message, MessageMeta  # noqa: E402
+from loom.streaming.core._tracing import open_terminal_span  # noqa: E402
+from loom.streaming.runtime import _batch_spans as _batch_spans_mod  # noqa: E402
+from loom.streaming.runtime import _error_boundary as _boundary_mod  # noqa: E402
+from loom.streaming.runtime._batch_spans import (  # noqa: E402
     BatchSpan,
     BatchWindow,
     emit_batch_spans,
 )
-from loom.streaming.bytewax.handlers import _shared as _shared_mod  # noqa: E402
-from loom.streaming.bytewax.handlers import scopes as _scopes  # noqa: E402
-from loom.streaming.bytewax.handlers import storage as _storage  # noqa: E402
-from loom.streaming.core._errors import ErrorKind  # noqa: E402
-from loom.streaming.core._message import Message, MessageMeta  # noqa: E402
-from loom.streaming.core._tracing import open_terminal_span  # noqa: E402
+from loom.streaming.runtime.handlers import _shared as _shared_mod  # noqa: E402
+from loom.streaming.runtime.handlers import scopes as _scopes  # noqa: E402
+from loom.streaming.runtime.handlers import storage as _storage  # noqa: E402
 from tests.helpers.spans import (  # noqa: E402
     SpanRecorder,
     build_recorder,

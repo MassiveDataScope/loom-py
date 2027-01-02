@@ -30,12 +30,12 @@ from loom.core.observability.event import Scope
 from loom.core.observability.observability import Observability
 from loom.core.tracing import generate_trace_id
 from loom.streaming import Message, MessageMeta
-from loom.streaming.bytewax.runner import _prepare_run
 from loom.streaming.compiler import CompiledPlan, compile_flow
 from loom.streaming.compiler._plan import CompiledMultiSource, CompiledSingleSource
 from loom.streaming.core._errors import ErrorKind
 from loom.streaming.event import StreamingEvent
 from loom.streaming.graph._flow import StreamFlow
+from loom.streaming.runtime.runner import _prepare_run
 
 logger = logging.getLogger(__name__)
 

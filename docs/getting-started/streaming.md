@@ -18,7 +18,7 @@ The `streaming` extra installs Bytewax only on Python < 3.13, because Bytewax
 publishes no wheel for Python 3.13 or later yet. A project that runs streaming
 flows must pin `requires-python = ">=3.12,<3.13"` in its own `pyproject.toml`; on
 Python 3.13 or later the extra resolves without Bytewax, and importing
-`loom.streaming.bytewax` raises an `ImportError` that names the extra and the
+`loom.streaming.runtime` raises an `ImportError` that names the extra and the
 versions it needs.
 
 The Mongo change-stream source (`FromMongoCDC`) needs `pymongo`, which ships
@@ -104,7 +104,7 @@ Use the Bytewax runner to compile the flow, resolve YAML bindings, and execute
 the graph:
 
 ```python
-from loom.streaming.bytewax import StreamingRunner
+from loom.streaming.runtime import StreamingRunner
 
 runner = StreamingRunner.from_yaml(async_scrape_flow, "config/streaming.yaml")
 runner.run()
@@ -135,7 +135,7 @@ from loom.streaming import (
 ```
 
 Use `loom.streaming.nodes`, `loom.streaming.kafka`, and
-`loom.streaming.bytewax` only when you need a narrower or runtime-specific
+`loom.streaming.runtime` only when you need a narrower or runtime-specific
 surface.
 
 For a runnable end-to-end example, see the companion repository:

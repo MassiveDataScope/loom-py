@@ -1,6 +1,6 @@
 """Import guard: the Bytewax backend names the extra and the Python versions it needs.
 
-Lives outside ``tests/unit/streaming/bytewax/`` on purpose: that tree is skipped
+Lives outside ``tests/unit/streaming/runtime/`` on purpose: that tree is skipped
 where bytewax is absent, which is exactly where this message matters. The import
 runs in a clean subprocess with bytewax blocked, so the check is the same on every
 Python version and never evicts modules from the pytest interpreter.
@@ -19,11 +19,11 @@ _IMPORT_WITHOUT_BYTEWAX = """
 import sys
 sys.modules["bytewax"] = None
 try:
-    import loom.streaming.bytewax  # noqa: F401
+    import loom.streaming.runtime  # noqa: F401
 except ImportError as exc:
     print(exc)
     raise SystemExit(0)
-raise SystemExit("loom.streaming.bytewax imported without bytewax")
+raise SystemExit("loom.streaming.runtime imported without bytewax")
 """
 
 

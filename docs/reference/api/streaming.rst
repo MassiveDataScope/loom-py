@@ -21,8 +21,8 @@ Runtime adapter
 .. autosummary::
    :toctree: generated
 
-   loom.streaming.bytewax
-   loom.streaming.bytewax.runner
+   loom.streaming.runtime
+   loom.streaming.runtime.runner
 
 Transport and observability
 ---------------------------

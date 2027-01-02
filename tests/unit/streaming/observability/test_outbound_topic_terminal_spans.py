@@ -43,10 +43,14 @@ from loom.streaming import (  # noqa: E402
     StreamFlow,
     WithAsync,
 )
-from loom.streaming.bytewax import _adapter  # noqa: E402
-from loom.streaming.bytewax import _batch_spans as _batch_spans_mod  # noqa: E402
-from loom.streaming.bytewax._adapter import build_dataflow_with_shutdown  # noqa: E402
-from loom.streaming.bytewax._runtime_io import (  # noqa: E402
+from loom.streaming.compiler import compile_flow  # noqa: E402
+from loom.streaming.compiler._plan import CompiledSink  # noqa: E402
+from loom.streaming.kafka._config import ProducerSettings  # noqa: E402
+from loom.streaming.kafka._errors import KafkaDeliveryError  # noqa: E402
+from loom.streaming.runtime import _adapter  # noqa: E402
+from loom.streaming.runtime import _batch_spans as _batch_spans_mod  # noqa: E402
+from loom.streaming.runtime._adapter import build_dataflow_with_shutdown  # noqa: E402
+from loom.streaming.runtime._runtime_io import (  # noqa: E402
     _KafkaMessageSink,
     _KafkaMessageSinkPartition,
     _TracedMessageSinkPartition,
@@ -54,12 +58,8 @@ from loom.streaming.bytewax._runtime_io import (  # noqa: E402
     build_runtime_sink,
     build_runtime_terminal_sinks,
 )
-from loom.streaming.compiler import compile_flow  # noqa: E402
-from loom.streaming.compiler._plan import CompiledSink  # noqa: E402
-from loom.streaming.kafka._config import ProducerSettings  # noqa: E402
-from loom.streaming.kafka._errors import KafkaDeliveryError  # noqa: E402
 from tests.helpers.spans import SpanRecorder, build_recorder, hex_trace  # noqa: E402
-from tests.unit.streaming.bytewax.cases import Item, UpperItem  # noqa: E402
+from tests.unit.streaming.runtime.cases import Item, UpperItem  # noqa: E402
 
 pytestmark = pytest.mark.bytewax
 
