@@ -315,11 +315,9 @@ class TestRuntimeIOBuilders:
 
         records = source_partition.next_batch()
         assert [r.offset for r in records] == [9]
-        # the sink completes; no commit happens yet (coalescing)
         sink_partition = sink.build("step", 0, 1)
         sink_partition.write_batch([build_order_message("123", None, partition=2, offset=9)])
         assert stub.commit_offset_calls == []
-        # the next source-partition cycle flushes the watermark
         source_partition.next_batch()
         assert stub.commit_offset_calls == [[TopicPartition("orders.in", 2, 10)]]
 
@@ -436,7 +434,8 @@ class TestCommitTrackerGapsAndFloor:
         consumer = ConsumerBackendStub({})
         tracker.attach_partition("orders.in", 0, consumer, None)
 
-        for offset in (100, 101, 104, 106):  # 102-103 and 105 are never delivered
+        delivered_with_gaps = (100, 101, 104, 106)
+        for offset in delivered_with_gaps:
             tracker.register_record(
                 KafkaRecord(topic="orders.in", key=None, value=b"raw", partition=0, offset=offset)
             )
@@ -445,27 +444,25 @@ class TestCommitTrackerGapsAndFloor:
 
         assert tracker.flush_partition("orders.in", 0) == [TopicPartition("orders.in", 0, 107)]
 
-    def test_floor_suppresses_commits_at_or_below_committed_offset(self) -> None:
+    def test_floor_suppresses_commits_below_committed_offset(self) -> None:
+        """Below the floor the group never rewinds; at it the commit repeats, for keep-alive."""
         tracker = _runtime_io.build_commit_tracker(build_compiled_source(delivery="at_least_once"))
         assert tracker is not None
         consumer = ConsumerBackendStub({})
-        # production attaches floor and seeded watermark together, from the
-        # group offset observed when the partition was built
-        tracker.attach_partition("orders.in", 0, consumer, 6)
+        group_offset_at_build = 6
+        tracker.attach_partition("orders.in", 0, consumer, group_offset_at_build)
 
         for offset in (3, 4):
             tracker.register_record(
                 KafkaRecord(topic="orders.in", key=None, value=b"raw", partition=0, offset=offset)
             )
             tracker.complete("orders.in", 0, offset)
-        # watermark 5 is strictly below the floor: the group never rewinds
         assert tracker.flush_partition("orders.in", 0) == []
 
         tracker.register_record(
             KafkaRecord(topic="orders.in", key=None, value=b"raw", partition=0, offset=5)
         )
         tracker.complete("orders.in", 0, 5)
-        # watermark == floor commits idempotently (keep-alive relies on this)
         assert tracker.flush_partition("orders.in", 0) == [TopicPartition("orders.in", 0, 6)]
 
     def test_partition_committers_route_commits_to_their_owner(self) -> None:
@@ -511,14 +508,14 @@ class TestCommitTrackerGapsAndFloor:
             KafkaRecord(topic="orders.in", key=None, value=b"raw", partition=0, offset=9)
         )
 
-        tracker.attach_partition("orders.in", 0, consumer, None)  # rebuild resets
-        tracker.complete("orders.in", 0, 9)  # orphan complete: no-op
+        tracker.attach_partition("orders.in", 0, consumer, None)
+        tracker.complete("orders.in", 0, 9)
 
         assert tracker.keepalive_partition("orders.in", 0) == []
 
 
 class TestCommitTrackerRobustness:
-    def test_duplicate_register_of_inflight_offset_is_a_noop(self) -> None:
+    def test_redelivery_of_an_inflight_offset_is_a_noop(self) -> None:
         tracker = _runtime_io.build_commit_tracker(build_compiled_source(delivery="at_least_once"))
         assert tracker is not None
         consumer = ConsumerBackendStub({})
@@ -526,7 +523,7 @@ class TestCommitTrackerRobustness:
         record = KafkaRecord(topic="orders.in", key=None, value=b"raw", partition=0, offset=9)
 
         tracker.register_record(record)
-        tracker.register_record(record)  # redelivery of an in-flight offset
+        tracker.register_record(record)
         tracker.complete("orders.in", 0, 9)
 
         assert tracker.flush_partition("orders.in", 0) == [TopicPartition("orders.in", 0, 10)]

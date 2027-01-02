@@ -619,16 +619,7 @@ class TestCommitKeyGuards:
         )
 
 
-# --- Each listed path shape ends in exactly one completion per share -------------
-#
-# The flows below run on the real Bytewax runtime with the real adapter, the real
-# Kafka sinks and the real codec. The confluent producer and the storage
-# partition are faked, the commit tracker is a logging stand-in and the source is
-# a TestingSource; the producer, the partition and the tracker write into one
-# ordered log of writes, flushes, forks and completions. They compile under
-# delivery=at_least_once, except the one row that pins what an at-least-once
-# compile rule refuses. _PATH_CASES is the list of shapes covered.
-
+_PRODUCER_WITHOUT_DEFAULT_TOPIC = {"brokers": ["localhost:9092"]}
 _PATH_CONFIG = {
     "kafka": {
         "consumer": {
@@ -637,8 +628,7 @@ _PATH_CONFIG = {
             "delivery": "at_most_once",
             "topics": ["items"],
         },
-        # No default topic, so every IntoTopic writes to the topic it names.
-        "producer": {"brokers": ["localhost:9092"]},
+        "producer": _PRODUCER_WITHOUT_DEFAULT_TOPIC,
     },
     "streaming": {"sinks": {"items_table": {"uri": "memory://items"}}},
 }
@@ -646,6 +636,8 @@ _ITEM_OFFSET = re.compile(rb"item-(\d+)", re.IGNORECASE)
 
 Event = tuple[str, object, int | None]
 """``(kind, where, offset)``: produce, flush, write, fork or complete."""
+
+_UntypedByProcess = Any
 
 
 class AcmeFanoutRow(LoomStruct):
@@ -1117,15 +1109,13 @@ _PATH_CASES = {
         ),
         _each("t.a", 0) + _each("t.b", 1, 2),
     ),
-    "fork_without_default": _PathCase(
+    "fork_without_default_completes_unmatched_unwritten": _PathCase(
         lambda: Process(
             Fork.when(
                 [ForkRoute(when=msg.payload.value == "item-0", process=Process(_topic("t.a")))]
             )
         ),
         _each("t.a", 0),
-        # At least once refuses this shape (FORK_UNMATCHED_UNROUTED); the row pins
-        # what that rule prevents: unmatched messages complete without a write.
         delivery="at_most_once",
     ),
     "fork_with_drain_default": _PathCase(
@@ -1204,7 +1194,7 @@ _PATH_CASES = {
     ),
     "explode_then_router": _PathCase(
         lambda: Process(
-            cast(Any, Explode(_TwoRows)),  # Process does not type Explode
+            cast(_UntypedByProcess, Explode(_TwoRows)),
             Router.by(
                 _PayloadType(),
                 routes={AcmeFanoutRow: Process(IntoTopic("t.a", payload=AcmeFanoutRow))},
@@ -1396,7 +1386,11 @@ def _assert_each_offset_completes_once_after_its_writes(
 
 
 class TestEveryPathCompletesOnce:
-    """Each offset completes once per share, and only after its writes are flushed."""
+    """Each offset completes once per share, and only after its writes are flushed.
+
+    Bytewax, the adapter, the Kafka sinks and the codec are real; producer, storage
+    partition, tracker and source are doubles.
+    """
 
     @pytest.mark.parametrize("name", list(_PATH_CASES))
     def test_each_offset_completes_once_per_share_after_its_last_flush(

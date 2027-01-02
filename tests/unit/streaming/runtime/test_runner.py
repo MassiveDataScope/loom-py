@@ -376,6 +376,7 @@ class TestRunFlowSpan:
         bytewax_runtime_config_dict: dict[str, object],
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
+        """The run is one span, so a failure ends it as ERROR, not as an END with FAILURE."""
         events: list[LifecycleEvent] = []
 
         class _RecordingObserver:
@@ -399,9 +400,6 @@ class TestRunFlowSpan:
 
         poll_cycle = [e for e in events if e.scope == Scope.POLL_CYCLE]
         assert poll_cycle[0].kind is EventKind.START
-        # The run is one span now, so a failure closes it as ERROR rather than
-        # as an END carrying a FAILURE status. Prometheus counts it, and the
-        # OTEL span carries the exception.
         assert poll_cycle[1].kind is EventKind.ERROR
         assert poll_cycle[1].status is LifecycleStatus.FAILURE
         assert poll_cycle[1].failure == ErrorSummary(type="RuntimeError")
@@ -457,11 +455,6 @@ def _mongo_runner_config() -> dict[str, object]:
     }
 
 
-# ---------------------------------------------------------------------------
-# Fake helpers for TestRegisterSink
-# ---------------------------------------------------------------------------
-
-
 class _RegistryFakeConfig(msgspec.Struct, frozen=True):
     some_field: str = "default"
 
@@ -483,11 +476,6 @@ class _RegistryFakeSink:
         )
 
 
-# ---------------------------------------------------------------------------
-# TestRegisterSink
-# ---------------------------------------------------------------------------
-
-
 class TestRegisterSink:
     def test_register_sink_stores_in_registry(
         self,
@@ -499,7 +487,6 @@ class TestRegisterSink:
 
         runner.register_sink(_RegistryFakeSink)
 
-        # The runner must expose its registry so we can inspect the stored entry.
         assert _RegistryFakeSink in runner._registry
 
     def test_run_with_config_path_resolves_registered_sinks(
@@ -634,15 +621,14 @@ streaming:
 
         monkeypatch.setattr("loom.streaming.runtime.runner._prepare_run", _fake_prepare_run)
 
-        # Call prepare_run without going through run()
         runner.prepare_run()
 
-        # error_sinks should be None or absent — registry is not auto-resolved here
         assert received_kwargs.get("error_sinks") is None
 
 
 class TestKeyedMultiprocessGuard:
     def test_at_least_once_with_collect_batch_on_cluster_fails_fast(self) -> None:
+        """A runtime rejection, not a compilation failure: the plan compiles."""
         from loom.streaming.compiler import StreamingErrorCode
         from loom.streaming.nodes._shape import CollectBatch
         from loom.streaming.runtime import RuntimeConfigurationError
@@ -653,7 +639,6 @@ class TestKeyedMultiprocessGuard:
         runtime = runner_mod.StreamingRuntimeConfig(addresses=("host-a:2101", "host-b:2101"))
         tracker = object()
 
-        # a runtime rejection, not a compilation failure: the plan compiled fine
         with pytest.raises(RuntimeConfigurationError) as exc_info:
             runner_mod._guard_keyed_multiprocess(plan, runtime, tracker)
 
@@ -666,10 +651,13 @@ class TestKeyedMultiprocessGuard:
         from tests.unit.streaming.runtime.cases import build_compiled_plan
 
         plan = build_compiled_plan(CollectBatch(max_records=10, timeout_ms=100))
-        cluster = runner_mod.StreamingRuntimeConfig(addresses=("host-a:2101",))
-        single = runner_mod.StreamingRuntimeConfig()
+        one_process_cluster = runner_mod.StreamingRuntimeConfig(addresses=("host-a:2101",))
+        threads_only = runner_mod.StreamingRuntimeConfig()
+        tracker = object()
+        no_tracker_at_most_once = None
+        no_runtime_declared = None
 
-        runner_mod._guard_keyed_multiprocess(plan, single, object())  # threads: supported
-        runner_mod._guard_keyed_multiprocess(plan, cluster, object())  # 1-process cluster
-        runner_mod._guard_keyed_multiprocess(plan, cluster, None)  # at_most_once: no tracker
-        runner_mod._guard_keyed_multiprocess(plan, None, object())  # no runtime declared
+        runner_mod._guard_keyed_multiprocess(plan, threads_only, tracker)
+        runner_mod._guard_keyed_multiprocess(plan, one_process_cluster, tracker)
+        runner_mod._guard_keyed_multiprocess(plan, one_process_cluster, no_tracker_at_most_once)
+        runner_mod._guard_keyed_multiprocess(plan, no_runtime_declared, tracker)

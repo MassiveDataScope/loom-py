@@ -83,8 +83,6 @@ class TestStorageBatchTraceAttribution:
             EventKind.START,
             EventKind.END,
         ]
-        # One death per message, each in that message's own trace — the exact
-        # inverse of the old behaviour, where two of the three had no span.
         assert [event.trace_id for event in terminals] == [
             _TRACE_IDS[0],
             _TRACE_IDS[0],
@@ -116,8 +114,6 @@ class TestStorageBatchTraceAttribution:
         assert writes[0].meta["loom.batch_size"] == 3
         assert writes[0].meta["loom.flow_run_id"] == "run-1"
 
-        # Navigable both ways: every terminal carries the batch id the batch
-        # span is identified by.
         batch_ids = {event.meta["loom.batch_id"] for event in _of_scope(recorder, Scope.TERMINAL)}
         assert batch_ids == {batch_trace}
 

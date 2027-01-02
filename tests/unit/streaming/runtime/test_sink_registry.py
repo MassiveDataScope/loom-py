@@ -22,11 +22,6 @@ from loom.streaming.runtime._sink_registry import (  # noqa: E402
 pytestmark = pytest.mark.bytewax
 
 
-# ---------------------------------------------------------------------------
-# Fake helpers used across multiple tests
-# ---------------------------------------------------------------------------
-
-
 class _FakeConfig(msgspec.Struct, frozen=True):
     some_field: str = "default"
 
@@ -65,7 +60,7 @@ class _FakeTerminalSink:
 
 
 class _FakeBusinessErrorSink:
-    """Error sink using BUSINESS kind — used for duplicate-kind tests."""
+    """Error sink claiming the same kind as ``_FakeErrorSink``, so the two collide."""
 
     sink_type: ClassVar[str] = "test_business_error_sink"
     config_type: ClassVar[type] = _FakeConfig
@@ -75,21 +70,15 @@ class _FakeBusinessErrorSink:
         return RuntimeSinkBinding(
             purpose="errors",
             sink=_FakeSinkObject(),
-            kinds=(ErrorKind.TASK,),  # same kind as _FakeErrorSink → triggers duplicate
+            kinds=(ErrorKind.TASK,),
         )
-
-
-# ---------------------------------------------------------------------------
-# TestSinkRegistry
-# ---------------------------------------------------------------------------
 
 
 class TestSinkRegistry:
     def test_register_valid_sink_stores_it(self) -> None:
-        """AC-1: registering a class that satisfies RegisteredSink works."""
+        """AC-1: a class satisfying RegisteredSink registers without raising."""
         registry = SinkRegistry()
         registry.register(_FakeErrorSink)
-        # No exception means the class was accepted.
 
     def test_register_invalid_class_raises_type_error(self) -> None:
         """AC-8: registering a class without the required protocol attrs raises TypeError."""

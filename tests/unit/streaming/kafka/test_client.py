@@ -506,9 +506,9 @@ class TestCommittedOffset:
         assert (partitions[0].topic, partitions[0].partition) == ("orders", 2)
         assert timeout == 5.0
 
-    def test_invalid_offset_maps_to_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_default_offset_invalid_maps_to_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
         installer = install_raw_consumer_stub(monkeypatch)
-        del installer  # default committed offset is OFFSET_INVALID (-1001)
+        del installer
         client = KafkaConsumerClient.unassigned(_consumer_settings())
 
         assert client.committed_offset("orders", 2, timeout_ms=5_000) is None
@@ -540,7 +540,7 @@ class TestTombstoneHandling:
         installer = install_raw_consumer_stub(monkeypatch)
         installer.stub.queued_messages = [
             FakeKafkaMessage(offset=1, value=b"a"),
-            FakeKafkaMessage(offset=2, value=None),  # tombstone
+            FakeKafkaMessage(offset=2, value=None),
             FakeKafkaMessage(offset=3, value=b"b"),
         ]
         client = KafkaConsumerClient.unassigned(_consumer_settings())

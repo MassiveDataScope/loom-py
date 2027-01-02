@@ -791,6 +791,8 @@ class TestExecuteInnerProcess:
 
 
 class TestWithAsyncBatch:
+    """Completion belongs to the terminal: WithAsync cannot reach a commit tracker."""
+
     @pytest.fixture
     def lifecycle(self) -> _WithAsyncLifecycle:
         return _WithAsyncLifecycle()
@@ -948,7 +950,6 @@ class TestWithAsyncBatch:
             for batch in sink_partition.writes
             for item in batch
         ) == ["ABC", "DEF"]
-        # completion belongs to the terminal; WithAsync cannot reach a tracker
         assert probe.max_active == 2
 
     @pytest.mark.asyncio
@@ -984,7 +985,6 @@ class TestWithAsyncBatch:
             for batch in sink_partition.writes
             for item in batch
         ) == ["OK"]
-        # completion belongs to the terminal; WithAsync cannot reach a tracker
 
     @pytest.mark.asyncio
     async def test_execute_with_async_batch_returns_classified_error_for_sink_failure(
@@ -1020,7 +1020,6 @@ class TestWithAsyncBatch:
             for batch in sink_partition.writes
             for item in batch
         ) == ["OK"]
-        # completion belongs to the terminal; WithAsync cannot reach a tracker
 
     @pytest.mark.asyncio
     async def test_execute_with_async_batch_respects_max_concurrency(

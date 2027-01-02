@@ -173,12 +173,9 @@ class _SlowAsyncStep(RecordStep[AcmeAmountOrder, AcmeFlowValidatedOrder]):
         return AcmeFlowValidatedOrder(order_id=message.payload.order_id)
 
 
-# ---------------------------------------------------------------------------
-# Router + BatchStep — Router must execute BatchStep as singleton batch
-# ---------------------------------------------------------------------------
-
-
 class UppercasingFlowBatchStep(BatchStep[AcmeAmountOrder, AcmeFlowValidatedOrder]):
+    """Batch step inside a Router branch, which must run it as a batch of one."""
+
     def execute(
         self, messages: list[Message[AcmeAmountOrder]], **kwargs: object
     ) -> list[AcmeFlowValidatedOrder]:

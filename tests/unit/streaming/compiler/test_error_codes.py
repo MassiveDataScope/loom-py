@@ -296,9 +296,9 @@ _TOKENS_CONFIG: dict[str, object] = {"streaming": {"bindings": {"tokens": {"toke
 _FlowCase = tuple[
     Callable[[], StreamFlow[Any, Any]], dict[str, object], StreamingErrorCode, str, str, str | None
 ]
+"""(flow, extra config, code, message prefix, component, field); the prefix stops before
+any exception text."""
 
-# (flow, extra config, code, start of the message, component, field). Where the
-# issue carries an exception, only the catalogued text before it is pinned.
 _COMPILE_PATH_CASES: dict[str, _FlowCase] = {
     "step class that cannot be built": (
         lambda: _flow(_NeedsPrefix, _out()),

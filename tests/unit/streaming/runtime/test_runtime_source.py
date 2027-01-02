@@ -138,7 +138,6 @@ class TestKafkaPartitionedSourceBuildPart:
         stub.batches = [[]]
         partition.next_batch()
 
-        # watermark 12 > floor 10: committed through the partition's own client
         assert stub.commit_offset_calls == [[TopicPartition("orders.in", 2, 12)]]
 
     def test_warns_when_resume_state_is_behind_committed(
@@ -175,7 +174,6 @@ class TestKafkaSourcePartition:
         assert [r.offset for r in records] == [7, 8]
         assert partition.snapshot() == 9
         assert partition.next_awake() is None
-        # registered before returning: completing both now advances the watermark
         tracker.complete("orders.in", 2, 7)
         tracker.complete("orders.in", 2, 8)
         assert tracker.flush_partition("orders.in", 2) == [TopicPartition("orders.in", 2, 9)]
@@ -192,8 +190,8 @@ class TestKafkaSourcePartition:
         partition = source.build_part("s", "orders.in:2", resume_state=None)
 
         partition.next_batch()
-        tracker.complete("orders.in", 2, 3)  # completes on a sink thread
-        partition.next_batch()  # empty poll: coalesced flush happens here
+        tracker.complete("orders.in", 2, 3)
+        partition.next_batch()
 
         assert stub.commit_offset_calls == [[TopicPartition("orders.in", 2, 4)]]
         assert partition.next_awake() is not None
@@ -418,7 +416,7 @@ class TestKeepAlive:
         partition = source.build_part("s", "orders.in:2", resume_state=None)
 
         time.sleep(0.003)
-        partition.next_batch()  # empty poll past the keep-alive window
+        partition.next_batch()
 
         assert stub.commit_offset_calls == [[TopicPartition("orders.in", 2, 10)]]
 
@@ -426,6 +424,7 @@ class TestKeepAlive:
         self,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
+        """Close re-commits, synchronously, the watermark the cycle already committed."""
         stub = PartitionClientStub()
         stub.batches = [[_record(7)], []]
         _install_clients(monkeypatch, stub)
@@ -435,8 +434,8 @@ class TestKeepAlive:
 
         partition.next_batch()
         tracker.complete("orders.in", 2, 7)
-        partition.next_batch()  # cycle flush: async
-        partition.close()  # final flush: sync (force re-commits the watermark)
+        partition.next_batch()
+        partition.close()
 
         assert stub.commit_async_flags == [True, False]
 

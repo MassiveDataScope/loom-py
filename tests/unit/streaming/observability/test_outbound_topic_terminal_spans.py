@@ -68,9 +68,7 @@ _OUT_TOPIC = "items.out"
 _DLQ_TOPIC = "items.dlq"
 _ERR_TOPIC = "items.err"
 
-# Low 64 bits of 1: pins the batch span's own trace so a sampler decision about
-# it never masks the invariant a test is really about.
-_ALWAYS_SAMPLED = "f" * 16 + "0" * 15 + "1"
+_SAMPLED_BY_LOW_BITS = "f" * 16 + "0" * 15 + "1"
 
 _TRACES = (
     "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1",
@@ -188,7 +186,7 @@ class _OnlyTheBatchTrace(Sampler):
     ) -> SamplingResult:
         """Keep the pinned batch trace and drop everything else."""
         del parent_context, name, kind, links
-        keep = trace_id == int(_ALWAYS_SAMPLED, 16)
+        keep = trace_id == int(_SAMPLED_BY_LOW_BITS, 16)
         decision = Decision.RECORD_AND_SAMPLE if keep else Decision.DROP
         return SamplingResult(decision, attributes, trace_state)
 
@@ -391,7 +389,7 @@ class TestLinksFollowRecording:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         install_fake_producer(monkeypatch)
-        monkeypatch.setattr(_batch_spans_mod, "generate_trace_id", lambda: _ALWAYS_SAMPLED)
+        monkeypatch.setattr(_batch_spans_mod, "generate_trace_id", lambda: _SAMPLED_BY_LOW_BITS)
         recorder = build_recorder(sampler=_OnlyTheBatchTrace())
 
         _terminal_sink(recorder).build("step", 0, 1).write_batch(_messages())
