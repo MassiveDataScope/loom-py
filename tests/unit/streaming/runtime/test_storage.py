@@ -29,8 +29,11 @@ class _Partition:
     def write_batch(self, items: Sequence[Any]) -> int:
         return len(items)
 
-    def close(self) -> int:
+    def flush(self) -> int:
         return 0
+
+    def close(self) -> None:
+        return None
 
 
 class _FakeCtx:

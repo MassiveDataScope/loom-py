@@ -72,5 +72,8 @@ class RecordingSinkPartition:
             raise RuntimeError("sink down")
         return len(items)
 
-    def close(self) -> int:
+    def flush(self) -> int:
         return 0
+
+    def close(self) -> None:
+        return None

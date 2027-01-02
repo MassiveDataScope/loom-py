@@ -76,7 +76,6 @@ class _DeltaTablePartition:
         self._ipc_writer: Any = None
         self._spool: Any = self._new_spool()
         self._fill = _BufferFill(settings.buffer_policy)
-        self._closed = False
 
     def _new_spool(self) -> Any:
         return SpooledTemporaryFile(max_size=self._spool_max_bytes)  # noqa: SIM115
@@ -194,19 +193,9 @@ class _DeltaTablePartition:
             },
         )
 
-    def close(self) -> int:
-        """Flush staged records and release all resources.
-
-        Returns:
-            How many buffered items the final flush wrote to the Delta table.
-        """
-        if self._closed:
-            return 0
-        self._closed = True
-        try:
-            return self.flush()
-        finally:
-            if self._ipc_writer is not None:
-                with suppress(Exception):
-                    self._ipc_writer.close()
-            self._spool.close()
+    def close(self) -> None:
+        """Release the staging writer and spool; what is staged is not written."""
+        if self._ipc_writer is not None:
+            with suppress(Exception):
+                self._ipc_writer.close()
+        self._spool.close()

@@ -92,13 +92,13 @@ can see.
   completes nothing: the message goes on and completes where its path ends.
   A caller-supplied sink written inline must expose `build_inline_partition()`,
   or the flow is rejected at assembly (`INLINE_SINK_CANNOT_SKIP_COMMITS`).
-- A storage partition reports from `write_batch`, `flush` and `close` how many
-  buffered events it made durable, and only those complete. Events still buffered when
+- A storage partition reports from `write_batch` and `flush` how many buffered
+  events it made durable, and only those complete. Events still buffered when
   a worker dies are consumed again, and after a failed write nothing more
   completes. Bytewax calls `write_batch` only when items arrive, not on idle
   epochs, so the buffer of an idle partition is checked against its thresholds
-  when the next item arrives and flushed at `close` at the latest; until then
-  its offsets stay uncommitted.
+  when the next item arrives and flushed at a clean shutdown at the latest;
+  until then its offsets stay uncommitted.
 - A Kafka sink batch whose delivery fails and whose `IntoTopic` declares a
   `dlq` topic is sent to the DLQ topic and completes only once the producer
   flushed it. A failed DLQ send or flush raises `KafkaDeliveryError` and

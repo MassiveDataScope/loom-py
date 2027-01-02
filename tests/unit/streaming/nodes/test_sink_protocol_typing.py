@@ -51,8 +51,8 @@ _THIRD_PARTY_SINK = textwrap.dedent("""
         def flush(self) -> int:
             return 0
 
-        def close(self) -> int:
-            return 0
+        def close(self) -> None:
+            return None
 
     @dataclass(frozen=True)
     class IntoJsonl:

@@ -107,7 +107,6 @@ class _ClickHouseTablePartition:
         self._column_names = _column_names(payload_type)
         self._buffer: list[list[Any]] = [[] for _ in self._column_names]
         self._fill = _BufferFill(settings.buffer_policy)
-        self._closed = False
 
     def write_batch(self, items: Sequence[Any]) -> int:
         """Buffer items and flush to ClickHouse when a threshold is reached.
@@ -131,19 +130,9 @@ class _ClickHouseTablePartition:
                 durable += self.flush()
         return durable
 
-    def close(self) -> int:
-        """Flush remaining buffer and close the ClickHouse client.
-
-        Returns:
-            How many buffered items the final flush inserted into ClickHouse.
-        """
-        if self._closed:
-            return 0
-        self._closed = True
-        try:
-            return self.flush()
-        finally:
-            self._client.close()
+    def close(self) -> None:
+        """Close the ClickHouse client; what is buffered is not inserted."""
+        self._client.close()
 
     def flush(self) -> int:
         """Insert everything buffered.

@@ -24,8 +24,8 @@ EventT = TypeVar("EventT", bound=StreamPayload)
 class SinkPartition(Protocol[EventT_contra]):
     """Per-worker write interface for a storage sink.
 
-    The adapter calls write_batch() once per Bytewax epoch and close() on
-    shutdown. Implementations must be sync-safe — use AsyncBridge for storage
+    The adapter calls write_batch() once per Bytewax epoch, flush() on a clean
+    shutdown and then close(). Implementations must be sync-safe — use AsyncBridge for storage
     targets that require async I/O (e.g. SQLAlchemy async sessions). After a
     call raises, the counts later calls return complete nothing.
 
@@ -62,17 +62,12 @@ class SinkPartition(Protocol[EventT_contra]):
         """
         ...
 
-    def close(self) -> int:
-        """Flush what is pending, then release resources.
+    def close(self) -> None:
+        """Release resources without writing; idempotent.
 
-        Called once per worker on shutdown or after a failed run. Must be
-        idempotent — the adapter may call close() even when write_batch()
-        was never invoked.
-
-        Returns:
-            How many buffered events this call made durable, as for
-            :meth:`write_batch`. Events a failed flush left unwritten are never
-            completed, so their offsets are consumed again.
+        What is still buffered is never completed, so it is consumed again. The
+        adapter calls it once per worker, also when write_batch() was never
+        invoked or a call failed.
         """
         ...
 

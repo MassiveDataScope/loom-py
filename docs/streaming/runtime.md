@@ -101,8 +101,8 @@ class JsonlPartition:
         written, self._buffer = len(self._buffer), []
         return written  # how many buffered events are now durable
 
-    def close(self) -> int:
-        return self.flush()  # then release what the sink holds; idempotent
+    def close(self) -> None:
+        self._buffer = []  # release what the sink holds, never write; idempotent
 ```
 
 `Process(IntoJsonl(payload=IncidentEvent))` type-checks under `mypy --strict`:
@@ -111,10 +111,11 @@ msgspec struct or a class variable all satisfy them, and `config` and
 `session_manager` are opaque, so your sink narrows them to whatever its backend
 resolves. `write_batch` runs per epoch, per worker, and an empty batch is a
 tick on which a sink checks its age threshold. `flush` writes everything
-buffered now, whatever the thresholds. `close` flushes what is pending, then
-releases; it may be called even when `write_batch` never was. All three return
-how many of the oldest events not yet reported durable they made durable, `0`
-when they wrote nothing: under at-least-once delivery loom completes the source
+buffered now, whatever the thresholds; loom calls it when the worker closes with
+no failed write. `close` only releases and never writes; it may be called even
+when `write_batch` never was. `write_batch` and `flush` return how many of the
+oldest events not yet reported durable they made durable, `0` when they wrote
+nothing: under at-least-once delivery loom completes the source
 offsets of exactly those events, so a crash before the write consumes them
 again.
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -17,6 +17,8 @@ from loom.core.connections import ClickHouseConnection
 from loom.core.errors import InvalidValue
 from loom.core.model import LoomStruct
 from loom.core.model.redaction import Dsn
+from loom.core.observability.observability import Observability
+from loom.streaming.core._message import Message, MessageMeta
 from loom.streaming.nodes._table import (
     ClickHouseSinkConfig,
     DeltaSinkConfig,
@@ -27,10 +29,15 @@ from loom.streaming.nodes._table import (
     _delta,
     common,
 )
+from tests.helpers.version_limited_extras import require_bytewax
 
 
 class _Row(LoomStruct):
     id: int
+
+
+class _RowWithoutId(LoomStruct):
+    name: str
 
 
 class _Storage:
@@ -149,7 +156,6 @@ def sink_with(
         return _Sink(storage, partition)
 
     yield build
-    storage.failing = False
     for partition in partitions:
         partition.close()
 
@@ -168,20 +174,14 @@ class TestTablePartitionFlush:
         assert sink.partition.flush() == 0
         assert sink.storage.writes == []
 
-    def test_close_after_flush_does_not_write_again(self, sink_with: Any) -> None:
-        sink = sink_with()
-        sink.write(1)
-        sink.partition.flush()
-
-        assert sink.partition.close() == 0
-        assert sink.storage.writes == [[1]]
-
-    def test_close_writes_what_is_pending(self, sink_with: Any) -> None:
+    def test_close_writes_nothing(self, sink_with: Any) -> None:
         sink = sink_with()
         sink.write(1, 2)
 
-        assert sink.partition.close() == 2
-        assert sink.storage.writes == [[1, 2]]
+        sink.partition.close()
+        sink.partition.close()
+
+        assert sink.storage.writes == []
 
     def test_durable_counts_follow_arrival_order_across_a_flush(self, sink_with: Any) -> None:
         sink = sink_with(buffer_max_records=2)
@@ -219,7 +219,7 @@ class TestTablePartitionFlush:
         with pytest.raises(ConnectionError, match="store down"):
             sink.partition.flush()
 
-    def test_a_failed_flush_leaves_nothing_for_close_to_write(self, sink_with: Any) -> None:
+    def test_a_failed_flush_leaves_nothing_for_the_next_one(self, sink_with: Any) -> None:
         sink = sink_with()
         sink.write(1, 2)
         sink.storage.failing = True
@@ -227,8 +227,65 @@ class TestTablePartitionFlush:
             sink.partition.flush()
         sink.storage.failing = False
 
-        assert sink.partition.close() == 0
+        assert sink.partition.flush() == 0
         assert sink.storage.writes == []
+
+
+class _Tracker:
+    def __init__(self) -> None:
+        self.completed: list[int] = []
+
+    def complete(self, topic: str, partition: int, offset: int) -> None:
+        self.completed.append(offset)
+
+
+def _message(payload: LoomStruct, offset: int) -> Message[Any]:
+    meta = MessageMeta(message_id=str(offset), topic="rows", partition=0, offset=offset)
+    return Message(payload=payload, meta=meta)
+
+
+@pytest.fixture
+def handled(sink_with: Any) -> tuple[Any, _Storage, _Tracker]:
+    """The table partition as the Bytewax adapter drives it."""
+    require_bytewax()
+    from loom.streaming.runtime.handlers.storage import _StorageSinkPartition
+
+    sink, tracker = sink_with(), _Tracker()
+    adapter = _StorageSinkPartition(
+        sink.partition,
+        node_name="t",
+        flow_name="rows",
+        flow_run_id="run-1",
+        observer=Observability.noop(),
+        commit_tracker=cast(Any, tracker),
+    )
+    return adapter, sink.storage, tracker
+
+
+class TestTableSinkClose:
+    def test_a_clean_close_writes_the_pending_rows_once_and_completes_them(
+        self, handled: tuple[Any, _Storage, _Tracker]
+    ) -> None:
+        adapter, storage, tracker = handled
+        adapter.write_batch([_message(_Row(id=1), 0), _message(_Row(id=2), 1)])
+
+        adapter.close()
+
+        assert storage.writes == [[1, 2]]
+        assert tracker.completed == [0, 1]
+
+    def test_after_a_row_that_fails_to_convert_close_writes_nothing(
+        self, handled: tuple[Any, _Storage, _Tracker]
+    ) -> None:
+        adapter, storage, tracker = handled
+        batch = [_message(_Row(id=1), 0), _message(_RowWithoutId(name="x"), 1)]
+        with pytest.raises(AttributeError, match="id"):
+            adapter.write_batch(batch)
+
+        adapter.close()
+
+        assert storage.writes == []
+        assert tracker.completed == []
 
 
 class TestDeltaMode:

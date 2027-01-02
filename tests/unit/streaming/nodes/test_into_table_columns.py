@@ -162,7 +162,7 @@ def _write(bridge: AsyncBridge, item: Any) -> tuple[Insert, dict[str, Any]]:
         _sink_config(), bridge=bridge, session_manager=session_manager
     )
     partition.write_batch([item])
-    partition.close()
+    partition.flush()
     ((statement, (row,)),) = session_manager.calls
     return statement, row
 

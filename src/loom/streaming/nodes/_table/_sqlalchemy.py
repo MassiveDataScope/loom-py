@@ -60,7 +60,6 @@ class _SQLAlchemyTablePartition:
         self._chunk_size = settings.chunk_size
         self._buffer: deque[dict[str, Any]] = deque()
         self._fill = _BufferFill(settings.buffer_policy)
-        self._closed = False
 
     def write_batch(self, items: Sequence[Any]) -> int:
         """Buffer one epoch batch and bulk-insert it when a threshold is reached.
@@ -93,19 +92,8 @@ class _SQLAlchemyTablePartition:
             return 0
         return self._bridge.run(self._flush_async())
 
-    def close(self) -> int:
-        """Flush what is buffered.
-
-        The shared session manager is owned by the adapter runtime and disposed
-        centrally when the Bytewax worker shuts down.
-
-        Returns:
-            How many buffered items the final flush committed to the table.
-        """
-        if self._closed:
-            return 0
-        self._closed = True
-        return self.flush()
+    def close(self) -> None:
+        """Do nothing: the adapter owns and disposes the session manager."""
 
     async def _flush_async(self) -> int:
         statement = _sa_insert(self._table)
