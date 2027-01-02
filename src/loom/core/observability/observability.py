@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Generator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from functools import partial
 from time import perf_counter
 from typing import TYPE_CHECKING, Self, TextIO
@@ -214,6 +214,15 @@ class Observability:
             return None
         return self._ratio_drop.dropped_span(get_trace_id() if trace_id is None else trace_id)
 
+    def _unobserved_context(self, trace_id: str | None) -> AbstractContextManager[object] | None:
+        """The OTEL context of a body without a span; ``None`` if its trace is sampled."""
+        if not self._traces:
+            return nullcontext()
+        dropped = self._dropped_span(trace_id, root=False)
+        if dropped is None:
+            return None
+        return use_span(dropped, record_exception=False, set_status_on_exception=False)
+
     @contextmanager
     def span(
         self,
@@ -254,21 +263,14 @@ class Observability:
             with runtime.span(Scope.NODE, "transform", trace_id=tid, flow="ingest"):
                 result = transform(message)
         """
-        stand_in: Span | None = None
-        if not self._is_observed(scope):
-            stand_in = (
-                self._dropped_span(trace_id, root=False) if self._traces else get_current_span()
-            )
-        if stand_in is None:
+        unobserved = None if self._is_observed(scope) else self._unobserved_context(trace_id)
+        if unobserved is None:
             with self._observed_span(scope, name, trace_id, correlation_id, meta):
                 yield
             return
         started = perf_counter()
         try:
-            with (
-                active_trace_id(trace_id),
-                use_span(stand_in, record_exception=False, set_status_on_exception=False),
-            ):
+            with active_trace_id(trace_id), unobserved:
                 try:
                     yield
                 except Exception as exc:
