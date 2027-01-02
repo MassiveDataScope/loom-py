@@ -75,6 +75,32 @@ class TestConsumerSettings:
         assert config["auto.offset.reset"] == "latest"
         assert config["fetch.min.bytes"] == 1024
 
+    @pytest.mark.parametrize(
+        ("extra", "queued_kbytes", "backoff_ms"),
+        [
+            pytest.param({}, 8192, 10, id="defaults"),
+            pytest.param({"queued.max.messages.kbytes": 65536}, 65536, 10, id="queue-override"),
+            pytest.param({"fetch.queue.backoff.ms": 1000}, 8192, 1000, id="backoff-override"),
+        ],
+    )
+    def test_consumer_queue_is_bounded_unless_extra_says_otherwise(
+        self, extra: dict[str, int], queued_kbytes: int, backoff_ms: int
+    ) -> None:
+        settings = ConsumerSettings(
+            brokers=("k1:9092",),
+            group_id="g-1",
+            topics=("orders",),
+            delivery="at_least_once",
+            extra=RedactedMap(extra),
+        )
+
+        config = settings.to_confluent_config()
+
+        assert (config["queued.max.messages.kbytes"], config["fetch.queue.backoff.ms"]) == (
+            queued_kbytes,
+            backoff_ms,
+        )
+
     def test_consumer_settings_require_delivery(self) -> None:
         with pytest.raises(msgspec.ValidationError, match="missing required field `delivery`"):
             msgspec.convert(_CONSUMER_SECTION, ConsumerSettings)

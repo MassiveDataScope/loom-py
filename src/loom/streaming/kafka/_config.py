@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Literal, TypeAlias
+from typing import Final, Literal, TypeAlias
 
 import msgspec
 
@@ -16,6 +16,11 @@ from loom.core.model.redaction import RedactedMap, Secret, reveal_for_driver
 from loom.core.routing import DefaultingRouteResolver, LogicalRef
 
 KafkaConfigValue: TypeAlias = str | int | float | bool
+
+_CONSUMER_QUEUE_DEFAULTS: Final[dict[str, KafkaConfigValue]] = {
+    "queued.max.messages.kbytes": 8192,
+    "fetch.queue.backoff.ms": 10,
+}
 
 
 class KafkaSecuritySettings(
@@ -151,6 +156,13 @@ class ConsumerSettings(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unkno
         ``"at_most_once"`` maps to ``True`` and ``"at_least_once"`` to
         ``False``.
 
+        The pre-fetch queue is bounded by default, as librdkafka's own bound
+        holds several times the memory for the same throughput:
+        ``queued.max.messages.kbytes`` is 8192 and ``fetch.queue.backoff.ms``
+        is 10. The two go together: a small queue drains quickly, and with
+        librdkafka's 1000 ms back-off on a full queue throughput halves.
+        ``extra`` may override either.
+
         Returns:
             String-keyed Confluent configuration mapping.
 
@@ -165,7 +177,10 @@ class ConsumerSettings(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unkno
             "enable.auto.commit": self.delivery == "at_most_once",
             **(self.security.to_confluent_config() if self.security else {}),
         }
-        return _merge_extra_config(managed, reveal_for_driver(self.extra))
+        return {
+            **_CONSUMER_QUEUE_DEFAULTS,
+            **_merge_extra_config(managed, reveal_for_driver(self.extra)),
+        }
 
     def topics_for(self, ref: str | LogicalRef) -> tuple[str, ...]:
         """The physical topics of logical input *ref*: ``topics`` when set, else *ref* itself."""
