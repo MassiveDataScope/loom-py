@@ -156,12 +156,8 @@ class ConsumerSettings(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unkno
         ``"at_most_once"`` maps to ``True`` and ``"at_least_once"`` to
         ``False``.
 
-        The pre-fetch queue is bounded by default, as librdkafka's own bound
-        holds several times the memory for the same throughput:
-        ``queued.max.messages.kbytes`` is 8192 and ``fetch.queue.backoff.ms``
-        is 10. The two go together: a small queue drains quickly, and with
-        librdkafka's 1000 ms back-off on a full queue throughput halves.
-        ``extra`` may override either.
+        The consumer queue defaults to 8192 KiB with a 10 ms back-off.
+        ``extra`` may override either; a small queue needs a short back-off.
 
         Returns:
             String-keyed Confluent configuration mapping.
