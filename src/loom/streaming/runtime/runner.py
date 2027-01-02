@@ -12,6 +12,7 @@ from typing import Any, Literal, Protocol, cast, runtime_checkable
 from bytewax.dataflow import Dataflow
 from bytewax.recovery import RecoveryConfig
 from bytewax.run import cli_main
+from opentelemetry.trace import INVALID_SPAN, use_span
 
 from loom.connections.aws import AwsSecretReader
 from loom.core.async_bridge import AsyncBridge, build_backend_options
@@ -384,6 +385,8 @@ class StreamingRunner:
 
         Emits ``Scope.POLL_CYCLE`` around the full invocation (including
         preparation) and ``Scope.FLOW`` around the blocking ``cli_main`` call.
+        The dataflow runs with no current OTEL span, so each message's spans keep
+        to its own trace with any number of workers.
         Starts the Prometheus scrape server before execution when configured.
 
         Args:
@@ -450,10 +453,13 @@ class StreamingRunner:
             ):
                 self._observability.start_scrape_server()
                 prepared = self.prepare_run(runtime=resolved_runtime)
-                with self._observability.span(
-                    Scope.FLOW,
-                    self._plan.name,
-                    node_count=len(self._plan.nodes),
+                with (
+                    self._observability.span(
+                        Scope.FLOW,
+                        self._plan.name,
+                        node_count=len(self._plan.nodes),
+                    ),
+                    use_span(INVALID_SPAN),
                 ):
                     cast(_BytewaxCliMain, cli_main)(
                         prepared.dataflow,
