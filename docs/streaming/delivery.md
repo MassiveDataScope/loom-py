@@ -202,6 +202,17 @@ kafka:
 
 `batch_size` is records per poll cycle, and `poll_backoff_ms` is the sleep after an empty poll.
 
+The consumer sets two librdkafka properties by default, to bound the memory of its
+pre-fetch queue; `extra` may override either:
+
+| Property | Default | librdkafka's own |
+|---|---|---|
+| `queued.max.messages.kbytes` | 8192 | 65536 |
+| `fetch.queue.backoff.ms` | 10 | 1000 |
+
+With 1 KB messages this took a consumer from about 380 MB to 160 MB at the same
+speed. Change them together: a small queue with a 1000 ms back-off halves throughput.
+
 The consumer settings have no `poll_timeout_ms`; a config that sets it fails
 to decode. The standalone `KafkaConsumerClient.poll()` takes its wait as a
 `timeout_ms` argument.
