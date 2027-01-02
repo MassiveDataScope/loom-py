@@ -123,12 +123,14 @@ class _DeltaTablePartition:
         self._mini_batch.clear()
 
     def _should_flush(self) -> bool:
+        if not self._fill.is_due():
+            return False
         if self._fill.size_bytes >= self._fill.policy.max_bytes:
             _log.warning(
                 StreamingEvent.DELTA_STAGING_LIMIT_REACHED,
                 extra={StreamingKey.TARGET: self._uri},
             )
-        return self._fill.is_due()
+        return True
 
     def flush(self) -> int:
         """Append every staged record to the Delta table.

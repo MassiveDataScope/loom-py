@@ -1535,6 +1535,20 @@ class TestStorageCompletesAfterItsFlush:
 
         assert tracker.flush_partition(TOPIC, PARTITION) == []
 
+    def test_an_interrupted_write_completes_nothing_at_close(self) -> None:
+        class _Interrupted(_BufferingPartition):
+            def write_batch(self, items: Sequence[Any]) -> int:
+                super().write_batch(items)
+                raise KeyboardInterrupt
+
+        sink, tracker = self._sink(_Interrupted(flush_at=10), 0, 1)
+        with pytest.raises(KeyboardInterrupt):
+            sink.write_batch(self._orders(0, 1))
+
+        sink.close()
+
+        assert tracker.flush_partition(TOPIC, PARTITION) == []
+
     def test_a_flush_failing_at_close_still_releases_the_partition(self) -> None:
         class _FailsToFlush(_BufferingPartition):
             def flush(self) -> int:

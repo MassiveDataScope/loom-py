@@ -411,7 +411,7 @@ class SqlAlchemySinkConfig:
 
         Raises:
             InvalidValue: If the config carries a key the sink does not read,
-                or names no table.
+                names no table, or sets ``chunk_size`` below 1.
         """
         table = str(config.get("table") or default_table).strip()
         store = str(config.get("store") or "").strip()
@@ -424,11 +424,14 @@ class SqlAlchemySinkConfig:
         _refuse_unknown_keys(config, known, sink="SQLAlchemy")
         if not table:
             raise InvalidValue("SQLAlchemy sink config requires a non-empty table name.")
+        chunk_size = _optional_int(config.get("chunk_size"), 500)
+        if chunk_size < 1:
+            raise InvalidValue("SQLAlchemy sink config requires a chunk_size of 1 or more.")
         return cls(
             store=store,
             url=url,
             table=table,
-            chunk_size=_optional_int(config.get("chunk_size"), 500),
+            chunk_size=chunk_size,
             buffer_policy=_TableBufferPolicy.from_config(config),
         )
 

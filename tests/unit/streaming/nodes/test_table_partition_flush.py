@@ -294,6 +294,15 @@ class TestDeltaMode:
             _delta_config({"mode": "ignore"})
 
 
+class TestSqlAlchemyChunkSize:
+    @pytest.mark.parametrize("chunk_size", [0, -1])
+    def test_a_size_that_writes_no_row_is_refused(self, chunk_size: int) -> None:
+        with pytest.raises(InvalidValue, match="chunk_size of 1 or more"):
+            SqlAlchemySinkConfig.from_config(
+                {"url": "sqlite://", "chunk_size": chunk_size}, default_table="rows"
+            )
+
+
 class TestFlushOnShutdownSetting:
     def test_a_sink_config_that_sets_it_is_refused(self, engine: TableEngine) -> None:
         with pytest.raises(InvalidValue, match="unknown key 'flush_on_shutdown'"):

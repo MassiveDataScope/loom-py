@@ -101,34 +101,29 @@ class _StorageSinkPartition(StatelessSinkPartition[Message[Any]]):
         started_ns = time_ns()
         try:
             durable = self._partition.write_batch([item.payload for item in items])
-        except Exception as exc:
+        except BaseException as exc:
             self._failed = True
             self._emit_spans(list(self._pending), BatchWindow.since(started_ns), exc)
             raise
-        self._finish(durable, BatchWindow.since(started_ns))
+        try:
+            self._finish(durable, BatchWindow.since(started_ns))
+        except BaseException:
+            self._failed = True
+            raise
 
     def _finish(self, durable: object, window: BatchWindow) -> None:
         """Emit the terminal spans of, and complete, the *durable* oldest pending messages.
-
-        After a call to the partition raised, or returned a count that was
-        refused, nothing completes: a later count cannot say which of the pending
-        messages it covers.
 
         Raises:
             InvalidType: If the partition did not report an int count.
             InvalidValue: If the count is negative or exceeds the pending items.
         """
-        if self._failed:
-            self._pending.clear()
-            return
         if not isinstance(durable, int) or isinstance(durable, bool):
-            self._failed = True
             raise InvalidType(
                 f"{self._node_name}: SinkPartition.write_batch and flush must return "
                 "an int count of the pending items they made durable."
             )
         if not self._is_durable_count(durable):
-            self._failed = True
             raise InvalidValue(
                 f"{self._node_name}: SinkPartition.write_batch and flush must return a "
                 "count between zero and the number of pending items."
